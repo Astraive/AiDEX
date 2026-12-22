@@ -10,6 +10,13 @@ const config: NextConfig = {
   experimental: { agentUpgrade: false },
   assetPrefix: isProduction ? undefined : `http://${devHost}:3311`,
   transpilePackages: ["@aidex/client", "@aidex/ui"],
+  turbopack: {
+    // The diff library brings a WebAssembly engine it never starts, and the app window blocks WebAssembly.
+    resolveAlias: {
+      "@shikijs/engine-oniguruma": "@aidex/ui/no-webassembly",
+      "@shikijs/engine-oniguruma/wasm-inlined": "@aidex/ui/no-webassembly",
+    },
+  },
 };
 
 export default config;
