@@ -6,6 +6,7 @@ import { Button, SearchField, Stack, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
 import type { Workspace } from "@aidex/client/dto/workspace";
+import { readEmpty } from "../../hooks/emptyRead";
 import { useRpc } from "../../hooks/useRpc";
 import { firstControl, useRemovalFocus } from "../../hooks/useRemovalFocus";
 import { useNavigation } from "../../app/providers/navigation";
@@ -105,9 +106,9 @@ export function WorkspacesPage() {
             />
           ))}
         </List>
-        {!workspaces.loading && !items.length && (
+        {readEmpty(workspaces, () => items) && (
           <Text tone="muted">
-            No workspaces found. Add a project to start an agent task.
+            {query ? "No workspaces match this search." : "No workspaces yet. Add a project to start an agent task."}
           </Text>
         )}
       </Stack>

@@ -1,5 +1,6 @@
 import { SidebarItem, SidebarSection } from "@aidex/ui/desktop";
 import { FolderIcon, PlusIcon } from "@aidex/ui/icons";
+import { Text } from "@aidex/ui/primitives";
 import { useNavigation } from "../../app/providers/navigation";
 import { useRpc } from "../../hooks/useRpc";
 import { SectionSidebar } from "../../layouts/SectionSidebar";
@@ -21,6 +22,7 @@ export function WorkspacesSidebar() {
           active={route.page === "workspace-create"}
           onSelect={() => navigate({ page: "workspace-create" })}
         />
+        {workspaces.error && <Text tone="muted">Projects could not be read: {workspaces.error.message}</Text>}
         {(workspaces.data?.workspaces ?? []).map((workspace) => (
           <SidebarItem
             key={workspace.id}

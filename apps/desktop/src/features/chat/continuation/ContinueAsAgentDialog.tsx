@@ -18,6 +18,8 @@ export type ContinueAsAgentDialogProps = {
   open: boolean;
   onClose: () => void;
   workspaces: readonly Workspace[];
+  /** Why the projects could not be read, so an unread list is not shown as no projects. */
+  workspacesError?: string;
   /** Preferred projects in order: the conversation's own, then the default for new chats. */
   workspaceIds: readonly (string | null | undefined)[];
   /** Models an agent can run on (`agentModelOptions`). */
@@ -55,6 +57,7 @@ export function ContinueAsAgentDialog({
   open,
   onClose,
   workspaces,
+  workspacesError,
   workspaceIds,
   models,
   modelKeys,
@@ -126,7 +129,9 @@ export function ContinueAsAgentDialog({
       }
     >
       <Stack gap={4}>
-        {available.length === 0 ? (
+        {workspacesError ? (
+          <Notice tone="danger">Projects could not be read: {workspacesError}</Notice>
+        ) : available.length === 0 ? (
           <Notice tone="info">Add a workspace so the agent has a project to work in.</Notice>
         ) : (
           <Select

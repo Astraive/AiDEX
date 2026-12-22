@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Dialog } from "@aidex/ui/components";
+import { Dialog, Notice } from "@aidex/ui/components";
 import { Button, Select, Stack, Text, TextField } from "@aidex/ui/primitives";
 import type { Workspace } from "@aidex/client/dto/workspace";
 import { normalizeProjectPath } from "./attachmentFiles";
@@ -7,6 +7,8 @@ import { normalizeProjectPath } from "./attachmentFiles";
 export type ProjectFileDialogProps = {
   open: boolean;
   onClose: () => void;
+  /** Why the projects could not be read, so an unread list is not shown as no projects. */
+  workspacesError?: string;
   workspaces: readonly Workspace[];
   /** Preselected project: the conversation's own, when it has one. */
   defaultWorkspaceId: string;
@@ -23,6 +25,7 @@ export function ProjectFileDialog({
   open,
   onClose,
   workspaces,
+  workspacesError,
   defaultWorkspaceId,
   onAttach,
   onAddWorkspace,
@@ -46,7 +49,9 @@ export function ProjectFileDialog({
   return (
     <Dialog open={open} title="Attach a project file" onClose={onClose}>
       <Stack gap={3}>
-        {available.length === 0 ? (
+        {workspacesError ? (
+          <Notice tone="danger">Projects could not be read: {workspacesError}</Notice>
+        ) : available.length === 0 ? (
           <Text tone="muted">Add a workspace to attach files from a project.</Text>
         ) : (
           <>

@@ -44,8 +44,8 @@ export function McpPanel({ selectedId, onSelect }: Props) {
 
   const list =
     servers.length === 0 ? (
-      listing.loading || listing.error ? (
-        listing.error ? null : <Text tone="muted">Loading MCP servers…</Text>
+      listing.data === undefined || listing.error ? (
+        !listing.loading || listing.error ? null : <Text tone="muted">Loading MCP servers…</Text>
       ) : (
         <EmptyState
           icon={<ServerIcon />}

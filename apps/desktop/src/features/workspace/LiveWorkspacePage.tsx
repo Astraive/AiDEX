@@ -150,7 +150,8 @@ export function LiveWorkspacePage() {
     git.error?.message ??
     environment.error?.message ??
     commits.error?.message ??
-    memories.error?.message;
+    memories.error?.message ??
+    sessions.error?.message;
   return (
     <PageFrame width="default">
       <Stack gap={5}>
@@ -216,7 +217,7 @@ export function LiveWorkspacePage() {
               },
               {
                 label: "Listed entries",
-                value: String(tree.data?.entries.length ?? 0),
+                value: tree.data ? String(tree.data.entries.length) : "Unknown",
               },
             ]}
           />
@@ -357,15 +358,14 @@ export function LiveWorkspacePage() {
         )}
         {tab === "git" && (
           <Stack gap={4}>
-            <KeyValueList
-              items={[
-                { label: "Branch", value: git.data?.branch.head ?? "Unknown" },
-                {
-                  label: "Upstream",
-                  value: git.data?.branch.upstream ?? "None",
-                },
-              ]}
-            />
+            {git.data && (
+              <KeyValueList
+                items={[
+                  { label: "Branch", value: git.data.branch.head ?? "Unknown" },
+                  { label: "Upstream", value: git.data.branch.upstream ?? "None" },
+                ]}
+              />
+            )}
             <List>
               {git.data?.entries.map((entry) => (
                 <ListRow
