@@ -23,7 +23,7 @@ export function WorkspaceList({ limit = 6 }: { limit?: number }) {
       <EmptyState
         icon={<FolderIcon />}
         title="No workspaces yet"
-        description="Add a project folder with `aidex workspace add <path>`; adding from the desktop arrives with the workspace screens."
+        description="Add a project folder to work on it here."
       />
     );
   }

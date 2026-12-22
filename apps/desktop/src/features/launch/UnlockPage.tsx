@@ -40,7 +40,7 @@ export function UnlockPage({ onContinue }: Props) {
     ? [resolved.root, volume ? removableLabels[volume.removable] : null, volume ? formatBytes(volume.total_bytes) : null, driveSourceLabels[resolved.source]]
         .filter(Boolean)
         .join(" · ")
-    : "Screens show sample data until a drive is chosen.";
+    : "Choose a drive to see your data.";
 
   const run = async (job: () => Promise<unknown>, failure: (message: string, kind: string) => string) => {
     setBusy(true);
