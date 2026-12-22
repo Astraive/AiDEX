@@ -48,6 +48,14 @@ const columns: readonly DataTableColumn<Capability>[] = [
   { key: "limitations", header: "Known gaps", render: (row) => row.limitations?.join(" ") || "None stated" },
 ];
 
+/** Resource limits count as applied when a watchdog enforces them too. */
+const limited = (capabilities: readonly Capability[], requirement: Requirement): boolean =>
+  capabilities.some(
+    (capability) =>
+      capability.requirement === requirement &&
+      (capability.enforcement.state === "enforced" || capability.enforcement.state === "watchdog"),
+  );
+
 const enforced = (capabilities: readonly Capability[], requirement: Requirement): boolean =>
   capabilities.find((capability) => capability.requirement === requirement)?.enforcement.state === "enforced";
 
@@ -64,6 +72,7 @@ export function SandboxPanel({ execution }: Props) {
     enforced(report.capabilities, "filesystem_read_confinement") &&
     enforced(report.capabilities, "filesystem_write_confinement");
   const networkDenied = report && enforced(report.capabilities, "network_deny");
+  const processesLimited = report && limited(report.capabilities, "process_count_limit");
 
   return (
     <Stack gap={10}>
@@ -96,6 +105,12 @@ export function SandboxPanel({ execution }: Props) {
                 <Notice tone="warning">
                   Processes are not kept off the network on this computer. Offline mode (Overview) stops AiDEX's own network
                   requests, not those of a process.
+                </Notice>
+              ) : null}
+              {!processesLimited ? (
+                <Notice tone="warning">
+                  AiDEX cannot cap how many processes a command starts on this computer, so a runaway command can slow it down
+                  until its time limit ends it.
                 </Notice>
               ) : null}
               <KeyValueList
