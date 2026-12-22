@@ -68,3 +68,19 @@ test("resetting a setting keeps focus on its control", async ({ gallery }) => {
   await expect(control).toBeFocused();
   await expect(control).not.toBeChecked();
 });
+
+test("a narrow setting row puts its control under the text, at full width", async ({ gallery }) => {
+  await gallery.setViewportSize({ width: 420, height: 900 });
+  const button = gallery.getByRole("button", { name: "Choose folder" });
+  const row = button.locator("xpath=ancestor::div[contains(@class,'@container')][1]");
+  const description = row.locator('[data-slot="field-description"]');
+  const [control, text, whole] = await Promise.all([button.boundingBox(), description.boundingBox(), row.boundingBox()]);
+  expect(control!.y).toBeGreaterThanOrEqual(text!.y + text!.height);
+  // The row's own padding is 4px a side.
+  expect(control!.width).toBeCloseTo(whole!.width - 8, 0);
+  await row.screenshot({ path: path.join(SHOTS, "data-narrow-setting.png") });
+});
+
+test("an artifact card is an article named by its file", async ({ gallery }) => {
+  await expect(gallery.getByRole("article", { name: /0123456789\.md$/ })).toBeVisible();
+});
