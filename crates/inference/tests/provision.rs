@@ -1,20 +1,27 @@
 use aidex_core::CancelToken;
 use aidex_drive::{DriveLayout, DrivePaths};
-use aidex_inference::{InferenceService, RuntimeFile, RuntimeManifest};
+use aidex_inference::{
+    Backend, InferenceError, InferenceService, ManagedModel, RuntimeFile, RuntimeManifest,
+    StartOptions,
+};
 use aidex_providers::{NoVault, OfflineMode, ProviderRegistry};
 use aidex_sandbox::Sandbox;
 use std::{fs, sync::Arc};
 
 fn fixture() -> (tempfile::TempDir, InferenceService) {
     let root = tempfile::tempdir().unwrap();
+    let service = open(&root);
+    (root, service)
+}
+
+fn open(root: &tempfile::TempDir) -> InferenceService {
     let paths = DrivePaths::from_layout(root.path().to_path_buf(), DriveLayout::default());
     let gate = Arc::new(OfflineMode::new(true));
     let registry = Arc::new(ProviderRegistry::in_memory(
         Arc::new(NoVault::default()),
         gate.clone(),
     ));
-    let service = InferenceService::open(paths, registry, gate, Sandbox::locate()).unwrap();
-    (root, service)
+    InferenceService::open(paths, registry, gate, Sandbox::locate()).unwrap()
 }
 
 pub fn gguf() -> Vec<u8> {
@@ -242,4 +249,85 @@ fn unmanaged_originals_in_models_directory_do_not_become_installed_entries() {
     s.remove_model(&model.id).unwrap();
     assert!(source.is_file());
     assert!(s.catalog().unwrap().models.is_empty());
+}
+
+/// Import a model whose only tensor value is `value`.
+fn import(root: &tempfile::TempDir, s: &InferenceService, value: u8) -> ManagedModel {
+    let source = root.path().join(format!("model-{value}.gguf"));
+    let mut data = gguf();
+    *data.last_mut().unwrap() = value;
+    fs::write(&source, data).unwrap();
+    s.import(&source, None, &CancelToken::new()).unwrap()
+}
+
+#[test]
+fn a_model_without_metadata_is_listed_corrupt_and_can_be_removed() {
+    for metadata in [None, Some("{\"id\": \"m-")] {
+        let (root, s) = fixture();
+        let healthy = import(&root, &s, 1);
+        let broken = import(&root, &s, 2);
+        let path = root.path().join("models").join(&broken.id);
+        fs::remove_file(path.join("model.json")).unwrap();
+        if let Some(text) = metadata {
+            fs::write(path.join("model.json"), text).unwrap();
+        }
+        // An unrelated directory is not a model either.
+        fs::create_dir(root.path().join("models").join("m-notes")).unwrap();
+
+        let models = s.catalog().unwrap().models;
+        let state = |id: &str| {
+            let model = models.iter().find(|m| m.id == id).unwrap();
+            model.availability.as_str()
+        };
+        assert_eq!(models.len(), 2);
+        assert_eq!(state(&healthy.id), "available");
+        assert_eq!(state(&broken.id), "corrupt");
+        let start = |id: &str| {
+            let options = StartOptions {
+                model_id: id.into(),
+                backend: Backend::Cpu,
+                context_window: None,
+                threads: None,
+            };
+            s.start(options, &CancelToken::new()).unwrap_err()
+        };
+        // The healthy model gets as far as the missing runtime.
+        assert!(start(&healthy.id).to_string().contains("runtime"));
+        assert!(matches!(start(&broken.id), InferenceError::Integrity(_)));
+
+        let third = import(&root, &s, 3);
+        s.remove_model(&broken.id).unwrap();
+        assert!(!path.exists());
+        assert!(matches!(
+            s.remove_model(&broken.id),
+            Err(InferenceError::NotFound(_))
+        ));
+        s.remove_model(&healthy.id).unwrap();
+        let left = s.catalog().unwrap().models;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, third.id);
+    }
+}
+
+#[test]
+fn an_interrupted_removal_is_not_listed_and_is_finished_on_open() {
+    let (root, s) = fixture();
+    let model = import(&root, &s, 1);
+    let models = root.path().join("models");
+    // An unexpected nested directory refuses the removal and changes nothing.
+    let extra = models.join(&model.id).join("extra");
+    fs::create_dir(&extra).unwrap();
+    assert!(s.remove_model(&model.id).is_err());
+    fs::remove_dir(&extra).unwrap();
+    assert_eq!(
+        s.catalog().unwrap().models[0].availability.as_str(),
+        "available"
+    );
+    // What a removal cut off after deleting its first file leaves behind.
+    fs::rename(models.join(&model.id), models.join(".removed-stage_1")).unwrap();
+    fs::remove_file(models.join(".removed-stage_1").join("model.json")).unwrap();
+    assert!(s.catalog().unwrap().models.is_empty());
+    drop(s);
+    let _reopened = open(&root);
+    assert_eq!(fs::read_dir(&models).unwrap().count(), 0);
 }

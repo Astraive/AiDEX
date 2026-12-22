@@ -86,6 +86,7 @@ impl InferenceService {
                 .ensure_dir(&dir)
                 .map_err(|e| InferenceError::Io(e.to_string()))?;
         }
+        catalog::sweep_removed(&paths);
         Ok(Self {
             paths,
             registry,

@@ -2,6 +2,10 @@ use crate::{Availability, InferenceError, ManagedModel, files, gguf};
 use aidex_core::CancelToken;
 use aidex_drive::DrivePaths;
 use std::{fs, path::Path};
+
+/// Names a model directory whose removal has started.
+const REMOVED_PREFIX: &str = ".removed-";
+
 pub(crate) fn validate_id(id: &str) -> Result<(), InferenceError> {
     if id.len() != 66
         || !id.starts_with("m-")
@@ -23,6 +27,9 @@ pub(crate) fn relative(paths: &DrivePaths, path: &Path) -> Result<String, Infere
 pub(crate) fn list(paths: &DrivePaths) -> Result<Vec<ManagedModel>, InferenceError> {
     list_with_cancel(paths, &CancelToken::new())
 }
+/// Every installed model by name. An entry whose metadata cannot be used is
+/// listed as corrupt, so it neither hides the other models nor becomes
+/// impossible to remove.
 pub(crate) fn list_with_cancel(
     paths: &DrivePaths,
     cancel: &CancelToken,
@@ -31,41 +38,73 @@ pub(crate) fn list_with_cancel(
     let dir = paths
         .ensure_dir(&paths.models())
         .map_err(|e| InferenceError::Io(e.to_string()))?;
+    files::safe_path(&dir)?;
     for entry in fs::read_dir(dir)? {
         files::check_cancel(cancel)?;
         let entry = entry?;
         let id = entry.file_name().to_string_lossy().into_owned();
-        if !id.starts_with("m-") {
+        if validate_id(&id).is_err() {
+            // Staging and removal directories, originals, and other files.
             continue;
         }
-        validate_id(&id)?;
-        files::safe_path(&entry.path())?;
-        let mut m: ManagedModel = files::read_json(&entry.path().join("model.json"))?;
-        let path = entry.path().join("model.gguf");
-        if m.id != id || m.sha256 != id[2..] || m.path != relative(paths, &path)? {
-            return Err(InferenceError::Integrity(
-                "managed model metadata path/digest mismatch".into(),
-            ));
-        }
-        m.availability = if !path.exists() {
-            Availability::Missing
-        } else {
-            match files::digest(&path, cancel) {
-                Ok((digest, size))
-                    if digest == m.sha256
-                        && size == m.size_bytes
-                        && gguf::inspect(&path).is_ok() =>
-                {
-                    Availability::Available
-                }
-                Err(InferenceError::Cancelled) => return Err(InferenceError::Cancelled),
-                _ => Availability::Corrupt,
+        models.push(match installed(paths, &entry.path(), &id) {
+            Ok(mut model) => {
+                model.availability =
+                    availability(&entry.path().join("model.gguf"), &model, cancel)?;
+                model
             }
-        };
-        models.push(m);
+            Err(_) => unreadable(paths, &entry.path(), &id)?,
+        });
     }
     models.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(models)
+}
+/// The recorded metadata of the model directory `dir`, checked against its id.
+fn installed(paths: &DrivePaths, dir: &Path, id: &str) -> Result<ManagedModel, InferenceError> {
+    files::safe_path(dir)?;
+    let model: ManagedModel = files::read_json(&dir.join("model.json"))?;
+    if model.id != id
+        || model.sha256 != id[2..]
+        || model.path != relative(paths, &dir.join("model.gguf"))?
+    {
+        return Err(InferenceError::Integrity(
+            "managed model metadata path/digest mismatch".into(),
+        ));
+    }
+    Ok(model)
+}
+/// Stands in for a model directory without usable metadata.
+fn unreadable(paths: &DrivePaths, dir: &Path, id: &str) -> Result<ManagedModel, InferenceError> {
+    Ok(ManagedModel {
+        id: id.to_owned(),
+        name: format!("Unreadable model {}", &id[..14]),
+        path: relative(paths, &dir.join("model.gguf"))?,
+        sha256: id[2..].to_owned(),
+        size_bytes: 0,
+        gguf_version: 0,
+        context_window: None,
+        availability: Availability::Corrupt,
+    })
+}
+fn availability(
+    path: &Path,
+    model: &ManagedModel,
+    cancel: &CancelToken,
+) -> Result<Availability, InferenceError> {
+    if !path.exists() {
+        return Ok(Availability::Missing);
+    }
+    match files::digest(path, cancel) {
+        Ok((digest, size))
+            if digest == model.sha256
+                && size == model.size_bytes
+                && gguf::inspect(path).is_ok() =>
+        {
+            Ok(Availability::Available)
+        }
+        Err(InferenceError::Cancelled) => Err(InferenceError::Cancelled),
+        _ => Ok(Availability::Corrupt),
+    }
 }
 pub(crate) fn import(
     paths: &DrivePaths,
@@ -142,13 +181,17 @@ pub(crate) fn import(
     files::rename(&stage.0, &target)?;
     Ok(model)
 }
+/// Remove a model directory, whatever state its metadata and weights are in. It
+/// leaves the catalog in one rename before anything is deleted, so an
+/// interrupted removal never shows up as a broken model; [`sweep_removed`]
+/// finishes it.
 pub(crate) fn remove(paths: &DrivePaths, id: &str) -> Result<(), InferenceError> {
     validate_id(id)?;
-    let model = list(paths)?
-        .into_iter()
-        .find(|m| m.id == id)
-        .ok_or_else(|| InferenceError::NotFound("model is not installed".into()))?;
-    let dir = paths.models().join(&model.id);
+    let parent = paths.models();
+    let dir = parent.join(id);
+    if fs::symlink_metadata(&dir).is_err() {
+        return Err(InferenceError::NotFound("model is not installed".into()));
+    }
     files::safe_path(&dir)?;
     for item in fs::read_dir(&dir)? {
         let item = item?;
@@ -157,6 +200,22 @@ pub(crate) fn remove(paths: &DrivePaths, id: &str) -> Result<(), InferenceError>
                 "unexpected files in managed model directory".into(),
             ));
         }
+        files::regular(&item.path())?;
     }
-    files::remove_flat(&dir)
+    let removed = parent.join(format!("{REMOVED_PREFIX}{}", files::unique()?));
+    files::rename(&dir, &removed)?;
+    files::remove_flat(&removed)
+}
+/// Finish removals that an exit or unplugged drive interrupted.
+pub(crate) fn sweep_removed(paths: &DrivePaths) {
+    for entry in fs::read_dir(paths.models()).into_iter().flatten().flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(REMOVED_PREFIX)
+        {
+            // A leftover that cannot be deleted yet is retried at the next open.
+            let _ = files::remove_flat(&entry.path());
+        }
+    }
 }
