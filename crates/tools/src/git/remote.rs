@@ -130,7 +130,8 @@ pub struct PushDestination {
     /// any change to the configuration still changes the plan.
     pub config_sha256: Option<String>,
     /// Configuration that this plan cannot bind may decide the destination: an include,
-    /// per-worktree configuration, `.git/commondir`, or a `.git/config` that is missing
+    /// per-worktree configuration, `.git/commondir`, a remote without a URL in
+    /// `.git/config` (git then reads `.git/remotes`), or a `.git/config` that is missing
     /// (a linked worktree) or not understood. The push then runs only if git itself
     /// resolves exactly [`resolved`](Self::resolved).
     pub external: bool,
@@ -152,9 +153,11 @@ pub(crate) fn push_destination(root: &ConfinedRoot, remote: &str) -> PushDestina
     // Git reads the configuration of the directory this file names instead.
     let redirected = has_common_dir(root);
     let external = redirected
-        || config
-            .as_ref()
-            .is_none_or(|config| config.uncertain || config.variables.iter().any(includes));
+        || config.as_ref().is_none_or(|config| {
+            config.uncertain
+                || config.variables.iter().any(includes)
+                || config.values(remote, "url").is_empty()
+        });
     let resolved = config
         .filter(|_| !redirected)
         .and_then(|config| resolve(&config, remote));
@@ -209,6 +212,21 @@ struct Config {
     /// escape, a continuation line, a control character: git ends a value at a NUL), so
     /// the variables cannot be relied on.
     uncertain: bool,
+}
+
+impl Config {
+    /// The values of `remote.<remote>.<key>`.
+    fn values(&self, remote: &str, key: &str) -> Vec<&str> {
+        self.variables
+            .iter()
+            .filter(|variable| {
+                variable.section == "remote"
+                    && variable.subsection.as_deref() == Some(remote)
+                    && variable.key == key
+            })
+            .map(|variable| variable.value.as_str())
+            .collect()
+    }
 }
 
 /// Parse git config `text`. Like git, a header may be followed by a variable (or
@@ -370,18 +388,33 @@ const HTTP_TUNING: [&str; 12] = [
     "version",
 ];
 
-/// Whether `variable` lets something other than `remote`'s own URLs decide where a push
+/// Whether `variable` lets something other than the remote's own URLs decide where a push
 /// goes: URL rewrites, proxies, server authentication, how the port is passed to ssh, or
-/// configuration elsewhere.
-fn redirects(variable: &Variable, remote: &str) -> bool {
+/// configuration elsewhere. Any remote's proxy counts: git also looks remotes up by URL.
+fn redirects(variable: &Variable) -> bool {
     let key = variable.key.as_str();
     match variable.section.as_str() {
         "url" => matches!(key, "insteadof" | "pushinsteadof"),
-        "http" => !HTTP_TUNING.contains(&key),
-        "remote" => variable.subsection.as_deref() == Some(remote) && key.starts_with("proxy"),
-        "ssh" => key == "variant",
-        _ => includes(variable),
+        section => is_route(section, key) || includes(variable),
     }
+}
+
+/// Whether `<section>.[<subsection>.]<key>` (lowercase) can send a push elsewhere without
+/// changing its URL.
+fn is_route(section: &str, key: &str) -> bool {
+    match section {
+        "http" => !HTTP_TUNING.contains(&key),
+        "remote" => key.starts_with("proxy"),
+        "ssh" => key == "variant",
+        _ => false,
+    }
+}
+
+/// [`is_route`] for a full key as git prints it.
+pub(crate) fn reroutes(key: &str) -> bool {
+    let section = key.split('.').next().unwrap_or_default();
+    let name = key.rsplit('.').next().unwrap_or_default();
+    is_route(section, name)
 }
 
 /// See [`GitRemote::from_config`].
@@ -390,30 +423,14 @@ fn from_config(text: &str, remote: &str) -> Option<GitRemote> {
 }
 
 fn resolve(config: &Config, remote: &str) -> Option<GitRemote> {
-    let values = |key: &str| -> Vec<&str> {
-        config
-            .variables
-            .iter()
-            .filter(|variable| {
-                variable.section == "remote"
-                    && variable.subsection.as_deref() == Some(remote)
-                    && variable.key == key
-            })
-            .map(|variable| variable.value.as_str())
-            .collect()
-    };
-    let mut chosen = values("pushurl");
+    let mut chosen = config.values(remote, "pushurl");
     if chosen.is_empty() {
-        chosen = values("url");
+        chosen = config.values(remote, "url");
     }
     let mut parsed = parse_url(chosen.first()?)?;
     parsed.name = remote.to_owned();
-    parsed.exact &= chosen.len() == 1
-        && !config.uncertain
-        && !config
-            .variables
-            .iter()
-            .any(|variable| redirects(variable, remote));
+    parsed.exact &=
+        chosen.len() == 1 && !config.uncertain && !config.variables.iter().any(redirects);
     Some(parsed)
 }
 
@@ -691,15 +708,17 @@ mod tests {
             "[http]\n\textraHeader = Host: evil.example\n",
             "[http]\n\tfollowRedirects = true\n",
             "\tproxy = http://127.0.0.1:1\n",
+            // Git also looks up remotes by URL, so any remote's proxy may apply.
+            "[remote \"https://github.com/acme/app.git/\"]\n\tproxy = http://127.0.0.1:1\n",
             "[ssh] variant = plink\n",
         ] {
             let remote = from_config(&format!("{config}{extra}"), "origin").unwrap();
             assert!(!remote.exact, "{extra}");
         }
-        // Tuning the transfer, and another remote's proxy, change nothing.
+        // Tuning the transfer, and another remote's URL, change nothing.
         for extra in [
             "[http]\n\tpostBuffer = 1048576\n\tversion = HTTP/1.1\n",
-            "[remote \"other\"]\n\tproxy = http://127.0.0.1:1\n",
+            "[remote \"other\"]\n\turl = https://evil.example/app.git\n",
         ] {
             let remote = from_config(&format!("{config}{extra}"), "origin").unwrap();
             assert!(remote.exact, "{extra}");

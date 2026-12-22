@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::{
     GitRun, GitTransport, PushDestination, contained, pathspec_args, pathspecs,
     refuse_repository_programs, refuse_uncontained_submodules,
-    remote::{display_url, is_destination, push_destination},
+    remote::{display_url, is_destination, push_destination, reroutes},
     require_repository, run, run_privately, stdout, validate_branch,
 };
 use crate::{
@@ -222,8 +222,12 @@ fn validate_push(input: &PushInput) -> Result<(), ToolError> {
 }
 
 /// Configuration that makes a push run a command: ssh, askpass, proxy, and credential
-/// helper programs, remote helpers, and the programs run on a local "remote" side.
-const COMMAND_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy)|credential\.(.*\.)?helper|remote\..*\.(receivepack|uploadpack|vcs))$";
+/// helper programs, hooks defined in configuration, remote helpers, and the programs run
+/// on a local "remote" side.
+const COMMAND_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy)|credential\.(.*\.)?helper|hook\..*\.command|remote\..*\.(receivepack|uploadpack|vcs))$";
+
+/// Settings that may send a push elsewhere than its URL; [`reroutes`] picks them out.
+const ROUTE_KEYS: &str = r"^(http\..*|remote\..*\.proxy.*|ssh\.variant)$";
 
 /// How the checks before a push run git: with the arguments and environment of the push
 /// itself, so that they see the same configuration.
@@ -424,18 +428,37 @@ impl Tool for GitPush {
             plan,
             permit,
             COMMAND_KEYS,
+            |_| true,
             push_checks(&push),
             "a program `git push` would run outside the sandbox; remove it from the repository's \
              git configuration, or push yourself",
         )?;
+        if push.external {
+            // The plan could not see these, and `git remote get-url` does not show them.
+            refuse_repository_programs(
+                ctx,
+                plan,
+                permit,
+                ROUTE_KEYS,
+                reroutes,
+                push_checks(&push),
+                "which can send this push elsewhere, and configuration outside `.git/config` \
+                 is in use; remove it, or push yourself",
+            )?;
+        }
         let confirmed = confirm_destination(ctx, plan, permit, &push)?;
         let mut args: Vec<String> = [
+            // Negotiation runs a second git, for which the URL is a remote's name.
+            "-c",
+            "push.negotiate=false",
             "push",
             "--porcelain",
             // Submodules are pushed by their own configuration, and signing runs a
             // configured program.
             "--no-recurse-submodules",
             "--no-signed",
+            // Only the approved branch, whatever `push.followTags` says.
+            "--no-follow-tags",
         ]
         .iter()
         .map(|arg| (*arg).to_owned())

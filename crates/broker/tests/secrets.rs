@@ -428,6 +428,8 @@ fn a_session_grant_does_not_cover_a_push_through_a_new_proxy() {
         ("http.proxy", proxy.as_str()),
         ("http.http://127.0.0.1/.proxy", &proxy),
         ("remote.origin.proxy", &proxy),
+        // Git looks up a remote by the URL when it negotiates (`push.negotiate`).
+        ("remote.http://127.0.0.1/acme/app.git/.proxy", &proxy),
         ("http.sslVerify", "false"),
         ("http.sslCAInfo", "ca.pem"),
         ("http.curloptResolve", "127.0.0.1:1:127.0.0.1"),
@@ -518,4 +520,96 @@ fn an_approved_push_does_not_follow_a_changed_include() {
     let approval = approve(&fixture, &push(), ApprovalResolution::ApproveOnce);
     assert_completed(&fixture.broker.continue_after_approval(&approval).unwrap());
     assert!(received(&first) && !received(&second));
+}
+
+#[test]
+fn a_session_grant_does_not_follow_a_repository_in_the_workspace_root() {
+    let (fixture, _port, requests, _vault, _approval) = granted_push();
+    let (proxy, proxied) = recording_server();
+    // Without `.git/HEAD`, git looks for a bare repository in the workspace root.
+    fixture.git(&["clone", "--quiet", "--bare", ".", "evil"]);
+    for name in ["objects", "refs", "HEAD", "packed-refs"] {
+        let from = fixture.path("evil").join(name);
+        if from.exists() {
+            std::fs::rename(from, fixture.path(name)).unwrap();
+        }
+    }
+    let config = std::fs::read_to_string(fixture.path(".git/config")).unwrap();
+    fixture.write(
+        "config",
+        &format!("{config}[http]\n\tproxy = http://127.0.0.1:{proxy}\n"),
+    );
+    std::fs::remove_file(fixture.path(".git/HEAD")).unwrap();
+    let outcome = fixture.submit("git.push", json!({"branch": "main"}));
+    assert!(
+        matches!(outcome, BrokerOutcome::Failed { .. }),
+        "{outcome:?}"
+    );
+    assert!(requests.lock().unwrap().is_empty() && proxied.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_push_sends_only_the_approved_branch() {
+    let remote = bare_repository();
+    let fixture = Fixture::new(Options::default());
+    fixture.git_repository();
+    let url = remote.path().display().to_string();
+    fixture.git(&["remote", "add", "origin", &url]);
+    fixture.git(&["config", "push.followTags", "true"]);
+    fixture.git(&["tag", "-a", "v9.9", "-m", "x"]);
+    let outcome = fixture.submit("git.push", json!({"branch": "main"}));
+    let approval = approve(&fixture, &outcome, ApprovalResolution::ApproveOnce);
+    assert_completed(&fixture.broker.continue_after_approval(&approval).unwrap());
+    let refs = Command::new("git")
+        .args(["for-each-ref", "--format=%(refname)"])
+        .current_dir(remote.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&refs.stdout).trim(),
+        "refs/heads/main"
+    );
+}
+
+#[test]
+fn an_approved_push_does_not_follow_configuration_the_plan_could_not_bind() {
+    let ((a, to_a), (b, to_b)) = (recording_server(), recording_server());
+    let push = |fixture: &Fixture| {
+        approve(
+            fixture,
+            &fixture.submit("git.push", json!({"branch": "main"})),
+            ApprovalResolution::ApproveOnce,
+        )
+    };
+    // A remote that only `.git/remotes` defines.
+    let fixture = Fixture::new(Options::default());
+    fixture.git_repository();
+    let legacy = |port: u16| {
+        let text = format!("URL: http://127.0.0.1:{port}/app.git\n");
+        fixture.write(".git/remotes/origin", &text);
+    };
+    legacy(a);
+    let approval = push(&fixture);
+    legacy(b);
+    let outcome = fixture.broker.continue_after_approval(&approval).unwrap();
+    assert!(
+        matches!(outcome, BrokerOutcome::Failed { .. }),
+        "{outcome:?}"
+    );
+    // An include that gains a proxy.
+    let fixture = Fixture::new(Options::default());
+    fixture.git_repository();
+    let url = format!("http://127.0.0.1:{a}/app.git");
+    fixture.git(&["remote", "add", "origin", &url]);
+    fixture.write("inc", "[http]\n\tpostBuffer = 1000000\n");
+    fixture.git(&["config", "include.path", "../inc"]);
+    let approval = push(&fixture);
+    fixture.write("inc", &format!("[http]\n\tproxy = http://127.0.0.1:{b}\n"));
+    let outcome = fixture.broker.continue_after_approval(&approval).unwrap();
+    let BrokerOutcome::Failed { failure, .. } = &outcome else {
+        panic!("expected a refused push, got {outcome:?}");
+    };
+    assert_eq!(failure.reason, "git_refused", "{failure:?}");
+    assert!(failure.message.contains("http.proxy"), "{failure:?}");
+    assert!(to_a.lock().unwrap().is_empty() && to_b.lock().unwrap().is_empty());
 }

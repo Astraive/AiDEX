@@ -50,9 +50,10 @@ pub(crate) struct GitRun {
 
 /// Configuration that makes a git tool other than `git.push` run a command despite the
 /// options every call passes: content filters (and the Git LFS extensions the machine's
-/// own LFS filter would run), signing programs, and the hook of the garbage collection a
-/// commit may start.
-const PROGRAM_KEYS: &str = r"^(filter\..*\.(clean|smudge|process)|gpg\.(.*\.)?(program|defaultkeycommand)|gc\.recentobjectshook|lfs\.(extension\..*\.(clean|smudge)|customtransfer\..*\.path))$";
+/// own LFS filter would run), signing programs, hooks defined in configuration (which
+/// `core.hooksPath` does not disable), and the hook of the garbage collection a commit
+/// may start.
+const PROGRAM_KEYS: &str = r"^(filter\..*\.(clean|smudge|process)|gpg\.(.*\.)?(program|defaultkeycommand)|gc\.recentobjectshook|hook\..*\.command|lfs\.(extension\..*\.(clean|smudge)|customtransfer\..*\.path))$";
 
 /// Options for git without its sandbox, where `PROGRAM_KEYS` cannot help: conflict
 /// resolutions replayed by a commit use configured merge drivers, and a submodule's git
@@ -210,6 +211,10 @@ fn base_args() -> Vec<String> {
         "core.quotePath=false",
         "-c",
         "log.showSignature=false",
+        // If `.git` is broken, git would take a repository laid out in the workspace root
+        // itself, whose configuration nothing here has looked at.
+        "-c",
+        "safe.bareRepository=explicit",
     ]
     .iter()
     .map(|arg| (*arg).to_owned())
@@ -240,6 +245,7 @@ pub(crate) fn run(
             plan,
             permit,
             PROGRAM_KEYS,
+            |_| true,
             GitRun::default(),
             "a program git would run, and this host has no sandbox to run it in; remove it from \
              the repository's git configuration, or run git yourself",
@@ -275,13 +281,14 @@ pub(crate) fn run_privately(
 }
 
 /// Refuse when the repository's own configuration (includes and per-worktree files too)
-/// sets a key matching `keys`, which `why` describes. The machine's configuration and
+/// sets a key matching `keys` and `refused`, which `why` describes. The machine's configuration and
 /// what the broker injects are not the repository's and stay allowed.
 pub(crate) fn refuse_repository_programs(
     ctx: &ToolContext,
     plan: &ToolPlan,
     permit: &ExecutionPermit,
     keys: &str,
+    refused: fn(&str) -> bool,
     options: GitRun,
     why: &str,
 ) -> Result<(), ToolError> {
@@ -310,7 +317,7 @@ pub(crate) fn refuse_repository_programs(
     let (listed, truncated) = stdout(&outcome);
     let mut fields = listed.split('\0');
     while let (Some(scope), Some(key)) = (fields.next(), fields.next()) {
-        if !matches!(scope, "system" | "global" | "command") {
+        if !matches!(scope, "system" | "global" | "command") && refused(key) {
             return Err(ToolError::GitRefused(format!(
                 "this repository's configuration sets `{key}`, {why}"
             )));
