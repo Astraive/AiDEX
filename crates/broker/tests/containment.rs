@@ -8,7 +8,7 @@ mod common;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
 use aidex_broker::{BrokerOutcome, Principal, approvals::ApprovalResolution};
-use aidex_policy::SandboxLevel;
+use aidex_policy::{Profile, SandboxLevel};
 use aidex_sandbox::Sandbox;
 use aidex_tools::sandbox_can_contain;
 use common::{Fixture, HELPER, Options, assert_completed, pending};
@@ -230,6 +230,7 @@ fn git_push_refuses_programs_the_repository_configures() {
         ("remote.origin.receivepack", "remote.origin.receivepack"),
         ("core.sshCommand", "core.sshcommand"),
         ("core.askPass", "core.askpass"),
+        ("hook.x.command", "hook.x.command"),
         ("credential.helper", "credential.helper"),
         (
             "credential.https://x.example.helper",
@@ -538,4 +539,38 @@ fn a_profile_that_demands_restricted_still_fails_closed_without_it() {
     });
     let rule = common::assert_denied(&planted.fixture.submit("git.status", json!({})));
     assert_eq!(rule, "broker:sandbox:unavailable");
+}
+
+#[test]
+fn every_command_is_contained_while_networking_is_off() {
+    if !host_contains() {
+        eprintln!("note: `restricted` is unavailable here; skipping");
+        return;
+    }
+    for profile in [Profile::Balanced, Profile::Autonomous] {
+        let fixture = Fixture::new(Options::profile(profile));
+        // Nothing in either line says that it connects.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        fixture.write(
+            "x.py",
+            &format!("import socket; socket.create_connection(('127.0.0.1', {port}), 5)\n"),
+        );
+        fixture
+            .broker
+            .change_policy(
+                aidex_broker::PolicyChange::Privacy(aidex_policy::PrivacyMode::AirGapped),
+                &Principal::LocalUser,
+            )
+            .unwrap();
+        for (program, args) in [("python3", vec!["x.py"]), ("ls", vec![])] {
+            let outcome = fixture.submit("shell.exec", json!({"program": program, "args": args}));
+            let BrokerOutcome::Completed { permit, .. } = &outcome else {
+                panic!("{program}: {outcome:?}");
+            };
+            assert_eq!(permit.sandbox, SandboxLevel::Restricted, "{program}");
+        }
+        assert!(listener.accept().is_err(), "a contained process connected");
+    }
 }

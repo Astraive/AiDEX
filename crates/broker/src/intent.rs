@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use aidex_core::EntityId;
 use aidex_policy::{
-    Action, ApprovalScope, Decision, EvaluationContext, Intent, PathClass, PolicySet, RateLimit,
-    RuleOrigin, RuleRef, SandboxLevel, SecretUse, Verdict, evaluate,
+    Action, ApprovalScope, Decision, EvaluationContext, Intent, NetworkMode, PathClass, PolicySet,
+    RateLimit, RuleOrigin, RuleRef, SandboxLevel, SecretUse, Verdict, evaluate,
 };
 use aidex_tools::{GitRemote, ToolPlan};
 use serde::Serialize;
@@ -269,6 +269,13 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
     if plan.facts().contained && ctx.can_contain {
         // Whatever policy allows, repository-configured programs need a sandbox. Where
         // there is none, the tool refuses repositories that configure such programs.
+        combined.sandbox = combined.sandbox.max(SandboxLevel::Restricted);
+    }
+    if plan.facts().command.is_some()
+        && ctx.can_contain
+        && ctx.evaluation.effective_network_mode() == NetworkMode::Offline
+    {
+        // Classification misses programs that use the network; the sandbox does not.
         combined.sandbox = combined.sandbox.max(SandboxLevel::Restricted);
     }
     // A grant covers one known destination; an unknown one is approved each time.
