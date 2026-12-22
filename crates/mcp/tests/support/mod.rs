@@ -36,13 +36,7 @@ pub fn fixture_script() -> PathBuf {
 
 /// The sandbox helper built next to the test binaries (`cargo build --bins`).
 pub fn sandbox() -> Sandbox {
-    let mut helper = std::env::current_exe().unwrap();
-    helper.pop();
-    helper.pop();
-    helper.push(format!(
-        "aidex-sandbox-exec{}",
-        std::env::consts::EXE_SUFFIX
-    ));
+    let helper = aidex_sandbox::default_helper_path();
     assert!(
         helper.is_file(),
         "build the sandbox helper first (cargo build --workspace --bins): {}",

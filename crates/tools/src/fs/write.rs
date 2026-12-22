@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{
     atomic_write, ensure_parents, implied_actions, parse_path, plan_path, read_capped,
-    reject_git_internal, resolve, sha256_hex, stat, verify_unchanged,
+    reject_git_internal, resolve_unlinked, sha256_hex, stat, verify_unchanged,
 };
 use crate::{
     DiffPreview, EntryKind, ExecutionPermit, PathAccess, PathChange, PlanFacts, PlanParts,
@@ -135,7 +135,7 @@ impl Tool for FsWrite {
                 limit: ctx.limits.max_write_bytes,
             });
         }
-        let absolute = resolve(ctx, "path", &path, Access::Create)?;
+        let absolute = resolve_unlinked(ctx, &path, Access::Create)?;
         let target = stat(&absolute)?;
         let before = current_content(ctx, &input, path.as_str(), &absolute, target.kind)?;
         let mut budget = ctx.limits.max_diff_bytes;
@@ -192,7 +192,7 @@ impl Tool for FsWrite {
             .paths
             .first()
             .ok_or_else(|| ToolError::PlanMismatch("the plan names no path".into()))?;
-        let absolute = resolve(ctx, "path", &path, Access::Create)?;
+        let absolute = resolve_unlinked(ctx, &path, Access::Create)?;
         let current = stat(&absolute)?;
         let bytes = match current.kind {
             Some(EntryKind::File) => Some(read_capped(

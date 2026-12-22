@@ -26,6 +26,12 @@ import { useRpc } from "../../hooks/useRpc";
 import { useNavigation } from "../../app/providers/navigation";
 import { usePreferences } from "../../app/providers/preferences";
 import type { HostProfile } from "@aidex/client/dto/host";
+import {
+  FILE_PAGE_LINES,
+  fileReadParams,
+  openFileAt,
+  type OpenFile,
+} from "./openFile";
 
 type Tree = {
   entries: { path: string; kind: string; size: number | null }[];
@@ -86,22 +92,11 @@ export function LiveWorkspacePage() {
     },
     !!workspaceId && ["overview", "files"].includes(tab),
   );
-  const [path, setPath] = useState("");
-  const [fileLine, setFileLine] = useState(1);
-  const openFile = (path: string, line = 1) => {
-    setPath(path);
-    setFileLine(line);
-  };
+  const [openFile, setOpenFile] = useState<OpenFile | null>(null);
   const file = useDomain<File>(
     "workspace.files.read",
-    {
-      workspace_id: workspaceId,
-      path,
-      start_line: fileLine,
-      max_lines: 200,
-      max_bytes: 262144,
-    },
-    !!workspaceId && !!path && tab === "files",
+    fileReadParams(workspaceId, openFile),
+    !!workspaceId && !!openFile && tab === "files",
   );
   const git = useDomain<GitStatus>(
     "workspace.git.status",
@@ -255,7 +250,7 @@ export function LiveWorkspacePage() {
                     title={`${match.path}:${match.line}`}
                     subtitle={match.text}
                     onSelect={() =>
-                      openFile(match.path, Math.max(1, match.line - 3))
+                      setOpenFile(openFileAt(match.path, match.line - 3))
                     }
                   />
                 ))}
@@ -269,7 +264,7 @@ export function LiveWorkspacePage() {
                 disabled={!directory}
                 onClick={() => {
                   setDirectory(directory.split("/").slice(0, -1).join("/"));
-                  setPath("");
+                  setOpenFile(null);
                 }}
               />
               <Text>{directory || "Project root"}</Text>
@@ -287,10 +282,11 @@ export function LiveWorkspacePage() {
                     entry.size === null ? "" : `${entry.size} bytes`,
                   ]}
                   onSelect={() => {
-                    if (entry.kind === "file") openFile(entry.path);
+                    if (entry.kind === "file")
+                      setOpenFile(openFileAt(entry.path));
                     else if (["directory", "dir"].includes(entry.kind)) {
                       setDirectory(entry.path);
-                      setPath("");
+                      setOpenFile(null);
                     }
                   }}
                 />
@@ -320,8 +316,16 @@ export function LiveWorkspacePage() {
                     <Stack direction="row" gap={2} align="center">
                       <Button
                         variant="ghost"
-                        disabled={fileLine === 1}
-                        onClick={() => setFileLine(Math.max(1, fileLine - 200))}
+                        disabled={!openFile || openFile.line === 1}
+                        onClick={() =>
+                          openFile &&
+                          setOpenFile(
+                            openFileAt(
+                              openFile.path,
+                              openFile.line - FILE_PAGE_LINES,
+                            ),
+                          )
+                        }
                       >
                         Previous lines
                       </Button>
@@ -331,7 +335,12 @@ export function LiveWorkspacePage() {
                       <Button
                         variant="ghost"
                         disabled={file.data.next_line == null}
-                        onClick={() => setFileLine(file.data!.next_line!)}
+                        onClick={() =>
+                          openFile &&
+                          setOpenFile(
+                            openFileAt(openFile.path, file.data!.next_line!),
+                          )
+                        }
                       >
                         Next lines
                       </Button>
@@ -376,7 +385,7 @@ export function LiveWorkspacePage() {
                     `Staged ${entry.index} · working tree ${entry.worktree}`,
                   ]}
                   onSelect={() => {
-                    setPath(entry.path);
+                    setOpenFile(openFileAt(entry.path));
                     replace({ ...route, tab: "files" });
                   }}
                 />

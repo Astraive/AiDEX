@@ -1,6 +1,6 @@
 # Desktop UI
 
-Desktop-specific frames: the `AppShell` workspace frame, the `NavRail` icon navigation, the `Sidebar` panel with its sections and items, the main-region `TopBar` (with `TopBarStatus` for a status dot and its details panel), the `PageFrame` page body, the `DockLayout` for pages with a docked composer, and the `FocusLayout` for launch and setup flows. Keep cross-device components in `../components/`.
+Desktop-specific frames: the `AppShell` workspace frame, the `NavRail` icon navigation, the `Sidebar` panel with its sections and items, the main-region `TopBar` (with `TopBarStatus` for a status dot and its details panel), the `PageFrame` page body, the `DockLayout` for pages with a docked composer, the `ConversationLayout` lane inside it (with `ConversationEmpty` for a new chat), and the `FocusLayout` for launch and setup flows. Keep cross-device components in `../components/`.
 
 ## Shell sizing
 

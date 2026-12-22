@@ -99,7 +99,8 @@ server identity, and the log buffer.
   server: its logs and its scratch home are deleted too).
 - `list_tools(id, cancel)` and `call_tool(id, tool, arguments, cancel)` start an
   enabled server on demand; a call to a tool the server did not list is refused.
-  A `tools/list_changed` notification refreshes the list before the next request.
+  A `tools/list_changed` notification refreshes the list before the next request;
+  a refresh that fails, is cancelled, or times out is repeated by the one after.
 - `running_toolsets(workspace)` reports the tools of enabled, running servers
   offered in a workspace (for the harness), with `auto_approve_tools`.
 - A connection serves one request at a time. A request waiting for a busy

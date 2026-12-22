@@ -227,3 +227,71 @@ fn a_manifest_may_not_list_the_signature_file() {
     let error = manifest.validate().unwrap_err().to_string();
     assert!(error.contains("reserved"), "{error}");
 }
+
+#[test]
+fn a_copy_with_a_missing_corrupt_or_older_signature_is_not_reused() {
+    let old_key = KeyPair::generate("old").unwrap();
+    let new_key = KeyPair::generate("new").unwrap();
+    for (damage, key) in [
+        ("missing", &old_key),
+        ("corrupt", &old_key),
+        ("older", &new_key),
+    ] {
+        let drive = common::temp_drive();
+        let (_source, bundle) = common::bundle(common::host(), "0.1.0", "a");
+        let install = |key: &KeyPair| {
+            common::sign(&bundle, key);
+            install_signed(
+                &InstallSource::Directory(bundle.clone()),
+                drive.path(),
+                &Signed::policy_for(key),
+                &mut |_| Ok(()),
+            )
+            .unwrap()
+        };
+        let first = install(&old_key);
+        let installed = drive.path().join("app").join(&first.dir);
+        let signature = installed.join(SIGNATURE_FILE_NAME);
+        match damage {
+            "missing" => fs::remove_file(&signature).unwrap(),
+            "corrupt" => fs::write(&signature, b"{not json").unwrap(),
+            // The same build, signed again after its first key stopped being trusted.
+            _ => {}
+        }
+        let before = fs::read(&signature).ok();
+
+        let again = install(key);
+        assert!(!again.reused_existing, "{damage}");
+        assert_ne!(again.dir, first.dir, "{damage}");
+        assert_eq!(fs::read(&signature).ok(), before, "{damage}: copy modified");
+        let paths = DrivePaths::open(drive.path()).unwrap();
+        resolve_active(
+            &paths,
+            common::host(),
+            VerifyScope::All,
+            &Signed::policy_for(key),
+        )
+        .unwrap_or_else(|error| panic!("{damage}: {error}"));
+
+        // The repaired copy carries the same signature and is reused from now on.
+        let third = install(key);
+        assert!(third.reused_existing, "{damage}");
+        assert_eq!(third.dir, again.dir, "{damage}");
+    }
+}
+
+#[test]
+fn signing_an_installed_unsigned_build_installs_the_signed_copy() {
+    let drive = common::temp_drive();
+    let (_source, bundle) = common::bundle(common::host(), "0.1.0", "a");
+    let source = InstallSource::Directory(bundle.clone());
+    let unsigned = install(&source, drive.path()).unwrap();
+    let key = KeyPair::generate("k").unwrap();
+    common::sign(&bundle, &key);
+    let policy = Signed::policy_for(&key);
+    let signed = install_signed(&source, drive.path(), &policy, &mut |_| Ok(())).unwrap();
+    assert!(!signed.reused_existing);
+    assert_ne!(signed.dir, unsigned.dir);
+    let paths = DrivePaths::open(drive.path()).unwrap();
+    resolve_active(&paths, common::host(), VerifyScope::All, &policy).unwrap();
+}

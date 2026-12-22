@@ -690,3 +690,101 @@ fn a_path_scope_is_the_one_a_plan_of_the_path_reports() {
         );
     }
 }
+
+#[test]
+fn links_inside_the_workspace_are_judged_by_their_target() {
+    let fixture = Fixture::new();
+    fixture.write(".env", "SECRET=needle\n");
+    fixture.write(".ssh/config", "needle\n");
+    fixture.write("migrations/1.sql", "one\n");
+    fixture.write(".aidex/rules.toml", "schema_version = 1\n");
+    fixture.write(".git/config", "[core]\n");
+    let link = |target: &str, name: &str| {
+        dir_link(
+            &fixture.path().canonicalize().unwrap().join(target),
+            &fixture.path().join(name),
+        )
+    };
+    if !(link("migrations", "m") && link(".git", "alias") && link(".aidex", "pol")) {
+        return;
+    }
+    link(".ssh", "keys");
+    // Nothing is modified through a link, wherever it leads.
+    for path in ["m/1.sql", "alias/config", "pol/rules.toml"] {
+        for (tool, input) in [
+            (
+                "fs.patch",
+                json!({"path": path, "edits": [{"old": "e", "new": "x"}]}),
+            ),
+            ("fs.write", json!({"path": path, "content": "x"})),
+            ("fs.delete", json!({"path": path})),
+        ] {
+            let error = fixture.plan(tool, input).unwrap_err();
+            assert_eq!(error.reason(), "forbidden_path", "{tool} {path}: {error}");
+            assert!(error.to_string().contains("use the real path"), "{error}");
+        }
+    }
+    let error = fixture
+        .plan("fs.write", json!({"path": "m/new.sql", "content": "x"}))
+        .unwrap_err();
+    assert_eq!(error.reason(), "forbidden_path");
+    // Reads report the target beside the requested path.
+    let paths = |tool: &str, input| {
+        let (_, plan) = fixture.plan(tool, input).unwrap();
+        plan.facts()
+            .paths
+            .iter()
+            .map(|path| (path.path.clone(), path.sensitive))
+            .collect::<Vec<_>>()
+    };
+    for (tool, input) in [
+        ("fs.list", json!({"path": "m"})),
+        ("fs.glob", json!({"path": "m", "pattern": "**"})),
+        ("fs.search", json!({"path": "m", "pattern": "one"})),
+    ] {
+        assert_eq!(
+            paths(tool, input),
+            [("m".to_owned(), false), ("migrations".to_owned(), false)],
+            "{tool}"
+        );
+    }
+    assert_eq!(
+        paths("fs.read", json!({"path": "keys/config"})),
+        [
+            ("keys/config".to_owned(), false),
+            (".ssh/config".to_owned(), true)
+        ]
+    );
+    let scopes = aidex_tools::path_scopes(&fixture.root, "keys/config").unwrap();
+    assert_eq!(scopes.len(), 2);
+    assert_eq!(scopes[1].class, aidex_policy::PathClass::Sensitive);
+    // Searching beneath a linked directory skips its credential files too.
+    let search = fixture
+        .run("fs.search", json!({"path": "keys", "pattern": "needle"}))
+        .unwrap();
+    assert_eq!(search.content["skipped"]["sensitive"], 1);
+    assert_eq!(search.content["matches"].as_array().unwrap().len(), 0);
+    // Deleting a link itself still removes only the link.
+    fixture.run("fs.delete", json!({"path": "m"})).unwrap();
+    assert_eq!(fixture.read("migrations/1.sql"), "one\n");
+}
+
+#[test]
+fn a_link_retargeted_after_planning_is_not_followed() {
+    let fixture = Fixture::new();
+    fixture.write("public.txt", "public\n");
+    fixture.write(".env", "SECRET=1\n");
+    let link = fixture.path().join("notes.txt");
+    if !file_link(&fixture.path().join("public.txt"), &link) {
+        return;
+    }
+    let (ctx, plan) = fixture
+        .plan("fs.read", json!({"path": "notes.txt"}))
+        .unwrap();
+    fs::remove_file(&link).unwrap();
+    file_link(&fixture.path().join(".env"), &link);
+    assert_eq!(
+        fixture.execute(&ctx, &plan).unwrap_err().reason(),
+        "conflict"
+    );
+}

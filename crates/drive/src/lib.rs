@@ -15,6 +15,7 @@ mod ops;
 mod path;
 mod paths;
 mod platform;
+mod staged;
 mod volume;
 
 pub use error::DriveError;

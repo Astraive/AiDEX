@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::{ChatMessage, ChatResponse, FinishReason, ProviderError, StreamEvent, ToolCall, Usage};
 
-use super::wire::{WireUsage, finish_reason, stream_error};
+use super::wire::{WireUsage, call_arguments, finish_reason, stream_error};
 
 /// Largest assembled text accepted from one response.
 const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
@@ -91,6 +91,8 @@ struct Delta {
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
+    refusal: Option<String>,
+    #[serde(default)]
     tool_calls: Option<Vec<ToolCallChunk>>,
 }
 
@@ -125,6 +127,8 @@ pub(crate) struct StreamAccumulator {
     text: String,
     calls: Vec<PartialCall>,
     finish: Option<FinishReason>,
+    /// The model declined: its explanation arrived as `refusal` text.
+    refused: bool,
     usage: Usage,
     done: bool,
 }
@@ -169,7 +173,14 @@ impl StreamAccumulator {
         delta: Delta,
         on_event: &mut dyn FnMut(&StreamEvent),
     ) -> Result<(), ProviderError> {
-        if let Some(text) = delta.content.filter(|text| !text.is_empty()) {
+        let refusal = delta.refusal.filter(|text| !text.is_empty());
+        self.refused |= refusal.is_some();
+        for text in delta
+            .content
+            .filter(|text| !text.is_empty())
+            .into_iter()
+            .chain(refusal)
+        {
             if self.text.len() + text.len() > MAX_TEXT_BYTES {
                 return Err(ProviderError::Protocol(
                     "response text exceeds the size limit".into(),
@@ -243,13 +254,16 @@ impl StreamAccumulator {
     /// Assemble the response. `completed` is false when the stream ended
     /// without `[DONE]` or a finish reason.
     pub fn finish(
-        self,
+        mut self,
         on_event: &mut dyn FnMut(&StreamEvent),
     ) -> Result<ChatResponse, ProviderError> {
         if !self.done && self.finish.is_none() {
             return Err(ProviderError::Protocol(
                 "the stream ended before the response completed".into(),
             ));
+        }
+        if self.refused {
+            self.finish = Some(FinishReason::ContentFilter);
         }
         let mut tool_calls = Vec::with_capacity(self.calls.len());
         for (index, call) in self.calls.into_iter().enumerate() {
@@ -262,7 +276,7 @@ impl StreamAccumulator {
                 provider_metadata: None,
                 id: call.id.unwrap_or_else(|| format!("call_{index}")),
                 name: call.name,
-                arguments: call.arguments,
+                arguments: call_arguments(call.arguments, self.finish),
             });
         }
         let finish_reason = match self.finish {

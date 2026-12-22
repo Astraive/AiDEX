@@ -2,11 +2,14 @@
 //! parent that finishes a turn while its children still work waits for them
 //! ([`NativeEngine::settle_children`]) and reads their results before it
 //! completes.
-use crate::{NativeEngine, native_tools::AGENT_RESULT, prompt::result_names, untrusted::bounded};
+use crate::{
+    NativeEngine, engine::relock, native_tools::AGENT_RESULT, prompt::result_names,
+    untrusted::bounded,
+};
 use aidex_core::CancelToken;
 use aidex_native_sessions::{
-    Run, RunStatus, TaskGraph, TaskGraphStatus, TaskNode, TaskNodeStatus, TaskVerification,
-    WorkerRole,
+    Run, RunStatus, SessionDetail, TaskGraph, TaskGraphStatus, TaskNode, TaskNodeStatus,
+    TaskVerification, WorkerRole,
 };
 use aidex_providers::{ChatMessage, Role};
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Most children one run starts, finished ones and graph tasks included.
+const MAX_CHILDREN: usize = 4;
+/// How the refusal of a child beyond [`MAX_CHILDREN`] starts. Nothing was
+/// started, so a model that asked for it reads the refusal and adjusts.
+pub(crate) const CHILD_LIMIT: &str = "child count limit reached";
 /// Longest a parent waits for its active children.
 const MAX_CHILD_WAIT: Duration = Duration::from_secs(10 * 60);
 /// About the most bytes of child results one message carries.
@@ -23,8 +31,6 @@ const CHILD_RESULTS_BYTES: usize = 8 * 1024;
 const RESULT_FRAMING: usize = 192;
 /// How often the run index is read while children work.
 const POLL: Duration = Duration::from_millis(50);
-const GRAPH_BUDGET_SHORT: &str =
-    "orchestration graph step budget cannot start every remaining node";
 /// First line of the transcript message that gives a parent its children's
 /// results. The JSON list after it is stored as produced and wrapped as
 /// untrusted data when the prompt is assembled. The line itself says so: a
@@ -89,6 +95,52 @@ pub(crate) const GRAPH_INPUT_BYTES: usize = 32 * 1024;
 struct ExactTaskVerification {
     passed: bool,
     summary: String,
+}
+
+/// Why a graph whose steps ran out fails ([`TaskGraph::steps_spent`]).
+const GRAPH_STEPS_SPENT: &str = "orchestration graph step budget cannot start every remaining node";
+
+/// Refuse `new` children of `parent` beyond [`MAX_CHILDREN`]. The children it
+/// started and the tasks its unfinished graphs have yet to start both count:
+/// a graph accepted without room for its verifier would fail only after its
+/// workers changed files. A task starting takes its own reserved place.
+pub(crate) fn check_child_limit(
+    session: &SessionDetail,
+    parent: &str,
+    new: usize,
+    task: bool,
+) -> Result<(), String> {
+    let started = session
+        .runs
+        .iter()
+        .filter(|run| run.parent_run_id.as_deref() == Some(parent))
+        .count();
+    let reserved = if task {
+        0
+    } else {
+        session
+            .task_graphs
+            .iter()
+            .filter(|graph| {
+                graph.root_run_id == parent
+                    && matches!(
+                        graph.status,
+                        TaskGraphStatus::Pending
+                            | TaskGraphStatus::Running
+                            | TaskGraphStatus::Interrupted
+                    )
+            })
+            .flat_map(|graph| &graph.nodes)
+            .filter(|node| node.run_id.is_none())
+            .count()
+    };
+    if started + reserved + new > MAX_CHILDREN {
+        return Err(format!(
+            "{CHILD_LIMIT}: a run starts at most {MAX_CHILDREN} children; {started} started, \
+             {reserved} reserved by unfinished task graphs, {new} requested"
+        ));
+    }
+    Ok(())
 }
 
 impl NativeEngine {
@@ -230,6 +282,8 @@ impl NativeEngine {
             }
         }
         session.validate_task_graph(&graph)?;
+        // A child being started counts the reserved places under this lock.
+        let _guard = relock(&self.operations);
         self.store.update(&session.id, |stored| {
             if !stored
                 .runs
@@ -239,6 +293,7 @@ impl NativeEngine {
                 return Err("agent_orchestrate requires an active parent run".into());
             }
             stored.validate_task_graph(&graph)?;
+            check_child_limit(stored, parent, graph.nodes.len(), false)?;
             stored.task_graphs.push(graph.clone());
             Ok(())
         })?;
@@ -253,6 +308,8 @@ impl NativeEngine {
 impl NativeEngine {
     /// Atomically charge both a graph and its node before a native turn or
     /// tool effect. Ordinary child runs retain their session-level budget.
+    /// Nothing more is admitted once the graph's steps are spent; the driver
+    /// fails such a graph after the steps admitted before have ended.
     pub(crate) fn reserve_task_step(&self, run_id: &str) -> Result<bool, String> {
         let run = self.store.run(run_id)?;
         self.store.update(&run.session_id, |session| {
@@ -272,8 +329,7 @@ impl NativeEngine {
                 .position(|node| &node.id == node_id)
                 .ok_or("orchestration node not found")?;
             let graph = &mut session.task_graphs[graph_index];
-            let can_finish = graph.can_start_pending();
-            let node = &mut graph.nodes[node_index];
+            let node = &graph.nodes[node_index];
             if graph.status != TaskGraphStatus::Running || node.status != TaskNodeStatus::Running {
                 return Err("orchestration task is no longer running".into());
             }
@@ -288,11 +344,10 @@ impl NativeEngine {
             if graph.steps_used >= graph.max_steps || node.steps_used >= node.step_budget {
                 return Err("orchestration task or graph step budget exhausted".into());
             }
-            // The graph can no longer complete: the step under way ends, and
-            // no further one is granted or asked approval for.
-            if !can_finish {
-                return Err(GRAPH_BUDGET_SHORT.into());
+            if graph.steps_spent() {
+                return Err(GRAPH_STEPS_SPENT.into());
             }
+            let node = &mut graph.nodes[node_index];
             stored_run.steps += 1;
             graph.steps_used += 1;
             node.steps_used += 1;
@@ -390,31 +445,42 @@ impl NativeEngine {
                         Ok(())
                     })?;
                 }
-                let graph = self
-                    .store
-                    .get(session_id)?
+                // The graph and its runs from one snapshot: a run that failed
+                // for lack of graph steps is seen with those steps spent.
+                let current = self.store.get(session_id)?;
+                let graph = current
                     .task_graphs
-                    .into_iter()
+                    .iter()
                     .find(|candidate| candidate.id == graph_id)
                     .ok_or("task graph not found")?;
-                let active = graph
+                let children = graph
                     .nodes
                     .iter()
                     .filter(|node| node.status == TaskNodeStatus::Running)
                     .filter_map(|node| node.run_id.as_deref())
-                    .collect::<Vec<_>>();
-                for run_id in active {
-                    let child = self.store.run(run_id)?;
+                    .map(|id| current.runs.iter().find(|run| run.id == id))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("run not found")?;
+                // Once the steps are spent, no run gets another one, but
+                // those admitted before still end: failing the graph now
+                // would cancel them halfway through an effect.
+                let spent = graph.steps_spent();
+                let ending = spent
+                    && children
+                        .iter()
+                        .any(|run| run.status.active() || run.status == RunStatus::Interrupted);
+                for child in children {
+                    let run_id = child.id.as_str();
                     if child.status == RunStatus::Interrupted {
                         self.resume(run_id)?;
                         did_work = true;
                         continue;
                     }
-                    if child.status.active() {
+                    if child.status.active() || ending {
                         continue;
                     }
                     did_work = true;
-                    self.finish_graph_node(session_id, &graph.id, run_id, &child)?;
+                    self.finish_graph_node(session_id, &graph.id, run_id, child)?;
                     if self
                         .store
                         .get(session_id)?
@@ -423,8 +489,16 @@ impl NativeEngine {
                         .find(|candidate| candidate.id == graph.id)
                         .is_some_and(|graph| graph.status == TaskGraphStatus::Failed)
                     {
-                        self.fail_graph(session_id, &graph.id, "a task failed")?;
+                        let reason = if spent {
+                            GRAPH_STEPS_SPENT
+                        } else {
+                            "a task failed"
+                        };
+                        self.fail_graph(session_id, &graph.id, reason)?;
                     }
+                }
+                if ending {
+                    continue;
                 }
                 let current = self.store.get(session_id)?;
                 let graph = current
@@ -443,25 +517,18 @@ impl NativeEngine {
                     self.fail_graph(session_id, &graph.id, "a prerequisite task did not succeed")?;
                     continue;
                 }
-                if !graph.can_start_pending() {
-                    // A running task may be in the middle of a step it was
-                    // granted, so it ends by itself: its next step is
-                    // refused. Nothing new starts meanwhile.
-                    if graph
-                        .nodes
-                        .iter()
-                        .any(|node| node.status == TaskNodeStatus::Running)
-                    {
-                        continue;
-                    }
-                    self.fail_graph(session_id, &graph.id, GRAPH_BUDGET_SHORT)?;
-                    continue;
-                }
                 let mut active_count = graph
                     .nodes
                     .iter()
                     .filter(|node| node.status == TaskNodeStatus::Running)
                     .count();
+                if graph.steps_spent() {
+                    // The next round looks at the runs still working.
+                    if active_count == 0 {
+                        self.fail_graph(session_id, &graph.id, GRAPH_STEPS_SPENT)?;
+                    }
+                    continue;
+                }
                 for node in graph
                     .nodes
                     .iter()

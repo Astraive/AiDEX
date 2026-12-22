@@ -260,6 +260,7 @@ fn an_inference_retry_leaves_a_step_for_every_task_that_has_not_begun() {
         pending.status = TaskNodeStatus::Pending;
         graph.nodes.push(pending);
     }
+    graph.nodes[0].steps_used = 2;
     store
         .update(&s.id, |s| {
             s.configuration.max_steps = 8;
