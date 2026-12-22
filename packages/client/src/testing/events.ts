@@ -15,7 +15,18 @@ import type {
 import type { NotificationEvent, SubscriptionEnded } from "../rpc";
 import { refuse } from "./handlers";
 
-const LIVE_ONLY = new Set(["agent.delta", "agent.run_delta", "process.output"]);
+/** The private content of a run: never stored, and withheld while the vault is locked. */
+const LIVE_DETAILS = new Set([
+  "agent.thinking_delta",
+  "agent.usage",
+  "agent.todos",
+  "agent.subagent",
+  "agent.queue",
+  "agent.question",
+  "agent.notice",
+  "tool.detail",
+]);
+const LIVE_ONLY = new Set(["agent.delta", "agent.run_delta", "process.output", ...LIVE_DETAILS]);
 
 /** Where a stream's notifications and its end go: the two Tauri events the client listens to. */
 export type EventSink = {
@@ -50,8 +61,11 @@ function matches(filter: EventFilter, { scope, event }: EventEnvelope): boolean 
   );
 }
 
-/** `sink` is called during `emit` and `subscribe`; the client keeps what arrives early in order. */
-export function createEventLog(sink: EventSink): EventLog {
+/**
+ * `sink` is called during `emit` and `subscribe`; the client keeps what arrives early in order.
+ * `unlocked` tells whether live details may be sent now.
+ */
+export function createEventLog(sink: EventSink, unlocked: () => boolean = () => true): EventLog {
   const stored: EventEnvelope[] = [];
   const open = new Map<string, EventFilter>();
   let opened = 0;
@@ -76,6 +90,7 @@ export function createEventLog(sink: EventSink): EventLog {
       sink.notification({ subscription, method: "events.watermark", data: { cursor: durable } });
   };
   const deliver = (envelope: EventEnvelope) => {
+    if (LIVE_DETAILS.has(envelope.event.type) && !unlocked()) return;
     for (const [id, filter] of [...open]) send(id, filter, [envelope]);
   };
 

@@ -6,6 +6,7 @@ import type { AutomationsMethods } from "./automations";
 import type { CheckpointsMethods } from "./checkpoints";
 import type { CleanupMethods } from "./cleanup";
 import type { ConversationMethods } from "./conversation";
+import type { ConversationMetaMethods } from "./conversationMeta";
 import type { DaemonMethods } from "./daemon";
 import type { EventsMethods } from "./events";
 import type { InferenceMethods } from "./inference";
@@ -41,6 +42,7 @@ export type RpcMethods = ApprovalsMethods &
   CheckpointsMethods &
   CleanupMethods &
   ConversationMethods &
+  ConversationMetaMethods &
   DaemonMethods &
   EventsMethods &
   InferenceMethods &

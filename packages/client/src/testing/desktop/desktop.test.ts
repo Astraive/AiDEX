@@ -103,6 +103,28 @@ describe("the mock desktop host", () => {
     assert.equal((await refusal("conversation.get", { id: "session_CHAT" })).kind, "vault_locked");
   });
 
+  it("streams the private details of a run only while the vault is unlocked", async () => {
+    const { host, call, events } = open();
+    await host.invoke("rpc_subscribe", {
+      method: "events.subscribe",
+      params: { after: 0, filter: { session_id: "session_AGENT" } },
+    });
+    const scope = { session_id: "session_AGENT" };
+    const thinking = (text: string) =>
+      host.emit({ type: "agent.thinking_delta", data: { agent_id: "run_AGENT", text } }, scope);
+    thinking("first");
+    host.lockVault();
+    thinking("while locked");
+    await call("vault.unlock", { passphrase: "anything else" });
+    thinking("last");
+    assert.deepEqual(
+      events.map(({ data }) => data?.text),
+      ["first", "last"],
+    );
+    const { events: stored } = await call("events.replay", {});
+    assert.ok(stored.every(({ event }) => event.type !== "agent.thinking_delta"));
+  });
+
   it("streams and finishes the run a message starts", async () => {
     const { host, call, events } = open();
     const session_id = "session_CHAT";

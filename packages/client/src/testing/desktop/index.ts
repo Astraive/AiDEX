@@ -12,6 +12,7 @@ import { createChat, type ChatScript } from "./chat";
 import { checkpointsHandlers } from "./checkpoints";
 import { cleanupHandlers } from "./cleanup";
 import { conversationHandlers } from "./conversation";
+import { conversationMetaHandlers } from "./conversationMeta";
 import { liveConversations } from "./conversationRecords";
 import { daemonHandlers } from "./daemon";
 import { driveCommands, requireDaemon } from "./drive";
@@ -73,7 +74,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     empty,
     vault: scenario === "setup" ? "missing" : scenario === "locked" ? "locked" : "unlocked",
     conversations: empty ? [] : liveConversations(),
-    events: createEventLog(sink),
+    events: createEventLog(sink, () => state.vault === "unlocked"),
   };
   const chat = createChat(state);
 
@@ -87,6 +88,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     ...checkpointsHandlers(state),
     ...cleanupHandlers(),
     ...conversationHandlers(state),
+    ...conversationMetaHandlers(),
     ...daemonHandlers(),
     ...eventsHandlers(state),
     ...inferenceHandlers(state),
