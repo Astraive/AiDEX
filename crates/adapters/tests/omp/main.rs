@@ -234,7 +234,7 @@ fn a_message_omp_answers_itself_ends_the_turn() {
 }
 #[test]
 fn a_reply_background_work_adds_to_is_kept_whole() {
-    assert_eq!(peer("background").turn().unwrap(), "hello world");
+    assert_eq!(peer("background").turn().unwrap(), "hello\n\nmore news");
 }
 #[test]
 fn a_failed_prompt_ends_the_turn_with_a_closed_error() {

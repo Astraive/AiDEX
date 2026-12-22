@@ -43,8 +43,8 @@ if driver=='omp':
         return json.loads(line)
     # An unknown command is answered with a string error, under its own id.
     def answer(r,**fields): send({**answers.get(r.get('type'),answers['unknown']),'id':r.get('id'),**fields})
-    def update(event): send({'type':'message_update','assistantMessageEvent':{'contentIndex':0,**event},'message':{'role':'assistant'},'messageId':'msg-2'})
-    def text(delta): update({'type':'text_delta','delta':delta})
+    def update(event,message='msg-2'): send({'type':'message_update','assistantMessageEvent':{'contentIndex':0,**event},'message':{'role':'assistant'},'messageId':message})
+    def text(delta,message='msg-2'): update({'type':'text_delta','delta':delta},message)
     def result(r,status='completed',settled=True,**fields): send({'type':'prompt_result','id':r['id'],'agentInvoked':True,'status':status,'sessionSettled':settled,**fields})
     def chunks(v):
         # Real chunks hold 256 KiB each; two halves show the same.
@@ -105,7 +105,9 @@ if driver=='omp':
             send({**recorded[1],'id':'widget-2'})
             if scenario=='background': result(r,settled=False)
             time.sleep(.03)
-            text(' world')
+            if scenario=='background':
+                text('more','msg-4'); text(' news','msg-4')
+            else: text(' world')
             if scenario=='server':
                 # The agent started something that keeps running.
                 result(r,settled=False); time.sleep(60)

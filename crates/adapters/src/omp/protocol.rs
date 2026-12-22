@@ -27,6 +27,8 @@ pub(crate) struct Rpc {
     /// OMP completed the prompt, but work it runs in the background may still
     /// add to the reply.
     pub answered: bool,
+    /// Id of the message the last text belonged to.
+    message: String,
     chunks: Chunks,
 }
 enum Reply {
@@ -142,14 +144,22 @@ impl Rpc {
             }
         }
     }
-    /// What a frame of the turn shows the user.
-    pub fn event(frame: &Value) -> Option<RuntimeEvent> {
+    /// What a frame of the turn shows the user. A reply is one text, so each
+    /// message after its first starts a paragraph of its own.
+    pub fn event(&mut self, frame: &Value) -> Option<RuntimeEvent> {
         let text = match frame["type"].as_str()? {
             "message_update" if frame["assistantMessageEvent"]["type"] == "text_delta" => {
-                frame["assistantMessageEvent"]["delta"].as_str()?
+                let delta = frame["assistantMessageEvent"]["delta"].as_str()?;
+                let message = frame["messageId"].as_str().unwrap_or_default();
+                let earlier = std::mem::replace(&mut self.message, message.into());
+                if earlier.is_empty() || earlier == message {
+                    delta.to_owned()
+                } else {
+                    format!("\n\n{delta}")
+                }
             }
             // The output of a slash command OMP ran itself.
-            "command_output" => frame["text"].as_str()?,
+            "command_output" => frame["text"].as_str()?.to_owned(),
             kind @ ("tool_execution_start" | "tool_execution_end") => {
                 return Some(RuntimeEvent::ToolProgress {
                     call_id: frame["toolCallId"].as_str()?.into(),
@@ -170,7 +180,7 @@ impl Rpc {
             _ => return None,
         };
         Some(RuntimeEvent::TextDelta {
-            text: aidex_events::redact_text(text).into_owned(),
+            text: aidex_events::redact_text(&text).into_owned(),
         })
     }
     /// Whether this frame ends the turn. Only the outcome of AiDEX's own
@@ -350,7 +360,7 @@ mod tests {
             json!({"type":"response","id":"aidex-1","success":true,"data":{"agentInvoked":false}});
         assert!(prompted().completed(&done).unwrap());
         assert!(matches!(
-            Rpc::event(&json!({"type":"command_output","text":"Session"})),
+            prompted().event(&json!({"type":"command_output","text":"Session"})),
             Some(RuntimeEvent::TextDelta { text }) if text == "Session"
         ));
     }

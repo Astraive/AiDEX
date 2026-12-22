@@ -13,8 +13,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 const KEY: &str = "opaqueModelServerCredential_5512";
-/// OpenAI's streaming chat completions. Every turn calls `tools` one after
-/// the other and then answers with the number of messages the user sent.
+/// OpenAI's streaming chat completions. Every turn says "Working." and calls
+/// the next of `tools`, one after the other, and then answers with the number
+/// of messages the user sent.
 struct ModelServer {
     port: u16,
     /// Each request's `authorization` header and body.
@@ -67,7 +68,7 @@ fn answer(mut stream: TcpStream, tools: &[(&str, Value)], seen: &Mutex<Vec<(Stri
     };
     if let Some((tool, arguments)) = tools.get(called) {
         push(
-            json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("call_{called}"),"type":"function","function":{"name":tool,"arguments":arguments.to_string()}}]}),
+            json!({"role":"assistant","content":"Working.","tool_calls":[{"index":0,"id":format!("call_{called}"),"type":"function","function":{"name":tool,"arguments":arguments.to_string()}}]}),
             None,
         );
         push(json!({}), Some("tool_calls"));
@@ -154,7 +155,7 @@ fn real_omp_completes_two_turns() {
         let _ = std::fs::remove_file(omp.workspace.join("proof.txt"));
         let (message, streamed) = omp.run(&request).unwrap();
         println!("{turn}: {message:?}");
-        assert_eq!(message, "Answer 1.");
+        assert_eq!(message, "Working.\n\nAnswer 1.");
         assert_eq!(streamed, message);
         let proof = std::fs::read_to_string(omp.workspace.join("proof.txt")).unwrap();
         assert_eq!(proof.trim(), "from-omp");
@@ -171,7 +172,7 @@ fn real_omp_completes_two_turns() {
             .all(|(key, _)| *key == format!("Bearer {KEY}"))
     );
     let last = requests.last().unwrap().1.to_string();
-    for text in ["first question", "Answer 1.", "second question"] {
+    for text in ["first question", "Working.", "Answer 1.", "second question"] {
         assert!(last.contains(text), "{text}");
     }
 }
@@ -280,7 +281,10 @@ fn real_omp_runs_nothing_an_untrusted_project_brings() {
     };
     let mut request = omp.request("Do it");
     request.model = Some("local/local-1".into());
-    assert_eq!(omp.run(&request).unwrap().0, "Answer 1.");
+    assert_eq!(
+        omp.run(&request).unwrap().0,
+        "Working.\n\nWorking.\n\nAnswer 1."
+    );
     for path in ["ran.txt", "new.ts"] {
         assert!(omp.workspace.join(path).is_file(), "{path}");
     }
