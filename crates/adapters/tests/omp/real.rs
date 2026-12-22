@@ -8,9 +8,13 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
+    path::PathBuf,
     sync::{Arc, Mutex},
+};
+#[cfg(unix)]
+use std::{
+    path::Path,
+    process::{Command, Stdio},
 };
 const KEY: &str = "opaqueModelServerCredential_5512";
 /// OpenAI's streaming chat completions. Every turn says "Working." and calls
