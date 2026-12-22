@@ -8,8 +8,9 @@ use serde::Serialize;
 use crate::{ManifestError, RelativePath};
 
 /// Root-level names AiDEX reserves for drive metadata; layout entries never claim them.
-pub(crate) const RESERVED_ROOT_NAMES: [&str; 4] = [
+pub(crate) const RESERVED_ROOT_NAMES: [&str; 5] = [
     crate::MANIFEST_FILE_NAME,
+    crate::ops::INIT_TEMP_FILE_NAME,
     crate::V1_BACKUP_FILE_NAME,
     crate::migration::MIGRATION_TEMP_FILE_NAME,
     ".aidex",

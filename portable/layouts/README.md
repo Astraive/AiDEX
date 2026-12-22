@@ -4,11 +4,11 @@
 
 An AiDEX drive is recognized only when `aidex-drive.json` exists at its root and parses as a supported `DriveManifest`. A directory name, volume label, or presence of `runtime/` alone is not proof of an AiDEX drive. Unknown, malformed, or unsupported manifests are reported without rewriting them.
 
-Ordinary initialization may create AiDEX-owned directories and write the manifest after validating the target. It MUST NOT format, repartition, delete, or rewrite unrelated user files. An existing manifest is read and validated before any write; initialization is idempotent.
+Ordinary initialization may create AiDEX-owned directories and write the manifest after validating the target. It MUST NOT format, repartition, delete, or rewrite unrelated user files. An existing manifest is read and validated before any write; initialization is idempotent. A new manifest is written to `aidex-drive.json.init-tmp`, synced, and renamed into place, so an interrupted initialization leaves either no manifest or a complete one and can be retried.
 
 ## Schema v2 layout
 
-The drive crate writes schema version 2 and reads schema versions 1 and 2. Both schemas are closed: unknown fields are rejected, and every v2 field is required. All layout paths are slash-separated paths relative to the drive root; absolute roots, parent traversal, empty paths, and unsupported components (such as `C:`) are rejected. Two entries may not name the same directory; this comparison ignores letter case and trailing dots or spaces per segment, because exFAT, FAT32, and NTFS treat those spellings as one directory. One entry may be nested beneath another. Entries may not claim root names reserved for drive metadata: `aidex-drive.json`, `aidex-drive.v1.json`, `aidex-drive.json.v2-tmp`, or `.aidex`.
+The drive crate writes schema version 2 and reads schema versions 1 and 2. Both schemas are closed: unknown fields are rejected, and every v2 field is required. All layout paths are slash-separated paths relative to the drive root; absolute roots, parent traversal, empty paths, and unsupported components (such as `C:`) are rejected. Two entries may not name the same directory; this comparison ignores letter case and trailing dots or spaces per segment, because exFAT, FAT32, and NTFS treat those spellings as one directory. One entry may be nested beneath another. Entries may not claim root names reserved for drive metadata: `aidex-drive.json`, `aidex-drive.v1.json`, `aidex-drive.json.v2-tmp`, `aidex-drive.json.init-tmp`, or `.aidex`.
 
 | Manifest field | Default path | Meaning |
 | --- | --- | --- |
