@@ -25,7 +25,8 @@ use crate::{
 /// The production implementation (the execution broker) maps a request onto an
 /// `aidex_sandbox::SandboxRequest` — the workspace mounted with
 /// [`LaunchRequest::workspace_access`], network per [`LaunchRequest::network`] and
-/// policy, the decision's minimum sandbox level, its environment allowlist, and any
+/// policy, the stricter of the decision's sandbox level and
+/// [`LaunchRequest::minimum_level`], its environment allowlist, and any
 /// secret handles it resolves — and should refuse requests whose
 /// [`LaunchRequest::plan_fingerprint`] it did not permit. Implementations must
 /// terminate the process tree when `cancel` fires or the timeout elapses and must
@@ -68,6 +69,7 @@ pub struct LaunchRequest {
     env: Vec<(String, String)>,
     stdin: Option<Vec<u8>>,
     network: bool,
+    contained: bool,
     timeout: Duration,
     max_output_bytes: usize,
     display: String,
@@ -107,6 +109,7 @@ impl LaunchRequest {
             env: Vec::new(),
             stdin: None,
             network: false,
+            contained: plan.facts().contained,
             timeout: ctx.limits.process_timeout,
             max_output_bytes: ctx.limits.max_output_bytes,
             display,
@@ -202,6 +205,16 @@ impl LaunchRequest {
     /// Whether the process needs network access (policy still decides where).
     pub fn network(&self) -> bool {
         self.network
+    }
+
+    /// The weakest isolation this process may run at, whatever policy allows:
+    /// `restricted` for a plan whose facts are [`contained`](crate::PlanFacts::contained).
+    pub fn minimum_level(&self) -> SandboxLevel {
+        if self.contained {
+            SandboxLevel::Restricted
+        } else {
+            SandboxLevel::Brokered
+        }
     }
 
     pub fn timeout(&self) -> Duration {

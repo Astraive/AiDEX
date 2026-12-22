@@ -13,7 +13,7 @@ mod remote;
 use std::fs;
 
 use aidex_core::WorkspacePath;
-use aidex_sandbox::{KillReason, MountAccess};
+use aidex_sandbox::{KillReason, MountAccess, SandboxError};
 use aidex_workspace::Access;
 
 pub(crate) use history::{GitDiff, GitLog, GitShow};
@@ -22,8 +22,8 @@ pub(crate) use mutate::{GitCommit, GitPush};
 pub use remote::{GitRemote, GitTransport, PushDestination};
 
 use crate::{
-    ExecutionPermit, InputError, LaunchOutcome, LaunchRequest, PathAccess, PlanPath, ToolContext,
-    ToolError, ToolPlan,
+    ExecutionPermit, InputError, LaunchError, LaunchOutcome, LaunchRequest, PathAccess, PlanFacts,
+    PlanPath, ToolContext, ToolError, ToolPlan,
     fs::{parse_path, plan_path, resolve, stat},
     launcher, text,
 };
@@ -44,6 +44,8 @@ pub(crate) struct GitRun {
     /// Writes repository state (index, objects, refs).
     pub writes: bool,
     pub network: bool,
+    /// `GIT_ALLOW_PROTOCOL`: the only transports git may use.
+    pub protocols: Option<&'static str>,
 }
 
 /// The workspace root must itself be a repository root (`.git` dir or file).
@@ -53,6 +55,37 @@ pub(crate) fn require_repository(ctx: &ToolContext) -> Result<PlanPath, ToolErro
         return Err(ToolError::NotARepository);
     }
     Ok(plan_path(None, root, PathAccess::List, &stat(root)?, None))
+}
+
+/// Facts of a git call that needs nothing but the repository. Git runs commands named
+/// by the repository's own configuration and attributes (content filters such as Git
+/// LFS, signing programs), which anything that can write the workspace controls, so
+/// these calls are always contained.
+pub(crate) fn contained(paths: Vec<PlanPath>) -> PlanFacts {
+    PlanFacts {
+        paths,
+        contained: true,
+        ..PlanFacts::default()
+    }
+}
+
+/// Whether the workspace's `.git` leads outside the workspace (a linked worktree or a
+/// submodule checkout), where a contained git cannot read it.
+fn repository_is_outside(ctx: &ToolContext) -> bool {
+    let root = ctx.root.root();
+    let git = root.join(".git");
+    let target = if git.is_dir() {
+        git
+    } else {
+        let Some(target) = fs::read_to_string(&git)
+            .ok()
+            .and_then(|text| Some(root.join(text.strip_prefix("gitdir:")?.trim())))
+        else {
+            return false;
+        };
+        target
+    };
+    !fs::canonicalize(target).is_ok_and(|target| target.starts_with(root))
 }
 
 /// Validate pathspecs as confined workspace paths (they may name deleted files).
@@ -179,6 +212,11 @@ pub(crate) fn run(
     stdin: Option<Vec<u8>>,
 ) -> Result<LaunchOutcome, ToolError> {
     let mut full = base_args();
+    if plan.facts().contained && !options.writes && ctx.root.root().join(".git/lfs").is_dir() {
+        // Git LFS copies a changed file into its storage even to compare it. The
+        // workspace is read-only here, so it uses the launcher's scratch home instead.
+        full.push("--config-env=lfs.storage=HOME".to_owned());
+    }
     full.extend(args);
     let root = ctx.root.display_root();
     let mut request = LaunchRequest::new(ctx, plan, permit, "git", full)?
@@ -196,13 +234,27 @@ pub(crate) fn run(
     if !options.writes {
         request = request.with_env("GIT_OPTIONAL_LOCKS", "0");
     }
+    if let Some(protocols) = options.protocols {
+        request = request
+            .with_env("GIT_ALLOW_PROTOCOL", protocols)
+            // A partial clone would fetch missing objects from another remote.
+            .with_env("GIT_NO_LAZY_FETCH", "1");
+    }
     if let Some(parent) = root.parent() {
         request = request.with_env("GIT_CEILING_DIRECTORIES", parent.display().to_string());
     }
     if let Some(bytes) = stdin {
         request = request.with_stdin(bytes);
     }
-    let outcome = launcher::launch(ctx, &request)?;
+    let outcome = launcher::launch(ctx, &request).map_err(|error| match error {
+        ToolError::Launch(LaunchError::Sandbox(
+            error @ (SandboxError::Unsupported { .. }
+            | SandboxError::HelperUnavailable(_)
+            | SandboxError::EnforcementFailed { .. }
+            | SandboxError::NotSupported(_)),
+        )) if plan.facts().contained => ToolError::SandboxRequired(error.to_string()),
+        other => other,
+    })?;
     if outcome.status.killed_by == Some(KillReason::WallTimeout) {
         return Err(ToolError::TimedOut {
             program: "git".into(),
@@ -212,6 +264,12 @@ pub(crate) fn run(
     if !outcome.status.success() {
         let stderr = text::process_text(&outcome.output.stderr.bytes);
         let stderr = text::truncate(stderr.trim(), MAX_STDERR_BYTES);
+        if plan.facts().contained && repository_is_outside(ctx) {
+            return Err(ToolError::GitRefused(format!(
+                "`.git` leads outside the workspace (a linked worktree or submodule), which the \
+                 sandbox git runs in does not reach; open the main repository instead: {stderr}"
+            )));
+        }
         if stderr.contains("not a git repository") {
             return Err(ToolError::NotARepository);
         }

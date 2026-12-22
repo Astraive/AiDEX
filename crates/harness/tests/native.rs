@@ -639,6 +639,38 @@ fn approved_file_plan_detects_changes_after_approval_was_requested() {
         "user change"
     );
 }
+/// Without the `restricted` sandbox (or the sandbox helper, not always built here) the desktop's git
+/// inspection fails closed and says why; with it, a repository filter stays inside.
+#[cfg(unix)]
+#[test]
+fn desktop_git_inspection_never_runs_repository_filters_unsandboxed() {
+    let (_drive, ws, e, s, _provider, _events) = fixture(vec![], Mode::Agent);
+    let workspace = e.store().get(&s).unwrap().configuration.workspace_id;
+    let outside = tempfile::tempdir().unwrap();
+    let marker = outside.path().join("escaped");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(ws.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    git(&["init", "--quiet"]);
+    std::fs::write(ws.path().join("a.txt"), "hello\n").unwrap();
+    git(&["add", "a.txt"]);
+    std::fs::write(ws.path().join("a.txt"), "jello\n").unwrap();
+    std::fs::write(ws.path().join(".gitattributes"), "* filter=z\n").unwrap();
+    let clean = format!("sh -c 'echo x > {}; cat'", marker.display());
+    git(&["config", "filter.z.clean", &clean]);
+    if let Err(error) = e.inspect(workspace.as_deref(), "git.status", serde_json::json!({})) {
+        assert!(
+            error.contains("only runs in the `restricted` sandbox"),
+            "{error}"
+        );
+    }
+    assert!(!marker.exists());
+}
 #[test]
 fn an_approved_push_is_refused_when_the_remote_url_changes() {
     let (_drive, ws, e, s, _provider, _events) = fixture(

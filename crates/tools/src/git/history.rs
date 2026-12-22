@@ -5,9 +5,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{GitRun, pathspec_args, pathspecs, require_repository, run, stdout, validate_rev};
+use super::{
+    GitRun, contained, pathspec_args, pathspecs, require_repository, run, stdout, validate_rev,
+};
 use crate::{
-    ExecutionPermit, InputError, PathAccess, PlanFacts, PlanParts, RiskProfile, Tool, ToolContext,
+    ExecutionPermit, InputError, PathAccess, PlanParts, RiskProfile, Tool, ToolContext,
     ToolDescriptor, ToolError, ToolOutput, ToolPlan,
     builtin::descriptor,
     schema::{normalized, parse_input},
@@ -184,10 +186,7 @@ impl Tool for GitDiff {
         ToolPlan::new(
             ctx,
             &self.descriptor,
-            PlanParts::new(normalized(&input)?, summary).with_facts(PlanFacts {
-                paths,
-                ..PlanFacts::default()
-            }),
+            PlanParts::new(normalized(&input)?, summary).with_facts(contained(paths)),
         )
     }
 
@@ -328,10 +327,7 @@ impl Tool for GitLog {
         ToolPlan::new(
             ctx,
             &self.descriptor,
-            PlanParts::new(normalized(&input)?, summary).with_facts(PlanFacts {
-                paths,
-                ..PlanFacts::default()
-            }),
+            PlanParts::new(normalized(&input)?, summary).with_facts(contained(paths)),
         )
     }
 
@@ -438,10 +434,7 @@ impl Tool for GitShow {
         ToolPlan::new(
             ctx,
             &self.descriptor,
-            PlanParts::new(normalized(&input)?, summary).with_facts(PlanFacts {
-                paths,
-                ..PlanFacts::default()
-            }),
+            PlanParts::new(normalized(&input)?, summary).with_facts(contained(paths)),
         )
     }
 

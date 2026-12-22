@@ -100,8 +100,10 @@ The broker enforces policy, approvals, permits, and secret scoping identically e
 | | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | `brokered` (Balanced, Autonomous) | Job Object tree kill, cleared environment, watchdog limits; network not OS-restricted (policy governs destinations) | process group, rlimits; network per policy | process group; network per policy |
-| `restricted` (Safe, Offline Secure, risky commands) | **fails closed**: process tools are denied | Landlock read/write confinement; tools that need no network also need network denial (unprivileged user namespaces), otherwise they fail closed | `sandbox-exec` write confinement and network denial; reads not confined |
+| `restricted` (Safe, Offline Secure, risky commands, git reads and commits) | **fails closed**: process tools are denied | Landlock read/write confinement; tools that need no network also need network denial (unprivileged user namespaces), otherwise they fail closed | `sandbox-exec` write confinement and network denial; reads not confined |
 | `ephemeral` | fails closed | fails closed | fails closed |
+
+Every git tool except `git.push` needs `restricted` under every profile, grant, and rule, because git runs programs the repository configures (see Git containment in `crates/tools/README.md`): on Windows, and on Linux without Landlock or unprivileged user namespaces, those calls are denied with rule `broker:sandbox:unavailable`.
 
 In-process tools (`fs.*`) run inside the broker on their fixed, confined plan; that satisfies levels up to `restricted` (the plan can touch only its resolved paths), never `ephemeral`. Validation: the full suite passes on Windows locally; Linux and macOS run in CI.
 

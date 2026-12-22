@@ -1,5 +1,7 @@
 //! `git.commit` and `git.push`: repository mutations, approval-gated by policy.
 
+use std::fs;
+
 use aidex_events::RiskLevel;
 use aidex_policy::Action;
 use schemars::JsonSchema;
@@ -7,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    GitRun, pathspec_args, pathspecs, remote::push_destination, require_repository, run, stdout,
-    validate_branch,
+    GitRun, GitTransport, PushDestination, contained, pathspec_args, pathspecs,
+    remote::push_destination, require_repository, run, stdout, validate_branch,
 };
 use crate::{
     ExecutionPermit, InputError, NetworkFacts, PathAccess, PlanFacts, PlanParts, RiskProfile, Tool,
@@ -101,10 +103,7 @@ impl Tool for GitCommit {
         ToolPlan::new(
             ctx,
             &self.descriptor,
-            PlanParts::new(normalized(&input)?, summary).with_facts(PlanFacts {
-                paths,
-                ..PlanFacts::default()
-            }),
+            PlanParts::new(normalized(&input)?, summary).with_facts(contained(paths)),
         )
     }
 
@@ -119,7 +118,7 @@ impl Tool for GitCommit {
         let (paths, _) = pathspecs(ctx, &input.paths, PathAccess::Read)?;
         let writes = GitRun {
             writes: true,
-            network: false,
+            ..GitRun::default()
         };
         let mut add = vec!["add".to_owned(), "--all".to_owned()];
         add.extend(pathspec_args(&paths));
@@ -127,6 +126,8 @@ impl Tool for GitCommit {
         let mut commit: Vec<String> = [
             "commit",
             "--no-verify",
+            // Signing would run `gpg.program`, which has no keys in the sandbox.
+            "--no-gpg-sign",
             "--no-edit",
             "--cleanup=whitespace",
             "--file=-",
@@ -217,6 +218,126 @@ fn validate_push(input: &PushInput) -> Result<(), ToolError> {
     validate_branch("branch", &input.branch)
 }
 
+/// Configuration that makes a push run a command: ssh, askpass, proxy, and credential
+/// helper programs, remote helpers, and the programs run on a local "remote" side.
+const COMMAND_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy)|credential\.(.*\.)?helper|remote\..*\.(receivepack|uploadpack|vcs))$";
+
+/// A push needs the network, so it cannot be contained like the other git tools.
+/// Refuse it when the repository's own configuration (includes and per-worktree files
+/// too) names a program it would run. The machine's configuration and what the broker
+/// injects are not the repository's and stay allowed.
+fn refuse_repository_commands(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    permit: &ExecutionPermit,
+) -> Result<(), ToolError> {
+    // Names only: values may hold credentials, and process output is published.
+    let args = [
+        "config",
+        "--null",
+        "--show-scope",
+        "--name-only",
+        "--get-regexp",
+        COMMAND_KEYS,
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect();
+    let options = GitRun {
+        network: true,
+        ..GitRun::default()
+    };
+    let outcome = match run(ctx, plan, permit, args, options, None) {
+        Ok(outcome) => outcome,
+        // Nothing matched.
+        Err(ToolError::ProcessFailed {
+            exit_code: Some(1), ..
+        }) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let (listed, truncated) = stdout(&outcome);
+    let mut fields = listed.split('\0');
+    while let (Some(scope), Some(key)) = (fields.next(), fields.next()) {
+        if !matches!(scope, "system" | "global" | "command") {
+            return Err(ToolError::GitRefused(format!(
+                "this repository's configuration sets `{key}`, a program `git push` would run \
+                 outside the sandbox; remove it from the repository's git configuration, or push \
+                 yourself"
+            )));
+        }
+    }
+    if truncated {
+        return Err(ToolError::GitRefused(
+            "the repository's git configuration is too large to check for programs a push would run"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Protocols git may use for `push`: the planned one, or any network protocol git
+/// speaks itself when the destination is not exactly known. Never a remote helper
+/// (`ext::`), and a local repository only when it is the planned destination.
+fn allowed_protocols(push: &PushDestination) -> &'static str {
+    match &push.resolved {
+        Some(remote) if remote.exact => match remote.transport {
+            GitTransport::Https => "https",
+            GitTransport::Http => "http:https",
+            GitTransport::Ssh => "ssh",
+            GitTransport::Git => "git",
+            GitTransport::Local => "file",
+        },
+        _ => "https:http:ssh:git",
+    }
+}
+
+/// A push to a local path runs that repository's hooks and configured programs outside
+/// the sandbox, so it must not be one the workspace supplies.
+fn check_destination(ctx: &ToolContext, push: &PushDestination) -> Result<(), ToolError> {
+    let Some(remote) = push
+        .resolved
+        .as_ref()
+        .filter(|remote| remote.transport == GitTransport::Local)
+    else {
+        return Ok(());
+    };
+    let refuse = |why: &str| {
+        Err(ToolError::GitRefused(format!(
+            "remote `{}` is the local path `{}`, {why}",
+            push.remote, remote.display
+        )))
+    };
+    let path = match remote.display.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file://") => {
+            let path = &remote.display[7..];
+            if path.contains('%') {
+                return refuse("whose percent-encoding is not supported");
+            }
+            // `file:///C:/repo` names a drive on Windows.
+            match path.strip_prefix('/') {
+                Some(drive) if cfg!(windows) && drive.get(1..2) == Some(":") => drive,
+                _ => path,
+            }
+        }
+        _ => &remote.display,
+    };
+    // Git tries these spellings of a repository path in turn.
+    let found: Vec<_> = ["", ".git", "/.git", ".git/.git"]
+        .iter()
+        .filter_map(|suffix| fs::canonicalize(ctx.root.root().join(format!("{path}{suffix}"))).ok())
+        .collect();
+    if found.is_empty() {
+        return refuse("which does not exist");
+    }
+    if found.iter().any(|path| path.starts_with(ctx.root.root())) {
+        return refuse(
+            "inside the workspace; pushing there would run that repository's hooks outside the \
+             sandbox",
+        );
+    }
+    Ok(())
+}
+
 pub(crate) struct GitPush {
     descriptor: ToolDescriptor,
 }
@@ -254,6 +375,8 @@ impl Tool for GitPush {
         let input: PushInput = parse_input(input)?;
         validate_push(&input)?;
         let root = require_repository(ctx)?;
+        let push = push_destination(&ctx.root, &input.remote);
+        check_destination(ctx, &push)?;
         let summary = format!("git push {} {}", input.remote, input.branch);
         let facts = PlanFacts {
             paths: vec![root],
@@ -261,7 +384,7 @@ impl Tool for GitPush {
                 targets: Vec::new(),
                 unresolved: vec![format!("git remote `{}`", input.remote)],
             }),
-            push: Some(push_destination(&ctx.root, &input.remote)),
+            push: Some(push),
             remote_write: true,
             ..PlanFacts::default()
         };
@@ -281,13 +404,26 @@ impl Tool for GitPush {
         let input: PushInput = parse_input(plan.input().clone())?;
         validate_push(&input)?;
         // Git resolves the remote again, so it must still be what was planned.
-        if plan.facts().push.as_ref() != Some(&push_destination(&ctx.root, &input.remote)) {
+        let push = push_destination(&ctx.root, &input.remote);
+        if plan.facts().push.as_ref() != Some(&push) {
             return Err(ToolError::PlanMismatch(format!(
                 "the push destination of remote `{}` changed since it was planned",
                 input.remote
             )));
         }
-        let mut args = vec!["push".to_owned(), "--porcelain".to_owned()];
+        check_destination(ctx, &push)?;
+        refuse_repository_commands(ctx, plan, permit)?;
+        let mut args: Vec<String> = [
+            "push",
+            "--porcelain",
+            // Submodules are pushed by their own configuration, and signing runs a
+            // configured program.
+            "--no-recurse-submodules",
+            "--no-signed",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
         if input.set_upstream {
             args.push("--set-upstream".to_owned());
         }
@@ -302,6 +438,7 @@ impl Tool for GitPush {
             GitRun {
                 writes: true,
                 network: true,
+                protocols: Some(allowed_protocols(&push)),
             },
             None,
         )?;

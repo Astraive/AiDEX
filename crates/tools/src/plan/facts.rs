@@ -99,6 +99,10 @@ pub struct PlanFacts {
     pub push: Option<PushDestination>,
     /// The call has an irreversible destructive effect (recursive delete).
     pub destructive: bool,
+    /// The call runs a program that may execute commands the workspace configures (git
+    /// filters, signing programs), so its processes need at least the `restricted`
+    /// sandbox and never run without it, whatever policy allows.
+    pub contained: bool,
     /// The call writes to a remote system (push).
     pub remote_write: bool,
     /// Further actions the call performs that policy must evaluate separately (for

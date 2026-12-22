@@ -376,7 +376,10 @@ impl ProcessLauncher for SandboxLauncher {
                     "the permit was issued for another session or workspace".into(),
                 ));
             }
-            (grant.level, grant.secrets.clone())
+            (
+                grant.level.max(request.minimum_level()),
+                grant.secrets.clone(),
+            )
         };
         let scratch = self.scratch("run").map_err(LaunchError::Io)?;
         let result = self.run(request, cancel, level, &secrets, &scratch);

@@ -260,6 +260,10 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
         });
     }
     let mut combined = combine(&decisions);
+    if plan.facts().contained {
+        // Whatever policy allows, repository-configured programs need a sandbox.
+        combined.sandbox = combined.sandbox.max(SandboxLevel::Restricted);
+    }
     // A grant covers one known destination; an unknown one is approved each time.
     if let Verdict::RequireApproval { scope_options, .. } = &mut combined.verdict
         && plan
