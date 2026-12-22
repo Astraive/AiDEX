@@ -188,13 +188,25 @@ impl NativeEngine {
             let result = if call.name == AGENT_SPAWN {
                 let input: crate::children::SpawnArgs =
                     serde_json::from_str(&call.arguments).map_err(|_| "invalid child arguments")?;
-                let child = self.start(
+                match self.start(
                     &run.session_id,
                     &input.prompt,
                     &format!("child:{}:{}", id, call.id),
                     Some(id.into()),
-                )?;
-                serde_json::json!({"child_run_id":child.id,"status":child.status}).to_string()
+                ) {
+                    Ok(child) => serde_json::json!({"child_run_id":child.id,"status":child.status})
+                        .to_string(),
+                    Err(error) if error.starts_with(crate::children::CHILD_LIMIT) => {
+                        serde_json::json!({
+                            "is_error": true,
+                            "code": "validation_error",
+                            "message": error,
+                            "effect": "not_started"
+                        })
+                        .to_string()
+                    }
+                    Err(error) => return Err(error),
+                }
             } else {
                 let input: crate::children::ResultArgs = serde_json::from_str(&call.arguments)
                     .map_err(|_| "invalid child result arguments")?;

@@ -2607,6 +2607,133 @@ fn agent_orchestrate_persists_roles_dependencies_and_waits_for_prerequisites() {
         assert_eq!(child.task_node_id.as_deref(), Some(node.id.as_str()));
     }
 }
+/// A graph of `workers` workers and the verifier of their work.
+fn graph_arguments(workers: usize) -> String {
+    let ids = (0..workers)
+        .map(|i| format!("work-{i}"))
+        .collect::<Vec<_>>();
+    let mut nodes = ids
+        .iter()
+        .map(|id| serde_json::json!({"id":id,"prompt":"Work","role":"worker","step_budget":2}))
+        .collect::<Vec<_>>();
+    nodes.push(serde_json::json!({"id":"verify","prompt":"Verify","role":"verifier","depends_on":ids,"step_budget":2}));
+    serde_json::json!({"max_parallel":1,"max_steps":8,"nodes":nodes}).to_string()
+}
+
+/// One turn calling `calls` (tool, arguments) in order, with ids `call-<n>`.
+fn child_calls(calls: &[(&str, String)]) -> FakeTurn {
+    FakeTurn::tool_calls(
+        calls
+            .iter()
+            .enumerate()
+            .map(|(i, (name, arguments))| ToolCall {
+                provider_metadata: None,
+                id: format!("call-{i}"),
+                name: (*name).into(),
+                arguments: arguments.clone(),
+            })
+            .collect(),
+    )
+}
+
+/// The results of the run's [`child_calls`], in order.
+fn child_call_results(e: &NativeEngine, run: &str) -> Vec<serde_json::Value> {
+    e.store()
+        .run(run)
+        .unwrap()
+        .transcript
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .map(|message| serde_json::from_str(&message.content).unwrap())
+        .collect()
+}
+
+fn assert_child_limit(result: &serde_json::Value) {
+    assert_eq!(result["is_error"], true, "{result}");
+    assert_eq!(result["code"], "validation_error");
+    assert_eq!(result["effect"], "not_started");
+    let message = result["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("child count limit reached"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_graph_that_would_exceed_the_child_limit_is_refused_before_any_worker_starts() {
+    // One spawned child leaves three places: a four-task graph has no room
+    // for its verifier.
+    let mut turns = vec![child_calls(&[
+        ("agent_spawn", r#"{"prompt":"look"}"#.into()),
+        ("agent_orchestrate", graph_arguments(3)),
+    ])];
+    turns.extend((0..4).map(|_| FakeTurn::text("done")));
+    let (_drive, _ws, e, s, _p, _events) = fixture(turns, Mode::Agent);
+    let root = e.start(&s, "delegate", "spawn-then-graph", None).unwrap();
+    let done = wait(&e, &root.id);
+    assert_eq!(done.status, RunStatus::Completed, "{:?}", done.error);
+    let results = child_call_results(&e, &root.id);
+    assert!(results[0]["child_run_id"].is_string(), "{}", results[0]);
+    assert_child_limit(&results[1]);
+    let session = e.store().get(&s).unwrap();
+    assert!(session.task_graphs.is_empty());
+    assert_eq!(session.runs.len(), 2, "only the root and its spawned child");
+
+    // An accepted graph's tasks count before they start.
+    let (_drive, _ws, e, s, _p, _events) = fixture(
+        vec![
+            child_calls(&[
+                ("agent_orchestrate", graph_arguments(2)),
+                ("agent_orchestrate", graph_arguments(2)),
+            ]),
+            FakeTurn::text("One graph was accepted."),
+            FakeTurn::text("work"),
+            FakeTurn::text("work"),
+            FakeTurn::text(r#"{"passed":true,"summary":"verified"}"#),
+            FakeTurn::text("done"),
+        ],
+        Mode::Agent,
+    );
+    let root = e.start(&s, "delegate", "two-graphs", None).unwrap();
+    let done = wait(&e, &root.id);
+    assert_eq!(done.status, RunStatus::Completed, "{:?}", done.error);
+    let results = child_call_results(&e, &root.id);
+    assert_eq!(results[0]["task_count"], 3, "{}", results[0]);
+    assert_child_limit(&results[1]);
+    let session = e.store().get(&s).unwrap();
+    assert_eq!(session.task_graphs.len(), 1);
+    assert_eq!(session.task_graphs[0].status, TaskGraphStatus::Completed);
+    assert_eq!(session.runs.len(), 4);
+}
+
+#[test]
+fn a_spawn_cannot_take_a_slot_reserved_by_a_graph() {
+    let (_drive, _ws, e, s, _p, _events) = fixture(
+        vec![
+            child_calls(&[
+                ("agent_orchestrate", graph_arguments(3)),
+                ("agent_spawn", r#"{"prompt":"look"}"#.into()),
+            ]),
+            FakeTurn::text("The graph was accepted."),
+            FakeTurn::text("work"),
+            FakeTurn::text("work"),
+            FakeTurn::text("work"),
+            FakeTurn::text(r#"{"passed":true,"summary":"verified"}"#),
+            FakeTurn::text("done"),
+        ],
+        Mode::Agent,
+    );
+    let root = e.start(&s, "delegate", "graph-then-spawn", None).unwrap();
+    let done = wait(&e, &root.id);
+    assert_eq!(done.status, RunStatus::Completed, "{:?}", done.error);
+    let results = child_call_results(&e, &root.id);
+    assert_eq!(results[0]["task_count"], 4, "{}", results[0]);
+    assert_child_limit(&results[1]);
+    let graph = saved_graph(&e, &s, &root.id);
+    assert_eq!(graph.status, TaskGraphStatus::Completed);
+    assert_eq!(e.store().get(&s).unwrap().runs.len(), 5);
+}
+
 #[test]
 fn graph_nodes_cannot_spawn_unaccounted_children() {
     let (_drive, _ws, e, s, p, _events) = fixture(

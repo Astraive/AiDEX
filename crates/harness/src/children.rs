@@ -2,11 +2,14 @@
 //! parent that finishes a turn while its children still work waits for them
 //! ([`NativeEngine::settle_children`]) and reads their results before it
 //! completes.
-use crate::{NativeEngine, native_tools::AGENT_RESULT, prompt::result_names, untrusted::bounded};
+use crate::{
+    NativeEngine, engine::relock, native_tools::AGENT_RESULT, prompt::result_names,
+    untrusted::bounded,
+};
 use aidex_core::CancelToken;
 use aidex_native_sessions::{
-    Run, RunStatus, TaskGraph, TaskGraphStatus, TaskNode, TaskNodeStatus, TaskVerification,
-    WorkerRole,
+    Run, RunStatus, SessionDetail, TaskGraph, TaskGraphStatus, TaskNode, TaskNodeStatus,
+    TaskVerification, WorkerRole,
 };
 use aidex_providers::{ChatMessage, Role};
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Most children one run starts, finished ones and graph tasks included.
+const MAX_CHILDREN: usize = 4;
+/// How the refusal of a child beyond [`MAX_CHILDREN`] starts. Nothing was
+/// started, so a model that asked for it reads the refusal and adjusts.
+pub(crate) const CHILD_LIMIT: &str = "child count limit reached";
 /// Longest a parent waits for its active children.
 const MAX_CHILD_WAIT: Duration = Duration::from_secs(10 * 60);
 /// About the most bytes of child results one message carries.
@@ -87,6 +95,49 @@ pub(crate) const GRAPH_INPUT_BYTES: usize = 32 * 1024;
 struct ExactTaskVerification {
     passed: bool,
     summary: String,
+}
+
+/// Refuse `new` children of `parent` beyond [`MAX_CHILDREN`]. The children it
+/// started and the tasks its unfinished graphs have yet to start both count:
+/// a graph accepted without room for its verifier would fail only after its
+/// workers changed files. A task starting takes its own reserved place.
+pub(crate) fn check_child_limit(
+    session: &SessionDetail,
+    parent: &str,
+    new: usize,
+    task: bool,
+) -> Result<(), String> {
+    let started = session
+        .runs
+        .iter()
+        .filter(|run| run.parent_run_id.as_deref() == Some(parent))
+        .count();
+    let reserved = if task {
+        0
+    } else {
+        session
+            .task_graphs
+            .iter()
+            .filter(|graph| {
+                graph.root_run_id == parent
+                    && matches!(
+                        graph.status,
+                        TaskGraphStatus::Pending
+                            | TaskGraphStatus::Running
+                            | TaskGraphStatus::Interrupted
+                    )
+            })
+            .flat_map(|graph| &graph.nodes)
+            .filter(|node| node.run_id.is_none())
+            .count()
+    };
+    if started + reserved + new > MAX_CHILDREN {
+        return Err(format!(
+            "{CHILD_LIMIT}: a run starts at most {MAX_CHILDREN} children; {started} started, \
+             {reserved} reserved by unfinished task graphs, {new} requested"
+        ));
+    }
+    Ok(())
 }
 
 impl NativeEngine {
@@ -228,6 +279,8 @@ impl NativeEngine {
             }
         }
         session.validate_task_graph(&graph)?;
+        // A child being started counts the reserved places under this lock.
+        let _guard = relock(&self.operations);
         self.store.update(&session.id, |stored| {
             if !stored
                 .runs
@@ -237,6 +290,7 @@ impl NativeEngine {
                 return Err("agent_orchestrate requires an active parent run".into());
             }
             stored.validate_task_graph(&graph)?;
+            check_child_limit(stored, parent, graph.nodes.len(), false)?;
             stored.task_graphs.push(graph.clone());
             Ok(())
         })?;

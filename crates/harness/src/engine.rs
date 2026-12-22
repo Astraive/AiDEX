@@ -1,6 +1,7 @@
 use crate::{
     attachments::{CONTEXT_TOO_LARGE_FOR_RUNTIME, Prefetched, unsupported},
     broker::{Broker, Prepared},
+    children::check_child_limit,
     extensions::{Extensions, NoExtensions},
     native_tools::{ExtensionPlan, McpTarget},
     runtimes::RuntimeLaunch,
@@ -303,13 +304,9 @@ impl NativeEngine {
             if !r.status.active() || relock(&self.cancelling).contains_key(parent) {
                 return Err("child requires an active parent".into());
             }
-            if s.runs
-                .iter()
-                .filter(|r| r.parent_run_id.as_ref() == Some(parent))
-                .count()
-                >= 4
-            {
-                return Err("child count limit reached".into());
+            // A retried command starts nothing: its child is already counted.
+            if !retry {
+                check_child_limit(&s, parent, 1, options.task.is_some())?;
             }
             let mut depth = 1;
             let mut ancestor = r.parent_run_id;
