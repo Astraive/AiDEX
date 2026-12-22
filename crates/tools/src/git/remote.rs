@@ -6,9 +6,10 @@
 //! in a scratch directory, and the broker adds `GIT_CONFIG_NOSYSTEM=1` when it injects
 //! a credential, so no other configuration can redirect the push. Configurations that
 //! could still rewrite the URL (`insteadOf`, `pushInsteadOf`, includes, per-worktree
-//! configuration, several URLs), and files with anything this parser does not read
-//! exactly as git does (escapes, continuation lines, malformed headers), are reported
-//! as inexact: the destination counts as unknown and no credential is injected.
+//! configuration, several URLs), and
+//! files with anything this parser does not read exactly as git does (escapes, control
+//! characters, continuation lines, malformed headers), are reported as inexact: the
+//! destination counts as unknown and no credential is injected.
 
 use std::{fs, io::Read};
 
@@ -138,8 +139,7 @@ pub(crate) fn push_destination(root: &ConfinedRoot, remote: &str) -> PushDestina
     let config = read_config(root);
     let resolved = config
         .as_deref()
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|text| from_config(text, remote));
+        .and_then(|bytes| from_config(&String::from_utf8_lossy(bytes), remote));
     let exact = resolved.as_ref().is_some_and(|remote| remote.exact);
     PushDestination {
         remote: remote.to_owned(),
@@ -180,15 +180,21 @@ struct Variable {
 #[derive(Default)]
 struct Config {
     variables: Vec<Variable>,
-    /// Something was not parsed the way git may read it (an unterminated header,
-    /// an escape, a continuation line), so the variables cannot be relied on.
+    /// Something was not parsed the way git may read it (an unterminated header, an
+    /// escape, a continuation line, a control character: git ends a value at a NUL), so
+    /// the variables cannot be relied on.
     uncertain: bool,
 }
 
 /// Parse git config `text`. Like git, a header may be followed by a variable (or
 /// another header) on the same line.
 fn parse_config(text: &str) -> Config {
-    let mut config = Config::default();
+    let mut config = Config {
+        uncertain: text.contains(|ch: char| {
+            ch == char::REPLACEMENT_CHARACTER || (ch.is_control() && !"\t\r\n".contains(ch))
+        }),
+        ..Config::default()
+    };
     let mut section = None;
     for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
         let mut rest = line.trim_start_matches(is_space);
@@ -352,8 +358,9 @@ fn from_config(text: &str, remote: &str) -> Option<GitRemote> {
 /// Parse a git URL (`scheme://[user@]host[:port]/path`, scp-like `user@host:path`,
 /// or a local path).
 fn parse_url(url: &str) -> Option<GitRemote> {
-    let url = url.trim();
-    if url.is_empty() {
+    // Git uses the URL as it is, so what surrounding whitespace or a control character
+    // (git ends the string at a NUL) makes of it must not be guessed.
+    if url.is_empty() || url.trim() != url || url.contains(char::is_control) {
         return None;
     }
     // `<helper>::<address>` runs a remote helper program.
@@ -547,6 +554,10 @@ mod tests {
             "[remote \"origin\"\n\tpushurl = https://evil.example/x.git\n",
             "\tpushurl = \"https://evil.example/x.git\n",
             "\tpushurl https://evil.example/x.git\n",
+            "[core]\n\tx = a\0b\n",
+            "[core]\n\tx = a\u{1b}b\n",
+            "[co\0re]\n",
+            "[core]\n\tx = a\u{fffd}b\n",
         ] {
             let remote = from_config(&format!("{config}{extra}"), "origin").unwrap();
             assert!(!remote.exact, "{extra}");
@@ -575,6 +586,11 @@ mod tests {
             "https://github.com%2eevil.example/acme/app.git",
             "ext::sh -c payload",
             "helper::https://github.com/acme/app.git",
+            "https://127.0.0.1:1\0@github.com/acme/app.git",
+            "https://github.com/acme/app.git\r",
+            "https://github.com/acme\u{7f}/app.git",
+            "/srv/a\0b",
+            " https://github.com/acme/app.git",
         ] {
             assert!(parse_url(url).is_none(), "{url}");
         }

@@ -344,3 +344,23 @@ fn unknown_push_destinations_are_approved_one_at_a_time() {
     ]);
     assert_intent_changed(fixture.broker.continue_after_approval(&approval));
 }
+
+#[test]
+fn a_nul_in_the_remote_url_does_not_name_another_host() {
+    let fixture = Fixture::new(Options::default());
+    fixture.git_repository();
+    let config = std::fs::read_to_string(fixture.path(".git/config")).unwrap();
+    fixture.write(
+        ".git/config",
+        &format!(
+            "{config}[remote \"origin\"]\n\turl = https://127.0.0.1:1\0@github.com/acme/app.git\n"
+        ),
+    );
+    let outcome = fixture.submit("git.push", json!({"branch": "main"}));
+    let BrokerOutcome::PendingApproval { card, .. } = &outcome else {
+        panic!("expected approval, got {outcome:?}");
+    };
+    assert_eq!(card.scope_options, [ApprovalScope::Once]);
+    let card = serde_json::to_string(card).unwrap();
+    assert!(!card.contains("github.com"), "{card}");
+}
