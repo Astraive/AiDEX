@@ -5,7 +5,7 @@ use super::event_id;
 use aidex_core::EntityId;
 use aidex_events::{
     EventKind, Question, QuestionStatus, TodoItem, TodoPhase, ToolDetailPart,
-    redact::{redact_text, truncate_text},
+    redact::{MAX_TEXT_BYTES, redact_text, truncate_text},
 };
 use aidex_native_sessions::RuntimeEvent;
 
@@ -17,7 +17,8 @@ const LIST_ITEMS: usize = 100;
 /// Most bytes of one text in those lists.
 const LIST_TEXT_BYTES: usize = 1024;
 /// Most bytes of the questions of one request. They are refused rather than
-/// cut: the user cannot answer what is not shown.
+/// cut, as is a single text the event log would cut: the user cannot answer
+/// what is not shown.
 const QUESTION_BYTES: usize = 64 * 1024;
 
 /// The live event for `event` of run `run`, or `None` for an event that is not
@@ -174,8 +175,20 @@ fn open_questions(status: QuestionStatus, questions: &[Question]) -> Result<Vec<
     let bytes = serde_json::to_string(questions)
         .map_err(|error| error.to_string())?
         .len();
-    if questions.is_empty() || bytes > QUESTION_BYTES {
+    let whole = questions
+        .iter()
+        .flat_map(question_texts)
+        .all(|text| text.len() <= MAX_TEXT_BYTES);
+    if questions.is_empty() || bytes > QUESTION_BYTES || !whole {
         return Err("runtime asked no question or more than fits one request".into());
     }
     Ok(questions.to_vec())
+}
+
+fn question_texts(question: &Question) -> impl Iterator<Item = &String> {
+    let options = question
+        .options
+        .iter()
+        .flat_map(|option| std::iter::once(&option.label).chain(&option.description));
+    [&question.id, &question.text].into_iter().chain(options)
 }

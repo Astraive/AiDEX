@@ -1218,9 +1218,19 @@ fn tool_details_need_agent_mode_and_questions_must_fit() {
             multiple: false,
         }],
     };
-    let (run, emitted) = report(&e, &events, &s, vec![question("x".repeat(100_000))]);
-    assert_eq!(run.status, RunStatus::Failed);
-    assert!(!emitted.iter().any(EventKind::is_live_detail));
+    // Too long for one request, and too long for one text of an event.
+    for bytes in [100_000, 16 * 1024 + 1] {
+        let (run, emitted) = report(&e, &events, &s, vec![question("x".repeat(bytes))]);
+        assert_eq!(run.status, RunStatus::Failed, "{bytes}");
+        assert!(!emitted.iter().any(EventKind::is_live_detail));
+    }
+    let (run, emitted) = report(&e, &events, &s, vec![question("x".repeat(16 * 1024))]);
+    assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+    assert!(
+        !serde_json::to_string(&emitted)
+            .unwrap()
+            .contains("TRUNCATED")
+    );
 
     // A long list is cut to what one event holds.
     let item = |index| TodoItem {

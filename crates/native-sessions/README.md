@@ -69,7 +69,7 @@ Users send images, PDFs and text files with a message. Bytes reach the store thr
 
 ### Live details
 
-Besides its text, tool progress and approval requests, an adapter may report details of a turn: `ThinkingDelta`, `ToolDetail`, `Usage`, `Todos`, `Subagent`, `Queue`, `Question` and `Notice`. The harness passes each on as the `agent.*` or `tool.detail` event of the same name (`protocol/events/README.md`) and stores none of them, so an adapter must not rely on them for anything the conversation has to keep. They are bounded on the way: a tool text keeps 15 KiB (the end of output, the start of the rest) and says that it was cut, lists keep 100 entries, and questions over 64 KiB fail the run because the user could not answer what is not shown. A `ToolDetail` follows the rules of `ToolProgress`: only in Agent mode and not after a pause. No adapter in this repository reports a live detail yet.
+Besides its text, tool progress and approval requests, an adapter may report details of a turn: `ThinkingDelta`, `ToolDetail`, `Usage`, `Todos`, `Subagent`, `Queue`, `Question` and `Notice`. The harness passes each on as the `agent.*` or `tool.detail` event of the same name (`protocol/events/README.md`) and stores none of them, so an adapter must not rely on them for anything the conversation has to keep. They are bounded on the way: a tool text keeps 15 KiB (the end of output, the start of the rest) and says that it was cut, lists keep 100 entries, and questions over 64 KiB, or with one text over 16 KiB, fail the run because the user could not answer what is not shown. A `ToolDetail` follows the rules of `ToolProgress`: only in Agent mode and not after a pause. No adapter in this repository reports a live detail yet.
 
 ### Open sessions
 
