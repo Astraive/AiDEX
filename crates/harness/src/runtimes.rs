@@ -1,4 +1,6 @@
 //! Injected external execution with the same encrypted history and approvals.
+mod detail;
+
 use crate::{
     NativeEngine,
     engine::{check_runtime_bounds, relock},
@@ -930,6 +932,24 @@ impl NativeEngine {
                 });
                 turn.paused = true;
                 Ok(RuntimeControl::Pause)
+            }
+            RuntimeEvent::ToolDetail { .. } if turn.paused || turn.request.mode != Mode::Agent => {
+                Err("runtime reported a tool call outside an active agent scope".into())
+            }
+            RuntimeEvent::ThinkingDelta { .. }
+            | RuntimeEvent::ToolDetail { .. }
+            | RuntimeEvent::Usage { .. }
+            | RuntimeEvent::Todos { .. }
+            | RuntimeEvent::Subagent { .. }
+            | RuntimeEvent::Queue { .. }
+            | RuntimeEvent::Question { .. }
+            | RuntimeEvent::Notice { .. } => {
+                if let (Some(scope), Some(run)) = (&turn.scope, &turn.agent_id)
+                    && let Some(detail) = detail::live_detail(run, event)?
+                {
+                    let _ = self.events.emit(scope.clone(), detail);
+                }
+                Ok(RuntimeControl::Continue)
             }
         }
     }

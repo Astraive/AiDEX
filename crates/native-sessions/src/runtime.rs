@@ -1,7 +1,10 @@
 //! Injection contract for separately owned external agent adapters.
 //! Resume metadata is private protocol state, never authentication material.
-use crate::{Mode, PermissionMode};
+use crate::{Mode, PermissionMode, RuntimeCapabilities, SharedRuntimeSession};
 use aidex_core::CancelToken;
+use aidex_events::{
+    NoticeLevel, Question, QuestionStatus, SubagentStatus, TodoPhase, TokenUsage, ToolDetailPart,
+};
 use aidex_providers::ChatMessage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -94,6 +97,61 @@ pub enum RuntimeEvent {
         summary: String,
         runtime_ref: Value,
     },
+    // The rest is live detail of the turn. The harness passes it on as the
+    // `agent.*` or `tool.detail` event of the same name (`aidex-events`) and
+    // stores none of it. Report values as the runtime gave them: what it did not
+    // report is `None`.
+    /// Incremental reasoning text.
+    ThinkingDelta {
+        text: String,
+    },
+    /// Text of the call that `ToolProgress` reports under `call_id`, replacing
+    /// the call's previous text of the same `part`. `truncated` tells that some
+    /// of it was already left out.
+    ToolDetail {
+        call_id: String,
+        part: ToolDetailPart,
+        text: String,
+        truncated: bool,
+    },
+    /// What the run used so far, replacing the previous report.
+    Usage {
+        usage: TokenUsage,
+    },
+    /// The whole todo list.
+    Todos {
+        phases: Vec<TodoPhase>,
+    },
+    /// The latest state of an agent the runtime started itself; `id` is the
+    /// runtime's own name for it.
+    Subagent {
+        id: String,
+        name: String,
+        status: SubagentStatus,
+        description: Option<String>,
+        current_tool: Option<String>,
+        tool_calls: Option<u64>,
+        tokens: Option<u64>,
+    },
+    /// The messages waiting for the turn: `steering` joins it, `queued` follows.
+    Queue {
+        steering: Vec<String>,
+        queued: Vec<String>,
+    },
+    /// Questions for the user, or (`status`) that they are no longer open.
+    /// `request_id` names them in [`crate::LiveRuntimeSession::respond`].
+    Question {
+        request_id: String,
+        status: QuestionStatus,
+        questions: Vec<Question>,
+    },
+    /// A message from the runtime itself, for example that it compacts its
+    /// context or repeats a request; `source` names the part it came from.
+    Notice {
+        level: NoticeLevel,
+        message: String,
+        source: Option<String>,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeControl {
@@ -123,6 +181,21 @@ impl std::fmt::Display for RuntimeError {
     }
 }
 impl std::error::Error for RuntimeError {}
+impl RuntimeError {
+    /// `code` of an action the runtime, or the version in use, does not have.
+    pub const UNSUPPORTED: &str = "unsupported";
+    /// The [`UNSUPPORTED`](Self::UNSUPPORTED) error for `action`, which reads
+    /// like "steering" in its message.
+    pub fn unsupported(action: &str) -> Self {
+        Self {
+            code: Self::UNSUPPORTED.into(),
+            message: format!("this runtime does not support {action}"),
+        }
+    }
+    pub fn is_unsupported(&self) -> bool {
+        self.code == Self::UNSUPPORTED
+    }
+}
 
 /// Whether a saved `runtime_ref` is bound to a native branch and snapshot, so
 /// `RuntimeOperation::Resume` may continue it: an object whose
@@ -178,4 +251,20 @@ pub trait RuntimeExecutor: Send + Sync {
     /// idempotent; a reference that names nothing of this runtime's is
     /// ignored. The default keeps nothing to forget.
     fn forget(&self, _runtime_ref: &Value) {}
+    /// What open sessions of this runtime can do. The default offers nothing.
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities::default()
+    }
+    /// Open a session for the conversation of `request` that stays open between
+    /// turns. `request` names the session's scope (workspace, permissions,
+    /// model, saved reference); its messages are sent with
+    /// [`crate::LiveRuntimeSession::send`], not here. The default refuses with
+    /// [`RuntimeError::UNSUPPORTED`], and [`execute`](Self::execute) then runs
+    /// every turn.
+    fn open_session(
+        &self,
+        _request: &RuntimeRequest,
+    ) -> Result<SharedRuntimeSession, RuntimeError> {
+        Err(RuntimeError::unsupported("open sessions"))
+    }
 }

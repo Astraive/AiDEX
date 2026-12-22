@@ -1,6 +1,9 @@
 //! Injected external boundary through real encrypted history and approval state.
 use aidex_core::CancelToken;
-use aidex_events::{Cursor, EventError, EventKind, EventScope, EventSink, MemoryEventSink};
+use aidex_events::{
+    Cursor, EventError, EventKind, EventScope, EventSink, MemoryEventSink, NoticeLevel, Question,
+    QuestionStatus, SubagentStatus, TodoItem, TodoPhase, TodoStatus, TokenUsage, ToolDetailPart,
+};
 use aidex_harness::{CONTEXT_TOO_LARGE_FOR_RUNTIME, NativeEngine};
 use aidex_native_sessions::*;
 use aidex_providers::{ChatMessage, NoVault, OfflineMode, ProviderRegistry};
@@ -956,6 +959,318 @@ fn a_changed_identity_within_one_launch_fails_the_run() {
             .as_deref()
             .is_some_and(|e| e.contains("identity changed"))
     );
+}
+
+/// Reports a list of events, until it is told to pause, and completes.
+struct Reporter(Vec<RuntimeEvent>);
+impl RuntimeExecutor for Reporter {
+    fn descriptor(&self) -> RuntimeDescriptor {
+        RuntimeDescriptor {
+            id: "fixture-runtime".into(),
+            name: "reporter".into(),
+            modes: vec![Mode::Chat, Mode::Agent],
+            permission_modes: vec![PermissionMode::Supervised],
+            supports_resume: false,
+            supports_approvals: false,
+        }
+    }
+    fn validate(&self, _: &RuntimeRequest) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn execute(
+        &self,
+        _: &RuntimeRequest,
+        on: &mut dyn FnMut(&RuntimeEvent) -> RuntimeControl,
+        _: &CancelToken,
+    ) -> Result<RuntimeResponse, RuntimeError> {
+        for event in &self.0 {
+            if on(event) == RuntimeControl::Pause {
+                break;
+            }
+        }
+        Ok(RuntimeResponse {
+            status: RuntimeStatus::Completed,
+            runtime_ref: None,
+            message: Some(ChatMessage::assistant("done")),
+        })
+    }
+}
+
+/// Run one turn that reports `reported`; the settled run and what was emitted.
+fn report(
+    engine: &Arc<NativeEngine>,
+    events: &MemoryEventSink,
+    session: &str,
+    reported: Vec<RuntimeEvent>,
+) -> (Run, Vec<EventKind>) {
+    events.take();
+    engine
+        .synchronize_runtimes(vec![Arc::new(Reporter(reported))])
+        .unwrap();
+    let command = id("command").unwrap();
+    let run = engine.start(session, "prompt", &command, None).unwrap();
+    let run = wait(engine, &run.id);
+    let kinds = events.take().into_iter().map(|envelope| envelope.event);
+    (run, kinds.collect())
+}
+
+fn tool_detail(part: ToolDetailPart, text: &str) -> RuntimeEvent {
+    RuntimeEvent::ToolDetail {
+        call_id: "call_1|fc_1".into(),
+        part,
+        text: text.into(),
+        truncated: false,
+    }
+}
+
+#[test]
+fn live_details_of_a_runtime_reach_clients_and_are_not_stored() {
+    let events = Arc::new(MemoryEventSink::new());
+    let (_d, _ws, e, s) = fixture_with_events("runtime-model", events.clone());
+    let progress = |status| RuntimeEvent::ToolProgress {
+        call_id: "call_1|fc_1".into(),
+        tool_name: "bash".into(),
+        status,
+        summary: "finished".into(),
+    };
+    let questions = vec![Question {
+        id: "q1".into(),
+        text: "LIVEDETAIL which one?".into(),
+        options: vec![],
+        multiple: false,
+    }];
+    let usage = TokenUsage {
+        input_tokens: Some(1200),
+        cost_micro_usd: Some(4100),
+        ..TokenUsage::default()
+    };
+    let (run, emitted) = report(
+        &e,
+        &events,
+        &s,
+        vec![
+            RuntimeEvent::ThinkingDelta {
+                text: "LIVEDETAIL thinking".into(),
+            },
+            progress(RuntimeToolStatus::Started),
+            tool_detail(
+                ToolDetailPart::Arguments,
+                r#"{"command":"echo LIVEDETAIL"}"#,
+            ),
+            tool_detail(ToolDetailPart::Output, "LIVEDETAIL\n"),
+            progress(RuntimeToolStatus::Completed),
+            RuntimeEvent::Usage { usage },
+            RuntimeEvent::Todos {
+                phases: vec![TodoPhase {
+                    name: "Build".into(),
+                    items: vec![TodoItem {
+                        text: "LIVEDETAIL item".into(),
+                        status: TodoStatus::Blocked,
+                    }],
+                }],
+            },
+            RuntimeEvent::Subagent {
+                id: "0-Review".into(),
+                name: "reviewer".into(),
+                status: SubagentStatus::Running,
+                description: Some("LIVEDETAIL review".into()),
+                current_tool: None,
+                tool_calls: Some(2),
+                tokens: None,
+            },
+            RuntimeEvent::Queue {
+                steering: vec![],
+                queued: vec!["LIVEDETAIL later".into()],
+            },
+            RuntimeEvent::Question {
+                request_id: "ask_1".into(),
+                status: QuestionStatus::Asked,
+                questions: questions.clone(),
+            },
+            RuntimeEvent::Question {
+                request_id: "ask_1".into(),
+                status: QuestionStatus::Cancelled,
+                questions: questions.clone(),
+            },
+            RuntimeEvent::Notice {
+                level: NoticeLevel::Warning,
+                message: "LIVEDETAIL compacting".into(),
+                source: Some("compaction".into()),
+            },
+        ],
+    );
+    assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+
+    let run_id = aidex_core::EntityId::new(&run.id).unwrap();
+    let details: Vec<_> = emitted
+        .iter()
+        .filter(|kind| kind.is_live_detail())
+        .collect();
+    let names: Vec<_> = details.iter().map(|kind| kind.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "agent.thinking_delta",
+            "tool.detail",
+            "tool.detail",
+            "agent.usage",
+            "agent.todos",
+            "agent.subagent",
+            "agent.queue",
+            "agent.question",
+            "agent.question",
+            "agent.notice",
+        ]
+    );
+    // Details of a call join the events of its progress.
+    let started = emitted.iter().find_map(|kind| match kind {
+        EventKind::ToolStarted { call_id, .. } => Some(call_id.clone()),
+        _ => None,
+    });
+    let EventKind::ToolDetail {
+        call_id,
+        part,
+        text,
+        truncated,
+        ..
+    } = details[1]
+    else {
+        panic!("{:?}", details[1])
+    };
+    assert_eq!(Some(call_id), started.as_ref());
+    assert_eq!(*part, ToolDetailPart::Arguments);
+    assert_eq!(text, r#"{"command":"echo LIVEDETAIL"}"#);
+    assert!(!truncated);
+    assert_eq!(
+        *details[3],
+        EventKind::AgentUsage {
+            agent_id: run_id.clone(),
+            usage
+        }
+    );
+    let asked = |status, questions| EventKind::AgentQuestion {
+        agent_id: run_id.clone(),
+        request_id: "ask_1".into(),
+        status,
+        questions,
+    };
+    assert_eq!(*details[7], asked(QuestionStatus::Asked, questions));
+    // A request that is no longer open shows no question.
+    assert_eq!(*details[8], asked(QuestionStatus::Cancelled, vec![]));
+
+    let stored = serde_json::to_string(&e.store().get(&s).unwrap()).unwrap();
+    assert!(stored.contains("finished"));
+    assert!(!stored.contains("LIVEDETAIL"), "{stored}");
+}
+
+#[test]
+fn long_tool_texts_are_redacted_before_they_are_cut() {
+    let events = Arc::new(MemoryEventSink::new());
+    let (_d, _ws, e, s) = fixture_with_events("runtime-model", events.clone());
+    // Assembled here so that no credential-shaped literal is in the source. The
+    // cut falls inside it: 15 KiB from the end when `tail` follows.
+    let secret = format!("ghp_{}", "FAKE0fake1".repeat(4));
+    let tail = "x".repeat(15 * 1024 - 20);
+    let output = format!("first line\n{secret} {tail}");
+    let (run, emitted) = report(
+        &e,
+        &events,
+        &s,
+        vec![
+            tool_detail(ToolDetailPart::Output, &output),
+            tool_detail(ToolDetailPart::Result, &output),
+        ],
+    );
+    assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+    let texts: Vec<_> = emitted
+        .iter()
+        .filter_map(|kind| match kind {
+            EventKind::ToolDetail {
+                text, truncated, ..
+            } => Some((text, *truncated)),
+            _ => None,
+        })
+        .collect();
+    let [(output, true), (result, true)] = texts[..] else {
+        panic!("{texts:?}")
+    };
+    assert!(output.ends_with(&tail) && !output.contains("first line"));
+    assert!(result.starts_with("first line"));
+    for text in [output, result] {
+        assert!(text.len() <= 16 * 1024);
+        assert!(!text.contains("FAKE0") && !text.contains("fake1"), "{text}");
+        // Cut once, here: the event log had nothing left to cut.
+        assert!(!text.contains("TRUNCATED"));
+    }
+}
+
+#[test]
+fn tool_details_need_agent_mode_and_questions_must_fit() {
+    let events = Arc::new(MemoryEventSink::new());
+    let (_d, _ws, e, s) = fixture_with_events("runtime-model", events.clone());
+    let question = |text: String| RuntimeEvent::Question {
+        request_id: "ask_1".into(),
+        status: QuestionStatus::Asked,
+        questions: vec![Question {
+            id: "q1".into(),
+            text,
+            options: vec![],
+            multiple: false,
+        }],
+    };
+    let (run, emitted) = report(&e, &events, &s, vec![question("x".repeat(100_000))]);
+    assert_eq!(run.status, RunStatus::Failed);
+    assert!(!emitted.iter().any(EventKind::is_live_detail));
+
+    // A long list is cut to what one event holds.
+    let item = |index| TodoItem {
+        text: format!("{index} {}", "y".repeat(5000)),
+        status: TodoStatus::Pending,
+    };
+    let phases = vec![
+        TodoPhase {
+            name: "one".into(),
+            items: (0..60).map(item).collect(),
+        },
+        TodoPhase {
+            name: "two".into(),
+            items: (60..500).map(item).collect(),
+        },
+    ];
+    let (run, emitted) = report(&e, &events, &s, vec![RuntimeEvent::Todos { phases }]);
+    assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+    let shown = emitted.iter().find_map(|kind| match kind {
+        EventKind::AgentTodos { phases, .. } => Some(phases),
+        _ => None,
+    });
+    let shown = shown.expect("a todo list that fits one event");
+    assert_eq!(shown.iter().map(|p| p.items.len()).sum::<usize>(), 100);
+    assert!(shown[1].items[39].text.starts_with("99 "));
+
+    e.store()
+        .update(&s, |session| {
+            session.configuration.mode = Mode::Chat;
+            Ok(())
+        })
+        .unwrap();
+    let (run, emitted) = report(
+        &e,
+        &events,
+        &s,
+        vec![
+            RuntimeEvent::ThinkingDelta {
+                text: "allowed".into(),
+            },
+            tool_detail(ToolDetailPart::Output, "refused"),
+        ],
+    );
+    assert_eq!(run.status, RunStatus::Failed);
+    let names: Vec<_> = emitted
+        .iter()
+        .filter(|kind| kind.is_live_detail())
+        .map(EventKind::name)
+        .collect();
+    assert_eq!(names, ["agent.thinking_delta"]);
 }
 
 /// Records, for each `approval.created`, the status of the run it is for.
