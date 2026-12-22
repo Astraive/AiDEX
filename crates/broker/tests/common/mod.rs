@@ -64,12 +64,12 @@ impl Default for Options {
 }
 
 /// A sandbox on a host that enforces no more than `brokered`, as on Windows: the real
-/// helper behind a probe that finds no Landlock.
+/// helper behind a probe that finds no Landlock or namespaces.
 #[cfg(target_os = "linux")]
 pub fn unrestricted_sandbox(dir: &Path) -> Sandbox {
     use std::os::unix::fs::PermissionsExt;
     let helper = dir.join("helper");
-    let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":true,"user_namespace_error":null,"process_limit":true,"process_limit_error":null,"network_namespace":true,"network_namespace_error":null}"#;
+    let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":false,"user_namespace_error":"disabled by the test","process_limit":false,"process_limit_error":"disabled by the test","network_namespace":false,"network_namespace_error":"disabled by the test"}"#;
     let script = format!(
         "#!/bin/sh\nif [ \"$1\" = --probe ]; then echo '{report}'; else exec '{HELPER}' \"$@\"; fi\n"
     );

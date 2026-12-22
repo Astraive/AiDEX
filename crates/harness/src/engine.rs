@@ -1774,8 +1774,8 @@ mod tests {
     }
 
     /// On a host that enforces no more than `brokered` (Windows), here a sandbox whose
-    /// probe finds no Landlock, runs and desktop inspection use git at that level, and
-    /// refuse a repository that names a program git would run.
+    /// probe finds no Landlock or namespaces, runs and desktop inspection use git at that
+    /// level, and refuse a repository that names a program git would run.
     #[cfg(target_os = "linux")]
     #[test]
     fn git_tools_follow_the_repository_where_restricted_cannot_be_enforced() {
@@ -1787,7 +1787,7 @@ mod tests {
         }
         let (drive, ws, mut engine, session) = engine_fixture(vec![]);
         let helper = drive.path().join("helper");
-        let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":true,"user_namespace_error":null,"process_limit":true,"process_limit_error":null,"network_namespace":true,"network_namespace_error":null}"#;
+        let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":false,"user_namespace_error":"disabled by the test","process_limit":false,"process_limit_error":"disabled by the test","network_namespace":false,"network_namespace_error":"disabled by the test"}"#;
         let script = format!(
             "#!/bin/sh\nif [ \"$1\" = --probe ]; then echo '{report}'; else exec '{}' \"$@\"; fi\n",
             located.helper_path().display()

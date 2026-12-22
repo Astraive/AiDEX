@@ -137,7 +137,18 @@ fn wrappers_do_not_run_a_destructive_command_unasked() {
     std::fs::create_dir(&victim).unwrap();
     for wrapper in ["", "command -p ", "time -p ", "! time -p ", "nice -n 5 "] {
         let command = format!("{wrapper}rm -rf '{}'", victim.display());
-        pending(&fixture.submit("shell.exec", json!({"command": command, "shell": true})));
+        let outcome = fixture.submit("shell.exec", json!({"command": command, "shell": true}));
+        match &outcome {
+            // A host without the sandbox the approved command would need refuses outright.
+            BrokerOutcome::Denied { rule, .. }
+                if !aidex_tools::sandbox_can_contain(fixture.broker.sandbox()) =>
+            {
+                assert_eq!(rule, "broker:sandbox:unavailable");
+            }
+            _ => {
+                pending(&outcome);
+            }
+        }
     }
     assert!(victim.exists());
 }
