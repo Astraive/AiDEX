@@ -187,6 +187,7 @@ fn a_projects_extensions_stay_off() {
             "disabledProviders": ["native", "claude", "codex", "gemini", "opencode", "cursor"],
             "mcp": {"enableProjectConfig": false},
             "debug": {"enabled": false},
+            "task": {"maxRecursionDepth": 0},
         })
     );
     // OMP starts in an empty folder of the launch, never in the project.

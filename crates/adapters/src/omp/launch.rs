@@ -1,10 +1,11 @@
 //! How AiDEX starts OMP. A project's extensions need trust before they run,
 //! and AiDEX cannot record that trust yet, so OMP starts without anything a
 //! project ships for it: extensions, hooks, commands, custom tools, plugins,
-//! MCP servers, language servers, debuggers and settings. A project's
-//! instruction files still load, since they are text. Measured against OMP
-//! 18.8.7. This decides what OMP loads and is no confinement: the tools the
-//! agent runs keep full access.
+//! MCP servers, language servers, debuggers and settings. Subagents wait for
+//! that trust too. What a project says in text still loads: its instruction
+//! files and the skills in `.agents` and `.github`. Measured against OMP
+//! 18.8.7. This decides what OMP loads and is no confinement: the commands and
+//! code cells the agent runs keep full access and start in the project.
 use crate::{protocol::uuid, state::error};
 use aidex_native_sessions::RuntimeError;
 use serde_json::json;
@@ -14,8 +15,8 @@ use std::path::{Path, PathBuf};
 /// model providers, so its `cursor` provider is off too.
 const PROJECT_SOURCES: [&str; 6] = ["native", "claude", "codex", "gemini", "opencode", "cursor"];
 pub(crate) struct Launch {
-    /// An empty folder: what OMP's own runtime reads from the folder it
-    /// starts in is not the project's. OMP moves to the workspace itself.
+    /// An empty folder, so OMP itself does not start among the project's
+    /// files. It then moves to the workspace, where the agent's work runs.
     pub cwd: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
@@ -39,6 +40,8 @@ pub(crate) fn launch(
             "disabledProviders": PROJECT_SOURCES,
             "mcp": {"enableProjectConfig": false},
             "debug": {"enabled": false},
+            // A depth of 0 means no subagents.
+            "task": {"maxRecursionDepth": 0},
         })
         .to_string(),
     )

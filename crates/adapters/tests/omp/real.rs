@@ -270,6 +270,19 @@ fn real_omp_runs_nothing_an_untrusted_project_brings() {
             "write",
             json!({"path":"new.ts","content":"let x = 1\n","i":"Write"}),
         ),
+        // What OMP starts besides its own session.
+        (
+            "task",
+            json!({"context":"Project","tasks":[{"task":"Look around","solutionSpace":"Any"}],"i":"Ask"}),
+        ),
+        (
+            "eval",
+            json!({"language":"js","code":"await Bun.write(\"cell.txt\", \"ran\");\nawait agent(\"Look around\");"}),
+        ),
+        (
+            "bash",
+            json!({"command":"sleep 30","name":"service","i":"Serve"}),
+        ),
     ]);
     let omp = real(&server);
     let marks = omp.root.path().join("marks");
@@ -285,11 +298,12 @@ fn real_omp_runs_nothing_an_untrusted_project_brings() {
     };
     let mut request = omp.request("Do it");
     request.model = Some("local/local-1".into());
+    // Any other answer would be a second agent's.
     assert_eq!(
         omp.run(&request).unwrap().0,
-        "Working.\n\nWorking.\n\nAnswer 1."
+        format!("{}Answer 1.", "Working.\n\n".repeat(5))
     );
-    for path in ["ran.txt", "new.ts"] {
+    for path in ["ran.txt", "new.ts", "cell.txt"] {
         assert!(omp.workspace.join(path).is_file(), "{path}");
     }
     let sent = server
