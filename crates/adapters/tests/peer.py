@@ -37,7 +37,9 @@ if driver=='omp':
         json.dump({'args':sys.argv[3:],'settings':settings,'config_dir':os.environ['PI_CONFIG_DIR'],'starts_beside_home':os.path.samefile(os.path.dirname(os.getcwd()),os.path.dirname(os.environ['HOME'])),'start_files':[n for n in os.listdir() if n!='launches.txt']},f)
     def command():
         line=sys.stdin.readline()
-        if not line: sys.exit(0)
+        if not line:
+            # OMP stops what its commands left running, then ends.
+            open(os.path.join(workspace,'omp-ended.txt'),'w').close(); sys.exit(0)
         # Every line received is kept for the test to check.
         with open(os.path.join(workspace,'omp-received.jsonl'),'a',newline='') as f: f.write(line)
         return json.loads(line)

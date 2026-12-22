@@ -203,6 +203,30 @@ fn real_omp_finishes_a_long_command_that_prints() {
     let requests = server.requests.lock().unwrap();
     assert!(requests.last().unwrap().1.to_string().contains("step 23"));
 }
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_leaves_no_program_running() {
+    let command = "sh -c 'echo $$ > pid.txt; exec sleep 300' > /dev/null 2>&1 &";
+    let server = serve(vec![
+        ("bash", json!({"command":command,"i":"Serve"})),
+        ("bash", json!({"command":"sleep 1","i":"Wait"})),
+    ]);
+    let omp = real(&server);
+    let mut request = omp.request("Serve it");
+    request.model = Some("local/local-1".into());
+    let started = Instant::now();
+    assert_eq!(
+        omp.run(&request).unwrap().0,
+        "Working.\n\nWorking.\n\nAnswer 1."
+    );
+    // It did not keep the finished turn open either.
+    assert!(started.elapsed() < Duration::from_secs(60));
+    let pid = std::fs::read_to_string(omp.workspace.join("pid.txt")).unwrap();
+    let pid: u32 = pid.trim().parse().unwrap();
+    let program = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    assert!(!program.starts_with(b"sleep"), "{pid} still runs");
+}
 /// A project that brings something to run in each place OMP and Claude Code
 /// look. Whatever runs leaves a file named after it in `marks`.
 #[cfg(unix)]

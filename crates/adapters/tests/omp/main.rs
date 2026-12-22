@@ -169,6 +169,12 @@ fn a_recorded_start_and_a_turn_get_only_omp_commands() {
     }
 }
 #[test]
+fn a_finished_omp_ends_by_itself() {
+    let omp = peer("normal");
+    omp.turn().unwrap();
+    assert!(omp.workspace.join("omp-ended.txt").is_file());
+}
+#[test]
 fn a_projects_extensions_stay_off() {
     let omp = peer("normal");
     let launched = || -> Value {
