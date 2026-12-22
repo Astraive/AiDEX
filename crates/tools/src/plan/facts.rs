@@ -4,6 +4,8 @@ use aidex_policy::{Action, IntentAttributes, NetworkTarget, PathClass, PathScope
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::PushDestination;
+
 /// How a planned call uses a path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +94,9 @@ pub struct PlanFacts {
     /// The classified command line for process-running tools.
     pub command: Option<ShellCommand>,
     pub network: Option<NetworkFacts>,
+    /// Where a git push uploads to, as resolved at plan time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push: Option<PushDestination>,
     /// The call has an irreversible destructive effect (recursive delete).
     pub destructive: bool,
     /// The call writes to a remote system (push).

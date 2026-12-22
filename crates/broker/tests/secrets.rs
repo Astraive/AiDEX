@@ -7,18 +7,22 @@ mod common;
 use std::{
     io::{Read, Write},
     net::TcpListener,
+    process::Command,
     sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 
-use aidex_broker::{BrokerOutcome, Principal, approvals::ApprovalResolution};
+use aidex_broker::{
+    ApprovalRefusal, BrokerError, BrokerOutcome, Principal, approvals::ApprovalResolution,
+};
 use aidex_core::EntityId;
+use aidex_policy::ApprovalScope;
 use aidex_vault::{
     ConsumerScope, KdfParams, SecretBytes, SecretKind, SecretName, SecretPolicy, SecretString,
     VaultService, VaultServiceConfig,
 };
-use common::{Fixture, Options};
+use common::{Fixture, Options, assert_completed, pending};
 use serde_json::json;
 
 /// Base64 of `text` (test-local copy, so the assertion does not trust the code under test).
@@ -72,9 +76,8 @@ fn recording_server() -> (u16, Arc<Mutex<Vec<String>>>) {
     (port, requests)
 }
 
-#[test]
-fn git_push_credentials_reach_only_the_child_process() {
-    let (port, requests) = recording_server();
+/// A vault holding `forge-token` for git over HTTP on the loopback `port`.
+fn forge_vault(port: u16) -> (tempfile::TempDir, Arc<VaultService>, String, ConsumerScope) {
     let vault_dir = tempfile::tempdir().unwrap();
     let vault = Arc::new(
         VaultService::open(
@@ -106,7 +109,13 @@ fn git_push_credentials_reach_only_the_child_process() {
             SecretPolicy::new([consumer.clone()]).unwrap(),
         )
         .unwrap();
+    (vault_dir, vault, token, consumer)
+}
 
+#[test]
+fn git_push_credentials_reach_only_the_child_process() {
+    let (port, requests) = recording_server();
+    let (_vault_dir, vault, token, consumer) = forge_vault(port);
     let options = Options {
         vault: Some(vault.clone()),
         ..Options::default()
@@ -187,4 +196,151 @@ fn git_push_credentials_reach_only_the_child_process() {
         assert!(names.contains(&expected), "{names:?}");
     }
     assert!(fixture.event_text().contains("forge-token"));
+}
+
+fn approve(fixture: &Fixture, outcome: &BrokerOutcome, resolution: ApprovalResolution) -> EntityId {
+    let approval = pending(outcome);
+    fixture
+        .broker
+        .resolve_approval(&approval, resolution, &Principal::LocalUser)
+        .unwrap();
+    approval
+}
+
+fn assert_intent_changed(result: Result<BrokerOutcome, BrokerError>) {
+    assert!(
+        matches!(
+            &result,
+            Err(BrokerError::Approval {
+                refusal: ApprovalRefusal::IntentChanged,
+                ..
+            })
+        ),
+        "expected intent_changed, got {result:?}"
+    );
+}
+
+/// A bare repository, and whether anything was pushed to it.
+fn bare_repository() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let status = Command::new("git")
+        .args(["init", "--quiet", "--bare"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    dir
+}
+
+fn received(repository: &tempfile::TempDir) -> bool {
+    let output = Command::new("git")
+        .args(["for-each-ref"])
+        .current_dir(repository.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    !output.stdout.is_empty()
+}
+
+#[test]
+fn an_approved_push_is_refused_when_the_remote_url_changes() {
+    let (first, second) = (bare_repository(), bare_repository());
+    let fixture = Fixture::new(Options::default());
+    fixture.git_repository();
+    let url = |dir: &tempfile::TempDir| dir.path().display().to_string();
+    fixture.git(&["remote", "add", "origin", &url(&first)]);
+    let approval = approve(
+        &fixture,
+        &fixture.submit("git.push", json!({"branch": "main"})),
+        ApprovalResolution::ApproveOnce,
+    );
+    fixture.git(&["remote", "set-url", "origin", &url(&second)]);
+    assert_intent_changed(fixture.broker.continue_after_approval(&approval));
+    assert!(!received(&first) && !received(&second));
+    // Unchanged, the approval still covers the call.
+    fixture.git(&["remote", "set-url", "origin", &url(&first)]);
+    let outcome = fixture.broker.continue_after_approval(&approval).unwrap();
+    assert_completed(&outcome);
+    assert!(received(&first) && !received(&second));
+
+    // Another repository on the same host is another destination.
+    let (port, requests) = recording_server();
+    let url = |path: &str| format!("http://127.0.0.1:{port}/{path}");
+    fixture.git(&["remote", "set-url", "origin", &url("acme/app.git")]);
+    let approval = approve(
+        &fixture,
+        &fixture.submit("git.push", json!({"branch": "main"})),
+        ApprovalResolution::ApproveOnce,
+    );
+    fixture.git(&["remote", "set-url", "origin", &url("evil/app.git")]);
+    assert_intent_changed(fixture.broker.continue_after_approval(&approval));
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_session_grant_does_not_cover_another_repository_on_the_same_host() {
+    let (port, requests) = recording_server();
+    let (_vault_dir, vault, _token, _consumer) = forge_vault(port);
+    let fixture = Fixture::new(Options {
+        vault: Some(vault),
+        ..Options::default()
+    });
+    fixture.git_repository();
+    let url = |path: &str| format!("http://127.0.0.1:{port}/{path}");
+    fixture.git(&["remote", "add", "origin", &url("acme/app.git")]);
+    let push = || fixture.submit("git.push", json!({"branch": "main"}));
+    let outcome = push();
+    let BrokerOutcome::PendingApproval { card, .. } = &outcome else {
+        panic!("expected approval, got {outcome:?}");
+    };
+    let grant = card.session_grant.as_deref().unwrap();
+    assert!(grant.contains(&url("acme/app.git")), "{grant}");
+    let approval = approve(&fixture, &outcome, ApprovalResolution::ApproveSession);
+
+    fixture.git(&["remote", "set-url", "origin", &url("evil/app.git")]);
+    assert_intent_changed(fixture.broker.continue_after_approval(&approval));
+    pending(&push());
+    assert!(requests.lock().unwrap().is_empty());
+
+    // The approved repository needs no new prompt (the test server refuses the push).
+    fixture.git(&["remote", "set-url", "origin", &url("acme/app.git")]);
+    assert!(matches!(push(), BrokerOutcome::Failed { .. }));
+    let requests = requests.lock().unwrap();
+    assert!(!requests.is_empty());
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.contains("/acme/app.git"))
+    );
+}
+
+#[test]
+fn unknown_push_destinations_are_approved_one_at_a_time() {
+    let fixture = Fixture::new(Options::default());
+    fixture.git_repository();
+    let scopes = || {
+        let outcome = fixture.submit("git.push", json!({"branch": "main"}));
+        let BrokerOutcome::PendingApproval { card, .. } = outcome else {
+            panic!("expected approval, got {outcome:?}");
+        };
+        (card.scope_options, card.session_grant, card.warnings.len())
+    };
+    assert_eq!(scopes(), (vec![ApprovalScope::Once], None, 1));
+    fixture.git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
+    assert_eq!(scopes().0, [ApprovalScope::Once, ApprovalScope::Session]);
+    fixture.git(&[
+        "config",
+        "url.https://evil.example/.insteadOf",
+        "https://github.com/",
+    ]);
+    let outcome = fixture.submit("git.push", json!({"branch": "main"}));
+    assert_eq!(scopes(), (vec![ApprovalScope::Once], None, 1));
+    // The real destination is unknown, so any configuration change voids the approval.
+    let approval = approve(&fixture, &outcome, ApprovalResolution::ApproveOnce);
+    fixture.git(&[
+        "config",
+        "url.https://b.example/.insteadOf",
+        "https://github.com/",
+    ]);
+    assert_intent_changed(fixture.broker.continue_after_approval(&approval));
 }

@@ -8,6 +8,7 @@
 mod history;
 mod inspect;
 mod mutate;
+mod remote;
 
 use std::fs;
 
@@ -18,6 +19,7 @@ use aidex_workspace::Access;
 pub(crate) use history::{GitDiff, GitLog, GitShow};
 pub(crate) use inspect::{GitBranch, GitStatus};
 pub(crate) use mutate::{GitCommit, GitPush};
+pub use remote::{GitRemote, GitTransport, PushDestination};
 
 use crate::{
     ExecutionPermit, InputError, LaunchOutcome, LaunchRequest, PathAccess, PlanPath, ToolContext,

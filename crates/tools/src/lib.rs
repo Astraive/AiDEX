@@ -37,6 +37,7 @@ pub use descriptor::{RiskProfile, ToolDescriptor, ToolId, ToolSpec};
 pub use diff::{DiffKind, DiffPreview, FileDiff};
 pub use error::{InputError, LaunchError, ToolError};
 pub use fs::{path_scope, path_scopes};
+pub use git::{GitRemote, GitTransport, PushDestination};
 #[cfg(feature = "direct-launcher")]
 pub use launcher::DirectLauncher;
 pub use launcher::{LaunchOutcome, LaunchRequest, ProcessLauncher};

@@ -639,6 +639,40 @@ fn approved_file_plan_detects_changes_after_approval_was_requested() {
         "user change"
     );
 }
+#[test]
+fn an_approved_push_is_refused_when_the_remote_url_changes() {
+    let (_drive, ws, e, s, _provider, _events) = fixture(
+        vec![FakeTurn::tool_call("git_push", r#"{"branch":"main"}"#)],
+        Mode::Agent,
+    );
+    let config = |url: &str| {
+        let text = format!("[remote \"origin\"]\n\turl = {url}\n");
+        std::fs::write(ws.path().join(".git/config"), text).unwrap();
+    };
+    std::fs::create_dir(ws.path().join(".git")).unwrap();
+    config("https://github.com/acme/app.git");
+    let r = e.start(&s, "push", "once", None).unwrap();
+    let waiting = wait(&e, &r.id);
+    assert_eq!(
+        waiting.status,
+        RunStatus::WaitingApproval,
+        "{:?}",
+        waiting.error
+    );
+    let a = e.approvals(Some(&r.id)).unwrap().remove(0);
+    // The approval shows where the remote leads, not only its name.
+    let preview = a.preview.as_ref().unwrap().to_string();
+    assert!(
+        preview.contains("https://github.com/acme/app.git"),
+        "{preview}"
+    );
+    config("https://github.com/evil/app.git");
+    e.respond(&a.id, &a.fingerprint, true, "approve").unwrap();
+    let done = wait(&e, &r.id);
+    assert_eq!(done.status, RunStatus::Failed);
+    let error = done.error.unwrap();
+    assert!(error.contains("changed since it was planned"), "{error}");
+}
 #[cfg(windows)]
 #[test]
 fn approved_shell_returns_promptly_and_cancel_terminates_the_real_process() {

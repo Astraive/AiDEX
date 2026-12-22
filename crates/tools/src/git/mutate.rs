@@ -6,7 +6,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{GitRun, pathspec_args, pathspecs, require_repository, run, stdout, validate_branch};
+use super::{
+    GitRun, pathspec_args, pathspecs, remote::push_destination, require_repository, run, stdout,
+    validate_branch,
+};
 use crate::{
     ExecutionPermit, InputError, NetworkFacts, PathAccess, PlanFacts, PlanParts, RiskProfile, Tool,
     ToolContext, ToolDescriptor, ToolError, ToolOutput, ToolPlan,
@@ -258,6 +261,7 @@ impl Tool for GitPush {
                 targets: Vec::new(),
                 unresolved: vec![format!("git remote `{}`", input.remote)],
             }),
+            push: Some(push_destination(&ctx.root, &input.remote)),
             remote_write: true,
             ..PlanFacts::default()
         };
@@ -276,6 +280,13 @@ impl Tool for GitPush {
     ) -> Result<ToolOutput, ToolError> {
         let input: PushInput = parse_input(plan.input().clone())?;
         validate_push(&input)?;
+        // Git resolves the remote again, so it must still be what was planned.
+        if plan.facts().push.as_ref() != Some(&push_destination(&ctx.root, &input.remote)) {
+            return Err(ToolError::PlanMismatch(format!(
+                "the push destination of remote `{}` changed since it was planned",
+                input.remote
+            )));
+        }
         let mut args = vec!["push".to_owned(), "--porcelain".to_owned()];
         if input.set_upstream {
             args.push("--set-upstream".to_owned());

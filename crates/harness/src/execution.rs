@@ -287,12 +287,19 @@ impl NativeEngine {
             let request = ApprovalRequest {
                 arguments: prepared.plan.input().clone(),
                 fingerprint: prepared.plan.fingerprint().to_string(),
-                preview: prepared
-                    .plan
-                    .preview()
-                    .map(serde_json::to_value)
-                    .transpose()
-                    .map_err(|e| e.to_string())?,
+                preview: match &prepared.plan.facts().push {
+                    // The call names only a remote; show where it leads.
+                    Some(push) => Some(serde_json::json!({
+                        "tool": "git.push",
+                        "destination": push,
+                    })),
+                    None => prepared
+                        .plan
+                        .preview()
+                        .map(serde_json::to_value)
+                        .transpose()
+                        .map_err(|e| e.to_string())?,
+                },
                 intent_id: call_id,
                 pending: PendingPlan::Tool(Box::new(prepared)),
             };

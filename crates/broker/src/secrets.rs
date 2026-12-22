@@ -9,9 +9,10 @@
 
 use std::{fmt, sync::Arc, time::Duration};
 
+use aidex_tools::GitRemote;
 use aidex_vault::{ConsumerScope, SecretBytes, SecretHandle, SecretName, VaultService};
 
-use crate::{BrokerError, digest::base64, git_remote::GitRemote};
+use crate::{BrokerError, digest::base64, git_remote::credential_consumer};
 
 /// How a resolved secret reaches the process that uses it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,7 +71,7 @@ impl Secrets {
     /// whose policy allows `git:<host[:port]>`. `None` when there is no vault, it is
     /// locked, or no secret allows the consumer (the push then runs without one).
     pub fn git_credential(&self, remote: &GitRemote) -> Option<CredentialUse> {
-        let consumer = remote.credential_consumer()?;
+        let consumer = credential_consumer(remote)?;
         let url_prefix = remote.url_prefix()?;
         let mut candidates: Vec<SecretName> = self
             .vault
