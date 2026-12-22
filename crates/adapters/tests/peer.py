@@ -34,7 +34,7 @@ if driver=='omp':
     workspace=flag('--cwd')
     with open(flag('--config'),encoding='utf-8') as f: settings=json.load(f)
     with open(os.path.join(workspace,'omp-launch.json'),'w') as f:
-        json.dump({'args':sys.argv[3:],'settings':settings,'config_dir':os.environ['PI_CONFIG_DIR'],'home':os.environ['HOME'],'start':os.getcwd(),'start_files':[n for n in os.listdir() if n!='launches.txt']},f)
+        json.dump({'args':sys.argv[3:],'settings':settings,'config_dir':os.environ['PI_CONFIG_DIR'],'starts_beside_home':os.path.samefile(os.path.dirname(os.getcwd()),os.path.dirname(os.environ['HOME'])),'start_files':[n for n in os.listdir() if n!='launches.txt']},f)
     def command():
         line=sys.stdin.readline()
         if not line: sys.exit(0)

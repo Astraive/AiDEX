@@ -191,9 +191,7 @@ fn a_projects_extensions_stay_off() {
     );
     // OMP starts in an empty folder of the launch, never in the project.
     assert_eq!(launch["start_files"], json!([]));
-    let private = Path::new(launch["home"].as_str().unwrap()).parent();
-    let start = Path::new(launch["start"].as_str().unwrap());
-    assert_eq!(start.parent(), private);
+    assert_eq!(launch["starts_beside_home"], true);
     // The folder name OMP looks for is another one each time.
     assert_ne!(launch["config_dir"], ".omp");
     assert_ne!(launch["config_dir"], launched()["config_dir"]);
@@ -268,15 +266,15 @@ fn a_model_omp_does_not_know_is_named_as_the_problem() {
 }
 #[test]
 fn a_run_lasts_as_long_as_it_shows_activity() {
-    let limit = Duration::from_secs(2);
-    let omp = peer("active-6").idle_after(limit);
+    let limit = Duration::from_secs(5);
+    let omp = peer("active-11").idle_after(limit);
     let started = Instant::now();
     assert_eq!(omp.turn().unwrap(), "hello world");
     assert!(started.elapsed() > 2 * limit);
 }
 #[test]
 fn a_silent_run_ends_with_its_own_error() {
-    let omp = peer("silent").idle_after(Duration::from_secs(2));
+    let omp = peer("silent").idle_after(Duration::from_secs(5));
     let started = Instant::now();
     assert_eq!(omp.turn().unwrap_err().code, "idle_timeout");
     assert!(started.elapsed() < Duration::from_secs(30));
@@ -284,7 +282,7 @@ fn a_silent_run_ends_with_its_own_error() {
 }
 #[test]
 fn a_complete_reply_survives_silent_background_work() {
-    let omp = peer("server").idle_after(Duration::from_secs(2));
+    let omp = peer("server").idle_after(Duration::from_secs(5));
     assert_eq!(omp.turn().unwrap(), "hello world");
     assert!(omp.manager.process_registry().is_empty());
 }
