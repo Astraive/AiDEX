@@ -9,7 +9,8 @@
 use aidex_core::EntityId;
 use aidex_events::{EventKind, EventScope, EventSink, ProcessStream};
 use aidex_sandbox::{
-    CommandSpec, Mount, NetworkMode, ResourceLimits, Sandbox, SandboxLevel, SandboxRequest,
+    BackendCapabilities, CommandSpec, Mount, NetworkMode, Requirement, ResourceLimits, Sandbox,
+    SandboxLevel, SandboxRequest,
 };
 use aidex_tools::{
     CancelToken, LaunchError, LaunchOutcome, LaunchRequest, PlanFingerprint, ProcessLauncher,
@@ -24,6 +25,19 @@ use std::{
 const OUTPUT_INTERVAL: Duration = Duration::from_millis(100);
 /// Largest `process.output` chunk, in bytes.
 const MAX_CHUNK: usize = 8 * 1024;
+/// Most live processes one tool call may have, where the host can bound them.
+const MAX_PROCESSES: u32 = 64;
+
+/// The process cap to request on this host. It guards against runaway forks; it is
+/// not an isolation boundary, so a host that cannot apply it (macOS, Linux as root,
+/// or Linux without unprivileged user namespaces) runs the tool without it instead
+/// of refusing every process. The capability report states the gap. The timeout
+/// still ends the process tree, with the limits the sandbox README lists.
+fn process_limit(host: &BackendCapabilities) -> Option<u32> {
+    host.enforcement(Requirement::ProcessCountLimit)
+        .satisfies(Requirement::ProcessCountLimit)
+        .then_some(MAX_PROCESSES)
+}
 
 pub(crate) struct NativeLauncher {
     sandbox: Sandbox,
@@ -197,7 +211,7 @@ impl ProcessLauncher for NativeLauncher {
                 NetworkMode::Offline
             });
         request.limits = ResourceLimits {
-            max_processes: Some(64),
+            max_processes: process_limit(self.sandbox.capabilities()),
             max_memory_bytes: None,
             max_cpu_time: None,
             wall_timeout: Some(r.timeout()),
@@ -270,6 +284,7 @@ impl ProcessLauncher for NativeLauncher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aidex_sandbox::{BackendKind, Capability, Enforcement, HelperStatus};
 
     fn launcher(events: Arc<aidex_events::MemoryEventSink>) -> NativeLauncher {
         NativeLauncher::new(
@@ -291,6 +306,51 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn host(enforcement: Enforcement) -> BackendCapabilities {
+        BackendCapabilities {
+            version: 1,
+            backend: BackendKind::Unsupported,
+            os: std::env::consts::OS,
+            helper: HelperStatus::Missing {
+                path: PathBuf::new(),
+                reason: "fixture".into(),
+            },
+            capabilities: vec![Capability {
+                requirement: Requirement::ProcessCountLimit,
+                enforcement,
+                limitations: Vec::new(),
+            }],
+            max_level: None,
+            facts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_process_cap_is_requested_only_where_the_host_can_apply_it() {
+        let mechanism = || "fixture".to_string();
+        for applied in [
+            Enforcement::Enforced {
+                mechanism: mechanism(),
+            },
+            Enforcement::Watchdog {
+                mechanism: mechanism(),
+                interval_ms: 25,
+            },
+        ] {
+            assert_eq!(process_limit(&host(applied)), Some(MAX_PROCESSES));
+        }
+        for missing in [
+            Enforcement::NotEnforced {
+                reason: mechanism(),
+            },
+            Enforcement::Unavailable {
+                reason: mechanism(),
+            },
+        ] {
+            assert_eq!(process_limit(&host(missing)), None);
+        }
     }
 
     #[test]
