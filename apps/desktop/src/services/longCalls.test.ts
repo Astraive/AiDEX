@@ -39,13 +39,25 @@ test("long inference operations run on a connection of their own", async () => {
   });
 });
 
+test("starting an MCP server runs on a connection of its own", async () => {
+  await call("mcp.start", { id: "files" });
+  await call("mcp.restart", { id: "files" });
+  await call("mcp.tools", { id: "files" });
+  assert.deepEqual(
+    invoked.map((entry) => entry.command),
+    Array(3).fill("rpc_call_long"),
+  );
+});
+
 test("following and stopping an operation stays on the shared connection", async () => {
   await call("inference.cancel");
   await call("inference.status");
   await call("inference.stop");
+  await call("mcp.list");
+  await call("mcp.stop", { id: "files" });
   assert.deepEqual(
     invoked.map((entry) => entry.command),
-    Array(3).fill("rpc_call"),
+    Array(5).fill("rpc_call"),
   );
 });
 

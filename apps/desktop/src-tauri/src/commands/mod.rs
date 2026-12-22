@@ -123,9 +123,9 @@ pub async fn rpc_call(
 }
 
 /// Call one of the long-running methods (`LONG_CALLS` in `../bridge/connection.rs`, refusing
-/// anything else) on a connection of its own with that method's limit, so a slow update or
-/// model import on a USB drive neither times out nor holds up every other call on the shared
-/// connection.
+/// anything else) on a connection of its own with that method's limit, so a slow update,
+/// model import, or MCP server start neither times out nor holds up every other call on the
+/// shared connection.
 #[tauri::command]
 pub async fn rpc_call_long(
     state: Shared<'_>,

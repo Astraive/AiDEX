@@ -427,7 +427,7 @@ export type RpcResult<M extends RpcMethod> = RpcMethods[M]["result"];
 
 /**
  * Daemon methods that can run for minutes: they copy, hash, or self-test whole models or bundles, on a
- * USB drive. `call` sends each through `rpc_call_long`, on a connection of its own with a longer limit
+ * USB drive, or wait for an MCP server to start (its first run may download packages). `call` sends each through `rpc_call_long`, on a connection of its own with a longer limit
  * (`LONG_CALLS` in apps/desktop/src-tauri/src/bridge/connection.rs, which lists the same methods), so
  * it neither times out at the shared connection's 60 s nor holds up other calls, such as the one that
  * cancels it.
@@ -441,6 +441,9 @@ export const LONG_RPC_METHODS = [
   "inference.model.remove",
   "inference.runtime.install",
   "inference.start",
+  "mcp.start",
+  "mcp.restart",
+  "mcp.tools",
 ] as const satisfies readonly RpcMethod[];
 
 /**

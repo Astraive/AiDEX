@@ -10,7 +10,7 @@
 | `sandbox_capabilities` | — | `aidex_sandbox::BackendCapabilities` (`probe()`) |
 | `daemon_start` / `daemon_stop` | — | `AidexStatus` after the change |
 | `rpc_call` | `method`, `params?` | the method's JSON result |
-| `rpc_call_long` | `method` (only those in `LONG_CALLS`, `../bridge/connection.rs`), `params?` | the method's JSON result, from a connection of its own, so the shared connection keeps serving other calls. It waits up to 30 minutes for `update.check`, `update.apply`, and `update.rollback`, and up to 4 hours for `inference.catalog`, `inference.import`, `inference.model.remove`, `inference.runtime.install`, and `inference.start` |
+| `rpc_call_long` | `method` (only those in `LONG_CALLS`, `../bridge/connection.rs`), `params?` | the method's JSON result, from a connection of its own, so the shared connection keeps serving other calls. It waits up to 30 minutes for `update.check`, `update.apply`, and `update.rollback`, up to 4 hours for `inference.catalog`, `inference.import`, `inference.model.remove`, `inference.runtime.install`, and `inference.start`, and up to 5 minutes for `mcp.start`, `mcp.restart`, and `mcp.tools` |
 | `rpc_subscribe` | `method`, `params?` | `{ subscription, initial }`; notifications arrive as `aidex://notification` `{ subscription, method, data }`, and a daemon-side end as `aidex://subscription-ended` `{ subscription, reason, error? }` |
 | `rpc_unsubscribe` | `subscription` | whether it was live |
 | `select_drive` | `path` | `AidexStatus` with the chosen drive (memory only) |

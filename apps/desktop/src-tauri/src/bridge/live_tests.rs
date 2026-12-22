@@ -8,6 +8,7 @@ use crate::error::kind;
 use aidexd::{Daemon, DaemonHandle, DaemonOptions};
 use serde_json::{json, Value};
 use std::{
+    net::TcpListener,
     path::Path,
     sync::{Arc, Condvar, Mutex},
     thread,
@@ -294,6 +295,37 @@ fn a_long_inference_call_leaves_the_shared_connection_free() {
         .call(root.path(), "inference.cancel", Value::Null)
         .unwrap();
     assert_eq!(cancelled, json!({ "cancelled": true }));
+}
+
+#[test]
+fn a_slow_mcp_start_shows_as_starting_and_can_be_stopped() {
+    let root = temp_drive();
+    let _daemon = start_daemon(root.path());
+    let shared = Connection::default();
+    // A server that takes the connection and never answers `initialize`.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp", silent.local_addr().unwrap());
+    shared
+        .call(
+            root.path(),
+            "mcp.add",
+            json!({ "id": "silent", "transport": "http", "url": url, "enabled": true }),
+        )
+        .unwrap();
+    let drive = root.path().to_path_buf();
+    let start = thread::spawn(move || call_long(&drive, "mcp.start", json!({ "id": "silent" })));
+
+    wait_until(|| {
+        let listed = shared.call(root.path(), "mcp.list", json!({})).unwrap();
+        listed["servers"][0]["status"] == "starting"
+    });
+    assert!(!start.is_finished(), "the start still waits for the server");
+    let stopped = shared
+        .call(root.path(), "mcp.stop", json!({ "id": "silent" }))
+        .unwrap();
+    assert_eq!(stopped["status"], "stopped");
+    let error = start.join().unwrap().unwrap_err();
+    assert_eq!(error.data.unwrap()["reason"], "cancelled");
 }
 
 #[test]

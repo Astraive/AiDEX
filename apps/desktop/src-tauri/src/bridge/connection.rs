@@ -35,8 +35,13 @@ const MAX_METHOD_LEN: usize = 128;
 /// Time a local inference operation is given, the same as in the CLI: copying and hashing
 /// a model of many GB on a slow USB drive can take more than an hour.
 const INFERENCE_CALL_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
+/// Time an MCP server is given to start. The daemon allows 60 s for `initialize` and 30 s per
+/// `tools/list` request, besides stopping the previous process, launching the new one, and
+/// waiting for a start already under way.
+const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Methods [`call_long`] accepts, each with the time it is given. The updates verify, stage,
-/// hash, and self-test a whole bundle; the inference methods copy or hash whole models.
+/// hash, and self-test a whole bundle; the inference methods copy or hash whole models; the
+/// MCP methods start a server and list its tools before they answer.
 /// `LONG_RPC_METHODS` in `packages/client/src/rpc.ts` lists the same methods.
 const LONG_CALLS: &[(&str, Duration)] = &[
     ("update.check", UPDATE_CALL_TIMEOUT),
@@ -47,6 +52,9 @@ const LONG_CALLS: &[(&str, Duration)] = &[
     ("inference.model.remove", INFERENCE_CALL_TIMEOUT),
     ("inference.runtime.install", INFERENCE_CALL_TIMEOUT),
     ("inference.start", INFERENCE_CALL_TIMEOUT),
+    ("mcp.start", MCP_CALL_TIMEOUT),
+    ("mcp.restart", MCP_CALL_TIMEOUT),
+    ("mcp.tools", MCP_CALL_TIMEOUT),
 ];
 
 struct Live {
@@ -246,6 +254,8 @@ mod tests {
             "inference.status",
             "inference.stop",
             "inference.cancel",
+            "mcp.list",
+            "mcp.stop",
         ] {
             let error = call_long(root.path(), method, Value::Null).unwrap_err();
             assert_eq!(error.kind, kind::INVALID_METHOD, "{method}");
@@ -261,6 +271,9 @@ mod tests {
             "inference.model.remove",
             "inference.runtime.install",
             "inference.start",
+            "mcp.start",
+            "mcp.restart",
+            "mcp.tools",
         ] {
             let error = call_long(root.path(), method, Value::Null).unwrap_err();
             assert_eq!(error.kind, kind::DAEMON_UNAVAILABLE, "{method}");
