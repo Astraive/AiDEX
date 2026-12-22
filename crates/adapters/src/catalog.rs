@@ -146,8 +146,16 @@ impl Driver {
         if self == Self::Antigravity {
             limitations.push("Configure the official ACP executable and literal launcher argv for this platform. No invented Windows launcher or host-keychain portability is claimed.".into());
         }
-        if matches!(self, Self::Pi | Self::Omp) {
+        if self == Self::Pi {
             limitations.push("RPC tool execution has no universal approval callback; supervised modes are unavailable.".into());
+        }
+        if self == Self::Omp {
+            limitations.push("OMP can ask before it runs a tool, but AiDEX does not show those requests yet, so tools run without asking.".into());
+            limitations.push("Project extensions need trust before they run. AiDEX cannot record that trust yet, so a project's extensions, hooks, tools, MCP servers and OMP settings stay off.".into());
+            limitations.push(
+                "OMP's language server and debugger tools and its Cursor model provider are off."
+                    .into(),
+            );
         }
         if matches!(self, Self::ClaudeCode | Self::Cursor) {
             limitations.push("Print protocol does not expose AiDEX approval mediation in this adapter; only explicit full access is supported.".into());

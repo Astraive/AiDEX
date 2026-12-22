@@ -2,7 +2,7 @@ use crate::{
     Driver, RuntimeAuth, RuntimeConfig,
     binding::CredentialBinding,
     manager::Configs,
-    profiles,
+    omp, profiles,
     protocol::{Protocol, prompt, uuid},
     snapshot::Capture,
     state::{Lease, ProfileLease, ProfileUse, State, error},
@@ -683,7 +683,11 @@ impl ExternalRuntime {
             }
         }
         let cwd = PathBuf::from(&r.workspace.as_ref().unwrap().root);
-        let mut request = SandboxRequest::new(SandboxLevel::Brokered, &cwd, profile.path())
+        let omp = (self.config.driver == Driver::Omp)
+            .then(|| omp::launch(profile.path(), &home, &cwd))
+            .transpose()?;
+        let start = omp.as_ref().map_or(&cwd, |omp| &omp.cwd);
+        let mut request = SandboxRequest::new(SandboxLevel::Brokered, start, profile.path())
             .with_mount(Mount::read_write(&cwd))
             .with_network(NetworkMode::Normal)
             .with_limits(ResourceLimits {
@@ -774,11 +778,15 @@ impl ExternalRuntime {
             args.push("--max-turns".into());
             args.push(r.max_steps.to_string());
         }
-        if matches!(self.config.driver, Driver::Pi | Driver::Omp) {
+        if self.config.driver == Driver::Pi {
             args.extend([
                 "--session-dir".into(),
                 home.join("sessions").to_string_lossy().into_owned(),
             ]);
+        }
+        if let Some(omp) = omp {
+            request.env.extend(omp.env);
+            args.extend(omp.args);
         }
         if matches!(self.config.driver, Driver::ClaudeCode | Driver::Cursor) {
             if let Some(model) = &r.model {

@@ -1,5 +1,6 @@
 //! OMP through its own RPC protocol, against `peer.py` replaying the start of
-//! a recorded session.
+//! a recorded session, and (ignored by default) against a real OMP.
+mod real;
 use aidex_adapters::*;
 use aidex_auth::AuthService;
 use aidex_core::CancelToken;
@@ -12,8 +13,9 @@ use std::{
     sync::Arc,
 };
 struct Fixture {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     workspace: PathBuf,
+    vault: Arc<VaultService>,
     manager: RuntimeManager,
 }
 /// A runtime of `executable` and `argv`, and an empty workspace.
@@ -46,7 +48,7 @@ fn runtime(executable: String, argv: Vec<String>) -> Fixture {
     let manager = RuntimeManager::open(
         root.path().to_path_buf(),
         vault.clone(),
-        Arc::new(AuthService::new(vault).unwrap()),
+        Arc::new(AuthService::new(vault.clone()).unwrap()),
         Sandbox::new(helper),
         Arc::new(|| true),
     )
@@ -63,8 +65,9 @@ fn runtime(executable: String, argv: Vec<String>) -> Fixture {
         })
         .unwrap();
     Fixture {
-        _root: root,
+        root,
         workspace,
+        vault,
         manager,
     }
 }
@@ -159,6 +162,36 @@ fn a_recorded_start_and_a_turn_get_only_omp_commands() {
             "{line}"
         );
     }
+}
+#[test]
+fn a_projects_extensions_stay_off() {
+    let omp = peer("normal");
+    let launched = || -> Value {
+        omp.turn().unwrap();
+        let launch = std::fs::read(omp.workspace.join("omp-launch.json")).unwrap();
+        serde_json::from_slice(&launch).unwrap()
+    };
+    let launch = launched();
+    let args: Vec<_> = launch["args"].as_array().unwrap().iter().collect();
+    for flag in ["--no-extensions", "--no-lsp"] {
+        assert!(args.iter().any(|arg| *arg == flag), "{flag}");
+    }
+    assert_eq!(
+        launch["settings"],
+        json!({
+            "disabledProviders": ["native", "claude", "codex", "gemini", "opencode", "cursor"],
+            "mcp": {"enableProjectConfig": false},
+            "debug": {"enabled": false},
+        })
+    );
+    // OMP starts in an empty folder of the launch, never in the project.
+    assert_eq!(launch["start_files"], json!([]));
+    let private = Path::new(launch["home"].as_str().unwrap()).parent();
+    let start = Path::new(launch["start"].as_str().unwrap());
+    assert_eq!(start.parent(), private);
+    // The folder name OMP looks for is another one each time.
+    assert_ne!(launch["config_dir"], ".omp");
+    assert_ne!(launch["config_dir"], launched()["config_dir"]);
 }
 #[test]
 fn an_omp_without_protocol_version_2_completes_turns_too() {

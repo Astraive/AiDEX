@@ -1,0 +1,63 @@
+//! How AiDEX starts OMP. A project's extensions need trust before they run,
+//! and AiDEX cannot record that trust yet, so OMP starts without anything a
+//! project ships for it: extensions, hooks, commands, custom tools, plugins,
+//! MCP servers, language servers, debuggers and settings. A project's
+//! instruction files still load, since they are text. Measured against OMP
+//! 18.8.7. This decides what OMP loads and is no confinement: the tools the
+//! agent runs keep full access.
+use crate::{protocol::uuid, state::error};
+use aidex_native_sessions::RuntimeError;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+/// Where OMP finds settings, tools and servers in a project: its own folder
+/// and the ones it reads for other coding tools. OMP uses the same names for
+/// model providers, so its `cursor` provider is off too.
+const PROJECT_SOURCES: [&str; 6] = ["native", "claude", "codex", "gemini", "opencode", "cursor"];
+pub(crate) struct Launch {
+    /// An empty folder: what OMP's own runtime reads from the folder it
+    /// starts in is not the project's. OMP moves to the workspace itself.
+    pub cwd: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+/// Prepare a launch in `workspace` with its files in the launch's private
+/// `profile` folder.
+pub(crate) fn launch(
+    profile: &Path,
+    home: &Path,
+    workspace: &Path,
+) -> Result<Launch, RuntimeError> {
+    let unavailable = |_| error("state_unavailable", "Runtime home unavailable");
+    let cwd = profile.join("start");
+    std::fs::create_dir_all(&cwd).map_err(unavailable)?;
+    // OMP reads this as YAML, which JSON is, and it outranks every other
+    // settings file.
+    let settings = profile.join("aidex-settings.yml");
+    std::fs::write(
+        &settings,
+        json!({
+            "disabledProviders": PROJECT_SOURCES,
+            "mcp": {"enableProjectConfig": false},
+            "debug": {"enabled": false},
+        })
+        .to_string(),
+    )
+    .map_err(unavailable)?;
+    let path = |path: &Path| path.to_string_lossy().into_owned();
+    Ok(Launch {
+        cwd,
+        args: vec![
+            "--session-dir".into(),
+            path(&home.join("sessions")),
+            "--no-extensions".into(),
+            "--no-lsp".into(),
+            "--config".into(),
+            path(&settings),
+            "--cwd".into(),
+            path(workspace),
+        ],
+        // The name of OMP's folder in a project and in the home. No project
+        // can know this one, and the home is this launch's own.
+        env: vec![("PI_CONFIG_DIR".into(), format!(".omp-{}", uuid()))],
+    })
+}
