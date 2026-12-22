@@ -241,6 +241,8 @@ struct CompletionMessage {
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
+    refusal: Option<String>,
+    #[serde(default)]
     tool_calls: Vec<CompletionToolCall>,
 }
 
@@ -270,7 +272,9 @@ pub(crate) fn parse_completion(
         .into_iter()
         .find(|choice| choice.index == 0)
         .ok_or_else(|| ProviderError::Protocol("the completion has no choices".into()))?;
-    let text = choice.message.content.unwrap_or_default();
+    let mut text = choice.message.content.unwrap_or_default();
+    let refusal = choice.message.refusal.unwrap_or_default();
+    text.push_str(&refusal);
     if !text.is_empty() {
         on_event(&StreamEvent::TextDelta { text: text.clone() });
     }
@@ -307,6 +311,7 @@ pub(crate) fn parse_completion(
     let usage: Usage = completion.usage.unwrap_or_default().into();
     on_event(&StreamEvent::Usage(usage));
     let finish_reason = match finish {
+        _ if !refusal.is_empty() => FinishReason::ContentFilter,
         Some(FinishReason::Stop) | None if !tool_calls.is_empty() => FinishReason::ToolCalls,
         Some(reason) => reason,
         None => FinishReason::Stop,

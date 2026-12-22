@@ -91,6 +91,8 @@ struct Delta {
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
+    refusal: Option<String>,
+    #[serde(default)]
     tool_calls: Option<Vec<ToolCallChunk>>,
 }
 
@@ -125,6 +127,8 @@ pub(crate) struct StreamAccumulator {
     text: String,
     calls: Vec<PartialCall>,
     finish: Option<FinishReason>,
+    /// The model declined: its explanation arrived as `refusal` text.
+    refused: bool,
     usage: Usage,
     done: bool,
 }
@@ -169,7 +173,14 @@ impl StreamAccumulator {
         delta: Delta,
         on_event: &mut dyn FnMut(&StreamEvent),
     ) -> Result<(), ProviderError> {
-        if let Some(text) = delta.content.filter(|text| !text.is_empty()) {
+        let refusal = delta.refusal.filter(|text| !text.is_empty());
+        self.refused |= refusal.is_some();
+        for text in delta
+            .content
+            .filter(|text| !text.is_empty())
+            .into_iter()
+            .chain(refusal)
+        {
             if self.text.len() + text.len() > MAX_TEXT_BYTES {
                 return Err(ProviderError::Protocol(
                     "response text exceeds the size limit".into(),
@@ -266,6 +277,7 @@ impl StreamAccumulator {
             });
         }
         let finish_reason = match self.finish {
+            _ if self.refused => FinishReason::ContentFilter,
             Some(FinishReason::Stop) | None if !tool_calls.is_empty() => FinishReason::ToolCalls,
             Some(reason) => reason,
             None => FinishReason::Stop,

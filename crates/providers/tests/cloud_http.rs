@@ -777,3 +777,62 @@ fn in_stream_errors_keep_their_meaning() {
         .unwrap_err();
     assert_eq!(failure.kind(), ProviderErrorKind::ContextOverflow);
 }
+
+#[test]
+fn responses_refusals_and_content_filtered_replies_are_reported() {
+    let usage = json!({"input_tokens":5,"output_tokens":7});
+    let incomplete = |reason: &str| json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":reason},"usage":usage}});
+    for (delta, end, finish) in [
+        (
+            json!({"type":"response.refusal.delta","delta":"I can't help with that."}),
+            json!({"type":"response.completed","response":{"status":"completed","usage":usage}}),
+            FinishReason::ContentFilter,
+        ),
+        (
+            json!({"type":"response.output_text.delta","delta":"I can't help with that."}),
+            incomplete("content_filter"),
+            FinishReason::ContentFilter,
+        ),
+        (
+            json!({"type":"response.output_text.delta","delta":"I can't help with that."}),
+            incomplete("max_output_tokens"),
+            FinishReason::Length,
+        ),
+    ] {
+        let server = FakeServer::start(vec![Reply::sse(&[&delta.to_string(), &end.to_string()])]);
+        let mut events = Vec::new();
+        let result = provider("openai-responses", &server)
+            .chat(
+                &request(),
+                &mut |e| events.push(e.clone()),
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(result.message.content, "I can't help with that.");
+        assert_eq!(result.finish_reason, finish, "{end}");
+        assert_eq!(result.usage.completion_tokens, Some(7), "{end}");
+        assert!(matches!(&events[0], StreamEvent::TextDelta { text } if !text.is_empty()));
+    }
+}
+
+#[test]
+fn chat_completions_refusals_are_reported() {
+    let events = [
+        r#"{"choices":[{"delta":{"content":null,"refusal":"I can't help with that."}}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        "[DONE]",
+    ];
+    let plain = r#"{"choices":[{"message":{"content":null,"refusal":"I can't help with that."},"finish_reason":"stop"}]}"#;
+    for (kind, reply) in [
+        ("openai-compatible", Reply::sse(&events)),
+        ("openai-compatible", Reply::Json(200, plain.into())),
+        ("azure-openai", Reply::sse(&events)),
+    ] {
+        let server = FakeServer::start(vec![reply]);
+        let result = provider(kind, &server)
+            .chat(&request(), &mut |_| {}, &CancelToken::new())
+            .unwrap();
+        assert_eq!(result.message.content, "I can't help with that.", "{kind}");
+        assert_eq!(result.finish_reason, FinishReason::ContentFilter, "{kind}");
+    }
+}

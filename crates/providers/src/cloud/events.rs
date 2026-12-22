@@ -9,6 +9,8 @@ pub(super) struct Assembler {
     calls: BTreeMap<u32, ToolCall>,
     usage: Usage,
     finish: Option<FinishReason>,
+    /// The model declined: its explanation arrived as refusal text.
+    refused: bool,
     pub done: bool,
 }
 impl Assembler {
@@ -158,6 +160,10 @@ impl Assembler {
                 "response.output_text.delta" => {
                     self.text(v["delta"].as_str().ok_or_else(protocol)?, emit)?
                 }
+                "response.refusal.delta" => {
+                    self.refused = true;
+                    self.text(v["delta"].as_str().ok_or_else(protocol)?, emit)?
+                }
                 "response.output_item.added" if v["item"]["type"] == "function_call" => self.call(
                     index(&v, "output_index")?,
                     v["item"]["call_id"].as_str(),
@@ -187,7 +193,18 @@ impl Assembler {
                 }
                 "response.incomplete" => {
                     self.done = true;
-                    self.finish = Some(FinishReason::Length);
+                    self.finish = Some(
+                        if v["response"]["incomplete_details"]["reason"] == "content_filter" {
+                            FinishReason::ContentFilter
+                        } else {
+                            FinishReason::Length
+                        },
+                    );
+                    self.usage(
+                        number(&v["response"]["usage"]["input_tokens"]),
+                        number(&v["response"]["usage"]["output_tokens"]),
+                        emit,
+                    );
                 }
                 "response.failed" => {
                     return Err(crate::openai::wire::stream_error(&v["response"]["error"]));
@@ -292,6 +309,12 @@ impl Assembler {
                     if let Some(text) = c["delta"]["content"].as_str() {
                         self.text(text, emit)?;
                     }
+                    if let Some(text) = c["delta"]["refusal"].as_str()
+                        && !text.is_empty()
+                    {
+                        self.refused = true;
+                        self.text(text, emit)?;
+                    }
                     if let Some(calls) = c["delta"]["tool_calls"].as_array() {
                         for call in calls {
                             self.call(
@@ -337,7 +360,10 @@ impl Assembler {
         {
             return Err(protocol());
         }
-        let finish_reason = self.finish.ok_or_else(protocol)?;
+        let finish_reason = match self.finish.ok_or_else(protocol)? {
+            _ if self.refused => FinishReason::ContentFilter,
+            reason => reason,
+        };
         let mut message = ChatMessage::assistant(self.text);
         message.tool_calls = self.calls.into_values().collect();
         emit(&StreamEvent::Done { finish_reason });
