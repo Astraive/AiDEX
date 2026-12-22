@@ -35,7 +35,7 @@ Idle ─▶ Staging ─▶ Verified ─▶ SelfTest ─▶ Switching ─▶ Comm
 
 The journal `app/update-journal.json` (format in `aidex_bundle::UpdateJournal`) is written atomically *before* each step, records the whole pointer as it was (`before`), the target bundle (`to`), whether the operation created its version directory, and the signer. The rollback candidate is `previous` inside `app/current.json` (written atomically with the switch), so there is no separate `previous.json` that could disagree with the pointer after a crash.
 
-`recover()` runs in the daemon right after it publishes its endpoint (so it owns the drive) and before it serves requests. It removes a leftover lock, temporary files of torn writes (`.current.json.*`, `.update-journal.json.*`), and `upd_*` staging debris, then applies the table above. A `current.json` the filesystem tore is rewritten from the journal's `before`; an unreadable journal is set aside as `update-journal.json.corrupt-<ms>`. In every case the pointer selects either the version that was active before or the new, fully verified one.
+`recover()` runs in the daemon right after it publishes its endpoint (so it owns the drive) and before it serves requests. It removes a leftover lock, temporary files of torn writes (`.current.json.*`, `.update-journal.json.*`), and `upd_*` staging debris (including a partly written launcher), then applies the table above. A `current.json` the filesystem tore is rewritten from the journal's `before`; an unreadable journal is set aside as `update-journal.json.corrupt-<ms>`. In every case the pointer selects either the version that was active before or the new, fully verified one.
 
 ## Version rules
 

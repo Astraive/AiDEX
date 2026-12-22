@@ -58,14 +58,14 @@ Install steps (each is reported to `install_with`'s observer, which can stop the
 | `stage` | Copy `bundle.json` and exactly the files it lists (directory source) or extract the archive (bounded, links refused) into `app/staging/<id>/` on the drive itself, so the commit is a same-volume rename. |
 | `verify` | Parse and validate `bundle.json`; check that the launcher carries the AiDEX launcher marker and that every launcher destination is absent or an AiDEX launcher; apply executable modes; hash every listed file and refuse unlisted files; refuse bundles that need a newer drive schema or host extraction. |
 | `commit` | Rename the staged bundle to `app/versions/<version>-<target>/`. If that directory holds a verified copy of the same `bundle.json` with an identical `bundle.sig` (or neither has one), reuse it. If it holds a different build, a damaged copy, or a copy whose `bundle.sig` is missing, damaged, or different, use `<version>-<target>-<first 12 hex of the bundle.json sha256>` instead. Committed directories are never modified. |
-| `place_launcher` | Windows targets: copy `bin/aidex-launcher.exe` to `<drive>/AiDEX.exe`. Unix targets: copy `bin/aidex-launcher` to `app/launcher/<target>/aidex-launcher` and write the `<drive>/aidex` entry script. Each file is written as `<name>.aidex-new`, read back, and renamed into place; a replaced launcher is kept as `<name>.previous`. Identical files are left alone. |
+| `place_launcher` | Windows targets: copy `bin/aidex-launcher.exe` to `<drive>/AiDEX.exe`. Unix targets: copy `bin/aidex-launcher` to `app/launcher/<target>/aidex-launcher` and write the `<drive>/aidex` entry script. Each file is written to `app/staging/upd_<id>.launcher`, read back, and renamed into place, so a copy cut short by a full or unplugged drive never blocks a later install; a replaced launcher is kept as `<name>.previous`. Identical files are left alone. |
 | `switch_pointer` | Rewrite `app/current.json` with temporary file + fsync + rename. The target's old entry becomes `previous`. |
 | `cleanup` | Remove `app/staging/<id>/`. |
 
 Guarantees:
 
 - Until `switch_pointer` completes, the previous `app/current.json` is byte-for-byte unchanged and the previously active bundle still verifies and runs; an interruption after `place_launcher` leaves a newer launcher in front of the old bundle, which it runs. Retrying the install completes it.
-- A drive-root file is replaced only if it is a regular file containing the AiDEX launcher marker. Any other `AiDEX.exe`, `aidex`, or `*.previous` / `*.aidex-new` file makes the install fail before anything is committed.
+- A drive-root file is replaced only if it is a regular file containing the AiDEX launcher marker. Any other `AiDEX.exe`, `aidex`, or `*.previous` file makes the install fail before anything is committed. (Older AiDEX versions staged launchers as `<name>.aidex-new`; such a leftover is ignored and can be deleted.)
 - A tampered or incomplete source never reaches `app/versions/`; an unreadable `app/current.json` is reported and left untouched.
 - Bundles for other targets can be installed from any host (for example, the Linux bundle from Windows); each target has its own pointer entry and launcher.
 - The installer does not prune old version directories, and does not take a lock: run one install per drive at a time (staging directories are unique, and the pointer write is atomic last-writer-wins).
@@ -95,7 +95,7 @@ Guarantees:
 │   ├── launcher/<target>/aidex-launcher        Unix launchers (selected by ./aidex)
 │   ├── update-journal.json           last or in-progress update/rollback (see Updates)
 │   ├── update.lock                   held while an update or rollback runs
-│   └── staging/<id>/                 installs and updates in progress (removed when done)
+│   └── staging/                      installs, updates, and launcher copies in progress (removed when done)
 └── manifests/
     ├── revoked-keys.json             drive revocation list (optional, additive)
     └── <version>-<target>/           bundle.json, bundle.sig, sbom.cdx.json of every installed update
