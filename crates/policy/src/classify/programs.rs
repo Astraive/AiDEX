@@ -3,7 +3,7 @@
 use super::{
     files, git, interpreters, keywords,
     lexer::{Dialect, Segment},
-    net, packages,
+    loading, net, packages,
     shell::{Accumulator, ShellRisk, classify_text},
     system,
 };
@@ -71,7 +71,7 @@ pub(crate) fn classify_segment(
 
 /// Classify `words` as a program followed by its arguments.
 pub(crate) fn classify_words(words: &[String], ctx: &mut Ctx<'_>) {
-    let words = skip_assignments(words, ctx.dialect);
+    let words = skip_assignments(words, ctx);
     let Some((first, args)) = words.split_first() else {
         return;
     };
@@ -84,27 +84,39 @@ pub(crate) fn classify_words(words: &[String], ctx: &mut Ctx<'_>) {
         ctx.raise(ShellRisk::High, "program name is computed at runtime");
         return;
     }
+    loading::program_path(first, ctx);
     let program = normalize_program(first);
     ctx.acc.program(&program);
     dispatch(&program, args, ctx);
 }
 
-/// Skip leading `NAME=value` assignments (POSIX) and `$name = ...` (PowerShell).
-fn skip_assignments(words: &[String], dialect: Dialect) -> &[String] {
-    match dialect {
+/// Skip leading `NAME=value` assignments (POSIX) and `$name = ...` (PowerShell),
+/// raising the risk of those that change which code runs.
+fn skip_assignments<'a>(words: &'a [String], ctx: &mut Ctx<'_>) -> &'a [String] {
+    match ctx.dialect {
         Dialect::PowerShell => {
-            if words.first().is_some_and(|word| word.starts_with('$')) {
-                if words.get(1).is_some_and(|word| word == "=") {
-                    return &words[2..];
-                }
-                if words.first().is_some_and(|word| word.ends_with('=')) {
-                    return &words[1..];
-                }
+            let Some(first) = words.first().filter(|word| word.starts_with('$')) else {
+                return words;
+            };
+            let skip = if words.get(1).is_some_and(|word| word == "=") {
+                2
+            } else if first.ends_with('=') {
+                1
+            } else {
+                return words;
+            };
+            let name = first.trim_matches(['$', '{', '}', '=']);
+            if name
+                .get(..4)
+                .is_some_and(|scope| scope.eq_ignore_ascii_case("env:"))
+            {
+                loading::variable(&name[4..], ctx);
             }
-            words
+            &words[skip..]
         }
         Dialect::Posix => {
             let skip = words.iter().take_while(|word| is_assignment(word)).count();
+            loading::assignments(&words[..skip], ctx);
             &words[skip..]
         }
         Dialect::Cmd => words,
@@ -112,13 +124,19 @@ fn skip_assignments(words: &[String], dialect: Dialect) -> &[String] {
 }
 
 pub(super) fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty()
-            && !name.starts_with(|ch: char| ch.is_ascii_digit())
-            && name
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    })
+    assignment_name(word).is_some()
+}
+
+/// The variable a `NAME=value` or `NAME+=value` word assigns.
+pub(super) fn assignment_name(word: &str) -> Option<&str> {
+    let (name, _) = word.split_once('=')?;
+    let name = name.strip_suffix('+').unwrap_or(name);
+    (!name.is_empty()
+        && !name.starts_with(|ch: char| ch.is_ascii_digit())
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
+    .then_some(name)
 }
 
 /// Basename, lowercased, without Windows executable extensions.

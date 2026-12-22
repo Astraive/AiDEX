@@ -5,6 +5,7 @@ mod git;
 mod interpreters;
 mod keywords;
 mod lexer;
+mod loading;
 mod net;
 mod network;
 mod packages;

@@ -3,7 +3,7 @@
 
 use super::{
     lexer::Dialect,
-    packages,
+    loading, packages,
     programs::{Ctx, classify_words, has_flag, is_assignment, operands, skip_options},
     shell::ShellRisk,
 };
@@ -25,6 +25,7 @@ pub(super) fn wrappers(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
         "env" => {
             let rest = skip_options(args, &["-u", "-C", "-S"]);
             let skip = rest.iter().take_while(|arg| is_assignment(arg)).count();
+            loading::assignments(&rest[..skip], ctx);
             if rest.len() == skip {
                 ctx.raise(
                     ShellRisk::Medium,
@@ -33,6 +34,14 @@ pub(super) fn wrappers(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
             } else {
                 classify_words(&rest[skip..], ctx);
             }
+        }
+        "export" | "declare" | "typeset" | "readonly" => {
+            ctx.raise(ShellRisk::Medium, "sets shell variables");
+            loading::assignments(args, ctx);
+        }
+        "set" if ctx.dialect == Dialect::Cmd && !args.is_empty() => {
+            ctx.raise(ShellRisk::Medium, "sets shell variables");
+            loading::assignments(args, ctx);
         }
         "nohup" | "time" | "nice" | "ionice" | "stdbuf" | "exec" | "builtin" | "caffeinate"
         | "chrt" | "taskset" | "unbuffer" | "watch" | "strace" | "ltrace" | "command" => {

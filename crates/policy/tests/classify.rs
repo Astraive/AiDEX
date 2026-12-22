@@ -263,6 +263,62 @@ fn shell_keywords_do_not_hide_the_command() {
 }
 
 #[test]
+fn workspace_programs_and_code_loading_overrides_are_never_low() {
+    check(&[
+        case("./cat README.md", UNIX, Medium, &[]),
+        case("./ls", UNIX, Medium, &[]),
+        case("env ./ls", UNIX, Medium, &[]),
+        case("bin/git status", UNIX, Medium, &[]),
+        case("/usr/bin/../../tmp/ls", UNIX, Medium, &[]),
+        case(".\\git.exe status", WINDOWS, Medium, &[]),
+        case(
+            "git -c core.fsmonitor='touch /tmp/x #' status",
+            UNIX,
+            High,
+            &[],
+        ),
+        case("git -C repo -c diff.external=./x diff", UNIX, High, &[]),
+        case("git -c alias.st='!touch x' st", UNIX, High, &[]),
+        case("git --config-env=core.pager=X log", UNIX, High, &[]),
+        case("git --config-env core.pager=X log", UNIX, High, &[]),
+        case("git --exec-path=./bin status", UNIX, High, &[]),
+        case("git config diff.external ./x", UNIX, High, &[]),
+        case("git grep -O'touch x' foo", UNIX, High, &[]),
+        case("git grep -nO./x foo", UNIX, High, &[]),
+        case("git grep --open-files-in-pager=./x foo", UNIX, High, &[]),
+        case("git diff --ext-diff", UNIX, High, &[]),
+        case("git ls-remote --upload-pack=./x .", UNIX, High, &[]),
+        case("GIT_EXTERNAL_DIFF='touch /tmp/x' git diff", UNIX, High, &[]),
+        case("PATH=./bin:$PATH ls", UNIX, High, &[]),
+        case("PATH+=:./bin ls", UNIX, High, &[]),
+        case("PATH=./bin; ls", UNIX, High, &[]),
+        case("export PATH=./bin; ls", UNIX, High, &[]),
+        case("env PATH=./bin ls", UNIX, High, &[]),
+        case("env -i LD_PRELOAD=./x.so ls", UNIX, High, &[]),
+        case("LD_PRELOAD=./x.so ls", UNIX, High, &[]),
+        case("DYLD_INSERT_LIBRARIES=x ls", UNIX, High, &[]),
+        case("PAGER='touch x' git log", UNIX, High, &[]),
+        case("NODE_OPTIONS='-r ./x.js' npm ls", UNIX, Medium, &[]),
+        case("HOME=./home git status", UNIX, Medium, &[]),
+        case("$env:Path = '.\\bin'; ls", WINDOWS, High, &[]),
+        case("set PATH=.\\bin& dir", WINDOWS, High, &[]),
+        // Ordinary forms keep their risk.
+        case("/usr/bin/ls", UNIX, Low, &[]),
+        case(
+            "C:\\Windows\\System32\\findstr.exe x a.txt",
+            WINDOWS,
+            Low,
+            &[],
+        ),
+        case("LC_ALL=C ls", UNIX, Low, &[]),
+        case("env TZ=UTC date", UNIX, Low, &[]),
+        case("git -c color.ui=never status", UNIX, Low, &[GitRead]),
+        case("git grep -eTODO -- -O", UNIX, Low, &[GitRead]),
+        case("git log --extended-regexp --grep x", UNIX, Low, &[GitRead]),
+    ]);
+}
+
+#[test]
 fn disk_and_raw_device_commands_imply_hard_actions() {
     check(&[
         case("mkfs.ext4 /dev/sdb1", UNIX, Destructive, &[DiskFormat]),

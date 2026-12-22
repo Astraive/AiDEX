@@ -17,6 +17,8 @@ const GLOBAL_WITH_VALUE: [&str; 6] = [
     "--config-env",
 ];
 
+const EXECUTES: &str = "configures a command git will execute";
+
 pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> bool {
     if program != "git" {
         return false;
@@ -27,6 +29,18 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
             break;
         }
         index += 1;
+        let configures = match arg.as_str() {
+            "-c" | "--config-env" => args.get(index).is_some_and(|value| executable_key(value)),
+            _ => {
+                arg.starts_with("--exec-path=")
+                    || arg
+                        .strip_prefix("--config-env=")
+                        .is_some_and(executable_key)
+            }
+        };
+        if configures {
+            ctx.raise(ShellRisk::High, EXECUTES);
+        }
         if GLOBAL_WITH_VALUE.contains(&arg.as_str()) {
             index += 1;
         }
@@ -35,8 +49,78 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
         ctx.raise(ShellRisk::Low, "shows git help");
         return true;
     };
-    subcommand(&sub.to_ascii_lowercase(), &args[index + 1..], ctx);
+    let (sub, rest) = (sub.to_ascii_lowercase(), &args[index + 1..]);
+    if runs_helper(&sub, rest) {
+        ctx.raise(ShellRisk::High, "makes git run another command");
+    }
+    subcommand(&sub, rest, ctx);
     true
+}
+
+/// Options that make an otherwise read-only subcommand run a command. Git accepts
+/// unambiguous prefixes of long options.
+fn runs_helper(sub: &str, rest: &[String]) -> bool {
+    let mut options = rest.iter().take_while(|arg| *arg != "--");
+    match sub {
+        "grep" => options.any(|arg| {
+            arg.starts_with("--op")
+                || (arg.starts_with('-')
+                    && !arg.starts_with("--")
+                    // Letters after these are the option's value.
+                    && arg.chars().skip(1).take_while(|ch| !"efmABC".contains(*ch)).any(|ch| ch == 'O'))
+        }),
+        "ls-remote" => options.any(|arg| arg.starts_with("--up") || arg.starts_with("--ex")),
+        _ => options.any(|arg| arg.len() >= 5 && "--ext-diff".starts_with(arg.as_str())),
+    }
+}
+
+/// Whether a configuration key (or `key=value`) names a command git runs, or a file
+/// or directory git takes such commands from.
+fn executable_key(key: &str) -> bool {
+    let key = key.split('=').next().unwrap_or(key).to_ascii_lowercase();
+    const PREFIXES: [&str; 17] = [
+        "alias.",
+        "pager.",
+        "core.hookspath",
+        "core.sshcommand",
+        "core.fsmonitor",
+        "core.pager",
+        "core.editor",
+        "core.askpass",
+        "core.gitproxy",
+        "core.alternaterefscommand",
+        "sequence.editor",
+        "interactive.difffilter",
+        "diff.external",
+        "include.path",
+        "init.templatedir",
+        "uploadpack.packobjectshook",
+        "protocol.",
+    ];
+    // `section.<name>.variable` keys.
+    const NAMED: [(&str, &str); 16] = [
+        ("diff.", ".command"),
+        ("diff.", ".textconv"),
+        ("filter.", ".clean"),
+        ("filter.", ".smudge"),
+        ("filter.", ".process"),
+        ("merge.", ".driver"),
+        ("mergetool.", ".cmd"),
+        ("mergetool.", ".path"),
+        ("difftool.", ".cmd"),
+        ("difftool.", ".path"),
+        ("gpg.", "program"),
+        ("remote.", ".uploadpack"),
+        ("remote.", ".receivepack"),
+        ("remote.", ".vcs"),
+        ("submodule.", ".update"),
+        ("includeif.", ".path"),
+    ];
+    key.ends_with(".helper")
+        || PREFIXES.iter().any(|prefix| key.starts_with(prefix))
+        || NAMED
+            .iter()
+            .any(|(section, variable)| key.starts_with(section) && key.ends_with(variable))
 }
 
 fn subcommand(sub: &str, rest: &[String], ctx: &mut Ctx<'_>) {
@@ -228,18 +312,8 @@ fn config(rest: &[String], ctx: &mut Ctx<'_>) {
         return;
     }
     ctx.acc.writes();
-    let lower: Vec<String> = rest.iter().map(|arg| arg.to_ascii_lowercase()).collect();
-    let executes = lower.iter().any(|key| {
-        key.starts_with("alias.")
-            || key.starts_with("core.hookspath")
-            || key.starts_with("core.sshcommand")
-            || key.starts_with("core.fsmonitor")
-            || key.starts_with("core.pager")
-            || key.starts_with("core.editor")
-            || key.ends_with(".helper")
-    });
-    if executes {
-        ctx.raise(ShellRisk::High, "configures a command git will execute");
+    if rest.iter().any(|key| executable_key(key)) {
+        ctx.raise(ShellRisk::High, EXECUTES);
     } else {
         ctx.raise(ShellRisk::Medium, "changes git configuration");
     }

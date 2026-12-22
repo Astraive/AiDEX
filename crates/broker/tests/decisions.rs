@@ -6,7 +6,7 @@
 mod common;
 
 use aidex_broker::{BrokerOutcome, Origin, ToolInvocation};
-use aidex_policy::{Profile, Verdict};
+use aidex_policy::{Profile, SandboxLevel, Verdict};
 use aidex_tools::{PermitIssuer, ToolId};
 use common::{
     ALLOW_WAITING, Fixture, Options, SESSION, WORKSPACE, agent_call, assert_completed,
@@ -99,6 +99,33 @@ fn the_default_profile_asks_before_high_risk_actions() {
     let outcome = safe.submit("fs.delete", json!({"path": "notes.txt"}));
     pending(&outcome);
     assert!(safe.path("notes.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn programs_and_overrides_from_the_workspace_never_run_as_low_risk() {
+    let fixture = Fixture::new(Options::default());
+    let explain = |input| {
+        let call = agent_call("shell.exec", input);
+        fixture.broker.explain(&call).unwrap().decision
+    };
+    let system = explain(json!({"program": "cat", "args": ["README.md"]}));
+    assert_eq!(system.sandbox, SandboxLevel::Brokered);
+    let workspace = explain(json!({"program": "./cat", "args": ["README.md"]}));
+    assert_eq!(
+        workspace.verdict,
+        Verdict::sandbox(SandboxLevel::Restricted)
+    );
+    for command in [
+        "PATH=./bin:$PATH ls",
+        "git -c core.fsmonitor='touch /tmp/x #' status",
+    ] {
+        let decision = explain(json!({"command": command, "shell": true}));
+        assert!(
+            decision.verdict.requires_approval(),
+            "{command}: {decision:?}"
+        );
+    }
 }
 
 const DENY_WRITES: &str = r#"
@@ -336,7 +363,7 @@ fn allowed_processes_run_inside_the_sandbox() {
     let BrokerOutcome::Completed { output, permit, .. } = &outcome else {
         panic!("expected completion, got {outcome:?}");
     };
-    assert_eq!(permit.sandbox, aidex_policy::SandboxLevel::Brokered);
+    assert_eq!(permit.sandbox, SandboxLevel::Brokered);
     assert_eq!(output.content["exit_code"], 0, "{output:?}");
     let names = fixture.names();
     for expected in ["sandbox.negotiated", "process.started", "process.exited"] {
