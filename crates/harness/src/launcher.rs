@@ -16,7 +16,7 @@ use aidex_tools::{
     CancelToken, LaunchError, LaunchOutcome, LaunchRequest, PlanFingerprint, ProcessLauncher,
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -37,6 +37,59 @@ fn process_limit(host: &BackendCapabilities) -> Option<u32> {
     host.enforcement(Requirement::ProcessCountLimit)
         .satisfies(Requirement::ProcessCountLimit)
         .then_some(MAX_PROCESSES)
+}
+
+/// One process call's scratch folder (its `HOME` and temporary files), removed
+/// when dropped: after the process ended, and also when it never started.
+struct CallScratch(PathBuf);
+impl Drop for CallScratch {
+    fn drop(&mut self) {
+        remove_tree(&self.0);
+    }
+}
+
+/// Remove `path` and everything in it, never following links. A tool can leave
+/// read-only entries behind (package caches do), so those are opened up and the
+/// removal tried once more. What still cannot be removed (the drive is gone, a
+/// file is held open) is left for the sweep at the next start.
+pub(crate) fn remove_tree(path: &Path) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !metadata.is_dir() {
+        let _ = std::fs::remove_file(path);
+    } else if std::fs::remove_dir_all(path).is_err() {
+        make_writable(path);
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+fn make_writable(path: &Path) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if metadata.file_type().is_symlink() {
+        return;
+    }
+    let mut permissions = metadata.permissions();
+    #[cfg(unix)]
+    if metadata.is_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(permissions.mode() | 0o700);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+    #[cfg(windows)]
+    {
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+    if metadata.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            make_writable(&entry.path());
+        }
+    }
 }
 
 pub(crate) struct NativeLauncher {
@@ -200,6 +253,8 @@ impl ProcessLauncher for NativeLauncher {
         }
         let scratch = self.scratch.join(r.call_id().as_str());
         std::fs::create_dir_all(&scratch).map_err(|e| LaunchError::Io(e.to_string()))?;
+        // Declared before the process, so it is dropped after it.
+        let _cleanup = CallScratch(scratch.clone());
         let mut request = SandboxRequest::new(self.level, r.cwd(), &scratch)
             .with_mount(Mount {
                 host_path: r.workspace_root().clone(),

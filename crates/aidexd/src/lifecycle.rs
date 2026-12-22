@@ -259,6 +259,8 @@ impl Daemon {
         // This daemon now owns the drive: finish or roll back an interrupted update
         // before serving (outcome and failures are events and `update.status`).
         self.services.recover_updates();
+        // Likewise, no tool of an earlier daemon owns its scratch folders now.
+        self.services.native().sweep_scratch();
         let events = self.services.events().clone();
         let started = EventKind::DaemonStarted {
             pid: self.services.pid(),

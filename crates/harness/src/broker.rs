@@ -1,5 +1,10 @@
 //! Native ownership of execution permits and the tool registry.
-use crate::{extensions::Extensions, launcher::NativeLauncher, telemetry::ToolEventSink};
+use crate::{
+    NativeEngine,
+    extensions::Extensions,
+    launcher::{NativeLauncher, remove_tree},
+    telemetry::ToolEventSink,
+};
 use aidex_core::{EntityId, WorkspacePath};
 use aidex_events::{EventScope, EventSink, NullEventSink};
 use aidex_native_sessions::{PermissionMode, SessionDetail};
@@ -113,7 +118,35 @@ pub(crate) struct Prepared {
     /// The isolation the plan's processes run at.
     level: SandboxLevel,
 }
+impl NativeEngine {
+    /// Remove the process scratch folders an earlier run left behind (it was
+    /// killed, or the drive was pulled). Call only once this process is the
+    /// drive's only daemon and no tool is running.
+    pub fn sweep_scratch(&self) {
+        self.broker.sweep_scratch();
+    }
+}
 impl Broker {
+    fn sweep_scratch(&self) {
+        // Tool calls, and the desktop's read-only workspace inspection.
+        let inspection = self
+            .workspaces
+            .paths()
+            .sessions()
+            .join("inspection-processes");
+        for root in [&self.scratch, &inspection] {
+            // A link in place of the folder itself is not ours to follow.
+            if !std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.is_dir()) {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                remove_tree(&entry.path());
+            }
+        }
+    }
     pub(crate) fn policy_state(
         &self,
         root: Option<&Path>,
@@ -759,5 +792,54 @@ mod tests {
         f.set(Profile::Balanced, HostTrust::Known);
         f.drive.0.lock().unwrap().privacy = PrivacyMode::LocalOnly;
         assert!(invoke(&external).unwrap_err().contains("policy denied"));
+    }
+
+    /// What is left in the folder process calls get their scratch space in.
+    #[cfg(unix)]
+    fn leftovers(f: &Fixture) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(&f.broker.scratch)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_scratch_is_removed_after_success_and_failure() {
+        let f = fixture();
+        f.set(Profile::Autonomous, HostTrust::Known);
+        let run = |arguments: Value| {
+            let prepared = f.prepare(PermissionMode::FullAccess, "shell_exec", arguments);
+            f.broker.execute(&prepared, PermitIssuer::Development)
+        };
+        // Read-only entries, as package caches leave them.
+        let script = "test -d \"$HOME\" && mkdir -p \"$HOME/cache/pkg\" && \
+                      echo kept > \"$HOME/cache/pkg/file\" && chmod -R a-w \"$HOME/cache\"";
+        let output = run(json!({"shell": true, "command": script})).unwrap();
+        assert_eq!(output.content["exit_code"], 0, "{}", output.content);
+        assert!(leftovers(&f).is_empty());
+
+        let output = run(json!({"shell": true, "command": "exit 3"})).unwrap();
+        assert_eq!(output.content["exit_code"], 3);
+        assert!(leftovers(&f).is_empty());
+
+        run(json!({"program": "aidex-no-such-program"})).unwrap_err();
+        assert!(leftovers(&f).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_left_by_an_earlier_run_is_swept_without_following_links() {
+        let f = fixture();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep"), "user data").unwrap();
+        let call = f.broker.scratch.join("call_left");
+        std::fs::create_dir_all(call.join("home")).unwrap();
+        std::fs::write(call.join("home/history"), "old").unwrap();
+        std::os::unix::fs::symlink(outside.path(), call.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), f.broker.scratch.join("top")).unwrap();
+        f.broker.sweep_scratch();
+        assert!(leftovers(&f).is_empty());
+        assert!(outside.path().join("keep").is_file());
     }
 }

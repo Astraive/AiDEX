@@ -358,3 +358,20 @@ fn reachable_peer_with_foreign_dpapi_is_never_granted_access_or_replaced() {
     ));
     assert_eq!(fs::read(endpoint::state_path(root.path())).unwrap(), before);
 }
+
+#[test]
+fn a_start_removes_process_scratch_left_by_an_earlier_daemon() {
+    let root = common::temp_drive();
+    let scratch = aidex_drive::DrivePaths::open(root.path())
+        .unwrap()
+        .runtime_state()
+        .join("native-processes");
+    let left = scratch.join("call_left").join("home");
+    fs::create_dir_all(&left).unwrap();
+    fs::write(left.join("history"), b"old").unwrap();
+
+    let daemon = start(root.path(), options(), |_| {});
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+    daemon.stop();
+    daemon.wait().unwrap();
+}
