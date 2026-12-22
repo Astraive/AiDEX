@@ -347,6 +347,9 @@ impl Assembler {
         if !self.done || self.finish.is_none() {
             return Err(protocol());
         }
+        if self.refused {
+            self.finish = Some(FinishReason::ContentFilter);
+        }
         for call in self.calls.values_mut() {
             call.arguments = crate::openai::wire::call_arguments(
                 std::mem::take(&mut call.arguments),
@@ -360,10 +363,7 @@ impl Assembler {
         {
             return Err(protocol());
         }
-        let finish_reason = match self.finish.ok_or_else(protocol)? {
-            _ if self.refused => FinishReason::ContentFilter,
-            reason => reason,
-        };
+        let finish_reason = self.finish.ok_or_else(protocol)?;
         let mut message = ChatMessage::assistant(self.text);
         message.tool_calls = self.calls.into_values().collect();
         emit(&StreamEvent::Done { finish_reason });

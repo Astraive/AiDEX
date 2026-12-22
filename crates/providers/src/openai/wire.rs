@@ -210,9 +210,14 @@ pub(crate) fn finish_reason(reason: &str) -> FinishReason {
 
 /// Final arguments of one tool call. A model that calls a tool without
 /// arguments may stream none, which means the empty object. A reply cut off at
-/// its length limit keeps the blank, because its arguments may be missing.
+/// its length limit or by a content filter keeps the blank, because its
+/// arguments may be missing.
 pub(crate) fn call_arguments(arguments: String, finish: Option<FinishReason>) -> String {
-    if arguments.trim().is_empty() && finish != Some(FinishReason::Length) {
+    let cut_off = matches!(
+        finish,
+        Some(FinishReason::Length | FinishReason::ContentFilter)
+    );
+    if arguments.trim().is_empty() && !cut_off {
         "{}".into()
     } else {
         arguments
@@ -278,7 +283,11 @@ pub(crate) fn parse_completion(
     if !text.is_empty() {
         on_event(&StreamEvent::TextDelta { text: text.clone() });
     }
-    let finish = choice.finish_reason.as_deref().map(finish_reason);
+    let finish = if refusal.is_empty() {
+        choice.finish_reason.as_deref().map(finish_reason)
+    } else {
+        Some(FinishReason::ContentFilter)
+    };
     let mut tool_calls = Vec::new();
     for (index, call) in choice.message.tool_calls.into_iter().enumerate() {
         if call.function.name.is_empty() {
@@ -311,7 +320,6 @@ pub(crate) fn parse_completion(
     let usage: Usage = completion.usage.unwrap_or_default().into();
     on_event(&StreamEvent::Usage(usage));
     let finish_reason = match finish {
-        _ if !refusal.is_empty() => FinishReason::ContentFilter,
         Some(FinishReason::Stop) | None if !tool_calls.is_empty() => FinishReason::ToolCalls,
         Some(reason) => reason,
         None => FinishReason::Stop,
@@ -993,7 +1001,8 @@ mod tests {
     #[test]
     fn completed_calls_without_arguments_carry_an_empty_object() {
         for arguments in [r#","arguments":"""#, r#","arguments":null"#, ""] {
-            for (reason, expected) in [("tool_calls", "{}"), ("length", "")] {
+            for (reason, expected) in [("tool_calls", "{}"), ("length", ""), ("content_filter", "")]
+            {
                 let body = format!(
                     r#"{{"choices":[{{"message":{{"tool_calls":[{{"id":"x","function":{{"name":"f"{arguments}}}}}]}},"finish_reason":"{reason}"}}]}}"#
                 );

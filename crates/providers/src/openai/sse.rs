@@ -254,13 +254,16 @@ impl StreamAccumulator {
     /// Assemble the response. `completed` is false when the stream ended
     /// without `[DONE]` or a finish reason.
     pub fn finish(
-        self,
+        mut self,
         on_event: &mut dyn FnMut(&StreamEvent),
     ) -> Result<ChatResponse, ProviderError> {
         if !self.done && self.finish.is_none() {
             return Err(ProviderError::Protocol(
                 "the stream ended before the response completed".into(),
             ));
+        }
+        if self.refused {
+            self.finish = Some(FinishReason::ContentFilter);
         }
         let mut tool_calls = Vec::with_capacity(self.calls.len());
         for (index, call) in self.calls.into_iter().enumerate() {
@@ -277,7 +280,6 @@ impl StreamAccumulator {
             });
         }
         let finish_reason = match self.finish {
-            _ if self.refused => FinishReason::ContentFilter,
             Some(FinishReason::Stop) | None if !tool_calls.is_empty() => FinishReason::ToolCalls,
             Some(reason) => reason,
             None => FinishReason::Stop,

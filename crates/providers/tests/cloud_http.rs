@@ -696,11 +696,24 @@ fn anthropic_tool_call_without_arguments_yields_an_empty_object() {
         assert_eq!(result.finish_reason, FinishReason::ToolCalls);
     }
     // Cut off before its arguments: never a call the model did not finish.
-    let server = FakeServer::start(vec![Reply::sse(&[start, cut, end])]);
-    let error = provider("anthropic", &server)
-        .chat(&request(), &mut |_| {}, &CancelToken::new())
-        .unwrap_err();
-    assert_eq!(error.kind(), ProviderErrorKind::Protocol);
+    let refused =
+        r#"{"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":7}}"#;
+    let open = r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call1","name":"list","arguments":""}}"#;
+    let filtered = r#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}}"#;
+    let declined = r#"{"type":"response.refusal.delta","delta":"no"}"#;
+    let completed = r#"{"type":"response.completed","response":{"status":"completed"}}"#;
+    for (kind, events) in [
+        ("anthropic", vec![start, cut, end]),
+        ("anthropic", vec![start, refused, end]),
+        ("openai-responses", vec![open, filtered]),
+        ("openai-responses", vec![open, declined, completed]),
+    ] {
+        let server = FakeServer::start(vec![Reply::sse(&events)]);
+        let error = provider(kind, &server)
+            .chat(&request(), &mut |_| {}, &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(error.kind(), ProviderErrorKind::Protocol, "{events:?}");
+    }
 }
 
 #[test]
