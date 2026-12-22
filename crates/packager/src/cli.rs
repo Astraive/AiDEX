@@ -67,6 +67,13 @@ pub struct BuildArgs {
     /// Prebuilt installer app (file or directory) to include under `installer/`.
     #[arg(long, value_name = "PATH")]
     pub installer: Option<PathBuf>,
+    /// Include the locked Oh My Pi release under `runtime/omp/`. It is taken from the
+    /// runtime cache; `build` never downloads it (see `fetch-runtime`).
+    #[arg(long)]
+    pub omp: bool,
+    /// Cache that `fetch-runtime` filled.
+    #[arg(long, value_name = "DIR", default_value = DEFAULT_RUNTIME_CACHE, requires = "omp")]
+    pub runtime_cache: PathBuf,
     /// Public key file (`<name>.pub.json`) the built binaries trust in addition to the
     /// release keys (CI's ephemeral key or a developer key). Repeatable.
     #[arg(long, value_name = "PUBLIC_KEY_FILE")]

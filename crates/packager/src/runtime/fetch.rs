@@ -114,7 +114,8 @@ pub fn check(dir: &Path, pinned: &Pinned<'_>) -> Result<PathBuf, PackagerError> 
     Ok(path)
 }
 
-fn accept(pinned: &Pinned<'_>, size: u64, sha256: &str) -> Result<(), PackagerError> {
+/// Compare what was read with the lock.
+pub fn accept(pinned: &Pinned<'_>, size: u64, sha256: &str) -> Result<(), PackagerError> {
     if size != pinned.size {
         return Err(wrong_size(pinned, size));
     }

@@ -59,6 +59,16 @@ pub fn build(report: &BuildReport, as_json: bool) -> Result<(), PackagerError> {
         mib(report.bundle_bytes),
         report.licenses
     );
+    if let Some(agent) = &report.agent {
+        println!(
+            "Agent: {} {} at {} ({}, sha256 {})",
+            agent.component,
+            agent.version,
+            agent.path,
+            mib(agent.size),
+            agent.sha256
+        );
+    }
     if !report.missing_license_texts.is_empty() {
         println!(
             "Components without a bundled license text: {}",

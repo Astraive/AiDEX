@@ -23,7 +23,9 @@ use serde::Serialize;
 use crate::{
     cli::BuildArgs,
     error::PackagerError,
-    licenses, sbom, signing,
+    licenses,
+    runtime::{lock::RuntimeLock, payload::Payload},
+    sbom, signing,
     workspace::{GitInfo, Metadata, rustc_version},
 };
 
@@ -70,6 +72,17 @@ pub struct Timings {
     pub total_ms: u128,
 }
 
+/// The external agent a bundle carries.
+#[derive(Debug, Serialize)]
+pub struct AgentReport {
+    pub component: String,
+    pub version: String,
+    /// Bundle path of its executable.
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct BuildReport {
     pub target: Target,
@@ -83,6 +96,8 @@ pub struct BuildReport {
     pub files: usize,
     pub licenses: usize,
     pub missing_license_texts: Vec<String>,
+    /// Oh My Pi, when built with `--omp`.
+    pub agent: Option<AgentReport>,
     pub archive: PathBuf,
     pub archive_bytes: u64,
     pub archive_sha256: String,
@@ -99,6 +114,11 @@ pub struct BuildReport {
 pub fn run(args: &BuildArgs) -> Result<BuildReport, PackagerError> {
     let started = Instant::now();
     let target = args.target;
+    // Before the long compile and before anything is written.
+    let payload = args
+        .omp
+        .then(|| Payload::from_cache(RuntimeLock::omp()?, target, &args.runtime_cache))
+        .transpose()?;
     let triple = args
         .triple
         .clone()
@@ -154,9 +174,20 @@ pub fn run(args: &BuildArgs) -> Result<BuildReport, PackagerError> {
     remove_own_output(&staging)?;
     let release = target_dir.join(&triple).join("release");
     let roots: Vec<&str> = SHIPPED.iter().map(|shipped| shipped.package).collect();
-    let inventory = licenses::collect(&metadata, &roots)?;
+    let mut inventory = licenses::collect(&metadata, &roots)?;
+    if let Some(payload) = &payload {
+        inventory.entries.extend(payload.license_entries());
+    }
     let rustc = rustc_version(&workspace);
-    let assembled = assemble(&staging, &release, target, &inventory, args).and_then(|mut files| {
+    let assembled = assemble(
+        &staging,
+        &release,
+        target,
+        &inventory,
+        payload.as_ref(),
+        args,
+    )
+    .and_then(|mut files| {
         let checksums = sbom::lock_checksums(&workspace)?;
         let subject = sbom::Subject {
             version: &version,
@@ -167,7 +198,14 @@ pub fn run(args: &BuildArgs) -> Result<BuildReport, PackagerError> {
             rustc: rustc.as_deref(),
             created_at: &created_at,
         };
-        let document = sbom::generate(&metadata, &roots, &checksums, &subject, &files)?;
+        let document = sbom::generate(
+            &metadata,
+            &roots,
+            &checksums,
+            &subject,
+            &files,
+            payload.as_ref(),
+        )?;
         let summary = document
             .validate()
             .map_err(|error| PackagerError::new(format!("generated SBOM is invalid: {error}")))?;
@@ -257,6 +295,13 @@ pub fn run(args: &BuildArgs) -> Result<BuildReport, PackagerError> {
         files: bundle.manifest.files.len(),
         licenses: bundle.manifest.licenses.len(),
         missing_license_texts: inventory.missing_texts,
+        agent: payload.as_ref().map(|payload| AgentReport {
+            component: payload.component().to_owned(),
+            version: payload.version().to_owned(),
+            path: payload.executable_path(),
+            size: payload.executable().size,
+            sha256: payload.executable().sha256.to_owned(),
+        }),
         bundle_dir,
         archive: summary.path,
         archive_bytes: summary.size,
@@ -388,6 +433,7 @@ fn assemble(
     release: &Path,
     target: Target,
     inventory: &licenses::Inventory,
+    payload: Option<&Payload>,
     args: &BuildArgs,
 ) -> Result<Vec<BundleFile>, PackagerError> {
     let bin = staging.join(layout::BIN_DIR);
@@ -417,6 +463,9 @@ fn assemble(
         if let Some(source) = source {
             add_component(staging, source, prefix, role, &mut files)?;
         }
+    }
+    if let Some(payload) = payload {
+        files.extend(payload.add_to(staging)?);
     }
     Ok(files)
 }
@@ -496,7 +545,7 @@ fn is_executable(path: &Path, metadata: &fs::Metadata) -> bool {
     }
 }
 
-fn copy(source: &Path, destination: &Path) -> Result<(), PackagerError> {
+pub(crate) fn copy(source: &Path, destination: &Path) -> Result<(), PackagerError> {
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             PackagerError::io(format_args!("cannot create `{}`", parent.display()), error)
@@ -539,5 +588,130 @@ fn remove_own_output(dir: &Path) -> Result<(), PackagerError> {
                 PackagerError::io(format_args!("cannot replace `{}`", dir.display()), error)
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::payload::tests::sample_payload;
+    use aidex_bundle::{BundleErrorKind, LAUNCHER_MARKER, VerifiedBundle, verify_role};
+    use clap::Parser;
+
+    const TARGET: Target = Target::LinuxX64;
+
+    fn build_args(extra: &[&str]) -> BuildArgs {
+        let args = ["aidex-packager", "build", "--target", TARGET.as_str()];
+        let cli = crate::cli::Cli::try_parse_from(args.iter().chain(extra)).unwrap();
+        match cli.command {
+            crate::cli::Command::Build(args) => args,
+            _ => unreachable!(),
+        }
+    }
+
+    /// Assemble a bundle from stand-in binaries and write its manifest.
+    fn bundle(temp: &Path, payload: Option<&Payload>) -> PathBuf {
+        let release = temp.join("release");
+        fs::create_dir_all(&release).unwrap();
+        for shipped in &SHIPPED {
+            let contents = format!("{}\n{LAUNCHER_MARKER}\n", shipped.binary);
+            fs::write(release.join(shipped.binary), contents).unwrap();
+        }
+        let mut inventory = licenses::Inventory::default();
+        if let Some(payload) = payload {
+            inventory.entries.extend(payload.license_entries());
+        }
+        let dir = temp.join(bundle_root_name("0.1.0", TARGET));
+        let args = build_args(&[]);
+        let files = assemble(&dir, &release, TARGET, &inventory, payload, &args).unwrap();
+        let mut manifest = BundleManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            product: PRODUCT_NAME.into(),
+            version: "0.1.0".into(),
+            git_commit: None,
+            source_dirty: None,
+            target: TARGET,
+            rust_target: TARGET.default_rust_triple().into(),
+            rustc: None,
+            created_at: Timestamp::from_unix_millis(1_760_000_000_000).unwrap(),
+            min_drive_schema: aidex_drive::CURRENT_SCHEMA_VERSION,
+            state: StatePaths::current(),
+            files,
+            licenses: inventory.entries,
+        };
+        manifest.normalize();
+        fs::write(dir.join(MANIFEST_FILE_NAME), manifest.to_json().unwrap()).unwrap();
+        dir
+    }
+
+    fn verify(dir: &Path) -> Result<VerifiedBundle, aidex_bundle::BundleError> {
+        verify_bundle(dir, VerifyScope::All)
+    }
+
+    #[test]
+    fn a_bundle_with_oh_my_pi_verifies_until_one_byte_of_it_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let payload = sample_payload(&temp.path().join("cache"), TARGET);
+        let dir = bundle(temp.path(), Some(&payload));
+        let verified = verify(&dir).unwrap();
+        assert!(
+            verified
+                .manifest
+                .critical_files()
+                .all(|file| file.role != FileRole::Agent),
+            "a start must not hash the agent"
+        );
+        let omp = verify_role(&verified, FileRole::Agent).unwrap().remove(0);
+        assert_eq!(omp, dir.join("runtime").join("omp").join("omp"));
+
+        let mut bytes = fs::read(&omp).unwrap();
+        bytes[0] ^= 1;
+        fs::write(&omp, bytes).unwrap();
+        let error = verify(&dir).unwrap_err();
+        assert_eq!(error.kind(), BundleErrorKind::Integrity);
+        assert!(error.to_string().contains("runtime/omp/omp"), "{error}");
+        verify_role(&verified, FileRole::Agent).unwrap_err();
+        verify_bundle(&dir, VerifyScope::Critical).unwrap();
+    }
+
+    #[test]
+    fn the_manifest_lists_the_licenses_of_oh_my_pi_and_what_it_contains() {
+        let temp = tempfile::tempdir().unwrap();
+        let payload = sample_payload(&temp.path().join("cache"), TARGET);
+        let dir = bundle(temp.path(), Some(&payload));
+        let manifest = verify(&dir).unwrap().manifest;
+        let listed: Vec<_> = manifest
+            .licenses
+            .iter()
+            .map(|entry| {
+                let path = entry.path.clone().unwrap();
+                let text = fs::read_to_string(dir.join(&path)).unwrap();
+                (entry.component.as_str(), entry.spdx.as_str(), text)
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("bun", "MIT", "text bun".to_owned()),
+                ("omp", "MIT", "text omp".to_owned()),
+                (
+                    "omp-third-party",
+                    "NOASSERTION",
+                    "text omp-third-party".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bundle_built_without_oh_my_pi_contains_no_trace_of_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = bundle(temp.path(), None);
+        let manifest = verify(&dir).unwrap().manifest;
+        assert!(manifest.file(FileRole::Agent).is_none());
+        assert!(manifest.licenses.is_empty());
+        assert!(!dir.join("runtime").exists());
+        assert!(!build_args(&[]).omp);
+        assert!(build_args(&["--omp"]).omp);
     }
 }

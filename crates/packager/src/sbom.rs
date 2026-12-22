@@ -7,7 +7,10 @@
 //! none for workspace crates, which are not published), the declared SPDX expression,
 //! and the `Cargo.lock` SHA-256 of the `.crate` archive where one is recorded; plus one
 //! `file` component per critical bundle binary with its SHA-256. `dependencies` is the
-//! linked dependency graph. Output is deterministic (sorted, timestamp = `created_at`).
+//! linked dependency graph. A bundled external agent (Oh My Pi) adds one `application`
+//! component with the digest and download address of its executable, one `library` per
+//! part that carries its own license text, and `file` components for all of its files; its
+//! own packages are listed in its notices file, not here. Output is deterministic (sorted, timestamp = `created_at`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,6 +29,7 @@ use serde::Deserialize;
 use crate::{
     error::PackagerError,
     licenses::shipped_packages,
+    runtime::payload::Payload,
     workspace::{Metadata as CargoMetadata, Package},
 };
 
@@ -78,13 +82,15 @@ pub fn lock_checksums(
         .collect())
 }
 
-/// The SBOM for `subject`, whose shipped binaries are `files`, built from `roots`.
+/// The SBOM for `subject`, whose shipped binaries are `files`, built from `roots`, with
+/// the external agent in `payload` when the bundle carries one.
 pub fn generate(
     metadata: &CargoMetadata,
     roots: &[&str],
     checksums: &BTreeMap<(String, String, String), String>,
     subject: &Subject<'_>,
     files: &[BundleFile],
+    payload: Option<&Payload>,
 ) -> Result<Sbom, PackagerError> {
     let packages = shipped_packages(metadata, roots)?;
     let refs: BTreeMap<&str, String> = packages
@@ -95,12 +101,31 @@ pub fn generate(
     for package in &packages {
         components.push(crate_component(metadata, package, &refs, checksums));
     }
-    for file in files.iter().filter(|file| file.role.is_critical()) {
+    // Besides the binaries, the agent and its license texts: they come from another
+    // project, so the SBOM is where their digests can be compared with that release.
+    let agent_files: BTreeSet<String> = payload
+        .iter()
+        .flat_map(|payload| {
+            payload
+                .texts()
+                .map(|(_, path)| path)
+                .chain([payload.executable_path()])
+        })
+        .collect();
+    for file in files
+        .iter()
+        .filter(|file| file.role.is_critical() || agent_files.contains(&file.path))
+    {
         let mut component = Component::new(ComponentType::File, file.path.clone());
         component.bom_ref = Some(format!("file:{}", file.path));
         component.hashes = vec![Hash::sha256(file.sha256.clone())];
         component.properties = vec![Property::new("aidex:role", file.role.as_str())];
         components.push(component);
+    }
+    let agent = payload.map(agent_components);
+    if let Some((agent, parts)) = &agent {
+        components.push(agent.clone());
+        components.extend(parts.iter().cloned());
     }
     components.sort_by(|a, b| a.bom_ref.cmp(&b.bom_ref));
 
@@ -111,6 +136,7 @@ pub fn generate(
             .iter()
             .filter_map(|root| metadata.member(root).ok())
             .filter_map(|package| refs.get(package.id.as_str()).cloned())
+            .chain(agent.iter().filter_map(|(agent, _)| agent.bom_ref.clone()))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
@@ -136,6 +162,15 @@ pub fn generate(
                 depends_on: depends_on.into_iter().collect(),
             });
         }
+    }
+
+    if let Some((agent, parts)) = agent
+        && let Some(reference) = agent.bom_ref
+    {
+        dependencies.push(Dependency {
+            reference,
+            depends_on: parts.into_iter().filter_map(|part| part.bom_ref).collect(),
+        });
     }
 
     let mut product = Component::new(ComponentType::Application, "aidex");
@@ -177,6 +212,49 @@ pub fn generate(
         components,
         dependencies,
     })
+}
+
+/// The external agent and the parts of it that carry their own license text.
+fn agent_components(payload: &Payload) -> (Component, Vec<Component>) {
+    let mut agent = Component::new(ComponentType::Application, payload.component());
+    let mut parts = Vec::new();
+    for (text, path) in payload.texts() {
+        let is_agent = text.component == payload.component();
+        let mut component = if is_agent {
+            agent.clone()
+        } else {
+            Component::new(ComponentType::Library, text.component.clone())
+        };
+        component.version = Some(text.version.clone());
+        component.purl = text.purl.clone();
+        component.bom_ref = Some(
+            text.purl
+                .clone()
+                .unwrap_or_else(|| format!("runtime:{}@{}", text.component, text.version)),
+        );
+        // `NOASSERTION` is not a CycloneDX expression; the text says what applies.
+        if text.spdx != "NOASSERTION" {
+            component.licenses = vec![LicenseChoice::Expression {
+                expression: text.spdx.clone(),
+            }];
+        }
+        component.properties = vec![
+            Property::new("aidex:source", text.source.clone()),
+            Property::new("aidex:license_text", path),
+        ];
+        if is_agent {
+            let executable = payload.executable();
+            component.hashes = vec![Hash::sha256(executable.sha256)];
+            component.properties.extend([
+                Property::new("aidex:download", executable.url),
+                Property::new("aidex:path", payload.executable_path()),
+            ]);
+            agent = component;
+        } else {
+            parts.push(component);
+        }
+    }
+    (agent, parts)
 }
 
 fn crate_component(
@@ -282,6 +360,7 @@ fn percent_encode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::payload::tests::sample_payload;
     use aidex_bundle::FileRole;
 
     fn metadata(root: &Path) -> CargoMetadata {
@@ -350,7 +429,7 @@ mod tests {
             executable: true,
             role: FileRole::Cli,
         }];
-        let sbom = generate(&metadata, &["app"], &checksums, &subject, &files).unwrap();
+        let sbom = generate(&metadata, &["app"], &checksums, &subject, &files, None).unwrap();
         let summary = sbom.validate().unwrap();
         assert_eq!(summary.subject, "aidex@0.1.0");
         assert_eq!((summary.libraries, summary.files), (3, 1));
@@ -391,7 +470,77 @@ mod tests {
             .unwrap();
         assert_eq!(app_deps.depends_on.len(), 2);
         // Deterministic.
-        let again = generate(&metadata, &["app"], &checksums, &subject, &files).unwrap();
+        let again = generate(&metadata, &["app"], &checksums, &subject, &files, None).unwrap();
         assert_eq!(sbom.to_json().unwrap(), again.to_json().unwrap());
+    }
+    #[test]
+    fn the_sbom_describes_oh_my_pi_with_its_digest_and_license_texts() {
+        let root = tempfile::tempdir().unwrap();
+        let metadata = metadata(root.path());
+        let payload = sample_payload(&root.path().join("cache"), Target::LinuxX64);
+        let files = payload.add_to(&root.path().join("bundle")).unwrap();
+        let created_at = Timestamp::new("2026-10-10T00:00:00Z").unwrap();
+        let subject = Subject {
+            version: "0.1.0",
+            target: Target::LinuxX64,
+            rust_target: "x86_64-unknown-linux-musl",
+            git_commit: None,
+            source_dirty: None,
+            rustc: None,
+            created_at: &created_at,
+        };
+        let sbom = generate(
+            &metadata,
+            &["app"],
+            &BTreeMap::new(),
+            &subject,
+            &files,
+            Some(&payload),
+        )
+        .unwrap();
+        // Three crates, `omp-third-party`, and `bun`; the executable and three texts.
+        let summary = sbom.validate().unwrap();
+        assert_eq!((summary.libraries, summary.files), (5, 4));
+
+        let component = |name: &str| {
+            sbom.components
+                .iter()
+                .find(|component| component.name == name)
+                .unwrap()
+        };
+        let digest = payload.executable().sha256;
+        let omp = component("omp");
+        assert_eq!(omp.kind, ComponentType::Application);
+        assert_eq!(omp.version.as_deref(), Some("1.2.3"));
+        assert_eq!(omp.purl.as_deref(), Some("pkg:github/example/omp@v1.2.3"));
+        assert_eq!(omp.hashes, [Hash::sha256(digest)]);
+        assert_eq!(component("runtime/omp/omp").hashes, omp.hashes);
+        let texts = [
+            ("omp", "licenses/omp/LICENSE"),
+            ("omp-third-party", "licenses/omp/THIRD-PARTY-NOTICES.txt"),
+            ("bun", "licenses/omp/BUN-LICENSE.md"),
+        ];
+        for (name, path) in texts {
+            assert!(
+                component(name)
+                    .properties
+                    .contains(&Property::new("aidex:license_text", path)),
+                "{name}"
+            );
+            assert_eq!(component(path).kind, ComponentType::File);
+        }
+        assert!(component("omp-third-party").licenses.is_empty());
+
+        let depends_on = |reference: &str| {
+            sbom.dependencies
+                .iter()
+                .find(|dependency| dependency.reference == reference)
+                .unwrap()
+                .depends_on
+                .clone()
+        };
+        let omp_ref = omp.bom_ref.clone().unwrap();
+        assert!(depends_on("aidex@0.1.0").contains(&omp_ref));
+        assert_eq!(depends_on(&omp_ref).len(), 2);
     }
 }
