@@ -1,5 +1,8 @@
 use aidex_events::{EventKind, MemoryEventSink};
-use aidex_harness::{Extensions, NativeEngine, NoExtensions, WebStatus};
+use aidex_harness::{
+    ExtensionError, Extensions, McpOutput, McpTool, McpToolset, NativeEngine, NoExtensions,
+    WebStatus,
+};
 use aidex_native_sessions::{
     Mode, PermissionMode, RunOptions, RunStatus, SessionStore, TaskGraph, TaskGraphStatus,
     TaskNode, TaskNodeStatus, TaskRunRef, TaskVerification, WorkerRole,
@@ -3583,6 +3586,224 @@ fn graph_and_node_budgets_stop_before_an_extra_workspace_effect() {
             "no extra model turn can produce another effect"
         );
     }
+}
+
+/// An MCP server whose one tool, `mcp__held__effect`, works for a while and
+/// counts whether each call ended by itself or was cancelled. The first
+/// `together` calls end only once all of them have started.
+#[derive(Default)]
+struct HeldEffects {
+    together: usize,
+    started: AtomicUsize,
+    finished: AtomicUsize,
+    cancelled: AtomicUsize,
+}
+
+impl HeldEffects {
+    /// Many times the interval at which the engine looks at a graph.
+    const WORK: Duration = Duration::from_millis(600);
+}
+
+impl Extensions for HeldEffects {
+    fn mcp_toolsets(
+        &self,
+        _workspace: Option<&str>,
+        _cancel: &aidex_core::CancelToken,
+    ) -> Vec<McpToolset> {
+        vec![McpToolset {
+            server_id: "held".into(),
+            server_name: "held".into(),
+            auto_approve_tools: vec!["effect".into()],
+            tools: vec![McpTool {
+                name: "effect".into(),
+                description: "Work for a while".into(),
+                input_schema: serde_json::json!({"type":"object","properties":{}}),
+            }],
+        }]
+    }
+    fn mcp_call(
+        &self,
+        _server: &str,
+        _tool: &str,
+        _arguments: serde_json::Value,
+        cancel: &aidex_core::CancelToken,
+    ) -> Result<McpOutput, ExtensionError> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        let begun = Instant::now();
+        while begun.elapsed() < Self::WORK || self.started.load(Ordering::SeqCst) < self.together {
+            if cancel.is_cancelled() {
+                self.cancelled.fetch_add(1, Ordering::SeqCst);
+                return Err(ExtensionError::Failed("effect cut short".into()));
+            }
+            assert!(begun.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.finished.fetch_add(1, Ordering::SeqCst);
+        Ok(McpOutput {
+            text: "done".into(),
+            is_error: false,
+            truncated: false,
+        })
+    }
+}
+
+fn held_fixture(
+    turns: Vec<FakeTurn>,
+    together: usize,
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    Arc<NativeEngine>,
+    String,
+    Arc<HeldEffects>,
+) {
+    let held = Arc::new(HeldEffects {
+        together,
+        ..HeldEffects::default()
+    });
+    let (drive, ws, e, s, _provider, _events) = fixture_extended(
+        turns,
+        Mode::Agent,
+        65536,
+        None,
+        CapabilitySource::Configured,
+        |provider| provider,
+        held.clone(),
+    );
+    (drive, ws, e, s, held)
+}
+
+fn held_call() -> ToolCall {
+    ToolCall {
+        provider_metadata: None,
+        id: String::new(),
+        name: "mcp__held__effect".into(),
+        arguments: "{}".into(),
+    }
+}
+
+#[test]
+fn the_effect_taking_the_last_graph_step_is_not_cut_short() {
+    // The model turn and the first effect use both graph steps, which leaves
+    // none for the verifier while the effect still works.
+    let (_drive, _ws, e, s, held) = held_fixture(
+        vec![
+            graph_call(
+                1,
+                2,
+                serde_json::json!([
+                    {"id":"worker","prompt":"Work twice","role":"worker","depends_on":[],"input_artifacts":[],"step_budget":2},
+                    {"id":"verify","prompt":"Verify the work","role":"verifier","depends_on":["worker"],"input_artifacts":[],"step_budget":1}
+                ]),
+            ),
+            FakeTurn::text("The orchestration request was accepted."),
+            FakeTurn::tool_calls(vec![held_call(), held_call()]),
+        ],
+        1,
+    );
+    let root = e.start(&s, "work twice", "held-worker", None).unwrap();
+    assert_eq!(wait(&e, &root.id).status, RunStatus::Failed);
+    assert_eq!(held.started.load(Ordering::SeqCst), 1);
+    assert_eq!(held.cancelled.load(Ordering::SeqCst), 0);
+    assert_eq!(held.finished.load(Ordering::SeqCst), 1);
+
+    let graph = saved_graph(&e, &s, &root.id);
+    assert_eq!(graph.status, TaskGraphStatus::Failed);
+    assert_eq!(graph.steps_used, 2);
+    assert_eq!(graph.nodes[1].run_id, None);
+    let worker = e
+        .store()
+        .run(graph.nodes[0].run_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(worker.status, RunStatus::Failed);
+    assert!(
+        worker
+            .transcript
+            .iter()
+            .any(|message| message.role == Role::Tool && message.content.contains("done")),
+        "the finished effect's result is in the worker's history"
+    );
+}
+
+#[test]
+fn a_sibling_out_of_graph_steps_does_not_cut_an_admitted_effect_short() {
+    // Two model turns and one effect of each worker use four of five steps.
+    // One worker gets the fifth; the other is refused and fails while that
+    // last effect still works.
+    let (_drive, _ws, e, s, held) = held_fixture(
+        vec![
+            graph_call(
+                2,
+                5,
+                serde_json::json!([
+                    {"id":"left","prompt":"Work twice","role":"worker","depends_on":[],"input_artifacts":[],"step_budget":5},
+                    {"id":"right","prompt":"Work twice","role":"worker","depends_on":[],"input_artifacts":[],"step_budget":5},
+                    {"id":"verify","prompt":"Verify the work","role":"verifier","depends_on":["left","right"],"input_artifacts":[],"step_budget":1}
+                ]),
+            ),
+            FakeTurn::text("The orchestration request was accepted."),
+            FakeTurn::tool_calls(vec![held_call(), held_call()]),
+            FakeTurn::tool_calls(vec![held_call(), held_call()]),
+        ],
+        2,
+    );
+    let root = e.start(&s, "work in parallel", "held-pair", None).unwrap();
+    assert_eq!(wait(&e, &root.id).status, RunStatus::Failed);
+    assert_eq!(held.started.load(Ordering::SeqCst), 3);
+    assert_eq!(held.cancelled.load(Ordering::SeqCst), 0);
+    assert_eq!(held.finished.load(Ordering::SeqCst), 3);
+
+    let graph = saved_graph(&e, &s, &root.id);
+    assert_eq!(graph.status, TaskGraphStatus::Failed);
+    assert_eq!(graph.steps_used, 5);
+    assert_eq!(graph.nodes[2].run_id, None);
+}
+
+#[test]
+fn an_approval_for_the_last_graph_step_can_still_be_answered() {
+    let (_drive, ws, e, s, _p, _events) = fixture(
+        vec![
+            graph_call(
+                1,
+                2,
+                serde_json::json!([
+                    {"id":"worker","prompt":"Write two files","role":"worker","depends_on":[],"input_artifacts":[],"step_budget":2},
+                    {"id":"verify","prompt":"Verify the files","role":"verifier","depends_on":["worker"],"input_artifacts":[],"step_budget":1}
+                ]),
+            ),
+            FakeTurn::text("The orchestration request was accepted."),
+            FakeTurn::tool_calls(vec![
+                fs_write_call("approved.txt", "approved effect"),
+                fs_write_call("refused.txt", "must never be written"),
+            ]),
+        ],
+        Mode::Agent,
+    );
+    let root = e
+        .start(&s, "write two files", "held-approval", None)
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    let approval = loop {
+        if let Some(approval) = e.approvals(None).unwrap().into_iter().next() {
+            break approval;
+        }
+        assert!(Instant::now() < until, "no approval was requested");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // The driver looks at the graph several times before the user decides.
+    std::thread::sleep(Duration::from_millis(300));
+    e.respond(&approval.id, &approval.fingerprint, true, "approve")
+        .unwrap();
+    assert_eq!(wait(&e, &root.id).status, RunStatus::Failed);
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("approved.txt")).unwrap(),
+        "approved effect"
+    );
+    assert!(!ws.path().join("refused.txt").exists());
+    let graph = saved_graph(&e, &s, &root.id);
+    assert_eq!(graph.status, TaskGraphStatus::Failed);
+    assert_eq!(graph.steps_used, 2);
+    assert_eq!(graph.nodes[1].run_id, None);
 }
 
 #[test]
