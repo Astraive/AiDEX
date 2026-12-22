@@ -3,7 +3,7 @@
 //! `<drive>/.aidex/runtime/daemon.json` names the loopback port and carries a
 //! 256-bit OS-random capability. On Windows the capability is protected at rest
 //! with the current user's DPAPI credential; on Unix the file is created 0600.
-//! The file is created with `create_new`, which is the single-instance lock.
+//! The file is created with `create_new`, so it never replaces another daemon's.
 
 use crate::rpc::CONTRACT_VERSION;
 use aidex_core::ServiceErrorCode;

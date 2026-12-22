@@ -4,6 +4,7 @@
 //! endpoints without touching other drive data.
 
 mod detach;
+mod drive_lock;
 
 use crate::{
     client::{Client, ClientError},
@@ -18,7 +19,9 @@ use crate::{
     transport::{Server, TransportConfig},
 };
 use aidex_core::ServiceErrorCode;
+use aidex_drive::DrivePaths;
 use aidex_events::{DaemonStopReason, EventKind, EventLog, EventScope};
+use drive_lock::DriveLock;
 use serde_json::Value;
 use std::{
     fmt, io,
@@ -40,6 +43,9 @@ pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// previous daemon that is still stopping.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+/// How long a daemon waits for the drive's instance lock: enough for one whose
+/// endpoint is already gone to exit, or for a launcher's brief probe.
+const LOCK_PATIENCE: Duration = Duration::from_secs(2);
 
 fn lifecycle_client() -> ClientInfo {
     ClientInfo::new("aidexd-lifecycle", env!("CARGO_PKG_VERSION"))
@@ -195,6 +201,8 @@ pub struct Daemon {
     router: Router,
     options: DaemonOptions,
     shutdown: ShutdownSignal,
+    /// Released last, after the services.
+    lock: DriveLock,
 }
 
 impl Daemon {
@@ -202,11 +210,18 @@ impl Daemon {
         Self::with_options(root, DaemonOptions::default())
     }
 
-    /// Open services on `root` and register every built-in and domain method.
+    /// Claim the drive, open services on `root`, and register every built-in and
+    /// domain method. A drive another daemon holds is refused before any of its
+    /// stores is opened, because opening them recovers from a crash.
     pub fn with_options(root: &Path, options: DaemonOptions) -> Result<Self, DaemonError> {
         if !root.is_dir() {
             return Err(DaemonError::DriveUnavailable(root.to_path_buf()));
         }
+        // An uninitialized folder is refused before the lock creates anything in it.
+        DrivePaths::open(root).map_err(|error| {
+            DaemonError::Services(ServicesError::new("drive", error.code(), error.to_string()))
+        })?;
+        let lock = claim_drive(root)?;
         let shutdown = ShutdownSignal::new();
         let services = Arc::new(
             Services::open_with(root, shutdown.clone(), options.updater.clone())
@@ -220,6 +235,7 @@ impl Daemon {
             router,
             options,
             shutdown,
+            lock,
         })
     }
 
@@ -323,6 +339,7 @@ impl Daemon {
                 root: self.root,
                 shutdown: self.shutdown,
                 thread: Some(thread),
+                _lock: self.lock,
             }),
             Err(source) => {
                 let _ = published.remove();
@@ -333,6 +350,37 @@ impl Daemon {
             }
         }
     }
+}
+
+/// Take the drive's instance lock, or fail if a daemon has published an endpoint
+/// (even a stale one, which only `launch` recovers) or holds the lock.
+fn claim_drive(root: &Path) -> Result<DriveLock, DaemonError> {
+    let deadline = Instant::now() + LOCK_PATIENCE;
+    loop {
+        let lock = DriveLock::try_acquire(root).map_err(|error| {
+            DaemonError::Services(ServicesError::new(
+                "daemon",
+                error.code(),
+                error.to_string(),
+            ))
+        })?;
+        let endpoint = endpoint::state_path(root);
+        if endpoint.exists() {
+            return Err(DaemonError::Endpoint(EndpointError::Exists(endpoint)));
+        }
+        match lock {
+            Some(lock) => return Ok(lock),
+            None if Instant::now() >= deadline => return Err(drive_held(root)),
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+fn drive_held(root: &Path) -> DaemonError {
+    DaemonError::EndpointBusy(format!(
+        "another daemon is starting or stopping on {}; retry in a few seconds",
+        root.display()
+    ))
 }
 
 /// Record `daemon.stopping` before connections close, so live subscribers may still
@@ -351,6 +399,8 @@ pub struct DaemonHandle {
     root: PathBuf,
     shutdown: ShutdownSignal,
     thread: Option<JoinHandle<Result<StopReason, DaemonError>>>,
+    /// Released after the thread, and with it the daemon's services, has ended.
+    _lock: DriveLock,
 }
 
 impl DaemonHandle {
@@ -413,8 +463,8 @@ pub fn serve(root: &Path) -> Result<StopReason, DaemonError> {
     handle.wait()
 }
 
-/// Refuse a live, stopping, or unverifiable endpoint; remove only one proven
-/// unreachable. An endpoint whose daemon is stopping is reported once that daemon
+/// Refuse a live, stopping, or unverifiable endpoint and a drive whose instance
+/// lock is held; remove only an endpoint proven unreachable. An endpoint whose daemon is stopping is reported once that daemon
 /// closes its port.
 pub fn recover_stale_endpoint(root: &Path) -> Result<Recovery, DaemonError> {
     recover(root).map_err(|refusal| refusal.error)
@@ -423,7 +473,7 @@ pub fn recover_stale_endpoint(root: &Path) -> Result<Recovery, DaemonError> {
 /// Why an endpoint was not recovered.
 struct Refusal {
     error: DaemonError,
-    /// Its daemon is stopping, so trying again soon may succeed.
+    /// Its daemon is starting or stopping, so trying again soon may succeed.
     transient: bool,
 }
 
@@ -444,6 +494,12 @@ fn recover(root: &Path) -> Result<Recovery, Refusal> {
         ))
     })?
     else {
+        if DriveLock::is_held(root) {
+            return Err(Refusal {
+                error: drive_held(root),
+                transient: true,
+            });
+        }
         return Ok(Recovery::NoEndpoint);
     };
     if let Some(port) = summary.port.filter(|port| *port != 0) {
@@ -485,6 +541,13 @@ fn recover(root: &Path) -> Result<Recovery, Refusal> {
             .into());
         }
     }
+    // Under the lock, so that no daemon can be publishing or still closing.
+    let Some(_lock) = DriveLock::try_acquire(root).map_err(DaemonError::Endpoint)? else {
+        return Err(Refusal {
+            error: drive_held(root),
+            transient: true,
+        });
+    };
     endpoint::remove(root).map_err(DaemonError::Endpoint)?;
     Ok(Recovery::RemovedStale)
 }
@@ -509,7 +572,7 @@ fn handshake(endpoint: &Endpoint) -> Handshake {
     }
 }
 
-/// Recover a stale endpoint, first giving a previous daemon that is still
+/// Recover a stale endpoint, first giving a daemon that is still starting or
 /// stopping up to [`STOP_TIMEOUT`] to finish.
 fn wait_for_drive(root: &Path) -> Result<(), DaemonError> {
     let deadline = Instant::now() + STOP_TIMEOUT;

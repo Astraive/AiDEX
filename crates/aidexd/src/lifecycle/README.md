@@ -1,13 +1,22 @@
 # Daemon lifecycle
 
-`Daemon::new(root)` opens `Services` for the drive (refusing a missing root and
+`Daemon::new(root)` takes the drive's instance lock and opens `Services` for the
+drive (refusing a missing root and
 symlinked `.aidex`, `.aidex/runtime`, or event-database paths) and registers
 every method. `Daemon::start` draws a 256-bit capability from the OS random
 source, binds `127.0.0.1:0`, and publishes `.aidex/runtime/daemon.json` with
-`create_new` (endpoint `version` 2). That exclusive create is the single-instance
-lock: a second daemon fails with `EndpointError::Exists`. On Unix the file is
+`create_new` (endpoint `version` 2). On Unix the file is
 created 0600; on Windows the capability is protected with the current user's
 DPAPI credential (via PowerShell), so another Windows account cannot use it.
+
+The instance lock is an exclusive OS lock on `.aidex/runtime/daemon.lock`
+(`drive_lock.rs`). Opening the services recovers from a crash (it interrupts runs
+and cancels approvals), so the lock is taken before them and held until they are
+gone. A second daemon is refused without opening any store: with
+`EndpointError::Exists` when an endpoint is published, else with `EndpointBusy`
+after 2 s. The empty lock file stays on the drive; the OS releases the lock with
+the process, so a crash never blocks the next start. On a file system without
+locks the endpoint check alone guards the drive.
 
 `aidexd start` / `aidex daemon start` call `lifecycle::launch`, which first runs
 stale-endpoint recovery and then spawns `aidexd run --drive <root>` detached and
@@ -25,7 +34,9 @@ contract-v1 daemon) or that cannot be parsed is refused with `EndpointBusy`;
 only a parseable endpoint whose loopback port refuses connections is removed.
 Other drive data is never touched. A daemon that is still stopping keeps its port
 bound but answers nobody, so recovery reports `EndpointBusy` once that port
-closes; `launch` waits up to 15 s for such a daemon instead of failing.
+closes, as it does while the instance lock is held. Removal itself happens under
+that lock. `launch` waits up to 15 s for a daemon that is starting or stopping
+instead of failing.
 
 `aidexd stop` / `aidex daemon stop` call `daemon.stop` and wait (up to 15 s)
 for the endpoint file to disappear. Shutdown stops accepting, sends
