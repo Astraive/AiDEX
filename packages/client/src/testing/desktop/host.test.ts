@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { bytesOf } from "./nativeView";
 import { open } from "./openHost";
 import { WRONG_PASSPHRASE } from "./vault";
 
@@ -33,7 +34,28 @@ describe("the mock desktop host", () => {
     const folder = { workspace_id: "wsp_01NOTES" };
     assert.ok((await call("workspace.files.tree", folder)).entries.length > 0);
     assert.equal((await refusal("workspace.git.status", folder)).kind, "conflict");
+    assert.equal((await refusal("workspace.files.read", { path: "none.ts" })).kind, "not_found");
     assert.ok((await call("workspace.git.status", {})).entries.length > 0);
+  });
+
+  it("gives a file one size wherever it is listed, read or saved", async () => {
+    const { call } = open();
+    const { entries } = await call("workspace.files.tree", {});
+    const files = entries.filter(({ kind }) => kind === "file");
+    assert.ok(files.length > 0);
+    for (const { path, size } of files) {
+      const { content, size: read } = await call("workspace.files.read", { path });
+      assert.deepEqual([size, read], [bytesOf(content ?? ""), size], path);
+    }
+
+    const { messages, checkpoints } = await call("conversation.get", { id: "session_AGENT" });
+    const results = messages
+      .filter(({ tool_call_id }) => tool_call_id === "a1" || tool_call_id === "a2")
+      .map(({ content }) => JSON.parse(content).content);
+    const [{ entries: listed }, { path, size, content }] = results;
+    const entry = listed.find((candidate: { path: string }) => candidate.path === path);
+    assert.deepEqual([entry.size, size], [bytesOf(content), bytesOf(content)]);
+    assert.equal(checkpoints[0].before_bytes, size);
   });
 
   it("starts without a vault in setup and creates one", async () => {

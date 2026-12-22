@@ -1,9 +1,11 @@
-import type { FileContent, FileKind, FileSearch, FileTree } from "../../dto/files";
+import type { FileContent, FileEntry, FileSearch, FileTree } from "../../dto/files";
 import type { GitCommit, GitStatus } from "../../dto/git";
 import type { Workspace } from "../../dto/workspace";
 import type { WorkspaceMethods } from "../../methods/workspace";
 import { find, refuse, type Handlers } from "../handlers";
+import { middlewareChange } from "./conversationRecords";
 import { hostProfile } from "./drive";
+import { AFTER, bytesOf } from "./nativeView";
 import { isoAgo, type DesktopState } from "./state";
 
 /** Why a project whose folder is gone is unavailable (crates/workspace/src/registry/mod.rs). */
@@ -49,37 +51,41 @@ const projects: Workspace[] = [
   }),
 ];
 
-const files: [string, FileKind, number | null][] = [
-  [".github", "directory", null],
-  ["src", "directory", null],
-  ["tests", "directory", null],
-  ["README.md", "file", 5120],
-  ["bun.lock", "file", 182_400],
-  ["package.json", "file", 1284],
-  ["tsconfig.json", "file", 640],
-];
+/** The files that can be read; every other one is not there. */
+const texts: Record<string, string> = {
+  "README.md": "# finapp-web\n\nThe web client and public API of the finance app.\n",
+  "package.json": '{\n  "name": "finapp-web",\n  "private": true\n}\n',
+  "tsconfig.json": '{\n  "compilerOptions": { "strict": true }\n}\n',
+  [middlewareChange.path]: middlewareChange.after,
+};
+const entry = (path: string): FileEntry => {
+  const text = texts[path];
+  return text === undefined
+    ? { path, kind: "directory", size: null }
+    : { path, kind: "file", size: bytesOf(text) };
+};
 const tree: FileTree = {
   path: "",
-  entries: files.map(([path, kind, size]) => ({ path, kind, size })),
+  entries: [".github", "src", "tests", "README.md", "package.json", "tsconfig.json"].map(entry),
   truncated: false,
   unsupported_names: 0,
 };
 
-const file = (path: string): FileContent => {
-  const content = '{\n  "name": "finapp-web",\n  "private": true\n}\n';
+function file(path: string): FileContent {
+  const content = texts[path] ?? refuse("not_found", `\`${path}\` does not exist in the workspace`);
   return {
     path,
-    size: content.length,
-    sha256: "7be1".repeat(16),
+    size: bytesOf(content),
+    sha256: AFTER,
     binary: false,
     lossy_utf8: false,
     content,
     start_line: 1,
-    end_line: 4,
+    end_line: content.trimEnd().split("\n").length,
     truncated: false,
     next_line: null,
   };
-};
+}
 
 const search: FileSearch = {
   matches: [
