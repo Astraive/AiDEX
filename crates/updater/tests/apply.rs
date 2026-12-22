@@ -163,6 +163,30 @@ fn the_active_package_again_is_up_to_date_and_a_damaged_install_is_repaired() {
 }
 
 #[test]
+fn repair_restores_a_missing_signature() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let package = fixture.install("0.2.0");
+    let target = host();
+    let installed = fixture
+        .root()
+        .join("app/versions")
+        .join(format!("0.2.0-{target}"));
+    fs::remove_file(installed.join(aidex_bundle::SIGNATURE_FILE_NAME)).unwrap();
+    assert_eq!(fixture.active_version(), None);
+
+    let updater = fixture.updater();
+    let source = UpdateSource::LocalFile(package);
+    let report = updater.apply(&source, &ApplyOptions::default()).unwrap();
+    assert_eq!(report.action, UpdateAction::Repair);
+    assert_eq!(fixture.active_version().as_deref(), Some("0.2.0"));
+    let entry = fixture.pointer().unwrap().get(target).cloned().unwrap();
+    assert_eq!(entry.previous.unwrap().version, "0.1.0");
+    let report = updater.apply(&source, &ApplyOptions::default()).unwrap();
+    assert_eq!(report.action, UpdateAction::UpToDate);
+}
+
+#[test]
 fn a_release_directory_source_uses_the_newest_package_for_the_target() {
     let fixture = Fixture::new();
     let folder = fixture.out.path().join("release");

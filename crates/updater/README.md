@@ -39,7 +39,7 @@ The journal `app/update-journal.json` (format in `aidex_bundle::UpdateJournal`) 
 
 ## Version rules
 
-SemVer 2.0 precedence (build metadata ignored). Newer → `upgrade`. Same version and same `bundle.json` while the active bundle verifies → `up_to_date` (no-op); same version while the active bundle is damaged → `repair` (committed under a new directory name; `previous` kept); a different build of an intact active version → `not_newer`. Older → `downgrade`, unless `allow_downgrade` and the package is exactly the recorded previous bundle (version and `bundle.json` digest), which makes it a rollback delivered as a package. Non-SemVer versions are refused (`invalid_version`).
+SemVer 2.0 precedence (build metadata ignored). Newer → `upgrade`. Same version and same `bundle.json` while the active bundle verifies → `up_to_date` (no-op); same version while the active bundle is damaged (including a missing, corrupt, or no longer trusted `bundle.sig`) → `repair` (committed under a new directory name; `previous` kept); a different build of an intact active version → `not_newer`. Older → `downgrade`, unless `allow_downgrade` and the package is exactly the recorded previous bundle (version and `bundle.json` digest), which makes it a rollback delivered as a package. Non-SemVer versions are refused (`invalid_version`).
 
 ## Guarantees
 
