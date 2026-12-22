@@ -38,7 +38,7 @@ impl ProjectRules { pub fn load(path: impl AsRef<Path>) -> Result<ProjectRules, 
 
 ## Precedence algorithm
 
-Each intent is split into **units**: its own action once per path, plus every action its classified command implies (`npm install` → `package.install`, `git push` → `git.push`, `mkfs` → `disk.format`, `curl` → `network.request`; any other command that reaches the network also implies `network.request`) once per extracted destination. Units are evaluated independently and combined by strictness, so allowing `shell.exec` never allows the package install, push, or network request the command performs.
+Each intent is split into **units**: its own action once per path, plus every action its classified command implies (`npm install` → `package.install`, `git push` → `git.push`, `mkfs` → `disk.format`, `curl` → `network.request`; any other command whose purpose is to reach the network, such as `npm view`, `cargo search`, or `git remote show origin`, also implies `network.request`) once per extracted destination. Units are evaluated independently and combined by strictness, so allowing `shell.exec` never allows the package install, push, or network request the command performs.
 
 | Step | Source | Effect |
 | --- | --- | --- |
@@ -162,6 +162,6 @@ Only one `global` document may carry `[network]` (`allow_domains`, `local_networ
 - **Approval lifecycle.** Pending requests, expiry clocks, cancellation races, revocation, session-scope reuse, and fingerprint checks belong to the broker/approval PR; this crate only supplies verdicts, scopes, expiry durations, and fingerprints.
 - **Audit events.** Decisions are return values; the broker emits redacted audit events.
 - **Fact computation.** Path confinement, symlink resolution, and `sensitive`/`protected` classification come from the workspace service and broker. Destinations are classified before DNS resolution; the broker must re-check resolved addresses (DNS rebinding).
-- **Heuristic classification.** The shell classifier is not a shell parser and will miss some obfuscation; risk is conservative, and the sandbox must contain what it misses. Project `never_modify` rules see only `fs.*` intents, not paths a shell command writes.
+- **Heuristic classification.** The shell classifier is not a shell parser and will miss some obfuscation, such as an option kept in a shell variable, and does not mark commands that may reach the network on the side, such as a build that downloads missing dependencies (`restricted` denies them the network; `brokered` does not); risk is conservative, and the sandbox must contain what it misses. Project `never_modify` rules see only `fs.*` intents, not paths a shell command writes.
 - **Policy authoring.** Writing policy files must itself be gated as `policy.change` by whatever edits them; loading does not authenticate files.
 - Wiring: `aidex-broker` enforces decisions, owns approvals and audit events, and serves `policy.*` through the daemon (`aidex policy show|profile|reload|explain`).

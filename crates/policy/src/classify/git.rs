@@ -144,14 +144,9 @@ fn subcommand(sub: &str, rest: &[String], ctx: &mut Ctx<'_>) {
         | "whatchanged" | "help" | "version" | "--version" | "name-rev" | "for-each-ref"
         | "show-ref" | "count-objects" | "fsck" | "verify-commit" | "verify-tag"
         | "request-pull" | "range-diff" | "check-ignore" | "merge-base" => read(ctx),
-        "push" => push(rest, ctx),
-        "pull" | "fetch" | "clone" => {
-            ctx.acc.imply(Action::GitPull);
-            ctx.acc.network();
-            ctx.acc.writes();
-            net::remote_hosts(rest, ctx, 22);
-            ctx.raise(ShellRisk::Medium, "downloads from a remote repository");
-        }
+        "push" | "send-pack" => push(rest, ctx),
+        "pull" | "fetch" | "clone" | "fetch-pack" => fetch(rest, ctx),
+        "archive" if rest.iter().any(|arg| arg.starts_with("--rem")) => fetch(rest, ctx),
         "ls-remote" => {
             ctx.acc.imply(Action::GitRead);
             ctx.acc.network();
@@ -167,12 +162,9 @@ fn subcommand(sub: &str, rest: &[String], ctx: &mut Ctx<'_>) {
             ctx.raise(ShellRisk::Medium, "runs a command for each bisected commit");
             classify_words(&rest[1..], ctx);
         }
-        "remote" => match rest.first().map(String::as_str) {
-            None | Some("-v" | "--verbose" | "show" | "get-url") => read(ctx),
-            Some(_) => {
-                ctx.acc.writes();
-                ctx.raise(ShellRisk::Medium, "changes git remote configuration");
-            }
+        "remote" => match rest.iter().position(|arg| !arg.starts_with('-')) {
+            None => read(ctx),
+            Some(index) => remote(&rest[index], &rest[index + 1..], ctx),
         },
         "config" => config(rest, ctx),
         "commit" | "add" | "mv" | "rm" | "am" | "apply" | "notes" | "revert" | "cherry-pick"
@@ -281,6 +273,34 @@ fn subcommand(sub: &str, rest: &[String], ctx: &mut Ctx<'_>) {
 fn read(ctx: &mut Ctx<'_>) {
     ctx.acc.imply(Action::GitRead);
     ctx.raise(ShellRisk::Low, "reads git history or status");
+}
+
+fn fetch(rest: &[String], ctx: &mut Ctx<'_>) {
+    ctx.acc.imply(Action::GitPull);
+    ctx.acc.network();
+    ctx.acc.writes();
+    net::remote_hosts(rest, ctx, 22);
+    ctx.raise(ShellRisk::Medium, "downloads from a remote repository");
+}
+
+fn remote(operation: &str, rest: &[String], ctx: &mut Ctx<'_>) {
+    let given = |names: &[&str]| rest.iter().any(|arg| names.contains(&arg.as_str()));
+    match operation {
+        // Queries each named remote unless told to use what is already known.
+        "show" if operands(rest).next().is_some() && !given(&["-n"]) => {
+            ctx.acc.network();
+            net::remote_hosts(rest, ctx, 22);
+            read(ctx);
+        }
+        "show" | "get-url" => read(ctx),
+        "update" | "prune" => fetch(rest, ctx),
+        "add" if given(&["-f", "--fetch"]) => fetch(rest, ctx),
+        "set-head" if given(&["-a", "--auto"]) => fetch(rest, ctx),
+        _ => {
+            ctx.acc.writes();
+            ctx.raise(ShellRisk::Medium, "changes git remote configuration");
+        }
+    }
 }
 
 fn submodule(operation: &str, rest: &[String], ctx: &mut Ctx<'_>) {

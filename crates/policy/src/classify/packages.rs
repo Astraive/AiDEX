@@ -26,9 +26,10 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
             Some("add" | "sync" | "lock") => {
                 install(ctx, ShellRisk::Medium, "installs project packages")
             }
-            Some("tool") if has_flag(args, &["install"]) => {
+            Some("tool" | "python") if has_flag(args, &["install"]) => {
                 install(ctx, ShellRisk::Medium, "installs a tool package");
             }
+            Some("publish") => publish(ctx),
             Some("venv") => {
                 ctx.acc.writes();
                 ctx.raise(ShellRisk::Medium, "creates a virtual environment");
@@ -40,7 +41,14 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
             Some("install" | "require" | "update" | "restore" | "add") => {
                 install(ctx, ShellRisk::Medium, "installs packages");
             }
-            Some("list" | "search" | "show" | "info") => {
+            Some("search") => registry(ctx, ShellRisk::Low),
+            Some("outdated" | "audit") => registry(ctx, ShellRisk::Medium),
+            Some("list" | "show" | "info") => {
+                if has_flag(args, &["-r", "--remote", "--latest", "--outdated"])
+                    || program == "nuget"
+                {
+                    registry(ctx, ShellRisk::Low);
+                }
                 ctx.raise(ShellRisk::Low, "inspects packages");
             }
             _ => ctx.raise(ShellRisk::Medium, "runs a package-manager command"),
@@ -50,7 +58,10 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
             Some("mod") if has_flag(args, &["download", "tidy", "vendor"]) => {
                 install(ctx, ShellRisk::Medium, "downloads Go modules");
             }
-            Some("version" | "env" | "list" | "doc") => {
+            Some(command @ ("version" | "env" | "list" | "doc")) => {
+                if command == "list" && has_flag(args, &["-u", "-versions"]) {
+                    registry(ctx, ShellRisk::Low);
+                }
                 ctx.raise(ShellRisk::Low, "inspects the Go toolchain");
             }
             _ => ctx.raise(ShellRisk::Medium, "runs a build, test, or developer tool"),
@@ -68,6 +79,9 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
             if has_flag(args, &["install", "update", "add", "toolchain", "self"]) {
                 install(ctx, ShellRisk::Medium, "installs Rust toolchain components");
             } else {
+                if has_flag(args, &["check"]) {
+                    registry(ctx, ShellRisk::Low);
+                }
                 ctx.raise(ShellRisk::Low, "inspects the Rust toolchain");
             }
         }
@@ -91,6 +105,21 @@ fn install(ctx: &mut Ctx<'_>, risk: ShellRisk, reason: &str) {
     ctx.acc.network();
     ctx.acc.writes();
     ctx.raise(risk, reason);
+}
+
+/// Queries a package registry: read-only, but it contacts the network.
+fn registry(ctx: &mut Ctx<'_>, risk: ShellRisk) {
+    ctx.acc.network();
+    ctx.raise(risk, "queries a package registry");
+}
+
+fn publish(ctx: &mut Ctx<'_>) {
+    ctx.acc.imply(Action::NetworkRequest);
+    ctx.acc.network();
+    ctx.raise(
+        ShellRisk::High,
+        "publishes or changes a package in a registry",
+    );
 }
 
 fn first_operand(args: &[String]) -> Option<String> {
@@ -119,12 +148,7 @@ fn node(program: &str, args: &[String], ctx: &mut Ctx<'_>) {
             install(ctx, ShellRisk::Medium, "downloads and runs a package");
         }
         Some("publish" | "unpublish" | "deprecate" | "dist-tag" | "owner") => {
-            ctx.acc.imply(Action::NetworkRequest);
-            ctx.acc.network();
-            ctx.raise(
-                ShellRisk::High,
-                "publishes or changes a package in a registry",
-            );
+            publish(ctx);
         }
         Some("login" | "adduser" | "token" | "logout") => {
             ctx.acc.credentials = true;
@@ -139,11 +163,15 @@ fn node(program: &str, args: &[String], ctx: &mut Ctx<'_>) {
             ctx.acc.writes();
             ctx.raise(ShellRisk::Medium, "runs version scripts and tags a release");
         }
-        Some(
-            "view" | "info" | "ls" | "list" | "outdated" | "why" | "help" | "version" | "search"
-            | "explain" | "pm",
-        ) => {
+        Some("ls" | "list" | "why" | "help" | "version" | "explain" | "pm") => {
             ctx.raise(ShellRisk::Low, "inspects packages");
+        }
+        Some("view" | "info" | "outdated" | "search") => registry(ctx, ShellRisk::Low),
+        // Other package managers run project scripts of these names.
+        Some("ping" | "whoami" | "doctor" | "diff" | "stars" | "access" | "team")
+            if program == "npm" =>
+        {
+            registry(ctx, ShellRisk::Medium);
         }
         Some("audit") => {
             ctx.acc.network();
@@ -167,7 +195,14 @@ pub(super) fn pip_like(program: &str, args: &[String], ctx: &mut Ctx<'_>) {
             ctx.acc.writes();
             ctx.raise(ShellRisk::Medium, "removes Python packages");
         }
-        Some("list" | "show" | "freeze" | "check" | "info" | "search" | "env") => {
+        Some("publish") => publish(ctx),
+        Some("search") => registry(ctx, ShellRisk::Low),
+        Some("index" | "outdated") => registry(ctx, ShellRisk::Medium),
+        Some("list" | "show" | "freeze" | "check" | "info" | "env") => {
+            let latest = matches!(program, "poetry" | "pdm") && has_flag(args, &["-l"]);
+            if latest || has_flag(args, &["-o", "-u", "--outdated", "--uptodate", "--latest"]) {
+                registry(ctx, ShellRisk::Low);
+            }
             ctx.raise(ShellRisk::Low, "inspects Python packages");
         }
         _ if program == "poetry" || program == "pdm" => {
@@ -194,9 +229,11 @@ fn cargo(args: &[String], ctx: &mut Ctx<'_>) {
             ctx.acc.writes();
             ctx.raise(ShellRisk::Medium, "removes Rust crates");
         }
+        Some("search") => registry(ctx, ShellRisk::Low),
+        Some("info") => registry(ctx, ShellRisk::Medium),
         Some(
             "version" | "tree" | "metadata" | "locate-project" | "pkgid" | "verify-project"
-            | "help" | "search",
+            | "help",
         )
         | None => ctx.raise(ShellRisk::Low, "inspects a Rust project"),
         Some(
@@ -257,6 +294,14 @@ fn system(program: &str, args: &[String], ctx: &mut Ctx<'_>) {
         "--version",
         "policy",
     ]) {
+        // The other managers search an index they downloaded earlier.
+        let remote = matches!(
+            program,
+            "brew" | "choco" | "dnf" | "flatpak" | "snap" | "winget" | "yum" | "zypper"
+        );
+        if remote && !has(&["list", "-q", "--version"]) {
+            registry(ctx, ShellRisk::Low);
+        }
         ctx.raise(ShellRisk::Low, "inspects system packages");
     } else {
         ctx.raise(ShellRisk::High, "runs a system package manager");
