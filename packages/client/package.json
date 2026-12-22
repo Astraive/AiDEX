@@ -5,6 +5,7 @@
   "sideEffects": false,
   "exports": {
     "./bridge": "./src/bridge.ts",
+    "./chat": "./src/chat/index.ts",
     "./desktop": "./src/desktop.ts",
     "./errors": "./src/errors.ts",
     "./format": "./src/format.ts",
