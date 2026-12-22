@@ -18,7 +18,7 @@ Live today: `launch` (drive, AiDEX Core, vault create and unlock, host and sandb
 - `extensions`: live skills (search, scope filter, enable, author drive skills), MCP servers (status, start and stop, tools, secrets, logs, `.mcp.json` import), plugins (install, review, trust, enable, uninstall), and web search settings with a test search.
 - `security`: security overview, vault and secrets, sandbox and policies, the audit log, and the approval center.
 - `approvals`: the approval center (pending and past requests) and the approval card conversations share.
-- `remote-sessions`: remote access, shown as coming soon until its backend lands.
+- `remote-sessions`: remote access placeholder, kept out of the navigation until its backend lands.
 - `settings`: appearance, shortcuts, updates, diagnostics, and drive health and cleanup.
 - `editor`, `tasks`, `terminal`: reserved for later screens.
 
