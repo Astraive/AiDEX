@@ -716,9 +716,9 @@ impl EventKind {
             ))
     }
 
-    /// Details of a run (its reasoning, tool texts, usage, todos, subagents,
-    /// queue, questions and notices) that otherwise exist only in encrypted
-    /// history: never stored here, and delivered only to a subscription that
+    /// Private content of a run (its reasoning, tool texts, usage, todos,
+    /// subagents, queue, questions and notices): never stored in the log, which
+    /// is not encrypted, and delivered only to a subscription that
     /// [says it may have them](crate::Subscription::with_live_details).
     pub fn is_live_detail(&self) -> bool {
         matches!(

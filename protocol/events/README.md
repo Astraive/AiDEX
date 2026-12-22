@@ -32,21 +32,24 @@ document describes their JSON form. Events are served by the daemon as
 
 **Ephemeral** events (`agent.delta`, `agent.run_delta`, `process.output`, and the
 live details) are live-only: never stored or replayed, they take no cursor and
-carry the latest durable cursor instead (they follow that event). Never acknowledge or deduplicate
-by an ephemeral cursor. A root run's text arrives twice, as `agent.delta` and as
-`agent.run_delta`; a consumer that wants per-run output reads only
-`agent.run_delta`, and the saved history is authoritative once a run ends.
+carry the latest durable cursor instead (they follow that event). Never
+acknowledge or deduplicate by an ephemeral cursor. A root run's text arrives
+twice, as `agent.delta` and as `agent.run_delta`; a consumer that wants per-run
+output reads only `agent.run_delta`, and the saved history is authoritative once
+a run ends.
 
-**Live details** show what else is only in encrypted history: a run's reasoning
-(`agent.thinking_delta`), usage (`agent.usage`), todo list (`agent.todos`),
-subagents (`agent.subagent`), waiting messages (`agent.queue`), questions
-(`agent.question`) and notices (`agent.notice`), and the arguments, output and
-result of a tool call (`tool.detail`). They are ephemeral events with one more
-rule: the daemon sends them only while the vault is unlocked. One that was
-waiting for a slow client when the vault locked is dropped, not sent late. Apart
-from `agent.thinking_delta`, each event carries the whole current state and
-replaces the one before it, so a client that missed some is right again with the
-next one.
+**Live details** carry the private content of a run, which the unencrypted event
+log must not hold: its reasoning (`agent.thinking_delta`), usage
+(`agent.usage`), todo list (`agent.todos`), subagents (`agent.subagent`), waiting
+messages (`agent.queue`), questions (`agent.question`) and notices
+(`agent.notice`), and the arguments, output and result of a tool call
+(`tool.detail`). They are ephemeral events with one more rule: the daemon sends
+them only while the vault is unlocked. It checks this for each one, so what still
+waited in the event queue when the vault locked is dropped, not sent later.
+`agent.thinking_delta` is incremental and each `agent.notice` stands alone; every
+other one carries the whole current state (of the run, subagent, question
+request, or part of a call it names) and replaces the one before it, so a client
+that missed some is right again with the next one.
 
 External runtimes report live details to the daemon as `RuntimeEvent`s
 (`crates/native-sessions/README.md`). None of the runtime adapters reports one
@@ -57,9 +60,9 @@ yet, and nothing emits `run.interrupted` yet.
 `{"workspace_id"?, "session_id"?, "kinds"?: ["prefix", ...]}`. Scope ids match
 exactly (drive-wide events do not match a workspace filter). Kind prefixes match
 whole dotted segments: `tool` matches `tool.requested`, `agent.subagent` matches
-`agent.subagent` and `agent.subagent.created`, an exact name matches itself (`agent.delta` does not
-match `agent.run_delta`; `agent` matches both). A prefix that matches no
-catalog name is rejected. At most 32 prefixes.
+`agent.subagent` and `agent.subagent.created`, an exact name matches itself
+(`agent.delta` does not match `agent.run_delta`; `agent` matches both). A prefix
+that matches no catalog name is rejected. At most 32 prefixes.
 
 Filtered subscriptions also send `events.watermark` notifications with
 `data: {"cursor": N}`. Every durable event through `N` was either sent in a

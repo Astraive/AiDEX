@@ -104,9 +104,9 @@ session_id, kinds }`, `RetentionPolicy { max_events, max_age }`, `ReplayPage`,
   `agent.delta` for root runs only, so a root run's text arrives as both.
 - **Live details** (`EventKind::is_live_detail()`: `agent.thinking_delta`,
   `agent.usage`, `agent.todos`, `agent.subagent`, `agent.queue`,
-  `agent.question`, `agent.notice`, `tool.detail`) are ephemeral events that show
-  what is otherwise only in encrypted history. A subscription withholds them
-  unless `Subscription::with_live_details(readable)` was called, and then
+  `agent.question`, `agent.notice`, `tool.detail`) are ephemeral events with the
+  private content of a run, which the unencrypted log must not hold. A
+  subscription withholds them unless `Subscription::with_live_details(readable)` was called, and then
   delivers one only if `readable()` holds at that moment. A detail queued before
   `readable` turned false is dropped. The daemon passes "the vault is unlocked".
 - **Redaction and bounds.** Before storage or delivery every string in the payload
