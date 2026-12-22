@@ -155,6 +155,11 @@ pub enum ToolError {
     TimedOut { program: String, after_ms: u64 },
     /// The workspace root is not the root of a git repository.
     NotARepository,
+    /// Git runs programs the repository configures, and this host cannot enforce the
+    /// `restricted` sandbox they need. Nothing ran.
+    SandboxRequired(String),
+    /// The repository is set up in a way the git tools refuse, with why.
+    GitRefused(String),
     /// A workspace failure not covered above (root unavailable, metadata errors).
     Workspace(WorkspaceError),
     /// The `tool.started` event could not be recorded, so nothing was executed.
@@ -178,14 +183,16 @@ impl ToolError {
             Self::EscapesRoot { .. }
             | Self::SymlinkLeaf { .. }
             | Self::Forbidden { .. }
+            | Self::GitRefused(_)
             | Self::PermitRejected(_) => ServiceErrorCode::PermissionDenied,
             Self::TooLarge { .. } => ServiceErrorCode::InvalidArgument,
             Self::Conflict { .. } | Self::PlanMismatch(_) | Self::AlreadyExecuted => {
                 ServiceErrorCode::Conflict
             }
-            Self::Cancelled | Self::LauncherUnavailable | Self::TimedOut { .. } => {
-                ServiceErrorCode::Unavailable
-            }
+            Self::Cancelled
+            | Self::LauncherUnavailable
+            | Self::SandboxRequired(_)
+            | Self::TimedOut { .. } => ServiceErrorCode::Unavailable,
             Self::Launch(error) => error.code(),
             Self::Workspace(error) => error.code(),
             Self::Events(error) => error.code(),
@@ -220,6 +227,8 @@ impl ToolError {
             Self::ProcessFailed { .. } => "process_failed",
             Self::TimedOut { .. } => "timed_out",
             Self::NotARepository => "not_a_repository",
+            Self::SandboxRequired(_) => "sandbox_required",
+            Self::GitRefused(_) => "git_refused",
             Self::Workspace(error) => error.reason(),
             Self::Events(_) => "events",
             Self::InvalidOutput(_) => "invalid_output",
@@ -341,6 +350,13 @@ impl fmt::Display for ToolError {
             Self::NotARepository => {
                 f.write_str("the workspace root is not the root of a git repository")
             }
+            Self::SandboxRequired(reason) => write!(
+                f,
+                "git may run programs this repository configures (filters such as Git LFS, \
+                 signing programs), so it only runs in the `restricted` sandbox, which this host \
+                 cannot enforce: {reason}"
+            ),
+            Self::GitRefused(reason) => write!(f, "git refused: {reason}"),
             Self::Workspace(error) => error.fmt(f),
             Self::Events(error) => write!(f, "the tool event could not be recorded: {error}"),
             Self::InvalidOutput(reason) => write!(f, "the tool produced invalid output: {reason}"),

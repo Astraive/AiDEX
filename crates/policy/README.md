@@ -38,7 +38,7 @@ impl ProjectRules { pub fn load(path: impl AsRef<Path>) -> Result<ProjectRules, 
 
 ## Precedence algorithm
 
-Each intent is split into **units**: its own action once per path, plus every action its classified command implies (`npm install` → `package.install`, `git push` → `git.push`, `mkfs` → `disk.format`, `curl` → `network.request`) once per extracted destination. Units are evaluated independently and combined by strictness, so allowing `shell.exec` never allows the package install, push, or network request the command performs.
+Each intent is split into **units**: its own action once per path, plus every action its classified command implies (`npm install` → `package.install`, `git push` → `git.push`, `mkfs` → `disk.format`, `curl` → `network.request`; any other command whose purpose is to reach the network, such as `npm view`, `cargo search`, or `git remote show origin`, also implies `network.request`) once per extracted destination. Units are evaluated independently and combined by strictness, so allowing `shell.exec` never allows the package install, push, or network request the command performs.
 
 | Step | Source | Effect |
 | --- | --- | --- |
@@ -77,6 +77,8 @@ Rule conditions about facts a unit lacks (a path glob on an intent without paths
 | `fs.delete` in workspace / outside | ask / once | allow / once | allow / once | ask / once |
 | `sensitive` path, any `fs.*` | once | once | once | once |
 | shell/process `low` | allow | allow | allow | allow |
+| … running a project-configured program | allow | sandbox (restricted) | allow | allow |
+| … the same on Windows | ask | ask | allow | ask |
 | shell/process `medium` | ask | sandbox (restricted) | allow | ask |
 | shell/process `high` | once | ask | sandbox (restricted) | once |
 | shell/process `destructive` | once | once | once | once |
@@ -93,6 +95,8 @@ Rule conditions about facts a unit lacks (a path glob on an intent without paths
 | any `remote_write` intent | once | ask | ask | once |
 | Baseline sandbox | restricted | brokered | brokered | restricted |
 | Network cap / privacy floor | allowlist / — | — | — | offline / local only |
+
+Project-configured programs run commands named in the project's own files even for a read-only subcommand: git (filters, `core.fsmonitor`), cargo (`build.rustc`), bun, composer, go (which runs git), pdm, pnpm, poetry, rustup (project toolchains), and yarn. Balanced therefore treats `git status` through `shell.exec` as it treats medium commands and runs it `restricted` without approval; on a Linux host that cannot provide `restricted` it is denied, as medium commands are. On Windows, which never provides `restricted`, it asks and runs `brokered` once approved. Autonomous runs medium commands, and so these, `brokered`. A layer rule for `shell.exec` replaces these defaults.
 
 High and destructive commands and package installs run at least `restricted` even after approval. Every profile is at least as strict as the ones above it for every intent (tested).
 
@@ -144,7 +148,7 @@ Only one `global` document may carry `[network]` (`allow_domains`, `local_networ
 
 ## Classifiers
 
-`classify_shell` lexes POSIX, cmd.exe, and PowerShell syntax (Windows lines are classified with both cmd and PowerShell rules, keeping the stricter result), unpacks nested shells (`sh -c`, `cmd /c`, `powershell -Command`), wrappers (`sudo`, `env`, `xargs`, `find -exec`), substitutions, and pipelines, and returns risk (`low` < `medium` < `high` < `destructive`), reasons, network/write effects, implied actions, and destinations. Unknown programs are at least `medium`; obfuscation (decoded payloads piped to an interpreter, `eval`/`iex`, encoded PowerShell, runtime-computed program names, unbalanced quoting) raises risk. `classify_network` rejects non-canonical numeric hosts (`2130706433`, `0x7f.1`) rather than guessing.
+`classify_shell` lexes POSIX, cmd.exe, and PowerShell syntax (Windows lines are classified with both cmd and PowerShell rules, keeping the stricter result), unpacks nested shells (`sh -c`, `cmd /c`, `powershell -Command`), wrappers and their options (`sudo -u USER`, `env -S`, `time -p`, `nice -n N`, `command -p`, `watch`, `xargs`, `find -exec`, `git submodule foreach`), control flow (`if`/`then`, `while`, `for`, `case`, `!`, cmd.exe `if exist`), substitutions, and pipelines, and returns risk (`low` < `medium` < `high` < `destructive`), reasons, network/write effects, implied actions, and destinations. Options that make a read-only program run a command or write a file (`sort --compress-program`, `rg --pre`, `man -P`, `sed -f`, `awk` pipes, `xxd IN OUT`) make it at least `medium`, as does any `sed` script beyond plain printing, deletion, and substitution. Unknown programs, and programs named by a path outside the system `bin` directories (`./cat`), are at least `medium`. Settings that choose which code runs are `high`: assignments to `PATH`, `LD_*`, `DYLD_*`, `GIT_*`, `PAGER`, `EDITOR`, `BASH_ENV`, and similar (directly, or through `env` or `export`), `git -c`/`--config-env` with a key git executes, `git --exec-path=`, `git grep -O`, and `--ext-diff`. Choosing a plain pager (`PAGER=cat`, `GIT_PAGER=less`, `git -c core.pager=cat`) is not. Variables that configure language runtimes and package managers (`NODE_OPTIONS`, `PYTHONPATH`) are at least `medium`. Obfuscation (decoded payloads piped to an interpreter, `eval`/`iex`, encoded PowerShell, runtime-computed program names, shell function definitions, unbalanced quoting) raises risk. `classify_network` rejects non-canonical numeric hosts (`2130706433`, `0x7f.1`) rather than guessing.
 
 `redact_command` removes values after secret options, `Authorization`/API-key headers, secret-named assignments and query parameters, URL user-info, and common token formats. It is a display/audit aid, not a guarantee.
 
@@ -158,6 +162,6 @@ Only one `global` document may carry `[network]` (`allow_domains`, `local_networ
 - **Approval lifecycle.** Pending requests, expiry clocks, cancellation races, revocation, session-scope reuse, and fingerprint checks belong to the broker/approval PR; this crate only supplies verdicts, scopes, expiry durations, and fingerprints.
 - **Audit events.** Decisions are return values; the broker emits redacted audit events.
 - **Fact computation.** Path confinement, symlink resolution, and `sensitive`/`protected` classification come from the workspace service and broker. Destinations are classified before DNS resolution; the broker must re-check resolved addresses (DNS rebinding).
-- **Heuristic classification.** The shell classifier is not a shell parser and will miss some obfuscation; risk is conservative, and the sandbox must contain what it misses. Project `never_modify` rules see only `fs.*` intents, not paths a shell command writes.
+- **Heuristic classification.** The shell classifier is not a shell parser and will miss some obfuscation, such as an option kept in a shell variable, and does not mark commands that may reach the network on the side, such as a build that downloads missing dependencies (`restricted` denies them the network; `brokered` does not, so the broker and the harness run every command `restricted` while networking is off, where the host can); risk is conservative, and the sandbox must contain what it misses. Project `never_modify` rules see only `fs.*` intents, not paths a shell command writes.
 - **Policy authoring.** Writing policy files must itself be gated as `policy.change` by whatever edits them; loading does not authenticate files.
 - Wiring: `aidex-broker` enforces decisions, owns approvals and audit events, and serves `policy.*` through the daemon (`aidex policy show|profile|reload|explain`).

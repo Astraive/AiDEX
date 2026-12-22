@@ -18,7 +18,7 @@ uses. Wire format, handshake, error codes, and naming rules:
 | `transport` (private) | listener, per-connection reader/writer threads, bounded outbox, shutdown                                                                                                                                                                                                       |
 | `services`            | `Services`, built once and shared with handlers as `Arc<Services>`                                                                                                                                                                                                             |
 | `methods/<domain>`    | JSON-RPC adapters: `daemon.*` (status/ping/stop), `events.*` (replay/latest/subscribe), `vault.*` (status/init/unlock/lock/secret.set/secret.list/secret.delete/passphrase.change), `workspace.*` (registry, discovery, ephemeral review/apply/discard over `aidex-workspace`) |
-| `lifecycle`           | `Daemon`, `DaemonHandle`, `serve`, `launch`, `stop`, stale-endpoint recovery                                                                                                                                                                                                   |
+| `lifecycle`           | `Daemon`, `DaemonHandle`, `serve`, `launch`, `stop`, the drive's instance lock, stale-endpoint recovery                                                                                                                                                                                                   |
 | `client`              | `Client`, `Subscription`, `ClientError`                                                                                                                                                                                                                                        |
 
 ## API
@@ -80,8 +80,13 @@ handlers without sockets.
 - Binds IPv4 loopback only; a 256-bit OS-random capability is required in the
   first message, compared in constant time, protected at rest (DPAPI on
   Windows, 0600 on Unix), never logged, and redacted from `Debug`.
-- One daemon per drive (`create_new` endpoint); stale endpoints are removed
-  only when provably unreachable; other drive data is never touched.
+- One daemon per drive: an OS lock on `.aidex/runtime/daemon.lock` is taken
+  before any store is opened and held until the process has let go of them, and
+  the endpoint is created with `create_new`. A second daemon is refused before it
+  touches the running daemon's runs or approvals. Stale endpoints are removed
+  only when provably unreachable; other drive data is never touched. A stopping
+  daemon keeps its port bound until its shutdown is done, so it is never taken
+  for a dead one, and removes the endpoint file only while it is still its own.
   On Windows, clients check loopback reachability before unlocking the temporary
   DPAPI credential. Moving the drive to another computer therefore lets startup
   replace an unreachable endpoint with that computer's credential, preserving the

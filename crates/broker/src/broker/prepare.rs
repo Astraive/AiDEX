@@ -168,6 +168,7 @@ impl Broker {
                 secrets: &self.secrets,
                 policies: &policies,
                 evaluation: &evaluation,
+                can_contain: self.launcher.can_contain(),
             },
         )?;
         if let Some((rule, reason)) = failure {

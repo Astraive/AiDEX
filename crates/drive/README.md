@@ -14,6 +14,7 @@ Owns the portable drive contract: the root-level `aidex-drive.json` manifest (sc
 ## Guarantees
 
 - Manifests are closed schemas. Malformed, unknown-version, and invalid manifests are reported and never rewritten.
+- `init` stages a new manifest in `aidex-drive.json.init-tmp` and renames it into place after an fsync, so an interrupted `init` can be retried. (Builds without this step could leave an empty or truncated `aidex-drive.json`; it is reported as malformed, and must be deleted by hand.)
 - Layout paths are relative, traversal-free, and unique (compared case-insensitively). Reserved metadata names cannot be claimed.
 - v1 → v2 migration keeps the original bytes in `aidex-drive.v1.json`, installs the new manifest by fsync and atomic rename, verifies it, and can be retried after an interruption at any step. A conflicting backup aborts with no changes.
 - Directory creation (in `init` and `ensure_dir`) refuses existing symbolic links, Windows junctions, and non-directories below the root.

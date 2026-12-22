@@ -60,8 +60,7 @@ impl Drop for StopOnDrop<'_> {
     }
 }
 
-#[test]
-fn detached_daemon_lifecycle_through_the_executable() {
+fn temp_drive() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     aidex_drive::init_with(
         root.path(),
@@ -70,6 +69,12 @@ fn detached_daemon_lifecycle_through_the_executable() {
         },
     )
     .unwrap();
+    root
+}
+
+#[test]
+fn detached_daemon_lifecycle_through_the_executable() {
+    let root = temp_drive();
     let root = root.path();
     let _cleanup = StopOnDrop(root);
 
@@ -107,4 +112,49 @@ fn detached_daemon_lifecycle_through_the_executable() {
     assert!(recovered.status.success(), "{}", text(&recovered.stderr));
     assert_ne!(status(root)["pid"].as_u64(), Some(pid));
     assert!(aidexd(&["stop"], root).status.success());
+}
+
+/// Every connection needs three descriptors, so far fewer than the 64 allowed
+/// connections exhaust these limits. Accepting itself fails only when none at all
+/// is left, which one of three consecutive limits ensures.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_daemon_survives_running_out_of_file_descriptors() {
+    for limit in [64, 65, 66] {
+        survives_exhaustion(limit);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn survives_exhaustion(limit: u32) {
+    let root = temp_drive();
+    let root = root.path();
+    let mut daemon = Command::new("sh")
+        .args(["-c", "ulimit -n \"$2\" && exec \"$0\" run --drive \"$1\""])
+        .arg(env!("CARGO_BIN_EXE_aidexd"))
+        .arg(root)
+        .arg(limit.to_string())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let _cleanup = StopOnDrop(root);
+    let wait_ready = || {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !aidexd(&["status"], root).status.success() {
+            assert!(Instant::now() < deadline, "the daemon does not answer");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_ready();
+
+    let port = endpoint::read(root).unwrap().port;
+    let clients: Vec<_> = (0..40)
+        .map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    thread::sleep(Duration::from_millis(500));
+    assert!(daemon.try_wait().unwrap().is_none(), "the daemon exited");
+    drop(clients);
+    wait_ready();
+    assert!(aidexd(&["stop"], root).status.success());
+    assert!(daemon.wait().unwrap().success());
 }

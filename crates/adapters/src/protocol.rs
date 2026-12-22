@@ -419,10 +419,12 @@ impl Protocol {
                 .or(item["tool"].as_str())
                 .unwrap_or("external_tool")
                 .into(),
-            status: if method == "item/completed" || item["status"] == "completed" {
-                RuntimeToolStatus::Completed
-            } else {
-                RuntimeToolStatus::Started
+            // A failed or declined item is `item/completed` too.
+            status: match item["status"].as_str() {
+                Some("failed" | "declined" | "cancelled" | "error") => RuntimeToolStatus::Failed,
+                Some("completed") => RuntimeToolStatus::Completed,
+                _ if method == "item/completed" => RuntimeToolStatus::Completed,
+                _ => RuntimeToolStatus::Started,
             },
             summary: aidex_events::redact_text(
                 item["title"].as_str().unwrap_or("Vendor-owned tool"),
@@ -510,6 +512,36 @@ impl Protocol {
         }
         self.event(v).into_iter().collect()
     }
+    /// The text a whole root `assistant` frame adds to the turn's text
+    /// `streamed` so far. Cursor sends one such frame for each message
+    /// segment between tool calls, so every one counts, with a blank line
+    /// between segments that have no whitespace of their own. Claude Code's
+    /// repeat what its `stream_event` deltas already streamed, so they count
+    /// only while nothing was.
+    pub fn assistant_text(&self, v: &Value, streamed: &str) -> Option<String> {
+        if v["type"] != "assistant" || !v["parent_tool_use_id"].is_null() {
+            return None;
+        }
+        match self.driver {
+            Driver::Cursor => {}
+            Driver::ClaudeCode if streamed.is_empty() => {}
+            _ => return None,
+        }
+        let text: String = v
+            .pointer("/message/content")
+            .and_then(Value::as_array)?
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .map(aidex_events::redact_text)
+            .collect();
+        if text.is_empty() {
+            return None;
+        }
+        let joined = streamed.is_empty()
+            || streamed.ends_with(char::is_whitespace)
+            || text.starts_with(char::is_whitespace);
+        Some(if joined { text } else { format!("\n\n{text}") })
+    }
     pub fn owns(&self, p: &Value) -> bool {
         for field in ["threadId", "sessionId"] {
             if let Some(id) = p[field].as_str()
@@ -542,7 +574,15 @@ impl Protocol {
         if self.driver == Driver::Omp {
             return self.omp.completed(v);
         }
-        if v.get("error").is_some() {
+        // Only an answer to a request fails the turn. An event may carry an
+        // `error` its vendor recovers from by itself (Claude Code's
+        // `api_retry`), and Claude Code and Cursor report a failed turn in
+        // their `result` frame.
+        if !matches!(self.driver, Driver::ClaudeCode | Driver::Cursor)
+            && v.get("error").is_some()
+            && v.get("id").is_some()
+            && v.get("method").is_none()
+        {
             return Err(classify_error(v));
         }
         if self.driver == Driver::Pi {
@@ -590,8 +630,20 @@ impl Protocol {
             }
             return Ok(true);
         }
-        Ok(v["id"] == self.prompt_id
-            && v.pointer("/result/stopReason").and_then(Value::as_str) == Some("end_turn"))
+        // The answer to `session/prompt` ends the turn whatever its reason:
+        // the agent sends nothing more.
+        if v["id"] != self.prompt_id {
+            return Ok(false);
+        }
+        match v.pointer("/result/stopReason").and_then(Value::as_str) {
+            Some("end_turn" | "max_tokens" | "max_turn_requests") => Ok(true),
+            Some("refusal") => Err(error("runtime_refused", "Runtime refused to continue")),
+            Some("cancelled") => Err(error("cancelled", "Runtime cancelled the turn")),
+            _ => Err(error(
+                "protocol_error",
+                "Runtime ended the turn without a known stop reason",
+            )),
+        }
     }
 }
 pub(crate) fn required(v: &Value, path: &str) -> Result<String, RuntimeError> {
@@ -771,6 +823,32 @@ mod tests {
         );
         assert!(text.contains("assistant: renamed two files"), "{text}");
         assert!(text.ends_with("user: continue"), "{text}");
+    }
+    #[test]
+    fn failed_and_declined_vendor_tools_are_reported_failed() {
+        let status = |driver, frame: Value| match Protocol::new(driver).events(&frame).as_slice() {
+            [RuntimeEvent::ToolProgress { status, .. }] => *status,
+            other => panic!("{frame}: {other:?}"),
+        };
+        for (wire, expected) in [
+            ("completed", RuntimeToolStatus::Completed),
+            ("failed", RuntimeToolStatus::Failed),
+            ("declined", RuntimeToolStatus::Failed),
+        ] {
+            let item = json!({"type":"commandExecution","id":"tool-1","status":wire});
+            let frame = json!({"method":"item/completed","params":{"item":item}});
+            assert_eq!(status(Driver::Codex, frame), expected, "{wire}");
+        }
+        for (wire, expected) in [
+            ("in_progress", RuntimeToolStatus::Started),
+            ("completed", RuntimeToolStatus::Completed),
+            ("failed", RuntimeToolStatus::Failed),
+        ] {
+            let update =
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":wire});
+            let frame = json!({"method":"session/update","params":{"update":update}});
+            assert_eq!(status(Driver::Acp, frame), expected, "{wire}");
+        }
     }
     #[test]
     fn only_the_loaded_session_history_is_replay() {

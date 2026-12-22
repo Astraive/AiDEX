@@ -1129,19 +1129,6 @@ impl ExternalRuntime {
                         }
                     }
                 }
-                if v["type"] == "assistant"
-                    && v["parent_tool_use_id"].is_null()
-                    && let Some(blocks) = v.pointer("/message/content").and_then(Value::as_array)
-                    && live.text.is_empty()
-                {
-                    for block in blocks {
-                        if let Some(text) = block["text"].as_str() {
-                            let text = aidex_events::redact_text(text).into_owned();
-                            live.text.push_str(&text);
-                            on_event(&RuntimeEvent::TextDelta { text });
-                        }
-                    }
-                }
             }
             if is_approval_request(&v) {
                 // The paused reference covers the native state the decision continues.
@@ -1184,7 +1171,10 @@ impl ExternalRuntime {
                 live.transport.send(refusal)?;
                 continue;
             }
-            let events = live.protocol.events(&v);
+            let mut events = live.protocol.events(&v);
+            if let Some(text) = live.protocol.assistant_text(&v, &live.text) {
+                events.insert(0, RuntimeEvent::TextDelta { text });
+            }
             if !events.is_empty() {
                 live.responded();
             }

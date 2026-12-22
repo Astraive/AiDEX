@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use crate::{
     Action, Conditions, NetworkKind, NetworkMode, PathClass, PathLocation, PrivacyMode, Rule,
-    SandboxLevel, ShellRisk, Verdict, macros::string_enum,
+    SandboxLevel, ShellPlatform, ShellRisk, Verdict, macros::string_enum,
 };
 
 string_enum! {
@@ -82,6 +82,15 @@ static TABLES: LazyLock<[Vec<Rule>; 4]> = LazyLock::new(|| {
     ]
 });
 
+/// Programs that run commands named in the project's own files even for a read-only
+/// subcommand: git filters and `core.fsmonitor`, cargo's `build.rustc`, `yarn-path`,
+/// `.pnpmfile.cjs`, composer and poetry plugins, and package scripts bun and yarn run
+/// under names they do not know. `go` runs git, `rustup` the toolchain a project file
+/// names, and `pdm` the project's own Python.
+const PROJECT_CONFIGURED: [&str; 10] = [
+    "git", "bun", "cargo", "composer", "go", "pdm", "pnpm", "poetry", "rustup", "yarn",
+];
+
 /// Verdict choices that differ between profiles.
 struct Table {
     read_outside: Choice,
@@ -89,6 +98,9 @@ struct Table {
     delete_workspace: Choice,
     /// Shell/process verdicts for Low, Medium, High, Destructive risk.
     shell: [Choice; 4],
+    /// Low-risk commands that run a [`PROJECT_CONFIGURED`] program, on Unix and on
+    /// Windows, whose sandbox cannot provide `restricted`.
+    project_configured: [Choice; 2],
     /// `None`: only loopback and local-network requests have a rule.
     network: Option<Choice>,
     package: Option<Choice>,
@@ -127,6 +139,7 @@ const SAFE: Table = Table {
     write_outside: Choice::Once,
     delete_workspace: Choice::Ask,
     shell: [Choice::Allow, Choice::Ask, Choice::Once, Choice::Once],
+    project_configured: [Choice::Allow, Choice::Ask],
     network: Some(Choice::Allow),
     package: Some(Choice::Ask),
     git_pull: Choice::Ask,
@@ -145,6 +158,7 @@ const BALANCED: Table = Table {
     write_outside: Choice::Once,
     delete_workspace: Choice::Allow,
     shell: [Choice::Allow, Choice::Restricted, Choice::Ask, Choice::Once],
+    project_configured: [Choice::Restricted, Choice::Ask],
     network: Some(Choice::Allow),
     package: Some(Choice::Ask),
     git_pull: Choice::Allow,
@@ -168,6 +182,7 @@ const AUTONOMOUS: Table = Table {
         Choice::Restricted,
         Choice::Once,
     ],
+    project_configured: [Choice::Allow, Choice::Allow],
     network: Some(Choice::Allow),
     package: Some(Choice::Restricted),
     git_pull: Choice::Allow,
@@ -186,6 +201,7 @@ const OFFLINE_SECURE: Table = Table {
     write_outside: Choice::Once,
     delete_workspace: Choice::Ask,
     shell: [Choice::Allow, Choice::Ask, Choice::Once, Choice::Once],
+    project_configured: [Choice::Allow, Choice::Ask],
     network: None,
     package: None,
     git_pull: Choice::Ask,
@@ -283,6 +299,24 @@ fn build(table: &Table) -> Vec<Rule> {
                 Rule::new(format!("{action}.{risk}"), action, choice.verdict()).when(Conditions {
                     min_risk: Some(*risk),
                     max_risk: Some(*risk),
+                    ..Conditions::default()
+                }),
+            );
+        }
+        for (platform, choice) in [ShellPlatform::Unix, ShellPlatform::Windows]
+            .into_iter()
+            .zip(table.project_configured)
+        {
+            rules.push(
+                Rule::new(
+                    format!("{action}.project-configured.{platform}"),
+                    action,
+                    choice.verdict(),
+                )
+                .when(Conditions {
+                    max_risk: Some(ShellRisk::Low),
+                    any_programs: PROJECT_CONFIGURED.map(str::to_owned).to_vec(),
+                    platform: Some(platform),
                     ..Conditions::default()
                 }),
             );

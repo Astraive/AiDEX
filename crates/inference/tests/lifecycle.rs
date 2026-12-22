@@ -77,25 +77,10 @@ fn saved_binding_cannot_redirect_inference_outside_the_drive() {
     service.shutdown().unwrap();
 }
 
+/// Import a tiny model and install the fixture server as the runtime.
 #[cfg(feature = "test-fixture")]
-#[test]
-fn healthy_process_registers_local_provider_and_tears_down() {
-    let root = tempfile::tempdir().unwrap();
-    let gate = Arc::new(OfflineMode::new(true));
-    let registry = Arc::new(ProviderRegistry::in_memory(
-        Arc::new(NoVault::default()),
-        gate.clone(),
-    ));
-    let s = Arc::new(
-        InferenceService::open(
-            DrivePaths::from_layout(root.path().to_path_buf(), DriveLayout::default()),
-            registry.clone(),
-            gate,
-            Sandbox::locate(),
-        )
-        .unwrap(),
-    );
-    let source = root.path().join("tiny.gguf");
+fn install_fixture(root: &std::path::Path, s: &InferenceService) -> aidex_inference::ManagedModel {
+    let source = root.join("tiny.gguf");
     let mut gguf = b"GGUF".to_vec();
     gguf.extend(3u32.to_le_bytes());
     gguf.extend(1u64.to_le_bytes());
@@ -112,7 +97,7 @@ fn healthy_process_registers_local_provider_and_tears_down() {
     let m = s
         .import(&source, Some("Tiny coding model"), &CancelToken::new())
         .unwrap();
-    let distribution = root.path().join("distribution");
+    let distribution = root.join("distribution");
     fs::create_dir(&distribution).unwrap();
     let exe = format!("llama-server{}", std::env::consts::EXE_SUFFIX);
     let bytes = fs::read(env!("CARGO_BIN_EXE_aidex-inference-fixture")).unwrap();
@@ -141,6 +126,28 @@ fn healthy_process_registers_local_provider_and_tears_down() {
     .unwrap();
     s.install_runtime(Some(&distribution), &CancelToken::new())
         .unwrap();
+    m
+}
+
+#[cfg(feature = "test-fixture")]
+#[test]
+fn healthy_process_registers_local_provider_and_tears_down() {
+    let root = tempfile::tempdir().unwrap();
+    let gate = Arc::new(OfflineMode::new(true));
+    let registry = Arc::new(ProviderRegistry::in_memory(
+        Arc::new(NoVault::default()),
+        gate.clone(),
+    ));
+    let s = Arc::new(
+        InferenceService::open(
+            DrivePaths::from_layout(root.path().to_path_buf(), DriveLayout::default()),
+            registry.clone(),
+            gate,
+            Sandbox::locate(),
+        )
+        .unwrap(),
+    );
+    let m = install_fixture(root.path(), &s);
     let options = StartOptions {
         model_id: m.id.clone(),
         backend: Backend::Auto,
@@ -426,4 +433,49 @@ fn healthy_process_registers_local_provider_and_tears_down() {
     assert!(failed.status().pid.is_none());
     assert!(failed_registry.providers().is_empty());
     failed.shutdown().unwrap();
+}
+
+/// Linux enforces the launch request's memory limit as an address-space limit,
+/// which is visible from outside the process.
+#[cfg(all(feature = "test-fixture", target_os = "linux"))]
+#[test]
+fn the_server_runs_under_the_limit_derived_from_its_plan() {
+    let root = tempfile::tempdir().unwrap();
+    let gate = Arc::new(OfflineMode::new(true));
+    let registry = Arc::new(ProviderRegistry::in_memory(
+        Arc::new(NoVault::default()),
+        gate.clone(),
+    ));
+    let s = InferenceService::open(
+        DrivePaths::from_layout(root.path().to_path_buf(), DriveLayout::default()),
+        registry,
+        gate,
+        Sandbox::locate(),
+    )
+    .unwrap();
+    let model = install_fixture(root.path(), &s);
+    let limit = |threads| {
+        let options = StartOptions {
+            model_id: model.id.clone(),
+            backend: Backend::Cpu,
+            context_window: Some(2048),
+            threads: Some(threads),
+        };
+        let ready = s.start(options, &CancelToken::new()).unwrap();
+        let limits = fs::read_to_string(format!("/proc/{}/limits", ready.pid.unwrap())).unwrap();
+        s.stop().unwrap();
+        let line = limits
+            .lines()
+            .find(|line| line.starts_with("Max address space"))
+            .unwrap();
+        line.split_whitespace()
+            .nth(3)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let default = 16 * 1024 * 1024 * 1024;
+    assert_eq!(limit(2), default);
+    // The stacks and arenas of 256 threads alone exceed the default limit.
+    assert!(limit(256) > default);
 }
