@@ -47,6 +47,8 @@ pub struct Options {
     pub vault: Option<Arc<VaultService>>,
     /// Workspace-relative directories treated as protected.
     pub protected: Vec<String>,
+    /// The host's sandbox (default: the real helper).
+    pub sandbox: Sandbox,
 }
 
 impl Default for Options {
@@ -56,8 +58,24 @@ impl Default for Options {
             documents: Vec::new(),
             vault: None,
             protected: Vec::new(),
+            sandbox: Sandbox::new(HELPER),
         }
     }
+}
+
+/// A sandbox on a host that enforces no more than `brokered`, as on Windows: the real
+/// helper behind a probe that finds no Landlock.
+#[cfg(target_os = "linux")]
+pub fn unrestricted_sandbox(dir: &Path) -> Sandbox {
+    use std::os::unix::fs::PermissionsExt;
+    let helper = dir.join("helper");
+    let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":true,"user_namespace_error":null,"network_namespace":true,"network_namespace_error":null}"#;
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --probe ]; then echo '{report}'; else exec '{HELPER}' \"$@\"; fi\n"
+    );
+    fs::write(&helper, script).unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    Sandbox::new(helper)
 }
 
 impl Options {
@@ -112,7 +130,7 @@ impl Fixture {
             ConfinedRoot::new(workspace.path()).unwrap(),
         );
         let mut builder = Broker::builder(config, workspaces.clone(), events.clone())
-            .sandbox(Sandbox::new(HELPER))
+            .sandbox(options.sandbox)
             .clock(clock.clone());
         if let Some(vault) = options.vault {
             builder = builder.vault(vault);

@@ -44,9 +44,23 @@ pub(crate) struct GitRun {
     /// Writes repository state (index, objects, refs).
     pub writes: bool,
     pub network: bool,
-    /// `GIT_ALLOW_PROTOCOL`: the only transports git may use.
+    /// `GIT_ALLOW_PROTOCOL`: the only transports git may use; none by default.
     pub protocols: Option<&'static str>,
 }
+
+/// Configuration that makes a git tool other than `git.push` run a command despite the
+/// options every call passes: content filters (and the Git LFS extensions the machine's
+/// own LFS filter would run), signing programs, and the hook of the garbage collection a
+/// commit may start.
+const PROGRAM_KEYS: &str = r"^(filter\..*\.(clean|smudge|process)|gpg\.(.*\.)?(program|defaultkeycommand)|gc\.recentobjectshook|lfs\.(extension\..*\.(clean|smudge)|customtransfer\..*\.path))$";
+
+/// Options for git without its sandbox, where `PROGRAM_KEYS` cannot help: conflict
+/// resolutions replayed by a commit use configured merge drivers, and a submodule's git
+/// follows that submodule's own configuration.
+const UNCONTAINED_OPTIONS: [&str; 4] = ["-c", "rerere.enabled=false", "-c", "diff.submodule=short"];
+
+/// Most bytes of `git ls-files` output read to find submodules.
+const MAX_LISTING_BYTES: usize = 16 * 1024 * 1024;
 
 /// The workspace root must itself be a repository root (`.git` dir or file).
 pub(crate) fn require_repository(ctx: &ToolContext) -> Result<PlanPath, ToolError> {
@@ -60,7 +74,7 @@ pub(crate) fn require_repository(ctx: &ToolContext) -> Result<PlanPath, ToolErro
 /// Facts of a git call that needs nothing but the repository. Git runs commands named
 /// by the repository's own configuration and attributes (content filters such as Git
 /// LFS, signing programs), which anything that can write the workspace controls, so
-/// these calls are always contained.
+/// these calls are contained; see [`run`] for hosts that cannot do that.
 pub(crate) fn contained(paths: Vec<PlanPath>) -> PlanFacts {
     PlanFacts {
         paths,
@@ -202,15 +216,157 @@ fn base_args() -> Vec<String> {
     .collect()
 }
 
+/// Whether `plan` is contained but this host cannot enforce that.
+fn lacks_sandbox(ctx: &ToolContext, plan: &ToolPlan) -> Result<bool, ToolError> {
+    Ok(plan.facts().contained && !ctx.launcher()?.can_contain())
+}
+
 /// Run `git <args>` for `plan`; a non-zero exit is [`ToolError::ProcessFailed`].
+///
+/// A contained plan runs in the `restricted` sandbox. On a host without one it runs at
+/// the level policy chose, but only if the repository configures no program git would run.
 pub(crate) fn run(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    permit: &ExecutionPermit,
+    mut args: Vec<String>,
+    options: GitRun,
+    stdin: Option<Vec<u8>>,
+) -> Result<LaunchOutcome, ToolError> {
+    let uncontained = lacks_sandbox(ctx, plan)?;
+    if uncontained {
+        refuse_repository_programs(
+            ctx,
+            plan,
+            permit,
+            PROGRAM_KEYS,
+            GitRun::default(),
+            "a program git would run, and this host has no sandbox to run it in; remove it from \
+             the repository's git configuration, or run git yourself",
+        )?;
+        if matches!(args.first().map(String::as_str), Some("status" | "diff")) {
+            args.insert(1, "--ignore-submodules=dirty".to_owned());
+        }
+        args.splice(0..0, UNCONTAINED_OPTIONS.map(str::to_owned));
+    }
+    let request = request(ctx, plan, permit, args, options, stdin)?;
+    let contained = plan.facts().contained && !uncontained;
+    launch(
+        ctx,
+        if contained {
+            request
+        } else {
+            request.uncontained()
+        },
+        contained,
+    )
+}
+
+/// Refuse when the repository's own configuration (includes and per-worktree files too)
+/// sets a key matching `keys`, which `why` describes. The machine's configuration and
+/// what the broker injects are not the repository's and stay allowed.
+pub(crate) fn refuse_repository_programs(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    permit: &ExecutionPermit,
+    keys: &str,
+    options: GitRun,
+    why: &str,
+) -> Result<(), ToolError> {
+    // Names only: values may hold credentials.
+    let args = [
+        "config",
+        "--null",
+        "--show-scope",
+        "--name-only",
+        "--get-regexp",
+        keys,
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect();
+    // Reading configuration runs nothing, so this needs no sandbox itself.
+    let request = request(ctx, plan, permit, args, options, None)?.uncontained();
+    let outcome = match launch(ctx, request, false) {
+        Ok(outcome) => outcome,
+        // Nothing matched.
+        Err(ToolError::ProcessFailed {
+            exit_code: Some(1), ..
+        }) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let (listed, truncated) = stdout(&outcome);
+    let mut fields = listed.split('\0');
+    while let (Some(scope), Some(key)) = (fields.next(), fields.next()) {
+        if !matches!(scope, "system" | "global" | "command") {
+            return Err(ToolError::GitRefused(format!(
+                "this repository's configuration sets `{key}`, {why}"
+            )));
+        }
+    }
+    if truncated {
+        return Err(ToolError::GitRefused(
+            "the repository's git configuration is too large to check for programs git would run"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Without the sandbox, refuse to stage a checked-out submodule: `git add` runs git
+/// inside it to look for changes, under the submodule's own configuration.
+pub(crate) fn refuse_uncontained_submodules(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    permit: &ExecutionPermit,
+    paths: &[WorkspacePath],
+) -> Result<(), ToolError> {
+    if !lacks_sandbox(ctx, plan)? {
+        return Ok(());
+    }
+    let mut args = ["ls-files", "--stage", "-z"].map(str::to_owned).to_vec();
+    args.extend(pathspec_args(paths));
+    let request = request(ctx, plan, permit, args, GitRun::default(), None)?
+        .uncontained()
+        .with_private_output()
+        .with_max_output_bytes(MAX_LISTING_BYTES);
+    let output = launch(ctx, request, false)?.output.stdout;
+    let checked_out = output
+        .bytes
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.strip_prefix(b"160000 "))
+        .map(|entry| {
+            let path = entry.splitn(2, |byte| *byte == b'\t').nth(1);
+            String::from_utf8_lossy(path.unwrap_or_default()).into_owned()
+        })
+        .find(|path| {
+            path.contains(char::REPLACEMENT_CHARACTER)
+                || fs::symlink_metadata(ctx.root.root().join(path).join(".git")).is_ok()
+        });
+    if let Some(path) = checked_out {
+        return Err(ToolError::GitRefused(format!(
+            "`{path}` is a submodule; staging it would run git under the submodule's own \
+             configuration, and this host has no sandbox to do that in; name other paths, or \
+             commit it yourself"
+        )));
+    }
+    if output.truncated {
+        return Err(ToolError::GitRefused(
+            "the paths hold too many files to check for submodules; name fewer".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The launch of `git <args>` with the options and environment every call has.
+fn request(
     ctx: &ToolContext,
     plan: &ToolPlan,
     permit: &ExecutionPermit,
     args: Vec<String>,
     options: GitRun,
     stdin: Option<Vec<u8>>,
-) -> Result<LaunchOutcome, ToolError> {
+) -> Result<LaunchRequest, ToolError> {
     let mut full = base_args();
     if plan.facts().contained && !options.writes && ctx.root.root().join(".git/lfs").is_dir() {
         // Git LFS copies a changed file into its storage even to compare it. The
@@ -230,15 +386,12 @@ pub(crate) fn run(
         .with_env("GCM_INTERACTIVE", "never")
         .with_env("GIT_PAGER", "cat")
         .with_env("PAGER", "cat")
-        .with_env("LC_ALL", "C");
+        .with_env("LC_ALL", "C")
+        .with_env("GIT_ALLOW_PROTOCOL", options.protocols.unwrap_or("none"))
+        // A partial clone would fetch missing objects, which runs configured programs.
+        .with_env("GIT_NO_LAZY_FETCH", "1");
     if !options.writes {
         request = request.with_env("GIT_OPTIONAL_LOCKS", "0");
-    }
-    if let Some(protocols) = options.protocols {
-        request = request
-            .with_env("GIT_ALLOW_PROTOCOL", protocols)
-            // A partial clone would fetch missing objects from another remote.
-            .with_env("GIT_NO_LAZY_FETCH", "1");
     }
     if let Some(parent) = root.parent() {
         request = request.with_env("GIT_CEILING_DIRECTORIES", parent.display().to_string());
@@ -246,13 +399,21 @@ pub(crate) fn run(
     if let Some(bytes) = stdin {
         request = request.with_stdin(bytes);
     }
+    Ok(request)
+}
+
+fn launch(
+    ctx: &ToolContext,
+    request: LaunchRequest,
+    contained: bool,
+) -> Result<LaunchOutcome, ToolError> {
     let outcome = launcher::launch(ctx, &request).map_err(|error| match error {
         ToolError::Launch(LaunchError::Sandbox(
             error @ (SandboxError::Unsupported { .. }
             | SandboxError::HelperUnavailable(_)
             | SandboxError::EnforcementFailed { .. }
             | SandboxError::NotSupported(_)),
-        )) if plan.facts().contained => ToolError::SandboxRequired(error.to_string()),
+        )) if contained => ToolError::SandboxRequired(error.to_string()),
         other => other,
     })?;
     if outcome.status.killed_by == Some(KillReason::WallTimeout) {
@@ -264,7 +425,7 @@ pub(crate) fn run(
     if !outcome.status.success() {
         let stderr = text::process_text(&outcome.output.stderr.bytes);
         let stderr = text::truncate(stderr.trim(), MAX_STDERR_BYTES);
-        if plan.facts().contained && repository_is_outside(ctx) {
+        if contained && repository_is_outside(ctx) {
             return Err(ToolError::GitRefused(format!(
                 "`.git` leads outside the workspace (a linked worktree or submodule), which the \
                  sandbox git runs in does not reach; open the main repository instead: {stderr}"

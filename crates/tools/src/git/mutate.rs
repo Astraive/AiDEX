@@ -10,7 +10,8 @@ use serde_json::Value;
 
 use super::{
     GitRun, GitTransport, PushDestination, contained, pathspec_args, pathspecs,
-    remote::push_destination, require_repository, run, stdout, validate_branch,
+    refuse_repository_programs, refuse_uncontained_submodules, remote::push_destination,
+    require_repository, run, stdout, validate_branch,
 };
 use crate::{
     ExecutionPermit, InputError, NetworkFacts, PathAccess, PlanFacts, PlanParts, RiskProfile, Tool,
@@ -120,6 +121,7 @@ impl Tool for GitCommit {
             writes: true,
             ..GitRun::default()
         };
+        refuse_uncontained_submodules(ctx, plan, permit, &paths)?;
         let mut add = vec!["add".to_owned(), "--all".to_owned()];
         add.extend(pathspec_args(&paths));
         run(ctx, plan, permit, add, writes, None)?;
@@ -221,59 +223,6 @@ fn validate_push(input: &PushInput) -> Result<(), ToolError> {
 /// Configuration that makes a push run a command: ssh, askpass, proxy, and credential
 /// helper programs, remote helpers, and the programs run on a local "remote" side.
 const COMMAND_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy)|credential\.(.*\.)?helper|remote\..*\.(receivepack|uploadpack|vcs))$";
-
-/// A push needs the network, so it cannot be contained like the other git tools.
-/// Refuse it when the repository's own configuration (includes and per-worktree files
-/// too) names a program it would run. The machine's configuration and what the broker
-/// injects are not the repository's and stay allowed.
-fn refuse_repository_commands(
-    ctx: &ToolContext,
-    plan: &ToolPlan,
-    permit: &ExecutionPermit,
-) -> Result<(), ToolError> {
-    // Names only: values may hold credentials, and process output is published.
-    let args = [
-        "config",
-        "--null",
-        "--show-scope",
-        "--name-only",
-        "--get-regexp",
-        COMMAND_KEYS,
-    ]
-    .iter()
-    .map(|arg| (*arg).to_owned())
-    .collect();
-    let options = GitRun {
-        network: true,
-        ..GitRun::default()
-    };
-    let outcome = match run(ctx, plan, permit, args, options, None) {
-        Ok(outcome) => outcome,
-        // Nothing matched.
-        Err(ToolError::ProcessFailed {
-            exit_code: Some(1), ..
-        }) => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let (listed, truncated) = stdout(&outcome);
-    let mut fields = listed.split('\0');
-    while let (Some(scope), Some(key)) = (fields.next(), fields.next()) {
-        if !matches!(scope, "system" | "global" | "command") {
-            return Err(ToolError::GitRefused(format!(
-                "this repository's configuration sets `{key}`, a program `git push` would run \
-                 outside the sandbox; remove it from the repository's git configuration, or push \
-                 yourself"
-            )));
-        }
-    }
-    if truncated {
-        return Err(ToolError::GitRefused(
-            "the repository's git configuration is too large to check for programs a push would run"
-                .into(),
-        ));
-    }
-    Ok(())
-}
 
 /// Protocols git may use for `push`: the planned one, or any network protocol git
 /// speaks itself when the destination is not exactly known. Never a remote helper
@@ -412,7 +361,19 @@ impl Tool for GitPush {
             )));
         }
         check_destination(ctx, &push)?;
-        refuse_repository_commands(ctx, plan, permit)?;
+        // A push needs the network, so it cannot be contained like the other git tools.
+        refuse_repository_programs(
+            ctx,
+            plan,
+            permit,
+            COMMAND_KEYS,
+            GitRun {
+                network: true,
+                ..GitRun::default()
+            },
+            "a program `git push` would run outside the sandbox; remove it from the repository's \
+             git configuration, or push yourself",
+        )?;
         let mut args: Vec<String> = [
             "push",
             "--porcelain",

@@ -13,6 +13,7 @@ use aidex_sandbox::{
 };
 use aidex_tools::{
     CancelToken, LaunchError, LaunchOutcome, LaunchRequest, PlanFingerprint, ProcessLauncher,
+    sandbox_can_contain,
 };
 use std::{
     path::PathBuf,
@@ -53,7 +54,8 @@ impl NativeLauncher {
     }
 
     /// The isolation `r` runs at. Git plans run repository-configured programs, so
-    /// they are restricted in every permission mode and in desktop inspection.
+    /// they are restricted in every permission mode and in desktop inspection (on a host
+    /// that cannot do that, the tool refuses such repositories and asks for no more).
     fn level_for(&self, r: &LaunchRequest) -> SandboxLevel {
         self.level.max(r.minimum_level())
     }
@@ -180,6 +182,10 @@ fn event_level(level: SandboxLevel) -> aidex_events::SandboxLevel {
 }
 
 impl ProcessLauncher for NativeLauncher {
+    fn can_contain(&self) -> bool {
+        sandbox_can_contain(&self.sandbox)
+    }
+
     fn launch(
         &self,
         r: &LaunchRequest,
@@ -239,6 +245,7 @@ impl ProcessLauncher for NativeLauncher {
                 sandbox_level: event_level(level),
             },
         );
+        let publish = !r.private_output();
         let mut offsets = [0; 2];
         let mut last_output = Instant::now();
         loop {
@@ -250,7 +257,9 @@ impl ProcessLauncher for NativeLauncher {
                 .map_err(LaunchError::Sandbox)?
             {
                 let output = process.take_output();
-                self.stream_both(process.id(), &output, &mut offsets, true);
+                if publish {
+                    self.stream_both(process.id(), &output, &mut offsets, true);
+                }
                 let _ = self.events.emit(
                     self.scope.clone(),
                     EventKind::ProcessExited {
@@ -266,7 +275,7 @@ impl ProcessLauncher for NativeLauncher {
                     output,
                 });
             }
-            if last_output.elapsed() >= OUTPUT_INTERVAL {
+            if publish && last_output.elapsed() >= OUTPUT_INTERVAL {
                 last_output = Instant::now();
                 self.stream_both(process.id(), &process.output_so_far(), &mut offsets, false);
             }

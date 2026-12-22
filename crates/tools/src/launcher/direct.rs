@@ -77,6 +77,10 @@ fn reader(
 }
 
 impl ProcessLauncher for DirectLauncher {
+    fn can_contain(&self) -> bool {
+        false
+    }
+
     fn launch(
         &self,
         request: &LaunchRequest,

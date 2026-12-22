@@ -21,6 +21,7 @@ use aidex_sandbox::{
 };
 use aidex_tools::{
     CancelToken, LaunchError, LaunchOutcome, LaunchRequest, PlanFingerprint, ProcessLauncher,
+    sandbox_can_contain,
 };
 
 use crate::{
@@ -285,6 +286,7 @@ impl SandboxLauncher {
                 "process.started could not be recorded; the process was stopped".into(),
             ));
         }
+        let publish = !request.private_output();
         let mut streamed = [0usize; 2];
         let mut last_output = Instant::now();
         let mut kill_requested = false;
@@ -301,13 +303,15 @@ impl SandboxLauncher {
                 kill_requested = true;
                 let _ = process.kill_tree();
             }
-            if last_output.elapsed() >= OUTPUT_INTERVAL {
+            if publish && last_output.elapsed() >= OUTPUT_INTERVAL {
                 last_output = Instant::now();
                 self.stream(&scope, &process_id, &process.output_so_far(), &mut streamed);
             }
         };
         let output = process.take_output();
-        self.stream(&scope, &process_id, &output, &mut streamed);
+        if publish {
+            self.stream(&scope, &process_id, &output, &mut streamed);
+        }
         self.emit(
             &scope,
             EventKind::ProcessExited {
@@ -359,6 +363,10 @@ impl SandboxLauncher {
 }
 
 impl ProcessLauncher for SandboxLauncher {
+    fn can_contain(&self) -> bool {
+        sandbox_can_contain(&self.sandbox)
+    }
+
     fn launch(
         &self,
         request: &LaunchRequest,

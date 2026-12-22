@@ -642,8 +642,8 @@ fn approved_file_plan_detects_changes_after_approval_was_requested() {
         "user change"
     );
 }
-/// Without the `restricted` sandbox (or the sandbox helper, not always built here) the desktop's git
-/// inspection fails closed and says why; with it, a repository filter stays inside.
+/// With the `restricted` sandbox a repository filter stays inside; without it (or without the sandbox
+/// helper, not always built here) the desktop's git inspection refuses the repository and says why.
 #[cfg(unix)]
 #[test]
 fn desktop_git_inspection_never_runs_repository_filters_unsandboxed() {
@@ -668,7 +668,8 @@ fn desktop_git_inspection_never_runs_repository_filters_unsandboxed() {
     git(&["config", "filter.z.clean", &clean]);
     if let Err(error) = e.inspect(workspace.as_deref(), "git.status", serde_json::json!({})) {
         assert!(
-            error.contains("only runs in the `restricted` sandbox"),
+            error.contains("sets `filter.z.clean`")
+                || error.contains("sandbox helper is unavailable"),
             "{error}"
         );
     }

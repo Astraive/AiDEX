@@ -1,5 +1,6 @@
 //! Programs a repository configures (filters, signing, ssh, receive-pack) never run
-//! outside the sandbox, and push refuses what it cannot contain.
+//! outside the sandbox: push refuses what it cannot contain, and so does every git tool
+//! on a host without the `restricted` sandbox.
 #![cfg(unix)]
 
 mod common;
@@ -8,8 +9,15 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
 use aidex_broker::{BrokerOutcome, Principal, approvals::ApprovalResolution};
 use aidex_policy::SandboxLevel;
-use common::{Fixture, Options, assert_completed, pending};
+use aidex_sandbox::Sandbox;
+use aidex_tools::sandbox_can_contain;
+use common::{Fixture, HELPER, Options, assert_completed, pending};
 use serde_json::{Value, json};
+
+/// Whether this host enforces `restricted` without network.
+fn host_contains() -> bool {
+    sandbox_can_contain(&Sandbox::new(HELPER))
+}
 
 /// A repository plus a file outside the workspace that nothing contained can create.
 struct Planted {
@@ -19,7 +27,20 @@ struct Planted {
 
 impl Planted {
     fn new() -> Self {
-        let fixture = Fixture::new(Options::default());
+        Self::with(Options::default())
+    }
+
+    /// The same on a host that enforces no more than `brokered`.
+    #[cfg(target_os = "linux")]
+    fn unrestricted(helper: &tempfile::TempDir) -> Self {
+        Self::with(Options {
+            sandbox: common::unrestricted_sandbox(helper.path()),
+            ..Options::default()
+        })
+    }
+
+    fn with(options: Options) -> Self {
+        let fixture = Fixture::new(options);
         fixture.git_repository();
         Self {
             fixture,
@@ -44,18 +65,17 @@ impl Planted {
         fs::set_permissions(self.fixture.path(name), mode).unwrap();
     }
 
-    /// Submit a call that must be contained: it completes at `restricted`, or this host
-    /// cannot enforce that and refuses it.
+    /// Submit a call in a repository that configures programs: it completes at
+    /// `restricted`, or this host cannot enforce that and refuses it.
     fn contained(&self, tool: &str, input: Value) -> bool {
         match self.fixture.submit(tool, input) {
             BrokerOutcome::Completed { permit, .. } => {
                 assert_eq!(permit.sandbox, SandboxLevel::Restricted);
                 true
             }
-            BrokerOutcome::Denied { rule, reason, .. } => {
-                assert_eq!(rule, "broker:sandbox:unavailable");
-                assert!(reason.contains("programs this repository configures"));
-                eprintln!("note: `restricted` is unavailable here ({reason})");
+            BrokerOutcome::Failed { failure, .. } if !host_contains() => {
+                assert_eq!(failure.reason, "git_refused", "{failure:?}");
+                eprintln!("note: `restricted` is unavailable here");
                 false
             }
             other => panic!("{tool}: {other:?}"),
@@ -247,13 +267,15 @@ fn a_filter_that_fails_in_the_sandbox_is_named() {
     fixture.write(".gitattributes", "* filter=z\n");
     fixture.write("README.md", "jello\n");
     match fixture.submit("git.status", json!({})) {
+        BrokerOutcome::Failed { failure, .. } if !host_contains() => {
+            assert_eq!(failure.reason, "git_refused", "{failure:?}");
+        }
         BrokerOutcome::Failed { failure, .. } => {
             assert!(
                 failure.message.contains("clean filter 'z' failed"),
                 "{failure:?}"
             );
         }
-        BrokerOutcome::Denied { rule, .. } => assert_eq!(rule, "broker:sandbox:unavailable"),
         other => panic!("{other:?}"),
     }
 }
@@ -271,9 +293,183 @@ fn a_linked_worktree_is_refused_with_the_reason() {
             assert_eq!(failure.reason, "git_refused", "{failure:?}");
             assert!(failure.message.contains("linked worktree"), "{failure:?}");
         }
-        BrokerOutcome::Denied { rule, .. } => assert_eq!(rule, "broker:sandbox:unavailable"),
-        // macOS does not confine reads, so git can follow the link there.
-        BrokerOutcome::Completed { .. } if cfg!(target_os = "macos") => {}
+        // macOS does not confine reads, so git can follow the link there, as it can on a
+        // host without the sandbox.
+        BrokerOutcome::Completed { .. } if cfg!(target_os = "macos") || !host_contains() => {}
         other => panic!("{other:?}"),
     }
+}
+
+/// The git tools with an input that makes each inspect or change the repository.
+#[cfg(target_os = "linux")]
+fn contained_tools() -> [(&'static str, Value); 6] {
+    [
+        ("git.status", json!({})),
+        ("git.diff", json!({})),
+        ("git.log", json!({})),
+        ("git.show", json!({"rev": "HEAD"})),
+        ("git.branch", json!({})),
+        (
+            "git.commit",
+            json!({"message": "change", "paths": ["README.md"]}),
+        ),
+    ]
+}
+
+#[cfg(target_os = "linux")]
+fn assert_refused(outcome: &BrokerOutcome, naming: &str) {
+    let BrokerOutcome::Failed { failure, .. } = outcome else {
+        panic!("expected a refusal naming {naming}, got {outcome:?}");
+    };
+    assert_eq!(failure.reason, "git_refused", "{failure:?}");
+    assert!(failure.message.contains(naming), "{failure:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn git_tools_work_where_restricted_cannot_be_enforced() {
+    let helper = tempfile::tempdir().unwrap();
+    let planted = Planted::unrestricted(&helper);
+    let fixture = &planted.fixture;
+    // Configured commands that git's own options switch off are no reason to refuse.
+    planted.script("p.sh", "exit 1");
+    planted.script(".git/hooks/pre-commit", "exit 1");
+    planted.script(".git/hooks/post-commit", "exit 1");
+    fixture.write(".gitattributes", "* diff=z\n");
+    for (key, value) in [
+        ("core.fsmonitor", "./p.sh"),
+        ("core.pager", "./p.sh"),
+        ("diff.external", "./p.sh"),
+        ("diff.z.textconv", "./p.sh"),
+        ("diff.z.command", "./p.sh"),
+        ("log.showSignature", "true"),
+        ("commit.gpgsign", "true"),
+        ("http.proxy", "http://127.0.0.1:1"),
+    ] {
+        fixture.git(&["config", key, value]);
+    }
+    fixture.write("README.md", "jello\n");
+    for (tool, input) in contained_tools() {
+        let explained = fixture
+            .broker
+            .explain(&common::agent_call(tool, input.clone()))
+            .unwrap();
+        assert_eq!(explained.sandbox_unavailable, None, "{tool}");
+        let BrokerOutcome::Completed { permit, output, .. } = fixture.submit(tool, input) else {
+            panic!("{tool} did not run");
+        };
+        assert_eq!(permit.sandbox, SandboxLevel::Brokered, "{tool}");
+        if tool == "git.diff" {
+            let diff = output.content["diff"].as_str().unwrap();
+            assert!(diff.contains("+jello"), "{diff}");
+        }
+    }
+    assert!(!planted.marker().exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn without_the_sandbox_a_repository_that_configures_programs_is_refused() {
+    let helper = tempfile::tempdir().unwrap();
+    let planted = Planted::unrestricted(&helper);
+    let fixture = &planted.fixture;
+    planted.script("f.sh", "cat");
+    fixture.write(".gitattributes", "* filter=z\n");
+    fixture.write("README.md", "jello\n");
+    for key in [
+        "filter.z.clean",
+        "filter.z.smudge",
+        "filter.z.process",
+        "gpg.program",
+        "gpg.ssh.program",
+        "gpg.ssh.defaultkeycommand",
+        "gc.recentobjectshook",
+        "lfs.extension.x.clean",
+    ] {
+        fixture.git(&["config", key, "./f.sh"]);
+        for (tool, input) in contained_tools() {
+            assert_refused(&fixture.submit(tool, input), key);
+        }
+        fixture.git(&["config", "--unset", key]);
+    }
+    // An included file is the repository's configuration too.
+    fixture.write("extra.cfg", "[filter \"z\"] clean = ./f.sh\n");
+    fixture.git(&["config", "include.path", "../extra.cfg"]);
+    for (tool, input) in contained_tools() {
+        assert_refused(&fixture.submit(tool, input), "filter.z.clean");
+    }
+    assert!(!planted.marker().exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn without_the_sandbox_git_does_not_run_inside_submodules() {
+    let helper = tempfile::tempdir().unwrap();
+    let planted = Planted::unrestricted(&helper);
+    let fixture = &planted.fixture;
+    planted.script("f.sh", "cat");
+    let filter = fixture.path("f.sh").display().to_string();
+    fixture.git(&["init", "--quiet", "sub"]);
+    fixture.write("sub/a.txt", "hello\n");
+    let identity = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+    fixture.git(&["-C", "sub", "add", "a.txt"]);
+    let commit = ["-C", "sub", "commit", "--quiet", "-m", "sub"];
+    fixture.git(&[identity.as_slice(), &commit].concat());
+    fixture.git(&["-c", "advice.addEmbeddedRepo=false", "add", "sub"]);
+    fixture.git(&["commit", "--quiet", "-m", "add sub"]);
+    fixture.git(&["-C", "sub", "config", "filter.z.clean", &filter]);
+    fixture.git(&["config", "submodule.sub.ignore", "none"]);
+    fixture.git(&["config", "diff.submodule", "diff"]);
+    fixture.write("sub/.gitattributes", "* filter=z\n");
+    fixture.write("sub/a.txt", "jello\n");
+    fixture.write("README.md", "jello\n");
+    assert_refused(
+        &fixture.submit("git.commit", json!({"message": "x", "paths": ["sub"]})),
+        "submodule",
+    );
+    for (tool, input) in contained_tools() {
+        assert_completed(&fixture.submit(tool, input));
+    }
+    assert!(!planted.marker().exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn without_the_sandbox_git_does_not_fetch_missing_objects() {
+    let helper = tempfile::tempdir().unwrap();
+    let planted = Planted::unrestricted(&helper);
+    let fixture = &planted.fixture;
+    planted.script("p.sh", "exit 1");
+    let source = tempfile::tempdir().unwrap();
+    let url = source.path().display().to_string();
+    for (key, value) in [
+        ("core.repositoryFormatVersion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.url", &url),
+        ("remote.origin.uploadpack", "./p.sh"),
+    ] {
+        fixture.git(&["config", key, value]);
+    }
+    // The committed `hello\n`, which showing the commit needs.
+    fs::remove_file(fixture.path(".git/objects/ce/013625030ba8dba906f756967f9e9ca394464a"))
+        .unwrap();
+    let outcome = fixture.submit("git.show", json!({"rev": "HEAD"}));
+    assert!(
+        matches!(outcome, BrokerOutcome::Failed { .. }),
+        "{outcome:?}"
+    );
+    assert!(!planted.marker().exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_profile_that_demands_restricted_still_fails_closed_without_it() {
+    let helper = tempfile::tempdir().unwrap();
+    let planted = Planted::with(Options {
+        sandbox: common::unrestricted_sandbox(helper.path()),
+        ..Options::profile(aidex_policy::Profile::Safe)
+    });
+    let rule = common::assert_denied(&planted.fixture.submit("git.status", json!({})));
+    assert_eq!(rule, "broker:sandbox:unavailable");
 }

@@ -101,7 +101,9 @@ pub struct PlanFacts {
     pub destructive: bool,
     /// The call runs a program that may execute commands the workspace configures (git
     /// filters, signing programs), so its processes need at least the `restricted`
-    /// sandbox and never run without it, whatever policy allows.
+    /// sandbox, whatever policy allows. On a host that cannot enforce it
+    /// ([`ProcessLauncher::can_contain`](crate::ProcessLauncher::can_contain)) they run
+    /// only if the workspace configures no such command.
     pub contained: bool,
     /// The call writes to a remote system (push).
     pub remote_write: bool,

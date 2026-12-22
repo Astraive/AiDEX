@@ -40,7 +40,7 @@ pub use fs::{path_scope, path_scopes};
 pub use git::{GitRemote, GitTransport, PushDestination};
 #[cfg(feature = "direct-launcher")]
 pub use launcher::DirectLauncher;
-pub use launcher::{LaunchOutcome, LaunchRequest, ProcessLauncher};
+pub use launcher::{LaunchOutcome, LaunchRequest, ProcessLauncher, sandbox_can_contain};
 pub use output::{MAX_OUTPUT_SUMMARY_BYTES, PathChange, ToolOutput};
 pub use plan::{
     EntryKind, ExecutionPermit, MAX_SUMMARY_BYTES, NetworkFacts, PathAccess, PermitIssuer,

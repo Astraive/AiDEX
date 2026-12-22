@@ -123,8 +123,7 @@ impl Broker {
             return (level >= aidex_sandbox::SandboxLevel::Ephemeral)
                 .then(|| "in-process tools cannot run in an ephemeral environment".to_owned());
         }
-        let facts = prepared.plan.facts();
-        let needs_network = facts.network.is_some();
+        let needs_network = prepared.plan.facts().network.is_some();
         self.launcher
             .check(
                 level,
@@ -134,16 +133,6 @@ impl Broker {
                 self.config.tool_limits.process_timeout,
             )
             .err()
-            .map(|reason| {
-                if facts.contained {
-                    format!(
-                        "{reason}; git may run programs this repository configures (filters such \
-                         as Git LFS, signing programs), so it never runs without that sandbox"
-                    )
-                } else {
-                    reason
-                }
-            })
     }
 
     /// Run `prepared` under a permit from `issuer`. The only path to tool execution.

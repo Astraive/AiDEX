@@ -95,6 +95,8 @@ pub(crate) struct PrepareContext<'a> {
     pub secrets: &'a Secrets,
     pub policies: &'a PolicySet,
     pub evaluation: &'a EvaluationContext,
+    /// Whether the host can run contained plans in the sandbox they need.
+    pub can_contain: bool,
 }
 
 /// Normalize a path for prefix comparison: no Windows verbatim prefix, `/`
@@ -260,8 +262,9 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
         });
     }
     let mut combined = combine(&decisions);
-    if plan.facts().contained {
-        // Whatever policy allows, repository-configured programs need a sandbox.
+    if plan.facts().contained && ctx.can_contain {
+        // Whatever policy allows, repository-configured programs need a sandbox. Where
+        // there is none, the tool refuses repositories that configure such programs.
         combined.sandbox = combined.sandbox.max(SandboxLevel::Restricted);
     }
     // A grant covers one known destination; an unknown one is approved each time.

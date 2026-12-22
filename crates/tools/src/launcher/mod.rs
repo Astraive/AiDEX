@@ -9,7 +9,9 @@ mod direct;
 use std::{fmt, path::PathBuf, time::Duration};
 
 use aidex_core::EntityId;
-use aidex_sandbox::{CapturedOutput, ExitStatusInfo, MountAccess, SandboxLevel};
+use aidex_sandbox::{
+    CapturedOutput, ExitStatusInfo, MountAccess, Requirement, Sandbox, SandboxLevel,
+};
 
 pub(crate) use cmdline::{command_line, display_command};
 #[cfg(feature = "direct-launcher")]
@@ -38,6 +40,24 @@ pub trait ProcessLauncher: Send + Sync {
         request: &LaunchRequest,
         cancel: &CancelToken,
     ) -> Result<LaunchOutcome, LaunchError>;
+
+    /// Whether this host can run a [`contained`](crate::PlanFacts::contained) plan's
+    /// processes in the sandbox they need ([`sandbox_can_contain`]). Where it cannot,
+    /// git tools run without it, and only if the repository configures no program git
+    /// would run. The default makes such plans fail instead of running unsandboxed.
+    fn can_contain(&self) -> bool {
+        true
+    }
+}
+
+/// Whether `sandbox` enforces the `restricted` level with no network on this host. Every
+/// launcher and planner decides by this one rule.
+pub fn sandbox_can_contain(sandbox: &Sandbox) -> bool {
+    let capabilities = sandbox.capabilities();
+    capabilities.supports_baseline(SandboxLevel::Restricted)
+        && capabilities
+            .enforcement(Requirement::NetworkDeny)
+            .satisfies(Requirement::NetworkDeny)
 }
 
 /// How a launched process ended.
@@ -70,6 +90,7 @@ pub struct LaunchRequest {
     stdin: Option<Vec<u8>>,
     network: bool,
     contained: bool,
+    private_output: bool,
     timeout: Duration,
     max_output_bytes: usize,
     display: String,
@@ -110,6 +131,7 @@ impl LaunchRequest {
             stdin: None,
             network: false,
             contained: plan.facts().contained,
+            private_output: false,
             timeout: ctx.limits.process_timeout,
             max_output_bytes: ctx.limits.max_output_bytes,
             display,
@@ -145,6 +167,24 @@ impl LaunchRequest {
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Let a process of a contained plan run without the sandbox it would need: only for
+    /// a git whose configuration was checked, on a host that cannot contain it.
+    pub(crate) fn uncontained(mut self) -> Self {
+        self.contained = false;
+        self
+    }
+
+    /// Keep the output for the tool alone (see [`private_output`](Self::private_output)).
+    pub(crate) fn with_private_output(mut self) -> Self {
+        self.private_output = true;
+        self
+    }
+
+    pub(crate) fn with_max_output_bytes(mut self, bytes: usize) -> Self {
+        self.max_output_bytes = bytes;
         self
     }
 
@@ -208,13 +248,21 @@ impl LaunchRequest {
     }
 
     /// The weakest isolation this process may run at, whatever policy allows:
-    /// `restricted` for a plan whose facts are [`contained`](crate::PlanFacts::contained).
+    /// `restricted` for a plan whose facts are [`contained`](crate::PlanFacts::contained),
+    /// unless this host cannot contain it ([`ProcessLauncher::can_contain`]) and the tool
+    /// checked that nothing the repository configures would run.
     pub fn minimum_level(&self) -> SandboxLevel {
         if self.contained {
             SandboxLevel::Restricted
         } else {
             SandboxLevel::Brokered
         }
+    }
+
+    /// Whether the output answers a question of the tool and may hold credentials (a
+    /// remote's configured URL), so launchers must not publish it as `process.output`.
+    pub fn private_output(&self) -> bool {
+        self.private_output
     }
 
     pub fn timeout(&self) -> Duration {
