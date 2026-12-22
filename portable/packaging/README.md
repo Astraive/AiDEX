@@ -189,12 +189,14 @@ Rules enforced by `BundleManifest::validate`:
 5. Validate the manifest; require `target` = host target, `version` = pointer version, `min_drive_schema` ≤ the drive schema, and `host_extraction` = false.
 6. Verify `bundle.sig` (see [Signing](#signing-and-verification)) against the keys compiled into this launcher and the drive's `manifests/revoked-keys.json`. A missing signature is refused unless the host environment sets `AIDEX_ALLOW_UNSIGNED=1` (development only; a warning is printed on every launch); a present but invalid, unknown, revoked, or out-of-window signature is always refused.
 7. Verify the critical files — `bin/` launcher, CLI, daemon, helper, and runtime files: every path component is a real directory or regular file (no symbolic links or junctions), and size and SHA-256 match. `bin/` must contain nothing that is not listed, so a planted library next to the binaries is refused.
-8. Run `bin/aidex` with the caller's arguments unchanged (no arguments: `aidex`'s default), the caller's working directory and standard streams, and:
+8. Run `bin/aidex` with the caller's arguments unchanged (no arguments: open the bundle's desktop app after verifying **every** listed file, or `aidex`'s default when the bundle has none), the caller's working directory and standard streams, and:
    - `AIDEX_DRIVE_ROOT` = the drive root (without the Windows `\\?\` prefix),
    - `AIDEX_BUNDLE_DIR`, `AIDEX_BUNDLE_VERSION`, `AIDEX_BUNDLE_TARGET`, `AIDEX_LAUNCHER_VERSION`,
    - `PATH` = the bundle's `bin/` followed by the inherited `PATH`.
 
-   On Linux and macOS the launcher `exec`s the CLI (same process); on Windows it waits and exits with the CLI's exit code, ignoring Ctrl+C itself so the CLI handles it.
+   On Linux and macOS the launcher `exec`s the CLI (same process); on Windows it waits and exits with the CLI's exit code, ignoring Ctrl+C itself so the CLI handles it. It does not wait for the desktop app.
+
+   `AiDEX.exe` is a console program, so shells wait for it and see its output and exit code. Opened from Explorer it shows a console window during verification, which closes when the desktop starts. When a launch without arguments fails, the window stays open with the error until Enter is pressed (a terminal shows the same prompt).
 
 Reserved options (first argument only; anything else, including other `--launcher-*` spellings being rejected, goes to `aidex`): `--launcher-info` verifies as above and prints a one-line JSON report (launcher version, marker, drive root, target, bundle version/dir/path/digest/commit, scope, number of verified files, previous) without running the CLI; `--launcher-verify` does the same while verifying **every** listed file and refusing any unlisted file in the bundle.
 
