@@ -244,7 +244,7 @@ fn graph(status: TaskGraphStatus, node_status: TaskNodeStatus, verifier: bool) -
 }
 
 #[test]
-fn an_inference_retry_leaves_a_step_for_every_task_that_has_not_begun() {
+fn an_inference_retry_is_refused_once_a_task_graph_cannot_finish() {
     let (_dir, _vault, store) = fixture();
     let s = store.create(config()).unwrap();
     let run = store.begin(&s.id, "hello", "once", None).unwrap();
