@@ -15,7 +15,7 @@ Typed TypeScript access to AiDEX Core for the Tauri apps: wrappers for the deskt
 | `@aidex/client/chat` | Reserved for the chat transport over daemon events; empty so far |
 | `@aidex/client/testing` | Mock hosts for browser tests (see [Browser tests](#browser-tests)); runs in Node and is never imported by an app |
 | `@aidex/client/format` | `formatBytes`, `formatDuration`, `bytesToGb`, `UNKNOWN` |
-| `@aidex/client/dto/<name>` | One module per area: `daemon` (events, stream notifications and watermarks, live delta payloads), `vault` (status and value-free secret metadata), `updates` (`update.*` reports), `sessions` (conversations, runs, approvals, checkpoints and their paged lists), `runtime` (external runtimes and managed accounts), `auth` (browser sign-in flows), `models`, `execution`, `artifacts`, `attachments`, `skills`, `mcp`, `plugins`, `web`, `inference`, `preferences`, `workspace`, `files`, `git`, `memory`, `host`, `drive`, `sandbox`, `status`, `installer` |
+| `@aidex/client/dto/<name>` | One module per area: `daemon` (event envelopes, stream notifications and watermarks), `events` (payloads of a run's events by type, and which types are never stored), `vault` (status and value-free secret metadata), `updates` (`update.*` reports), `sessions` (conversations, runs, approvals, checkpoints and their paged lists), `runtime` (external runtimes and managed accounts), `auth` (browser sign-in flows), `models`, `execution`, `artifacts`, `attachments`, `skills`, `mcp`, `plugins`, `web`, `inference`, `preferences`, `workspace`, `files`, `git`, `memory`, `host`, `drive`, `sandbox`, `status`, `installer` |
 
 `subscribe` attaches its `aidex://notification` and `aidex://subscription-ended` listeners before calling `rpc_subscribe`, so notifications sent before the call returns are delivered in order. It resolves to `{ id, initial, unsubscribe }`.
 
@@ -25,7 +25,7 @@ Every command rejects with `BridgeErrorPayload { code, kind, rpc_code?, message,
 
 ## DTOs
 
-The DTO files are hand-written mirrors of Rust serde output; each names its canonical Rust type. Until schema-driven generation exists (`protocol/`), change the Rust type and its mirror in the same commit. `EventKind` is deliberately open (`{ type: string; data?: Record<string, unknown> }`) because the event catalog is being expanded; `daemon.ts` types the payloads screens read (`AgentDelta`, `AgentRunDelta`, `StreamWatermark`).
+The DTO files are hand-written mirrors of Rust serde output; each names its canonical Rust type. Until schema-driven generation exists (`protocol/`), change the Rust type and its mirror in the same commit. `EventKind` is deliberately open (`{ type: string; data?: Record<string, unknown> }`) because the event catalog keeps growing; `dto/events.ts` types the payloads screens read (`EventPayloads`) and lists the types that are sent once and never stored (`EPHEMERAL_EVENTS`), of which `LIVE_DETAIL_EVENTS` carry a run's private content.
 
 `src/fixtures/<domain>.ts` holds params sent to and results recorded from `aidexd` over JSON-RPC on a scratch drive (ids and times as recorded, drive paths shortened), each checked with `satisfies` against its `RpcMethods` entry or DTO, so a missing or unknown field fails `check`. Re-record the affected fixture when a Rust type changes. No app imports them.
 
