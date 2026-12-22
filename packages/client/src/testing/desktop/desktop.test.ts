@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { EventEnvelope } from "../../dto/daemon";
+import type { RpcMethod, RpcParams, RpcResult } from "../../rpc";
+import type { BridgeErrorPayload } from "../../errors";
+import { createDesktopHost } from "./index";
+import type { DesktopScenario } from "./options";
+import { WRONG_PASSPHRASE } from "./vault";
+
+function open(scenario: DesktopScenario = "live") {
+  const events: EventEnvelope["event"][] = [];
+  const host = createDesktopHost(
+    { scenario },
+    {
+      notification: ({ method, data }) => {
+        if (method === "events.event") events.push((data as EventEnvelope).event);
+      },
+      ended: () => undefined,
+    },
+  );
+  const call = <M extends RpcMethod>(method: M, params?: RpcParams<M>) =>
+    host.invoke("rpc_call", { method, params: params ?? null }) as Promise<RpcResult<M>>;
+  const refusal = async (method: RpcMethod, params?: unknown): Promise<BridgeErrorPayload> =>
+    host.invoke("rpc_call", { method, params }).then(
+      () => assert.fail(`${method} was answered`),
+      (error: BridgeErrorPayload) => error,
+    );
+  return { host, call, refusal, events };
+}
+
+describe("the mock desktop host", () => {
+  it("answers the way the daemon does while the vault is locked", async () => {
+    const { call, refusal } = open("locked");
+    const { sessions } = await call("conversation.list");
+    assert.ok(sessions.length > 0);
+    assert.ok(sessions.every(({ locked, title }) => locked && title === undefined));
+    assert.equal((await refusal("settings.get")).kind, "vault_locked");
+    assert.equal((await refusal("conversation.get", { id: "session_CHAT" })).kind, "vault_locked");
+    assert.equal((await refusal("runtime.list")).kind, "vault_locked");
+    assert.equal((await call("workspace.list")).workspaces.length, 5);
+    assert.ok((await call("model.list")).models.length > 0);
+  });
+
+  it("opens the vault with any passphrase but the wrong one", async () => {
+    const { call, refusal } = open("locked");
+    const wrong = await refusal("vault.unlock", { passphrase: WRONG_PASSPHRASE });
+    assert.deepEqual(wrong.data, { reason: "wrong_passphrase" });
+    assert.equal((await call("vault.unlock", { passphrase: "anything else" })).state, "unlocked");
+    assert.equal((await call("settings.get")).theme, "dark");
+  });
+
+  it("refuses the files of a missing project and the Git state of a plain folder", async () => {
+    const { call, refusal } = open();
+    const missing = { workspace_id: "wsp_01OLD" };
+    assert.equal((await call("workspace.get", { id: "wsp_01OLD" })).repository, null);
+    assert.equal((await refusal("workspace.files.tree", missing)).kind, "unavailable");
+    assert.equal((await refusal("workspace.git.log", missing)).kind, "unavailable");
+    const folder = { workspace_id: "wsp_01NOTES" };
+    assert.ok((await call("workspace.files.tree", folder)).entries.length > 0);
+    assert.equal((await refusal("workspace.git.status", folder)).kind, "conflict");
+    assert.ok((await call("workspace.git.status", {})).entries.length > 0);
+  });
+
+  it("starts without a vault in setup and creates one", async () => {
+    const { call, refusal } = open("setup");
+    assert.deepEqual(await call("vault.status"), { state: "missing" });
+    assert.deepEqual((await refusal("settings.get")).data, { reason: "vault_not_found" });
+    assert.ok((await call("vault.init", { passphrase: "12345678", recovery: true })).recovery_key);
+    assert.deepEqual((await call("conversation.list")).sessions, []);
+    assert.equal((await call("settings.get")).model_id, "");
+  });
+
+  it("refuses every daemon method without a drive or a running daemon", async () => {
+    assert.equal((await open("no-drive").refusal("workspace.list")).kind, "no_drive");
+    assert.equal((await open("stopped").refusal("workspace.list")).kind, "daemon_unavailable");
+    const status = await open("no-drive").host.invoke("aidex_status");
+    assert.deepEqual(status, {
+      app_version: "0.1.0",
+      drive: { state: "none" },
+      daemon: { state: "no_drive" },
+    });
+  });
+
+  it("fails reads of records in errors, but not preferences", async () => {
+    const { call, refusal } = open("errors");
+    assert.equal((await refusal("conversation.list")).kind, "internal");
+    assert.equal((await refusal("workspace.get", { id: "wsp_01AIDEX" })).kind, "internal");
+    assert.equal((await call("settings.get")).theme, "dark");
+  });
+
+  it("publishes a lock to the page's stream", async () => {
+    const { host, call, refusal, events } = open();
+    await host.invoke("rpc_subscribe", {
+      method: "events.subscribe",
+      params: { after: 0, filter: { kinds: ["vault.locked"] } },
+    });
+    host.lockVault();
+    assert.deepEqual(
+      events.map(({ type }) => type),
+      ["vault.locked"],
+    );
+    assert.equal((await call("vault.status")).state, "locked");
+    assert.equal((await refusal("conversation.get", { id: "session_CHAT" })).kind, "vault_locked");
+  });
+
+  it("streams and finishes the run a message starts", async () => {
+    const { host, call, events } = open();
+    const session_id = "session_CHAT";
+    const before = (await call("conversation.get", { id: session_id })).total_messages;
+    await host.invoke("rpc_subscribe", {
+      method: "events.subscribe",
+      params: { after: 0, filter: { session_id } },
+    });
+    const run = await call("message.send", { session_id, content: "Go on", command_id: "c1" });
+    host.chat.stream(run.id, "Hel");
+    host.chat.stream(run.id, "lo");
+    host.chat.finish(run.id, { reply: "Hello" });
+    assert.deepEqual(
+      events.map(({ type }) => type),
+      [
+        "task.started",
+        "agent.delta",
+        "agent.run_delta",
+        "agent.delta",
+        "agent.run_delta",
+        "task.completed",
+      ],
+    );
+    const after = await call("conversation.get", { id: session_id });
+    assert.equal(after.total_messages, before + 2);
+    assert.equal(after.messages.at(-1)?.content, "Hello");
+    assert.equal(after.runs.at(-1)?.status, "completed");
+  });
+
+  it("moves a run on once every approval is answered", async () => {
+    const { call } = open();
+    const { approvals } = await call("approval.list", { status: "pending" });
+    assert.equal(approvals.length, 2);
+    for (const { id, fingerprint } of approvals)
+      await call("approval.respond", { id, fingerprint, approved: true, command_id: id });
+    assert.deepEqual((await call("approval.list", { status: "pending" })).approvals, []);
+    const session = await call("conversation.get", { id: "session_APPROVAL" });
+    assert.equal(session.runs[0].status, "running");
+  });
+
+  it("lets a test answer for a method", async () => {
+    const { host, call } = open("errors");
+    host.respond("workspace.list", { workspaces: [], selected: null });
+    assert.deepEqual(await call("workspace.list"), { workspaces: [], selected: null });
+  });
+
+  it("reports a method it does not know, and counts what is unanswered", async () => {
+    const reported: unknown[] = [];
+    const { error } = console;
+    console.error = (text: unknown) => reported.push(text);
+    const { host, refusal } = open();
+    const answer = refusal("mcp.import");
+    assert.equal(host.pending(), 1);
+    assert.equal((await answer).kind, "method_not_found");
+    console.error = error;
+    assert.equal(host.pending(), 0);
+    assert.deepEqual(reported, ["[mock host] no answer for mcp.import"]);
+    assert.deepEqual(host.calls, ["mcp.import"]);
+  });
+
+  it("never shares its records with the page", async () => {
+    const { call } = open();
+    (await call("workspace.list")).workspaces.length = 0;
+    assert.equal((await call("workspace.list")).workspaces.length, 5);
+  });
+});

@@ -1,0 +1,174 @@
+// The mock desktop host: every Tauri command the desktop calls, answered from one in-memory drive.
+import type { EventEnvelope, EventKind, EventScope, SubscribeParams } from "../../dto/daemon";
+import type { RpcMethod, RpcResult } from "../../rpc";
+import { createEventLog, type EventSink } from "../events";
+import { refuse, reject, type HandlerTable } from "../handlers";
+import { approvalsHandlers } from "./approvals";
+import { artifactsHandlers } from "./artifacts";
+import { attachmentsHandlers } from "./attachments";
+import { authHandlers } from "./auth";
+import { automationsHandlers } from "./automations";
+import { createChat, type ChatScript } from "./chat";
+import { checkpointsHandlers } from "./checkpoints";
+import { cleanupHandlers } from "./cleanup";
+import { conversationHandlers } from "./conversation";
+import { liveConversations } from "./conversationRecords";
+import { daemonHandlers } from "./daemon";
+import { driveCommands, requireDaemon } from "./drive";
+import { eventsHandlers } from "./events";
+import { inferenceHandlers } from "./inference";
+import { mcpHandlers } from "./mcp";
+import { memoryHandlers } from "./memory";
+import { modelsHandlers } from "./models";
+import type { DesktopOptions } from "./options";
+import { pluginsHandlers } from "./plugins";
+import { remoteHandlers } from "./remote";
+import { runtimeHandlers } from "./runtime";
+import { runtimeSessionHandlers } from "./runtimeSession";
+import { scmHandlers } from "./scm";
+import { settingsHandlers } from "./settings";
+import { skillsHandlers } from "./skills";
+import { spacesHandlers } from "./spaces";
+import type { DesktopState } from "./state";
+import { terminalHandlers } from "./terminal";
+import { themesHandlers } from "./themes";
+import { updatesHandlers } from "./updates";
+import { usageHandlers } from "./usage";
+import { lockVault, vaultHandlers } from "./vault";
+import { webHandlers } from "./web";
+import { workspaceHandlers } from "./workspace";
+import { worktreesHandlers } from "./worktrees";
+
+export type DesktopHost = {
+  /** Answer one Tauri command, or throw the rejection the bridge sends. */
+  invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+  /** Commands and daemon methods the page asked for, in order (`rpc_*` by their method). */
+  readonly calls: readonly string[];
+  /** Calls not answered yet: `0` once the page has what it asked for. */
+  pending: () => number;
+  /** Publish an event to the page's streams, as the daemon does. */
+  emit: (event: EventKind, scope?: EventScope) => EventEnvelope;
+  /** Send an envelope once more as it is: a duplicate, or one out of order. */
+  deliver: (envelope: EventEnvelope) => void;
+  /** End every open stream; the page reconnects after a delay. */
+  endSubscriptions: (reason: string) => void;
+  /** Lock the vault from outside the app, as the idle lock does. */
+  lockVault: () => void;
+  /** Answer `method` with `result` from now on. */
+  respond: <M extends RpcMethod>(method: M, result: RpcResult<M>) => void;
+  /** Stream and finish the runs that messages start. */
+  chat: ChatScript;
+};
+
+/** Reads that load records; the `errors` scenario fails them. */
+const loadsRecords = (method: string): boolean =>
+  /list|providers|get$/.test(method) && !/^(settings|appearance|vault)\./.test(method);
+
+export function createDesktopHost(options: DesktopOptions, sink: EventSink): DesktopHost {
+  const scenario = options.scenario ?? "live";
+  const empty = scenario === "empty" || scenario === "setup";
+  const state: DesktopState = {
+    scenario,
+    theme: options.theme ?? "dark",
+    empty,
+    vault: scenario === "setup" ? "missing" : scenario === "locked" ? "locked" : "unlocked",
+    conversations: empty ? [] : liveConversations(),
+    events: createEventLog(sink),
+  };
+  const chat = createChat(state);
+
+  const methods: HandlerTable = {
+    ...approvalsHandlers(state),
+    ...artifactsHandlers(state),
+    ...attachmentsHandlers(state),
+    ...authHandlers(state),
+    ...automationsHandlers(),
+    ...chat.handlers,
+    ...checkpointsHandlers(state),
+    ...cleanupHandlers(),
+    ...conversationHandlers(state),
+    ...daemonHandlers(),
+    ...eventsHandlers(state),
+    ...inferenceHandlers(state),
+    ...mcpHandlers(state),
+    ...memoryHandlers(state),
+    ...modelsHandlers(state),
+    ...pluginsHandlers(state),
+    ...remoteHandlers(),
+    ...runtimeHandlers(state),
+    ...runtimeSessionHandlers(),
+    ...scmHandlers(),
+    ...settingsHandlers(state),
+    ...skillsHandlers(state),
+    ...spacesHandlers(),
+    ...terminalHandlers(),
+    ...themesHandlers(),
+    ...updatesHandlers(),
+    ...usageHandlers(),
+    ...vaultHandlers(state),
+    ...webHandlers(state),
+    ...workspaceHandlers(state),
+    ...worktreesHandlers(),
+  } as HandlerTable;
+  const commands = driveCommands(state) as HandlerTable;
+  const replies = new Map<string, unknown>();
+  const calls: string[] = [];
+  let pending = 0;
+
+  const rpc = (method: string, params: unknown): unknown => {
+    requireDaemon(state);
+    if (replies.has(method)) return replies.get(method);
+    const handler = methods[method];
+    if (!handler) {
+      // Reported loudly: the page met a call this mock does not know.
+      console.error(`[mock host] no answer for ${method}`);
+      return refuse("method_not_found", `method \`${method}\` is not available`);
+    }
+    if (scenario === "errors" && loadsRecords(method))
+      refuse("internal", "database disk image is malformed");
+    return handler(params ?? undefined);
+  };
+  const answer = (command: string, args: Record<string, unknown>): unknown => {
+    switch (command) {
+      case "rpc_call":
+      case "rpc_call_long":
+        return rpc(String(args.method), args.params);
+      case "rpc_subscribe":
+        requireDaemon(state);
+        if (args.method !== "events.subscribe")
+          return refuse("method_not_found", `method \`${String(args.method)}\` is not available`);
+        return state.events.subscribe((args.params ?? {}) as SubscribeParams);
+      case "rpc_unsubscribe":
+        return state.events.unsubscribe(String(args.subscription));
+      default: {
+        const handler = commands[command];
+        if (handler) return handler(args);
+        console.error(`[mock host] no answer for command ${command}`);
+        return reject({ code: "internal", kind: "internal", message: `unknown command ${command}` });
+      }
+    }
+  };
+
+  return {
+    calls,
+    pending: () => pending,
+    async invoke(command, args = {}) {
+      calls.push(command.startsWith("rpc_call") ? String(args.method) : command);
+      pending += 1;
+      if (scenario === "slow") return new Promise(() => undefined);
+      try {
+        // Rust answers from another process: never in the same turn, and never sharing objects.
+        await Promise.resolve();
+        return structuredClone(answer(command, args));
+      } finally {
+        pending -= 1;
+      }
+    },
+    emit: state.events.emit,
+    deliver: state.events.deliver,
+    endSubscriptions: (reason) => state.events.endSubscriptions(reason),
+    lockVault: () => void lockVault(state),
+    respond: (method, result) => void replies.set(method, result),
+    chat: chat.script,
+  };
+}

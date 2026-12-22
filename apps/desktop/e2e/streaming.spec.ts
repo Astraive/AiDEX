@@ -1,0 +1,64 @@
+import type { Page } from "@playwright/test";
+import {
+  enterWorkspace,
+  expect,
+  openRoute,
+  settled,
+  test,
+  type HostWindow,
+} from "./fixtures";
+
+/** The conversation whose run is still going (packages/client/src/testing/desktop). */
+const running = { conversation: "session_AGENT", run: "run_AGENT" };
+
+const stream = (page: Page, text: string) =>
+  page.evaluate(
+    ([run, chunk]) => (window as HostWindow).__AIDEX_MOCK_HOST__?.chat.stream(run, chunk),
+    [running.run, text],
+  );
+
+test.beforeEach(async ({ page, open }) => {
+  await open();
+  await enterWorkspace(page);
+});
+
+test("a run's output appears as it streams and is in the conversation once it ends", async ({
+  page,
+}) => {
+  await openRoute(page, { page: "execution", id: running.conversation });
+  await settled(page);
+  const answer = page.getByRole("main").getByText("Both tabs now share one refresh.");
+  await stream(page, "Both tabs now ");
+  await stream(page, "share one refresh.");
+  await expect(answer).toBeVisible();
+
+  await page.evaluate(
+    (run) =>
+      (window as HostWindow).__AIDEX_MOCK_HOST__?.chat.finish(run, {
+        reply: "Both tabs now share one refresh.",
+      }),
+    running.run,
+  );
+  await openRoute(page, { page: "agent", id: running.conversation });
+  await expect(answer).toHaveCount(1);
+});
+
+test("a stream that ends is opened again and keeps delivering", async ({ page }) => {
+  await openRoute(page, { page: "execution", id: running.conversation });
+  await settled(page);
+  await page.evaluate(() =>
+    (window as HostWindow).__AIDEX_MOCK_HOST__?.endSubscriptions("connection closed"),
+  );
+  await expect(async () => {
+    await stream(page, "Back again. ");
+    await expect(page.getByRole("main").getByText(/Back again\./)).toBeVisible({ timeout: 250 });
+  }).toPass({ timeout: 15_000 });
+});
+
+test("locking the vault outside the app clears what it had decrypted", async ({ page }) => {
+  await openRoute(page, { page: "agent", id: running.conversation });
+  const decrypted = page.getByRole("main").getByText(/Two tabs refreshing at the same time/);
+  await expect(decrypted).toBeVisible();
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__?.lockVault());
+  await expect(decrypted).toHaveCount(0);
+});

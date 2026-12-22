@@ -13,6 +13,7 @@ Typed TypeScript access to AiDEX Core for the Tauri apps: wrappers for the deskt
 | `@aidex/client/host` | `hostProfile()` (both apps) |
 | `@aidex/client/rpc` | `call(method, params)` typed by `RpcMethods`, `callUntyped`, `subscribe(method, params, { onData, onEnd })` |
 | `@aidex/client/chat` | Reserved for the chat transport over daemon events; empty so far |
+| `@aidex/client/testing` | Mock hosts for browser tests (see [Browser tests](#browser-tests)); runs in Node and is never imported by an app |
 | `@aidex/client/format` | `formatBytes`, `formatDuration`, `bytesToGb`, `UNKNOWN` |
 | `@aidex/client/dto/<name>` | One module per area: `daemon` (events, stream notifications and watermarks, live delta payloads), `vault` (status and value-free secret metadata), `updates` (`update.*` reports), `sessions` (conversations, runs, approvals, checkpoints and their paged lists), `runtime` (external runtimes and managed accounts), `auth` (browser sign-in flows), `models`, `execution`, `artifacts`, `attachments`, `skills`, `mcp`, `plugins`, `web`, `inference`, `preferences`, `workspace`, `files`, `git`, `memory`, `host`, `drive`, `sandbox`, `status`, `installer` |
 
@@ -34,8 +35,28 @@ Methods are typed per domain in `src/methods/<domain>.ts`, and `RpcMethods` is t
 
 A new Tauri command gets an entry in `src/methods/desktop.ts` or `src/methods/installer.ts` and a wrapper in `src/desktop.ts` or `src/installer.ts`.
 
+## Browser tests
+
+`src/testing` holds a mock host for each app: it answers the Tauri commands and daemon methods from an in-memory drive, so the static export runs in a plain browser. The Playwright specs in `apps/<app>/e2e` bundle it with `bun build` and inject it with `addInitScript`; no app file imports it, and `release.spec.ts` fails if its marker shows up in an export.
+
+```sh
+bun run test:e2e                                 # build both exports, then run every spec
+bun run test:e2e --project=desktop               # one app
+bun run test:e2e --project=desktop --no-deps     # keep the last export; only the specs changed
+```
+
+The exports are served on `AIDEX_E2E_PORT` (default `3313`) as `desktop.localhost` and `installer.localhost`. Screenshots go to `dist/e2e/<app>/`, which Git ignores. A test fails when the page logs an error or requests anything from another origin.
+
+- **Scenarios** are listed in `src/testing/<app>/options.ts`: `await open({ scenario: "locked" })`.
+- **Handlers** live in one file per domain and are typed against `RpcMethods`, so a changed method or DTO fails `check`. A method without a handler logs an error and fails the test that called it: add the handler with the method.
+- **Records** opened by `routes.spec.ts` come from the `live` scenario. A new page is picked up from `pageTitles`; add its record ids there when it shows one.
+- **The running host** is `window.__AIDEX_MOCK_HOST__`. Use `emit(event, scope)` for any daemon event, `chat.stream(runId, text)` and `chat.finish(runId, …)` for a run, `endSubscriptions(reason)` for a dropped connection, `respond(method, result)` for a one-off answer, and `calls` to see what the page asked for.
+
+Specs check behaviour that survives a restyle: landmarks, roles, field states and what the host was asked to do.
+
 ## Checks
 
 ```sh
 bun run --cwd packages/client check
+bun run --cwd packages/client test
 ```

@@ -12,10 +12,12 @@
     "./host": "./src/host.ts",
     "./installer": "./src/installer.ts",
     "./rpc": "./src/rpc.ts",
+    "./testing": "./src/testing/index.ts",
     "./dto/*": "./src/dto/*.ts"
   },
   "scripts": {
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "bun test src"
   },
   "dependencies": {
     "@ai-sdk/react": "4.0.211",
