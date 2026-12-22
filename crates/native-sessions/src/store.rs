@@ -497,7 +497,9 @@ impl SessionStore {
     /// Use one step of the run's budget for an inference retry and count it in
     /// [`Run::inference_retries`], in one transaction. Refused, with nothing
     /// written, once the run has used `max_steps` steps or is no longer active
-    /// (a cancel stops further retries). Returns the run's retry count.
+    /// (a cancel stops further retries), or once its task or task graph has no
+    /// step to spare ([`TaskGraph::steps_spent`]). Returns the run's retry
+    /// count.
     pub fn reserve_inference_retry(&self, run_id: &str) -> Result<u32, StoreError> {
         let session = self.session_of(run_id)?;
         self.update(&session, |s| {
@@ -542,6 +544,11 @@ impl SessionStore {
                 }
                 if graph.steps_used >= graph.max_steps {
                     return Err("task graph step budget exhausted before inference retry".into());
+                }
+                if graph.steps_spent() {
+                    return Err("task graph step budget cannot start every remaining node; \
+                         inference retry refused"
+                        .into());
                 }
                 if graph.nodes[node_index].steps_used >= graph.nodes[node_index].step_budget {
                     return Err("task node step budget exhausted before inference retry".into());

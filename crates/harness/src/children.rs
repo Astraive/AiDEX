@@ -97,20 +97,8 @@ struct ExactTaskVerification {
     summary: String,
 }
 
-/// Why a graph whose steps ran out fails ([`steps_spent`]).
+/// Why a graph whose steps ran out fails ([`TaskGraph::steps_spent`]).
 const GRAPH_STEPS_SPENT: &str = "orchestration graph step budget cannot start every remaining node";
-
-/// Whether `graph` can no longer complete, because fewer steps are left than
-/// nodes that still need their first one. It stays so: a node starting takes
-/// nothing, and its first step lowers both counts.
-fn steps_spent(graph: &TaskGraph) -> bool {
-    let waiting = graph
-        .nodes
-        .iter()
-        .filter(|node| node.steps_used == 0 && node.status != TaskNodeStatus::Completed)
-        .count();
-    (graph.max_steps.saturating_sub(graph.steps_used) as usize) < waiting
-}
 
 /// Refuse `new` children of `parent` beyond [`MAX_CHILDREN`]. The children it
 /// started and the tasks its unfinished graphs have yet to start both count:
@@ -356,7 +344,7 @@ impl NativeEngine {
             if graph.steps_used >= graph.max_steps || node.steps_used >= node.step_budget {
                 return Err("orchestration task or graph step budget exhausted".into());
             }
-            if steps_spent(graph) {
+            if graph.steps_spent() {
                 return Err(GRAPH_STEPS_SPENT.into());
             }
             let node = &mut graph.nodes[node_index];
@@ -476,7 +464,7 @@ impl NativeEngine {
                 // Once the steps are spent, no run gets another one, but
                 // those admitted before still end: failing the graph now
                 // would cancel them halfway through an effect.
-                let spent = steps_spent(graph);
+                let spent = graph.steps_spent();
                 let ending = spent
                     && children
                         .iter()
@@ -541,7 +529,7 @@ impl NativeEngine {
                     .iter()
                     .filter(|node| node.status == TaskNodeStatus::Running)
                     .count();
-                if steps_spent(&graph) {
+                if graph.steps_spent() {
                     // The next round looks at the runs still working.
                     if active_count == 0 {
                         self.fail_graph(session_id, &graph.id, GRAPH_STEPS_SPENT)?;
