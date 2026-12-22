@@ -274,14 +274,19 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
             .vault()
             .init(&passphrase, params.recovery)
             .map_err(|error| vault_error(&error))?;
-        record_event(
+        let recorded = record_event(
             &shared,
             EventScope::global(),
             EventKind::VaultUnlocked {
                 vault_id: outcome.vault_id.clone(),
             },
-        )?;
+        );
         after_unlock(&shared);
+        if recorded.is_err() {
+            // Not an error to the caller: this result is the only copy of the
+            // recovery key, and an error (which gets logged) must not carry it.
+            eprintln!("aidexd: the vault was created, but its event could not be recorded");
+        }
         to_result(&InitResult {
             state: VaultState::Unlocked,
             vault_id: outcome.vault_id.to_string(),
@@ -310,18 +315,20 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
             }
         }
         .map_err(|error| vault_error(&error))?;
-        if let Some(vault_id) = &status.vault_id {
+        let recorded = status.vault_id.as_ref().map_or(Ok(()), |vault_id| {
             record_event(
                 &shared,
                 EventScope::global(),
                 EventKind::VaultUnlocked {
                     vault_id: vault_id.clone(),
                 },
-            )?;
-        }
+            )
+        });
         // The runtime configuration is sealed with a vault key, so the native
-        // engine learns the configured runtimes only now.
+        // engine learns the configured runtimes only now. The vault is open even
+        // if its event could not be recorded, so that is reported afterwards.
         after_unlock(&shared);
+        recorded?;
         to_result(&status)
     })?;
 
@@ -594,6 +601,70 @@ mod tests {
         )
         .unwrap();
         EntityId::new(init.vault_id).unwrap()
+    }
+
+    /// Make every append to the drive's event log fail, as a full drive would.
+    fn refuse_events(services: &Services) {
+        rusqlite::Connection::open(crate::services::event_log_path(services.paths()))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_events BEFORE INSERT ON event_log
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn init_returns_the_recovery_key_when_its_event_cannot_be_recorded() {
+        let (_root, services, router, context) = fixture();
+        refuse_events(&services);
+        let created: InitResult = serde_json::from_value(
+            call(
+                &router,
+                &context,
+                INIT,
+                json!({"passphrase": PASSPHRASE, "recovery": true}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(vault_events(&services, Cursor::ZERO).is_empty());
+        let key = created.recovery_key.expect("the only copy of the key");
+        services.vault().lock();
+        services
+            .vault()
+            .unlock_with_recovery(&RecoveryKey::parse(&key).unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn an_unlock_whose_event_is_refused_still_settles_interrupted_runs() {
+        let (_root, services, router, context) = fixture();
+        init(&router, &context);
+        let store = services.native().store();
+        let session = store
+            .create(
+                serde_json::from_value(json!({"provider_id": "fixture", "model_id": "small"}))
+                    .unwrap(),
+            )
+            .unwrap();
+        // Active in the store, but nothing works on it.
+        store
+            .begin(&session.id, "hello", "command-1", None)
+            .unwrap();
+        services.vault().lock();
+        refuse_events(&services);
+
+        let error = call(&router, &context, UNLOCK, json!({"passphrase": PASSPHRASE})).unwrap_err();
+        assert_eq!(
+            error.data,
+            Some(json!({"reason": "event_not_recorded", "committed": true}))
+        );
+        assert_eq!(services.vault().status().state, VaultState::Unlocked);
+        assert_eq!(
+            store.run_summaries().unwrap()[0].status,
+            aidex_native_sessions::RunStatus::Interrupted
+        );
     }
 
     /// `vault.*` events recorded after `after`.

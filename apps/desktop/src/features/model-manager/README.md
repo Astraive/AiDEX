@@ -8,7 +8,7 @@ Providers, local models, and model details, plus the Models sidebar and the shar
 | --- | --- |
 | `ModelCenterPage.tsx` | Route `models`. Underline tabs bound to the route tab: `providers` (default, "Providers") and `local` ("Local models"). |
 | `ProvidersPanel.tsx` | Thin composition of the Providers tab: header with "Add provider" and the "Refresh provider status" button ("Checked …"), the two panes, the add wizard, and the vault footnote. |
-| `LocalModelsPanel.tsx` | GGUF import, the verified llama.cpp runtime, start and stop, and `ModelInventory` for local models. Remove asks in a confirmation dialog (Cancel first; a failure shows inside it; the original import is kept), then moves focus to the row that took its place, or to the import field once no model is left (`useRemovalFocus`). |
+| `LocalModelsPanel.tsx` | GGUF import, the verified llama.cpp runtime, start and stop, and `ModelInventory` for local models. Listing, importing, installing, starting, and removing are long calls (`LONG_RPC_METHODS` in `@aidex/client/rpc`): each runs on a connection of its own, so Cancel operation, the status, and every other screen keep working meanwhile. The catalog and status are read again after a failure too; when the call broke off while AiDEX Core may still be working (`inferenceFailure.ts`), the page says so and keeps Cancel operation. Remove asks in a confirmation dialog (Cancel first; a failure shows inside it; the original import is kept), then moves focus to the row that took its place, or to the import field once no model is left (`useRemovalFocus`). |
 | `ModelInventory.tsx` | Listed models with brand icon, context, capabilities, and capability source; "Use model" makes one the default for new chats. |
 | `ModelDetailsPage.tsx` | Route `model` (`id` = `provider/model`). Provider, limits, tools, capability source, favorite, and "Use this model" (`model.use` plus `preferences.setModelId`). |
 | `ModelsSidebar.tsx` | Favorites, then chat models grouped by provider with brand icons, then Manage links (Providers, Local models). |
@@ -26,7 +26,7 @@ One `ProviderCatalogProvider` (mounted in `app/Workspace.tsx`) merges `model.lis
 | `modelFacts.ts` | Chat eligibility (chat and streaming), capability words, source labels, picker rows. |
 | `providerAccounts.ts` | Account title, brand, preset matching, ChatGPT accounts, and full `provider.update` params. |
 | `runtimes.ts` | Runtime brands and names, status mapping, Default model and Claude Code alias rows. |
-| `useModelPreferences.ts` | Favorites and hidden models with optimistic saves. |
+| `useModelPreferences.ts`, `modelPreferencesQueue.ts` | Favorites and hidden models with optimistic saves, sent one at a time: each list is built from the last answer plus every unsaved change, and a refused save is dropped without undoing later changes. |
 | `useRuntimeState.ts` | Runtime list, health, and per-session model cache. |
 
 Picker status: a disabled account is `disabled`; a listing failure is `error`, or `setup` for missing or rejected credentials; `local-llama` is `ready` only while the local model runs; a ready account without chat models is `warning`. Runtimes map `runtime.health` through `runtimeHealthKind` (`ready`; `*_auth_unverified`, and for a managed account `authenticated_cached` and `auth_pending` → warning; `auth_required`, `signed_out`, and `binary_missing` → setup; an unknown code is a generic warning, never shown raw).

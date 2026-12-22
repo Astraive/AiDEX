@@ -161,6 +161,42 @@ fn supervisor(
 }
 
 #[test]
+fn a_cancelled_tool_refresh_is_repeated_by_the_next_request() {
+    let scratch = tempfile::tempdir().unwrap();
+    let supervisor = supervisor(
+        scratch.path(),
+        StaticSecrets::default(),
+        Timeouts::default(),
+    );
+    supervisor
+        .store()
+        .add(&stdio_config("fixture", "growing"))
+        .unwrap();
+    assert_eq!(
+        supervisor.list_tools("fixture", &cancel()).unwrap().len(),
+        1
+    );
+    supervisor
+        .call_tool("fixture", "grow", json!({"seconds": 1.5}), &cancel())
+        .unwrap();
+
+    // The refresh for the announced change outlasts this caller.
+    let hurried = CancelToken::new().with_timeout(Duration::from_millis(300));
+    let error = supervisor.list_tools("fixture", &hurried).unwrap_err();
+    assert_eq!(error.kind, McpErrorKind::Timeout);
+    assert_eq!(supervisor.state("fixture").status, McpStatus::Running);
+
+    // The new tool is known to the next requests all the same.
+    let echo = supervisor
+        .call_tool("fixture", "echo", json!({"text": "hello"}), &cancel())
+        .unwrap();
+    assert_eq!(echo.content_text, "hello");
+    let tools = supervisor.list_tools("fixture", &cancel()).unwrap();
+    assert_eq!(tools.len(), 2);
+    supervisor.stop("fixture");
+}
+
+#[test]
 fn the_supervisor_starts_on_demand_restarts_and_stops() {
     let scratch = tempfile::tempdir().unwrap();
     let supervisor = supervisor(

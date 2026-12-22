@@ -11,9 +11,6 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Whether metadata describes a symbolic link, junction, or other reparse point.
 pub(crate) fn is_link(metadata: &Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -22,7 +19,7 @@ pub(crate) fn is_link(metadata: &Metadata) -> bool {
             return true;
         }
     }
-    false
+    metadata.file_type().is_symlink()
 }
 
 /// What is at a path, without following links.

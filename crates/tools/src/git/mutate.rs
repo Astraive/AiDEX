@@ -1,12 +1,19 @@
 //! `git.commit` and `git.push`: repository mutations, approval-gated by policy.
 
+use std::fs;
+
 use aidex_events::RiskLevel;
 use aidex_policy::Action;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{GitRun, pathspec_args, pathspecs, require_repository, run, stdout, validate_branch};
+use super::{
+    GitRun, GitTransport, PushDestination, contained, pathspec_args, pathspecs,
+    refuse_repository_programs, refuse_uncontained_submodules,
+    remote::{display_url, is_destination, push_destination, reroutes},
+    require_repository, run, run_privately, stdout, validate_branch,
+};
 use crate::{
     ExecutionPermit, InputError, NetworkFacts, PathAccess, PlanFacts, PlanParts, RiskProfile, Tool,
     ToolContext, ToolDescriptor, ToolError, ToolOutput, ToolPlan,
@@ -98,10 +105,7 @@ impl Tool for GitCommit {
         ToolPlan::new(
             ctx,
             &self.descriptor,
-            PlanParts::new(normalized(&input)?, summary).with_facts(PlanFacts {
-                paths,
-                ..PlanFacts::default()
-            }),
+            PlanParts::new(normalized(&input)?, summary).with_facts(contained(paths)),
         )
     }
 
@@ -116,14 +120,17 @@ impl Tool for GitCommit {
         let (paths, _) = pathspecs(ctx, &input.paths, PathAccess::Read)?;
         let writes = GitRun {
             writes: true,
-            network: false,
+            ..GitRun::default()
         };
+        refuse_uncontained_submodules(ctx, plan, permit, &paths)?;
         let mut add = vec!["add".to_owned(), "--all".to_owned()];
         add.extend(pathspec_args(&paths));
         run(ctx, plan, permit, add, writes, None)?;
         let mut commit: Vec<String> = [
             "commit",
             "--no-verify",
+            // Signing would run `gpg.program`, which has no keys in the sandbox.
+            "--no-gpg-sign",
             "--no-edit",
             "--cleanup=whitespace",
             "--file=-",
@@ -214,6 +221,133 @@ fn validate_push(input: &PushInput) -> Result<(), ToolError> {
     validate_branch("branch", &input.branch)
 }
 
+/// Configuration that makes a push run a command: ssh, askpass, proxy, and credential
+/// helper programs, hooks defined in configuration, remote helpers, and the programs run
+/// on a local "remote" side.
+const COMMAND_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy)|credential\.(.*\.)?helper|hook\..*\.command|remote\..*\.(receivepack|uploadpack|vcs))$";
+
+/// Settings that may send a push elsewhere than its URL; [`reroutes`] picks them out.
+const ROUTE_KEYS: &str = r"^(http\..*|remote\..*\.proxy.*|ssh\.variant)$";
+
+/// How the checks before a push run git: with the arguments and environment of the push
+/// itself, so that they see the same configuration.
+fn push_checks(push: &PushDestination) -> GitRun {
+    GitRun {
+        writes: false,
+        network: true,
+        protocols: Some(allowed_protocols(push, false)),
+    }
+}
+
+/// Ask git itself where it would push, and refuse any other destination than the planned
+/// one. Returns whether the destination is confirmed; one that only `.git/config` leaves
+/// open (rewrites, several URLs) is not, but the plan binds that file's hash.
+fn confirm_destination(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    permit: &ExecutionPermit,
+    push: &PushDestination,
+) -> Result<bool, ToolError> {
+    if !push.is_exact() && !push.external {
+        return Ok(false);
+    }
+    let args = ["remote", "get-url", "--push", "--all", &push.remote]
+        .map(str::to_owned)
+        .to_vec();
+    let output = run_privately(ctx, plan, permit, args, push_checks(push))?
+        .output
+        .stdout;
+    let text = String::from_utf8_lossy(&output.bytes);
+    let urls: Vec<&str> = text.split_terminator('\n').collect();
+    if let (Some(planned), [url]) = (&push.resolved, urls.as_slice())
+        && !output.truncated
+        && is_destination(url, planned)
+    {
+        return Ok(true);
+    }
+    let found: Vec<String> = urls.iter().map(|url| display_url(url)).collect();
+    let planned = push
+        .resolved
+        .as_ref()
+        .map_or("an unknown destination", |remote| remote.display.as_str());
+    let hint = if push.external {
+        "; configuration outside `.git/config` (an include, `.git/commondir`, per-worktree \
+         configuration, or a linked worktree) decides it, so set the remote's URL in \
+         `.git/config` or push yourself"
+    } else {
+        ""
+    };
+    Err(ToolError::PlanMismatch(format!(
+        "git would push remote `{}` to {}, not to {planned} as planned{hint}",
+        push.remote,
+        found.join(", ")
+    )))
+}
+
+/// Protocols git may use for `push`: the planned one, or any network protocol git
+/// speaks itself when the destination is neither exactly known nor `confirmed`. Never a
+/// remote helper (`ext::`), and a local repository only when it is the planned
+/// destination.
+fn allowed_protocols(push: &PushDestination, confirmed: bool) -> &'static str {
+    match &push.resolved {
+        Some(remote) if remote.exact || confirmed => match remote.transport {
+            GitTransport::Https => "https",
+            GitTransport::Http => "http:https",
+            GitTransport::Ssh => "ssh",
+            GitTransport::Git => "git",
+            GitTransport::Local => "file",
+        },
+        _ => "https:http:ssh:git",
+    }
+}
+
+/// A push to a local path runs that repository's hooks and configured programs outside
+/// the sandbox, so it must not be one the workspace supplies.
+fn check_destination(ctx: &ToolContext, push: &PushDestination) -> Result<(), ToolError> {
+    let Some(remote) = push
+        .resolved
+        .as_ref()
+        .filter(|remote| remote.transport == GitTransport::Local)
+    else {
+        return Ok(());
+    };
+    let refuse = |why: &str| {
+        Err(ToolError::GitRefused(format!(
+            "remote `{}` is the local path `{}`, {why}",
+            push.remote, remote.display
+        )))
+    };
+    let path = match remote.display.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file://") => {
+            let path = &remote.display[7..];
+            if path.contains('%') {
+                return refuse("whose percent-encoding is not supported");
+            }
+            // `file:///C:/repo` names a drive on Windows.
+            match path.strip_prefix('/') {
+                Some(drive) if cfg!(windows) && drive.get(1..2) == Some(":") => drive,
+                _ => path,
+            }
+        }
+        _ => &remote.display,
+    };
+    // Git tries these spellings of a repository path in turn.
+    let found: Vec<_> = ["", ".git", "/.git", ".git/.git"]
+        .iter()
+        .filter_map(|suffix| fs::canonicalize(ctx.root.root().join(format!("{path}{suffix}"))).ok())
+        .collect();
+    if found.is_empty() {
+        return refuse("which does not exist");
+    }
+    if found.iter().any(|path| path.starts_with(ctx.root.root())) {
+        return refuse(
+            "inside the workspace; pushing there would run that repository's hooks outside the \
+             sandbox",
+        );
+    }
+    Ok(())
+}
+
 pub(crate) struct GitPush {
     descriptor: ToolDescriptor,
 }
@@ -251,6 +385,8 @@ impl Tool for GitPush {
         let input: PushInput = parse_input(input)?;
         validate_push(&input)?;
         let root = require_repository(ctx)?;
+        let push = push_destination(&ctx.root, &input.remote);
+        check_destination(ctx, &push)?;
         let summary = format!("git push {} {}", input.remote, input.branch);
         let facts = PlanFacts {
             paths: vec![root],
@@ -258,6 +394,7 @@ impl Tool for GitPush {
                 targets: Vec::new(),
                 unresolved: vec![format!("git remote `{}`", input.remote)],
             }),
+            push: Some(push),
             remote_write: true,
             ..PlanFacts::default()
         };
@@ -276,7 +413,56 @@ impl Tool for GitPush {
     ) -> Result<ToolOutput, ToolError> {
         let input: PushInput = parse_input(plan.input().clone())?;
         validate_push(&input)?;
-        let mut args = vec!["push".to_owned(), "--porcelain".to_owned()];
+        // Git resolves the remote again, so it must still be what was planned.
+        let push = push_destination(&ctx.root, &input.remote);
+        if plan.facts().push.as_ref() != Some(&push) {
+            return Err(ToolError::PlanMismatch(format!(
+                "the push destination of remote `{}` changed since it was planned",
+                input.remote
+            )));
+        }
+        check_destination(ctx, &push)?;
+        // A push needs the network, so it cannot be contained like the other git tools.
+        refuse_repository_programs(
+            ctx,
+            plan,
+            permit,
+            COMMAND_KEYS,
+            |_| true,
+            push_checks(&push),
+            "a program `git push` would run outside the sandbox; remove it from the repository's \
+             git configuration, or push yourself",
+        )?;
+        if push.external {
+            // The plan could not see these, and `git remote get-url` does not show them.
+            refuse_repository_programs(
+                ctx,
+                plan,
+                permit,
+                ROUTE_KEYS,
+                reroutes,
+                push_checks(&push),
+                "which can send this push elsewhere, and configuration outside `.git/config` \
+                 is in use; remove it, or push yourself",
+            )?;
+        }
+        let confirmed = confirm_destination(ctx, plan, permit, &push)?;
+        let mut args: Vec<String> = [
+            // Negotiation runs a second git, for which the URL is a remote's name.
+            "-c",
+            "push.negotiate=false",
+            "push",
+            "--porcelain",
+            // Submodules are pushed by their own configuration, and signing runs a
+            // configured program.
+            "--no-recurse-submodules",
+            "--no-signed",
+            // Only the approved branch, whatever `push.followTags` says.
+            "--no-follow-tags",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
         if input.set_upstream {
             args.push("--set-upstream".to_owned());
         }
@@ -291,6 +477,7 @@ impl Tool for GitPush {
             GitRun {
                 writes: true,
                 network: true,
+                protocols: Some(allowed_protocols(&push, confirmed)),
             },
             None,
         )?;

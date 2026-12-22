@@ -7,7 +7,7 @@ import type {
   UpdateStatus,
 } from "../dto/updates";
 
-/** AiDEX updates. Long operations go through `callUpdate` (`../desktop`). */
+/** AiDEX updates. The long operations are in `LONG_RPC_METHODS` (`../rpc`). */
 export type UpdatesMethods = {
   "update.status": { params: undefined; result: UpdateStatus };
   /** Stages and verifies a package without changing anything. */

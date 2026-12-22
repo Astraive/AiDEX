@@ -23,5 +23,6 @@ Screens for finding, adding, and inspecting workspaces. Everything is composed f
 
 - `sample.ts`: index status, activity, memory entries, and drive projects.
 - `sampleProjects.ts`: per-language project profiles (tree, file snippets, git changes, commits, toolchains); a workspace uses the profile of its primary language.
+- `openFile.ts`: the file `LiveWorkspacePage` shows and the line its preview starts at, kept as one value so opening another file (from the Files tab, a search hit, or the Git tab) starts at its own line.
 - `createWorkspaceForm.ts`: form model, validation, suggested names, and step derivation.
 - `workspaceFilters.ts`, `workspaceTabs.ts`: filter options and tab labels/icons shared by pages and sidebars.

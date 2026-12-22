@@ -1,6 +1,7 @@
 //! Deletion, disk, raw-device, permission, and redirection classification.
 
 use super::{
+    lexer::Dialect,
     net,
     programs::{Ctx, classify_words, has_flag, operands, short_flags},
     shell::{Accumulator, ShellRisk},
@@ -26,7 +27,11 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
         "find" => find(args, ctx),
         "rsync" => {
             ctx.acc.writes();
-            net::remote_hosts(args, ctx, 22);
+            if operands(args).any(|path| is_remote_path(path, ctx.dialect)) {
+                ctx.acc.network();
+                net::remote_hosts(args, ctx, 22);
+                ctx.raise(ShellRisk::High, "transfers files to or from another host");
+            }
             if has_flag(
                 args,
                 &["--delete", "--delete-before", "--delete-after", "--del"],
@@ -87,6 +92,15 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
         _ => return false,
     }
     true
+}
+
+/// rsync's own rule: a path is remote when a `:` precedes any separator. Hosts the
+/// classifier cannot name (`$HOST:/srv`) still count.
+fn is_remote_path(path: &str, dialect: Dialect) -> bool {
+    path.split_once(':').is_some_and(|(host, _)| {
+        let drive = dialect != Dialect::Posix && host.len() == 1;
+        !(host.is_empty() || drive || host.contains(['/', '\\']))
+    })
 }
 
 /// Classify an output redirection target.
@@ -163,22 +177,31 @@ fn find(args: &[String], ctx: &mut Ctx<'_>) {
         }
         ctx.raise(ShellRisk::High, "deletes matched files");
     }
-    let exec = args
+    if has_flag(args, &["-fprint", "-fprint0", "-fprintf", "-fls"]) {
+        ctx.acc.writes();
+        ctx.raise(ShellRisk::Medium, "writes a list of files");
+    }
+    let mut rest = args;
+    let mut executes = false;
+    while let Some(start) = rest
         .iter()
-        .position(|arg| matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"));
-    if let Some(start) = exec {
-        let command = &args[start + 1..];
+        .position(|arg| matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+    {
+        executes = true;
+        let command = &rest[start + 1..];
         let end = command
             .iter()
             .position(|arg| arg == ";" || arg == "+")
             .unwrap_or(command.len());
+        rest = &command[end..];
         let command: Vec<String> = command[..end]
             .iter()
             .filter(|arg| arg.as_str() != "{}")
             .cloned()
             .collect();
         classify_words(&command, ctx);
-    } else if !has_flag(args, &["-delete"]) {
+    }
+    if !executes && !has_flag(args, &["-delete"]) {
         ctx.raise(ShellRisk::Low, "searches for files");
     }
 }

@@ -24,6 +24,13 @@ const RUNTIME_OVERHEAD: u64 = 448 * MIB;
 /// RAM left for the operating system and AiDEX itself.
 const RESERVE: u64 = 256 * MIB;
 
+/// Smallest memory limit put on the server process.
+const MIN_MEMORY_LIMIT: u64 = 16 * GIB;
+/// Address space beyond the planned requirement: libraries, HTTP workers, and
+/// allocator slack, plus a stack and a malloc arena for each compute thread.
+const LIMIT_HEADROOM: u64 = 4 * GIB;
+const LIMIT_PER_THREAD: u64 = 128 * MIB;
+
 /// The settings a start resolved to, with the facts and reasons behind them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -205,6 +212,19 @@ pub(crate) fn compose(
         gpu: gpu.clone(),
         reasons,
     })
+}
+
+/// The memory limit for a server started with `plan`. Linux enforces it on
+/// address space, not RAM in use: there the memory-mapped model counts in full,
+/// and once more where llama.cpp repacks its tensors into its own buffers. The
+/// limit stops a runaway process and must never undercut an accepted plan.
+pub(crate) fn memory_limit(plan: &LaunchPlan, model_bytes: u64) -> u64 {
+    plan.estimated_ram_bytes
+        .unwrap_or_else(|| model_bytes.saturating_add(RUNTIME_OVERHEAD))
+        .saturating_add(model_bytes)
+        .saturating_add(LIMIT_HEADROOM)
+        .saturating_add(LIMIT_PER_THREAD.saturating_mul(u64::from(plan.threads)))
+        .max(MIN_MEMORY_LIMIT)
 }
 
 #[cfg(test)]
@@ -398,6 +418,37 @@ mod tests {
         assert!(
             message.contains("not enough memory") && message.contains("16.0 GiB of RAM"),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn the_memory_limit_covers_the_planned_requirement() {
+        let mut large = host(Some(60 * GIB));
+        large.total_ram_bytes = Some(64 * GIB);
+        let plan = |model: &ModelFacts| {
+            compose(
+                &options(Backend::Auto),
+                model,
+                false,
+                &large,
+                &GpuStatus::NotProbed,
+            )
+            .unwrap()
+        };
+        let model = qwen(20 * GIB);
+        let accepted = plan(&model);
+        assert!(accepted.reasons.iter().any(|r| r.contains("fits")));
+        let limit = memory_limit(&accepted, model.size_bytes);
+        assert!(limit > accepted.estimated_ram_bytes.unwrap() + LIMIT_HEADROOM);
+        // An unknown shape still leaves room for the weights.
+        let unshaped = ModelFacts {
+            shape: Shape::default(),
+            ..qwen(20 * GIB)
+        };
+        assert!(memory_limit(&plan(&unshaped), 20 * GIB) > 20 * GIB + LIMIT_HEADROOM);
+        assert_eq!(
+            memory_limit(&plan(&qwen(GIB / 2)), GIB / 2),
+            MIN_MEMORY_LIMIT
         );
     }
 

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{
     atomic_write, implied_actions, parse_path, plan_path, read_capped, reject_git_internal,
-    resolve, sha256_hex, stat, unified, verify_unchanged,
+    resolve_unlinked, sha256_hex, stat, unified, verify_unchanged,
 };
 use crate::{
     DiffPreview, EntryKind, ExecutionPermit, InputError, PathAccess, PathChange, PlanFacts,
@@ -192,7 +192,7 @@ impl Tool for FsPatch {
         validate(&input)?;
         let path = parse_path("path", &input.path)?;
         reject_git_internal(&path)?;
-        let absolute = resolve(ctx, "path", &path, Access::Write)?;
+        let absolute = resolve_unlinked(ctx, &path, Access::Write)?;
         let target = stat(&absolute)?;
         if target.kind != Some(EntryKind::File) {
             return Err(ToolError::WrongKind {
@@ -261,7 +261,7 @@ impl Tool for FsPatch {
             .paths
             .first()
             .ok_or_else(|| ToolError::PlanMismatch("the plan names no path".into()))?;
-        let absolute = resolve(ctx, "path", &path, Access::Write)?;
+        let absolute = resolve_unlinked(ctx, &path, Access::Write)?;
         let current = stat(&absolute)?;
         let bytes = match current.kind {
             Some(EntryKind::File) => Some(read_capped(
@@ -281,7 +281,7 @@ impl Tool for FsPatch {
             ));
         }
         // Re-resolve right before the rename (point-in-time confinement).
-        let destination = resolve(ctx, "path", &path, Access::Write)?;
+        let destination = resolve_unlinked(ctx, &path, Access::Write)?;
         atomic_write(&destination, after.as_bytes())?;
         let diff = plan.preview().cloned().unwrap_or_default();
         let file = diff.files.first();

@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    hash_file, implied_actions, parse_path, plan_path, read_capped, reject_git_internal, resolve,
-    stat,
+    hash_file, implied_actions, parse_path, plan_path, read_capped, reject_git_internal,
+    reject_links, resolve, stat,
 };
 use crate::{
     DiffKind, DiffPreview, EntryKind, ExecutionPermit, FileDiff, InputError, PathAccess,
@@ -113,12 +113,16 @@ fn tree_digest(entries: &[TreeEntry]) -> String {
 }
 
 /// The target entry itself (a leaf link is not followed): its parent is resolved
-/// inside the workspace and the leaf is joined without resolution.
+/// inside the workspace and the leaf is joined without resolution. Parents that are
+/// links are refused.
 fn locate(ctx: &ToolContext, path: &WorkspacePath) -> Result<PathBuf, ToolError> {
+    let parents = path.as_str().split('/').count() - 1;
     let parent = match path.as_str().rsplit_once('/') {
         Some((parent, _)) => {
             let parent = parse_path("path", parent)?;
-            resolve(ctx, "path", &parent, Access::Read)?
+            let resolved = resolve(ctx, "path", &parent, Access::Read)?;
+            reject_links(ctx, path, parents)?;
+            resolved
         }
         None => ctx.root.root().to_path_buf(),
     };

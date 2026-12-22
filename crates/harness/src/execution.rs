@@ -188,13 +188,25 @@ impl NativeEngine {
             let result = if call.name == AGENT_SPAWN {
                 let input: crate::children::SpawnArgs =
                     serde_json::from_str(&call.arguments).map_err(|_| "invalid child arguments")?;
-                let child = self.start(
+                match self.start(
                     &run.session_id,
                     &input.prompt,
                     &format!("child:{}:{}", id, call.id),
                     Some(id.into()),
-                )?;
-                serde_json::json!({"child_run_id":child.id,"status":child.status}).to_string()
+                ) {
+                    Ok(child) => serde_json::json!({"child_run_id":child.id,"status":child.status})
+                        .to_string(),
+                    Err(error) if error.starts_with(crate::children::CHILD_LIMIT) => {
+                        serde_json::json!({
+                            "is_error": true,
+                            "code": "validation_error",
+                            "message": error,
+                            "effect": "not_started"
+                        })
+                        .to_string()
+                    }
+                    Err(error) => return Err(error),
+                }
             } else {
                 let input: crate::children::ResultArgs = serde_json::from_str(&call.arguments)
                     .map_err(|_| "invalid child result arguments")?;
@@ -275,12 +287,19 @@ impl NativeEngine {
             let request = ApprovalRequest {
                 arguments: prepared.plan.input().clone(),
                 fingerprint: prepared.plan.fingerprint().to_string(),
-                preview: prepared
-                    .plan
-                    .preview()
-                    .map(serde_json::to_value)
-                    .transpose()
-                    .map_err(|e| e.to_string())?,
+                preview: match &prepared.plan.facts().push {
+                    // The call names only a remote; show where it leads.
+                    Some(push) => Some(serde_json::json!({
+                        "tool": "git.push",
+                        "destination": push,
+                    })),
+                    None => prepared
+                        .plan
+                        .preview()
+                        .map(serde_json::to_value)
+                        .transpose()
+                        .map_err(|e| e.to_string())?,
+                },
                 intent_id: call_id,
                 pending: PendingPlan::Tool(Box::new(prepared)),
             };
