@@ -49,6 +49,7 @@
   overflow-x: auto;
   color: var(--aidex-color-text-secondary);
   font: var(--aidex-text-code) / var(--aidex-code-line-height) var(--aidex-font-mono);
+  font-variant-ligatures: none;
 }
 
 .body:focus-visible {

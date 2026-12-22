@@ -242,19 +242,22 @@ describe("utility contrast", () => {
     assert.deepEqual(strong, []);
   });
 
-  test("highlighted code reads on the code block", async () => {
+  test("highlighted code reads on code blocks and on diff rows", async () => {
     const source = read(join(SRC, "lib", "highlighter.tsx"));
     const themes = [...source.matchAll(/import\("(shiki\/themes\/([\w-]+)\.mjs)"\)/g)].map((match) => match[1]);
     assert.equal(themes.length, 2);
+    const diff = read(join(SRC, "components", "diff", "CodeDiffRenderer.tsx"));
+    for (const specifier of themes) assert.ok(diff.includes(`"${/([\w-]+)\.mjs$/.exec(specifier)?.[1]}"`), `${specifier} in the diff`);
     const resolve = createRequire(import.meta.url).resolve;
     for (const specifier of themes) {
       const { default: data } = (await import(resolve(specifier))) as {
         default: { type: Theme; tokenColors: { settings: { foreground?: string; background?: string } }[] };
       };
       const names = variables(data.type);
-      const surface = resolveColor(token("surface"), names);
-      const grounds = [surface, resolveColor(token("bg"), names)];
+      const at = (name: string) => resolveColor(token(name), names);
+      const grounds = [at("surface"), at("bg")];
       if (data.type === "dark") grounds.push(...grounds.map((ground) => composite(resolveColor(color("input", "30"), names), ground)));
+      grounds.push(at("diff-bg"), at("diff-addition-bg"), at("diff-deletion-bg"));
       for (const { settings } of data.tokenColors) {
         // A token with its own background brings its own pair.
         if (!settings.foreground || settings.background) continue;

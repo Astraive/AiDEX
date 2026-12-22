@@ -1,8 +1,9 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { blocks, declared, sourceFiles } from "../tokens/stylesheets";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const read = (...path: string[]) => readFileSync(join(HERE, ...path), "utf8");
@@ -39,5 +40,18 @@ describe("bundled fonts", () => {
       assert.ok(tokens.includes(`--aidex-font-${name}: "${family}",`), name);
     }
     for (const dir of ["inter", "jetbrains-mono"]) assert.match(read(dir, "LICENSE.txt"), /SIL OPEN FONT LICENSE Version 1\.1/);
+  });
+
+  test("code shows as written: no rule sets the mono font with its ligatures", () => {
+    const src = join(HERE, "..");
+    const missing = sourceFiles(src)
+      .filter((path) => path.endsWith(".module.css"))
+      .flatMap((path) => blocks(readFileSync(path, "utf8")).map(({ selector, body }) => ({ path, selector, body })))
+      .filter(({ body }) => (declared(body, "font-family") ?? declared(body, "font"))?.includes("var(--aidex-font-mono)"))
+      // The `font` shorthand turns them on again, so the declaration has to follow it.
+      .filter(({ body }) => declared(body.slice(body.indexOf("var(--aidex-font-mono)")), "font-variant-ligatures") !== "none")
+      .map(({ path, selector }) => `${relative(src, path)} ${selector}`);
+    assert.deepEqual(missing, []);
+    assert.match(read("..", "styles", "shadcn.css"), /--font-mono--font-feature-settings: "liga" 0, "calt" 0;/);
   });
 });

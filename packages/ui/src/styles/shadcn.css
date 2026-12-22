@@ -99,6 +99,8 @@
   --font-sans: var(--aidex-font-sans);
   --font-heading: var(--aidex-font-display);
   --font-mono: var(--aidex-font-mono);
+  /* Code shows as written: no ligature may turn `->` or `!=` into one sign. Also covers bare `code` and `pre`. */
+  --font-mono--font-feature-settings: "liga" 0, "calt" 0;
 
   --radius-xs: var(--aidex-radius-xs);
   --radius-sm: var(--aidex-radius-xs);

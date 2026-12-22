@@ -13,13 +13,21 @@ export type CodeDiffRendererProps = {
  * Rendering options shared by every diff:
  * - The JavaScript regex engine (`shiki-js`) keeps Shiki off WebAssembly, so the Tauri CSP needs no `wasm-unsafe-eval`.
  * - Themes and grammars load from bundled chunks; nothing is fetched at runtime.
+ * - Both themes are the ones code blocks use. With `system` the `color-scheme` of the element picks one, and
+ *   it inherits that from the page instead of asking the computer.
+ * - Changed rows show the diff tokens as they are; the library would mix them with the background again.
+ * - Changed words have a stronger fill, so they are set in the plain text color to stay readable.
  * - Our header replaces the library's, and long lines wrap so no inner scroller needs keyboard focus.
  * - Classic +/- indicators keep additions and deletions distinguishable without color.
  * - Hunk separators show line ranges; the library's expand controls are mouse-only, so they stay off.
  */
 const BASE_OPTIONS = {
-  theme: "pierre-dark",
-  themeType: "dark",
+  theme: { dark: "github-dark-default", light: "github-light-high-contrast" },
+  themeType: "system",
+  unsafeCSS: `
+    [data-line-type^="change-"] { --mix-light: 0%; --mix-dark: 0%; }
+    [data-diff-span], [data-diff-span] * { color: var(--aidex-color-text); }
+  `,
   preferredHighlighter: "shiki-js",
   disableFileHeader: true,
   overflow: "wrap",
@@ -28,7 +36,17 @@ const BASE_OPTIONS = {
   lineDiffType: "word-alt",
 } as const satisfies FileDiffOptions<undefined, undefined>;
 
+const INHERIT_SCHEME = { colorScheme: "inherit" } as const;
+
 /** Syntax-highlighted diff body. Loaded lazily by `CodeDiff`, and only in the browser. */
 export default function CodeDiffRenderer({ fileDiff, layout }: CodeDiffRendererProps) {
-  return <FileDiff fileDiff={fileDiff} options={{ ...BASE_OPTIONS, diffStyle: layout }} className={styles.surface} />;
+  return (
+    <FileDiff
+      fileDiff={fileDiff}
+      options={{ ...BASE_OPTIONS, diffStyle: layout }}
+      className={styles.surface}
+      // Inline because Bun's bundler drops `inherit` for this property from a stylesheet.
+      style={INHERIT_SCHEME}
+    />
+  );
 }

@@ -89,6 +89,8 @@ const FROZEN_LIGHT = [
   "--aidex-color-warning: #7a4c04",
   "--aidex-color-danger: #a31a32",
   "--aidex-color-shadow: color-mix(in srgb, var(--aidex-color-text) 16%, transparent)",
+  "--aidex-color-diff-addition-bg: color-mix(in srgb, oklch(from var(--aidex-color-diff-addition) max(l, 0.8) c h) 14%, var(--aidex-color-diff-bg))",
+  "--aidex-color-diff-deletion-bg: color-mix(in srgb, oklch(from var(--aidex-color-diff-deletion) max(l, 0.8) c h) 14%, var(--aidex-color-diff-bg))",
   "--aidex-brand-color-strength: 78%",
   "--aidex-chart-1: #1a74d9",
   "--aidex-chart-2: #c9501f",

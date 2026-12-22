@@ -31,6 +31,7 @@
   flex: none;
   color: var(--aidex-color-text-muted);
   font-family: var(--aidex-font-mono);
+  font-variant-ligatures: none;
   font-size: var(--aidex-text-xs);
 }
 
@@ -48,6 +49,7 @@
   overflow-x: auto;
   color: var(--aidex-color-text);
   font: var(--aidex-text-code) / var(--aidex-code-line-height) var(--aidex-font-mono);
+  font-variant-ligatures: none;
   tab-size: 2;
 }
 
