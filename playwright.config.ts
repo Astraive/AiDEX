@@ -25,5 +25,5 @@ export default defineConfig({
     port: e2ePort(),
     reuseExistingServer: false,
   },
-  projects: app("desktop"),
+  projects: [...app("desktop"), ...app("installer")],
 });
