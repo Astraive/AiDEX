@@ -141,68 +141,6 @@ export function recentlyFocused(): Element[] {
   return elements;
 }
 
-/**
- * Keys that move focus themselves: Tab, and the arrow, Home/End and Page keys that composite widgets
- * (menus, toolbars, lists) move focus with, plus F6 between regions.
- */
-const NAVIGATION_KEYS = new Set([
-  "Tab",
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-  "F6",
-]);
-/** How long after such a key a focus move still counts as caused by it (a widget may move it a frame later). */
-export const NAVIGATION_FOCUS_WINDOW_MS = 500;
-
-/** Whether `key` (a `KeyboardEvent.key`) moves focus by itself. */
-export function isNavigationKey(key: string): boolean {
-  return NAVIGATION_KEYS.has(key);
-}
-
-/** The last key pressed and when (`performance.now()`), cleared by a pointer press. */
-let lastKey: { key: string; at: number } | null = null;
-let trackingKeys = false;
-
-/** Starts recording the last key pressed (once per page), for `focusFollowsNavigationKey`. Needs a DOM. */
-export function trackNavigationKeys(): void {
-  if (trackingKeys || typeof document === "undefined") return;
-  trackingKeys = true;
-  document.addEventListener(
-    "keydown",
-    (event) => {
-      lastKey = { key: event.key, at: performance.now() };
-    },
-    true,
-  );
-  document.addEventListener(
-    "pointerdown",
-    () => {
-      lastKey = null;
-    },
-    true,
-  );
-}
-
-/** Records a key press by hand; tests use it in place of `trackNavigationKeys`. */
-export function noteKeyPress(key: string | null, at = 0): void {
-  lastKey = key === null ? null : { key, at };
-}
-
-/**
- * Whether focus moving at time `now` follows the user's own navigation (Tab, an arrow key…) rather
- * than a script placing it, such as a dialog's initial focus after Enter or focus going back to an
- * opener after Escape. Needs `trackNavigationKeys` (or `noteKeyPress`).
- */
-export function focusFollowsNavigationKey(now: number): boolean {
-  return lastKey !== null && isNavigationKey(lastKey.key) && now - lastKey.at <= NAVIGATION_FOCUS_WINDOW_MS;
-}
-
 /** Whether focus can go back to `element`: in the page, shown, not inert, enabled. Needs a DOM. */
 export function canRestoreFocus(element: Element | null | undefined): element is HTMLElement {
   return (

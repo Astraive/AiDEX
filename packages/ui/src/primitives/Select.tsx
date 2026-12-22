@@ -16,7 +16,7 @@ import { cx } from "../utils/cx";
 import fieldStyles from "./field.module.css";
 import { LAYER_ATTRIBUTE, pushLayer } from "./layers";
 import styles from "./Select.module.css";
-import { createSelectChangeEvent } from "./selectEvent";
+import { createSelectChangeEvent } from "./changeEvent";
 
 export type SelectOption = { value: string; label: string; disabled?: boolean };
 

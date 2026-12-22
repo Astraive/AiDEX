@@ -1,27 +1,33 @@
 "use client";
 
-import { Collapsible as BaseCollapsible } from "@base-ui/react/collapsible";
-import { cx } from "../utils/cx";
-import styles from "./Collapsible.module.css";
+import { cn } from "cn";
+import type { ComponentProps } from "react";
+import {
+  Collapsible as BaseCollapsible,
+  CollapsibleContent,
+  CollapsibleTrigger as BaseCollapsibleTrigger,
+} from "#components/ui/collapsible";
 
-export type CollapsibleProps = Omit<BaseCollapsible.Root.Props, "className"> & { className?: string };
+export type CollapsibleProps = ComponentProps<typeof BaseCollapsible>;
 
 /**
- * Shows and hides a panel (Base UI Collapsible). Compose a `CollapsibleTrigger` (use `render` to
- * make a Button or a row the trigger) and a `CollapsiblePanel`.
+ * Shows and hides a panel. Compose a `CollapsibleTrigger` (use `render` to make a Button or a row the
+ * trigger) and a `CollapsiblePanel`.
  */
-export function Collapsible({ className, ...props }: CollapsibleProps) {
-  return <BaseCollapsible.Root {...props} className={className} />;
+export function Collapsible(props: CollapsibleProps) {
+  return <BaseCollapsible {...props} />;
 }
 
-export type CollapsibleTriggerProps = Omit<BaseCollapsible.Trigger.Props, "className"> & { className?: string };
+export type CollapsibleTriggerProps = Omit<ComponentProps<typeof BaseCollapsibleTrigger>, "className"> & {
+  className?: string;
+};
 
-/** Toggles the panel; it carries `aria-expanded` and `aria-controls`, and `data-panel-open` while open. */
+/** Toggles the panel; it carries `aria-expanded`, `aria-controls` and `data-open` or `data-closed`. */
 export function CollapsibleTrigger({ className, ...props }: CollapsibleTriggerProps) {
-  return <BaseCollapsible.Trigger {...props} className={cx(styles.trigger, className)} />;
+  return <BaseCollapsibleTrigger {...props} className={cn("cursor-pointer", className)} />;
 }
 
-export type CollapsiblePanelProps = Omit<BaseCollapsible.Panel.Props, "className"> & {
+export type CollapsiblePanelProps = Omit<ComponentProps<typeof CollapsibleContent>, "className"> & {
   className?: string;
   /** Animates the height over 200ms (default true; never when motion is reduced). */
   animate?: boolean;
@@ -39,11 +45,16 @@ export function CollapsiblePanel({
   ...props
 }: CollapsiblePanelProps) {
   return (
-    <BaseCollapsible.Panel
+    <CollapsibleContent
       {...props}
       hiddenUntilFound={hiddenUntilFound}
       keepMounted={keepMounted}
-      className={cx(styles.panel, animate && styles.animated, className)}
+      className={cn(
+        "overflow-hidden",
+        animate &&
+          "h-(--collapsible-panel-height) transition-[height] duration-200 ease-(--aidex-ease) data-ending-style:h-0 data-starting-style:h-0",
+        className,
+      )}
     />
   );
 }
