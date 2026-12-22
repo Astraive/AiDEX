@@ -124,3 +124,6 @@ pub(crate) fn register_all(
     worktrees::register(router, services)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod docs_tests;
