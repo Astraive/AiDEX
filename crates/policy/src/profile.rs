@@ -85,8 +85,11 @@ static TABLES: LazyLock<[Vec<Rule>; 4]> = LazyLock::new(|| {
 /// Programs that run commands named in the project's own files even for a read-only
 /// subcommand: git filters and `core.fsmonitor`, cargo's `build.rustc`, `yarn-path`,
 /// `.pnpmfile.cjs`, composer and poetry plugins, and package scripts bun and yarn run
-/// under names they do not know.
-const PROJECT_CONFIGURED: [&str; 7] = ["git", "bun", "cargo", "composer", "pnpm", "poetry", "yarn"];
+/// under names they do not know. `go` runs git, `rustup` the toolchain a project file
+/// names, and `pdm` the project's own Python.
+const PROJECT_CONFIGURED: [&str; 10] = [
+    "git", "bun", "cargo", "composer", "go", "pdm", "pnpm", "poetry", "rustup", "yarn",
+];
 
 /// Verdict choices that differ between profiles.
 struct Table {

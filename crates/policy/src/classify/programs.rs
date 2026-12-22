@@ -58,6 +58,12 @@ pub(crate) fn classify_segment(
     for target in &segment.redirects {
         files::redirect(target, acc);
     }
+    for word in [&segment.words, &segment.redirects, &segment.inputs]
+        .into_iter()
+        .flatten()
+    {
+        net::shell_socket(word, acc);
+    }
     net::scan_words(&segment.words, acc, facts);
     let mut ctx = Ctx {
         dialect,

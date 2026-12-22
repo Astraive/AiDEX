@@ -3,19 +3,48 @@
 use super::{
     lexer::Dialect,
     loading, net,
+    options::{Spec, permuted},
     programs::{Ctx, classify_words, has_flag, operands, short_flags},
     shell::ShellRisk,
 };
 use crate::Action;
 
 /// Global options that consume the following word.
-const GLOBAL_WITH_VALUE: [&str; 6] = [
+const GLOBAL_WITH_VALUE: [&str; 7] = [
+    "--attr-source",
     "-C",
     "-c",
     "--git-dir",
     "--work-tree",
     "--namespace",
     "--config-env",
+];
+
+/// Global options without a separate value. After any other one, the word taken for the
+/// subcommand may be that option's value.
+const GLOBAL_FLAGS: [&str; 22] = [
+    "-p",
+    "-P",
+    "-h",
+    "-v",
+    "--paginate",
+    "--no-pager",
+    "--help",
+    "--version",
+    "--bare",
+    "--no-replace-objects",
+    "--no-lazy-fetch",
+    "--no-optional-locks",
+    "--no-advice",
+    "--literal-pathspecs",
+    "--glob-pathspecs",
+    "--noglob-pathspecs",
+    "--icase-pathspecs",
+    "--exec-path",
+    "--html-path",
+    "--man-path",
+    "--info-path",
+    "--list-cmds",
 ];
 
 const EXECUTES: &str = "configures a command git will execute";
@@ -47,6 +76,12 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
         }
         if GLOBAL_WITH_VALUE.contains(&arg.as_str()) {
             index += 1;
+        } else if !GLOBAL_FLAGS.contains(&arg.as_str())
+            && !arg.split_once('=').is_some_and(|(name, _)| {
+                GLOBAL_WITH_VALUE.contains(&name) || GLOBAL_FLAGS.contains(&name)
+            })
+        {
+            ctx.raise(ShellRisk::High, "uses an unrecognized git option");
         }
     }
     let Some(sub) = args.get(index) else {
@@ -76,6 +111,15 @@ fn runs_helper(sub: &str, rest: &[String]) -> bool {
         "ls-remote" => options.any(|arg| arg.starts_with("--up") || arg.starts_with("--ex")),
         _ => options.any(|arg| arg.len() >= 5 && "--ext-diff".starts_with(arg.as_str())),
     }
+}
+
+/// Whether an option starting with `prefix` abbreviates (or is) the long option `name`:
+/// git accepts unambiguous prefixes. Words after `--` are paths.
+fn long_flag(rest: &[String], prefix: &str, name: &str) -> bool {
+    rest.iter()
+        .take_while(|arg| *arg != "--")
+        .map(|arg| arg.split('=').next().unwrap_or(arg))
+        .any(|arg| arg.starts_with(prefix) && name.starts_with(arg))
 }
 
 /// `core.pager=cat` and `pager.<command>=<boolean or plain pager>`.
@@ -112,7 +156,8 @@ fn executable_key(key: &str) -> bool {
         "protocol.",
     ];
     // `section.<name>.variable` keys.
-    const NAMED: [(&str, &str); 16] = [
+    const NAMED: [(&str, &str); 17] = [
+        ("hook.", ".command"),
         ("diff.", ".command"),
         ("diff.", ".textconv"),
         ("filter.", ".clean"),
@@ -176,7 +221,10 @@ fn subcommand(sub: &str, rest: &[String], ctx: &mut Ctx<'_>) {
         "checkout" | "switch" => {
             ctx.acc.imply(Action::GitBranch);
             ctx.acc.writes();
-            let discards = has_flag(rest, &["-f", "--force", "--discard-changes", "--", "."]);
+            let discards = has_flag(rest, &["--", "."])
+                || short_flags(rest).any(|flag| flag == 'f')
+                || long_flag(rest, "--f", "--force")
+                || long_flag(rest, "--di", "--discard-changes");
             if discards {
                 ctx.raise(ShellRisk::High, "discards uncommitted changes");
             } else {
@@ -185,7 +233,11 @@ fn subcommand(sub: &str, rest: &[String], ctx: &mut Ctx<'_>) {
         }
         "restore" => {
             ctx.acc.writes();
-            if has_flag(rest, &["--staged", "-S"]) && !has_flag(rest, &["--worktree", "-W"]) {
+            let staged = short_flags(rest).any(|flag| flag == 'S')
+                || rest.iter().any(|arg| arg == "--staged");
+            let worktree =
+                short_flags(rest).any(|flag| flag == 'W') || long_flag(rest, "--w", "--worktree");
+            if staged && !worktree {
                 ctx.raise(ShellRisk::Medium, "unstages changes");
             } else {
                 ctx.raise(ShellRisk::High, "discards uncommitted changes");
@@ -194,12 +246,12 @@ fn subcommand(sub: &str, rest: &[String], ctx: &mut Ctx<'_>) {
         "reset" => {
             ctx.acc.imply(Action::GitCommit);
             ctx.acc.writes();
-            if has_flag(rest, &["--hard"]) {
+            if long_flag(rest, "--h", "--hard") {
                 ctx.raise(
                     ShellRisk::Destructive,
                     "discards uncommitted changes (git reset --hard)",
                 );
-            } else if has_flag(rest, &["--keep", "--merge"]) {
+            } else if long_flag(rest, "--k", "--keep") || long_flag(rest, "--me", "--merge") {
                 ctx.raise(
                     ShellRisk::High,
                     "moves the branch and rewrites the working tree",
@@ -330,11 +382,18 @@ fn push(rest: &[String], ctx: &mut Ctx<'_>) {
     net::remote_hosts(rest, ctx, 22);
     let rewrites = short_flags(rest).any(|flag| flag == 'f' || flag == 'd')
         || rest.iter().any(|arg| {
-            arg.starts_with("--force")
-                || matches!(arg.as_str(), "--mirror" | "--delete" | "--prune")
+            // Longer spellings of `--force` (`--force-with-lease`) count too.
+            arg.starts_with("--for")
                 || (arg.starts_with('+') && arg.len() > 1)
                 || (arg.starts_with(':') && arg.len() > 1)
-        });
+        })
+        || [
+            ("--m", "--mirror"),
+            ("--de", "--delete"),
+            ("--pru", "--prune"),
+        ]
+        .iter()
+        .any(|(prefix, name)| long_flag(rest, prefix, name));
     if rewrites {
         ctx.raise(
             ShellRisk::Destructive,
@@ -371,24 +430,30 @@ fn config(rest: &[String], ctx: &mut Ctx<'_>) {
 }
 
 fn clean(rest: &[String], ctx: &mut Ctx<'_>) {
-    let force = short_flags(rest).any(|flag| flag == 'f') || has_flag(rest, &["--force"]);
-    let dry_run = short_flags(rest).any(|flag| flag == 'n') || has_flag(rest, &["--dry-run"]);
+    // `-e` takes a pattern, whose letters are not flags.
+    let (options, _) = permuted(rest, Spec::new("e:", &["exclude"]));
+    let dry_run = options.has(&["n", "dry-run"])
+        && !options
+            .given
+            .iter()
+            .any(|(name, _)| name.starts_with("no-"));
     if dry_run {
         ctx.raise(ShellRisk::Low, "lists untracked files (dry run)");
-    } else if force {
+    } else {
+        // Without `-f` this still deletes when `clean.requireForce` is off.
         ctx.acc.writes();
         ctx.raise(
             ShellRisk::Destructive,
-            "permanently deletes untracked files (git clean -f)",
+            "permanently deletes untracked files (git clean)",
         );
-    } else {
-        ctx.raise(ShellRisk::Medium, "runs git clean without --force");
     }
 }
 
 fn branch(rest: &[String], ctx: &mut Ctx<'_>) {
-    let force_delete = rest.iter().any(|arg| arg == "-D")
-        || (has_flag(rest, &["-d", "--delete"]) && has_flag(rest, &["-f", "--force"]));
+    let short = |letter: char| short_flags(rest).any(|flag| flag == letter);
+    let force_delete = short('D')
+        || ((short('d') || long_flag(rest, "--d", "--delete"))
+            && (short('f') || long_flag(rest, "--forc", "--force")));
     let modifies = has_flag(
         rest,
         &[

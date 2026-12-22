@@ -20,6 +20,8 @@ pub(crate) enum Dialect {
 pub(crate) struct Segment {
     pub words: Vec<String>,
     pub redirects: Vec<String>,
+    /// Input redirection sources.
+    pub inputs: Vec<String>,
     /// Standard input comes from the previous segment through a pipe.
     pub piped: bool,
 }
@@ -350,7 +352,7 @@ impl Lexer {
         match std::mem::replace(&mut self.target, Target::Argument) {
             Target::Argument => self.current.words.push(word),
             Target::OutputRedirect => self.current.redirects.push(word),
-            Target::InputRedirect => {}
+            Target::InputRedirect => self.current.inputs.push(word),
         }
     }
 
@@ -359,7 +361,7 @@ impl Lexer {
     fn end_segment(&mut self, piped_next: bool) {
         self.end_word();
         self.target = Target::Argument;
-        if self.current.words.is_empty() && self.current.redirects.is_empty() {
+        if self.current == Segment::default() {
             self.next_piped |= piped_next;
             return;
         }

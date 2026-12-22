@@ -867,6 +867,12 @@ fn network_tools_record_destinations() {
 #[test]
 fn every_network_effect_implies_a_network_bearing_action() {
     for (line, targets) in [
+        ("cat < /dev/tcp/127.0.0.1/80", 0),
+        ("exec 3<>/dev/tcp/127.0.0.1/80", 0),
+        ("echo x > /dev/udp/127.0.0.1/80", 0),
+        ("npm --loglevel ls view x", 0),
+        ("npm --unknown ls run evil", 0),
+        ("git --attr-source HEAD ls-remote origin", 0),
         ("git lfs fetch", 0),
         ("git ls-remote https://example.com/x.git", 1),
         ("git ls-remote origin", 0),
@@ -1134,4 +1140,88 @@ fn redaction_removes_credentials_and_keeps_everything_else() {
     for (line, expected) in cases {
         assert_eq!(redact_command(line), expected, "{line}");
     }
+}
+
+#[test]
+fn option_values_do_not_hide_a_package_manager_command() {
+    for line in [
+        "npm --loglevel ls run evil",
+        "npm --unknown ls run evil",
+        "npm --loglevel --unknown ls run evil",
+        "npm --script-shell=./x ls",
+        "pnpm -C ls run evil",
+        "yarn --cwd list run evil",
+        "pip --log list install ./pkg",
+        "pip --lo list install ./pkg",
+        "pip --python=./x list",
+        "cargo --color tree build",
+        "cargo --config tree build",
+        "gem --config-file list install x",
+        "composer -d show install",
+        "rustup run ./tc ./evil.sh",
+        "rustup default nightly",
+        "go list -toolexec ./x .",
+        "go list --toolexec=./x .",
+        "go env -w GOFLAGS=-toolexec=./x",
+    ] {
+        let result = classify_shell(line, UNIX);
+        assert!(result.risk >= Medium, "{line}: {result:#?}");
+    }
+    check(&[
+        case("npm --loglevel ls publish", UNIX, High, &[NetworkRequest]),
+        case("pip --log list install x", UNIX, Medium, &[PackageInstall]),
+        case(
+            "uv --color pip pip install x",
+            UNIX,
+            Medium,
+            &[PackageInstall],
+        ),
+        case("rustup run stable rm -rf /", UNIX, Destructive, &[]),
+        case("npm --loglevel silent ls", UNIX, Low, &[]),
+        case("npm -g ls", UNIX, Low, &[]),
+        case("pip --no-color list", UNIX, Low, &[]),
+        case("cargo --version", UNIX, Low, &[]),
+        case("cargo --offline tree", UNIX, Low, &[]),
+        case("go version", UNIX, Low, &[]),
+    ]);
+}
+
+#[test]
+fn abbreviated_and_indirect_git_options_keep_their_risk() {
+    for line in [
+        "git reset --har",
+        "git clean --forc -d",
+        "git clean -fden",
+        "git clean -n --no-dry-run -f",
+        "git -c clean.requireForce=false clean -d",
+        "git --attr-source HEAD clean -fdx",
+        "git --attr-source status reset --hard",
+        "git --attr-source status push --force origin main",
+        "git push --mirr origin",
+        "git push origin --del main",
+    ] {
+        let result = classify_shell(line, UNIX);
+        assert_eq!(result.risk, Destructive, "{line}: {result:#?}");
+    }
+    for line in [
+        "git --unknown status reset",
+        "git checkout --forc main",
+        "git checkout -qf main",
+        "git switch --disc main",
+        "git restore -s HEAD a.txt",
+        "git restore --staged --work a.txt",
+        "git branch -qD topic",
+        "git config hook.x.command ./x",
+    ] {
+        let result = classify_shell(line, UNIX);
+        assert!(result.risk >= High, "{line}: {result:#?}");
+    }
+    check(&[
+        case("git clean -nd", UNIX, Low, &[]),
+        case("git restore --staged a.txt", UNIX, Medium, &[]),
+        case("git push --follow-tags origin main", UNIX, High, &[GitPush]),
+        case("git reset HEAD a.txt", UNIX, Medium, &[]),
+        case("git --no-pager log", UNIX, Low, &[GitRead]),
+        case("git --git-dir=x/.git log", UNIX, Low, &[GitRead]),
+    ]);
 }
