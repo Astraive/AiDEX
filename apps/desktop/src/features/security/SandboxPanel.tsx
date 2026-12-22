@@ -1,7 +1,7 @@
 import { DataTable, KeyValueList, List, ListRow, Notice, SectionHeader, type DataTableColumn } from "@aidex/ui/components";
 import { LaptopIcon, MonitorIcon, RefreshIcon, ServerIcon } from "@aidex/ui/icons";
 import { Button, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
-import type { BackendKind, Capability, Requirement } from "@aidex/client/dto/sandbox";
+import { isActive, type BackendKind, type Capability, type Requirement } from "@aidex/client/dto/sandbox";
 import type { ExecutionStatus } from "@aidex/client/dto/execution";
 import { useSandboxCapabilities } from "../../hooks/useCoreReports";
 import { enforcementDetail, enforcementLabel, enforcementTone, levelLabel, osLabel, requirementLabels } from "../system/labels";
@@ -48,14 +48,6 @@ const columns: readonly DataTableColumn<Capability>[] = [
   { key: "limitations", header: "Known gaps", render: (row) => row.limitations?.join(" ") || "None stated" },
 ];
 
-/** Resource limits count as applied when a watchdog enforces them too. */
-const limited = (capabilities: readonly Capability[], requirement: Requirement): boolean =>
-  capabilities.some(
-    (capability) =>
-      capability.requirement === requirement &&
-      (capability.enforcement.state === "enforced" || capability.enforcement.state === "watchdog"),
-  );
-
 const enforced = (capabilities: readonly Capability[], requirement: Requirement): boolean =>
   capabilities.find((capability) => capability.requirement === requirement)?.enforcement.state === "enforced";
 
@@ -72,7 +64,7 @@ export function SandboxPanel({ execution }: Props) {
     enforced(report.capabilities, "filesystem_read_confinement") &&
     enforced(report.capabilities, "filesystem_write_confinement");
   const networkDenied = report && enforced(report.capabilities, "network_deny");
-  const processesLimited = report && limited(report.capabilities, "process_count_limit");
+  const processesLimited = report && report.capabilities.some((capability) => capability.requirement === "process_count_limit" && isActive(capability.enforcement));
 
   return (
     <Stack gap={10}>
@@ -109,8 +101,7 @@ export function SandboxPanel({ execution }: Props) {
               ) : null}
               {!processesLimited ? (
                 <Notice tone="warning">
-                  AiDEX cannot cap how many processes a command starts on this computer, so a runaway command can slow it down
-                  until its time limit ends it.
+                  AiDEX cannot cap how many processes a command starts on this computer, so a runaway command can slow it down.
                 </Notice>
               ) : null}
               <KeyValueList
