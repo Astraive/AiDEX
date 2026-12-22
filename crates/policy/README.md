@@ -77,6 +77,8 @@ Rule conditions about facts a unit lacks (a path glob on an intent without paths
 | `fs.delete` in workspace / outside | ask / once | allow / once | allow / once | ask / once |
 | `sensitive` path, any `fs.*` | once | once | once | once |
 | shell/process `low` | allow | allow | allow | allow |
+| … running a project-configured program | allow | sandbox (restricted) | allow | allow |
+| … the same on Windows | ask | ask | allow | ask |
 | shell/process `medium` | ask | sandbox (restricted) | allow | ask |
 | shell/process `high` | once | ask | sandbox (restricted) | once |
 | shell/process `destructive` | once | once | once | once |
@@ -93,6 +95,8 @@ Rule conditions about facts a unit lacks (a path glob on an intent without paths
 | any `remote_write` intent | once | ask | ask | once |
 | Baseline sandbox | restricted | brokered | brokered | restricted |
 | Network cap / privacy floor | allowlist / — | — | — | offline / local only |
+
+Project-configured programs run commands named in the project's own files even for a read-only subcommand: git (filters, `core.fsmonitor`), cargo (`build.rustc`), bun, composer, pnpm, poetry, and yarn. Balanced therefore treats `git status` through `shell.exec` as it treats medium commands and runs it `restricted` without approval; on a Linux host that cannot provide `restricted` it is denied, as medium commands are. On Windows, which never provides `restricted`, it asks and runs `brokered` once approved. Autonomous runs medium commands, and so these, `brokered`. A layer rule for `shell.exec` replaces these defaults.
 
 High and destructive commands and package installs run at least `restricted` even after approval. Every profile is at least as strict as the ones above it for every intent (tested).
 

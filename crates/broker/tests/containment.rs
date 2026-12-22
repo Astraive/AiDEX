@@ -78,6 +78,14 @@ impl Planted {
                 eprintln!("note: `restricted` is unavailable here");
                 false
             }
+            BrokerOutcome::Denied { rule, reason, .. } => {
+                assert_eq!(rule, "broker:sandbox:unavailable");
+                assert!(
+                    tool == "shell.exec" || reason.contains("programs this repository configures")
+                );
+                eprintln!("note: `restricted` is unavailable here ({reason})");
+                false
+            }
             other => panic!("{tool}: {other:?}"),
         }
     }
@@ -124,6 +132,64 @@ fn git_reads_do_not_run_repository_filters_outside_the_sandbox() {
             !planted.marker().exists(),
             "{tool} ran the filter unconfined"
         );
+    }
+}
+
+#[test]
+fn git_reads_through_the_shell_do_not_run_repository_filters_outside_the_sandbox() {
+    for input in [
+        json!({"program": "git", "args": ["status"]}),
+        json!({"program": "git", "args": ["diff"]}),
+        json!({"shell": true, "command": "ls && git status --short"}),
+    ] {
+        let planted = Planted::new();
+        planted.script("f.sh", "cat");
+        planted.fixture.git(&["config", "filter.z.clean", "./f.sh"]);
+        planted.fixture.write(".gitattributes", "* filter=z\n");
+        planted.fixture.write("README.md", "jello\n");
+        let ran = planted.contained("shell.exec", input.clone());
+        assert!(
+            !planted.marker().exists(),
+            "{input} ran the filter unconfined"
+        );
+        assert_eq!(planted.fixture.path("f.sh.ran").exists(), ran, "{input}");
+    }
+}
+
+#[test]
+fn a_layer_rule_can_ask_instead_where_no_sandbox_is_available() {
+    let rule = r#"
+schema_version = 1
+scope = "global"
+
+[[rules]]
+id = "ask-git"
+action = "shell.exec"
+verdict = "require_approval"
+[rules.when]
+only_programs = ["git"]
+max_risk = "low"
+"#;
+    let fixture = Fixture::new(Options::default().document("10-git.toml", rule));
+    fixture.git_repository();
+    let outcome = fixture.submit(
+        "shell.exec",
+        json!({"program": "git", "args": ["status", "--short"]}),
+    );
+    let approval = pending(&outcome);
+    fixture
+        .broker
+        .resolve_approval(
+            &approval,
+            ApprovalResolution::ApproveOnce,
+            &Principal::LocalUser,
+        )
+        .unwrap();
+    match fixture.broker.continue_after_approval(&approval).unwrap() {
+        BrokerOutcome::Completed { permit, .. } => {
+            assert_eq!(permit.sandbox, SandboxLevel::Brokered);
+        }
+        other => panic!("{other:?}"),
     }
 }
 
