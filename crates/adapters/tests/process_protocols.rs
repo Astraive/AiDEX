@@ -106,14 +106,7 @@ fn setup_with_gate(
     (dir, manager, request, vault)
 }
 fn helper() -> PathBuf {
-    let mut helper = std::env::current_exe().unwrap();
-    helper.pop();
-    helper.pop();
-    helper.push(format!(
-        "aidex-sandbox-exec{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    helper
+    aidex_sandbox::default_helper_path()
 }
 fn python() -> String {
     std::env::var("AIDEX_TEST_PYTHON").unwrap_or_else(|_| {
