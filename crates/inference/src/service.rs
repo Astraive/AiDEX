@@ -268,6 +268,7 @@ impl InferenceService {
             &HostResources::current(),
             &self.gpu(),
         )?;
+        let memory_limit = plan::memory_limit(&plan, model.size_bytes);
         let configured = options.clone();
         let actual = StartOptions {
             backend: plan.backend,
@@ -282,7 +283,7 @@ impl InferenceService {
             state.plan = Some(plan);
         }
         let result = self
-            .launch(&actual, &manifest, &model.name, cancel)
+            .launch(&actual, &manifest, &model.name, memory_limit, cancel)
             .and_then(|status| {
                 let binding = PortableBinding {
                     version: 1,
@@ -383,6 +384,7 @@ impl InferenceService {
         options: &StartOptions,
         manifest: &RuntimeManifest,
         model_name: &str,
+        memory_limit: u64,
         cancel: &CancelToken,
     ) -> Result<InferenceStatus, InferenceError> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -397,7 +399,7 @@ impl InferenceService {
             .with_mount(Mount::read_only(self.paths.models()))
             .with_network(NetworkMode::Normal)
             .with_limits(ResourceLimits {
-                max_memory_bytes: Some(16 * 1024 * 1024 * 1024),
+                max_memory_bytes: Some(memory_limit),
                 max_output_bytes: 1024 * 1024,
                 ..ResourceLimits::default()
             });
