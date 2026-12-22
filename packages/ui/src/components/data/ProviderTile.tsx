@@ -3,6 +3,7 @@ import { BrandIcon } from "../../icons/brands/BrandIcon";
 import { CheckCircleIcon } from "../../icons/actions";
 import { cx } from "../../utils/cx";
 import { Item } from "../ui/item";
+import { FOCUS_OUTLINE } from "./surface";
 
 export type ProviderTileProps = Omit<ComponentPropsWithRef<"button">, "onSelect" | "children" | "type"> & {
   /** Brand glyph key; unknown keys show a monogram of `name`. */
@@ -52,6 +53,7 @@ export function ProviderTile({
       className={cx(
         "h-full min-h-[calc(2*var(--aidex-control-md))] min-w-0 cursor-pointer flex-col flex-nowrap items-stretch gap-(--aidex-space-2) border-(--aidex-color-border-subtle) bg-card p-(--aidex-space-3) text-left",
         "enabled:hover:border-(--aidex-color-border-strong) enabled:hover:bg-(--aidex-color-surface-raised)",
+        `${FOCUS_OUTLINE} focus-visible:outline-offset-2`,
         "disabled:cursor-not-allowed disabled:border-dashed disabled:text-muted-foreground disabled:grayscale",
         // Accent border plus a heavier inset edge and a check, so the choice does not rely on color alone.
         selected &&

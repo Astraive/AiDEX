@@ -84,3 +84,24 @@ test("a narrow setting row puts its control under the text, at full width", asyn
 test("an artifact card is an article named by its file", async ({ gallery }) => {
   await expect(gallery.getByRole("article", { name: /0123456789\.md$/ })).toBeVisible();
 });
+
+for (const forcedColors of ["none", "active"] as const) {
+  test(`keyboard focus draws a solid outline, forced colors ${forcedColors}`, async ({ gallery }) => {
+    await gallery.emulateMedia({ forcedColors });
+    const controls = {
+      "list row": section(gallery).getByRole("button", { name: /^A project with a very long name.*12 files/ }),
+      "provider row": section(gallery).getByRole("button", { name: /^Anthropic 1\.2\.0/ }),
+      "provider tile": section(gallery).getByRole("button", { name: "Anthropic Claude models with an API key." }),
+      "danger action": section(gallery).getByRole("button", { name: "Delete project" }),
+    };
+    for (const [name, control] of Object.entries(controls)) {
+      // Away and back, so the focus comes from the keyboard.
+      await control.focus();
+      await gallery.keyboard.press("Tab");
+      await gallery.keyboard.press("Shift+Tab");
+      await expect(control, name).toBeFocused();
+      await expect(control, name).toHaveCSS("outline-style", "solid");
+      await expect(control, name).toHaveCSS("outline-width", "2px");
+    }
+  });
+}

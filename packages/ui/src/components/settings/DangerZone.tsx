@@ -1,7 +1,7 @@
 import { useId, type ComponentPropsWithRef, type ReactNode } from "react";
 import { AlertTriangleIcon } from "../../icons/interface";
 import { cx } from "../../utils/cx";
-import { CARD_SURFACE } from "../data/surface";
+import { CARD_SURFACE, FOCUS_OUTLINE } from "../data/surface";
 import { Button } from "../ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../ui/card";
 import { SettingRow } from "./SettingRow";
@@ -21,7 +21,7 @@ export function DangerZone({ title = "Danger zone", description, titleLevel = 3,
   const Title = `h${titleLevel}` as const;
   return (
     <section aria-labelledby={titleId} className={cx("min-w-0", className)} {...props}>
-      <Card className={cx(CARD_SURFACE, "gap-(--aidex-space-2) border-destructive/45 [--card-spacing:var(--aidex-space-4)] py-(--aidex-space-3)")}>
+      <Card className={cx(CARD_SURFACE, "gap-(--aidex-space-2) border-destructive/45 [--card-spacing:var(--aidex-space-4)] py-(--aidex-space-3) has-data-[slot=card-footer]:pb-(--aidex-space-3)")}>
         <CardHeader className="flex min-w-0 flex-col gap-(--aidex-space-2)">
           <CardTitle className="flex min-w-0 items-center gap-(--aidex-space-2) text-destructive">
             <AlertTriangleIcon size={16} className="shrink-0" />
@@ -57,7 +57,12 @@ export function DangerAction({ title, description, actionLabel, onAction, disabl
       title={title}
       description={description}
       control={
-        <Button variant="destructive" disabled={disabled} onClick={onAction}>
+        <Button
+          variant="destructive"
+          className={`${FOCUS_OUTLINE} focus-visible:outline-offset-2`}
+          disabled={disabled}
+          onClick={onAction}
+        >
           {actionLabel}
         </Button>
       }
