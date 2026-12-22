@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -53,8 +54,7 @@ describe("vendored components", () => {
       const source = read(path);
       assert.doesNotMatch(source, /@ui-sdk\/react\/agent|engine\/oniguruma|\.wasm/, path);
       for (const [, specifier] of source.matchAll(/from "(#[^"]+)"/g)) {
-        const target = join(SRC, specifier.slice(1));
-        assert.ok(existsSync(`${target}.ts`) || existsSync(`${target}.tsx`), `${path} imports ${specifier}`);
+        assert.doesNotThrow(() => createRequire(path).resolve(specifier), `${path} imports ${specifier}`);
       }
     }
   });

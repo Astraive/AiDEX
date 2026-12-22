@@ -8,10 +8,8 @@
   "imports": {
     "#components/*": "./src/components/*.tsx",
     "#hooks/*": "./src/hooks/*.ts",
-    "#lib/*": [
-      "./src/lib/*.ts",
-      "./src/lib/*.tsx"
-    ]
+    "#lib/*": "./src/lib/*.ts",
+    "#lib/highlighter": "./src/lib/highlighter.tsx"
   },
   "exports": {
     "./chat": "./src/chat/index.ts",
