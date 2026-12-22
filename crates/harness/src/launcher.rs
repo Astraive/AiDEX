@@ -29,9 +29,10 @@ const MAX_CHUNK: usize = 8 * 1024;
 const MAX_PROCESSES: u32 = 64;
 
 /// The process cap to request on this host. It guards against runaway forks; it is
-/// not an isolation boundary, so a host that cannot apply it (macOS, or Linux as
-/// root) runs the tool without it instead of refusing every process. The capability
-/// report states the gap, and the timeout still ends the whole tree.
+/// not an isolation boundary, so a host that cannot apply it (macOS, Linux as root,
+/// or Linux without unprivileged user namespaces) runs the tool without it instead
+/// of refusing every process. The capability report states the gap. The timeout
+/// still ends the process tree, with the limits the sandbox README lists.
 fn process_limit(host: &BackendCapabilities) -> Option<u32> {
     host.enforcement(Requirement::ProcessCountLimit)
         .satisfies(Requirement::ProcessCountLimit)
