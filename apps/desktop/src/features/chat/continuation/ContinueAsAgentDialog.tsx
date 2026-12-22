@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Dialog, Notice } from "@aidex/ui/components";
 import { Button, ChoiceCardGroup, Select, Stack, Text, TextArea } from "@aidex/ui/primitives";
 import { toAidexError } from "@aidex/client/errors";
@@ -47,8 +47,9 @@ export type ContinueAsAgentDialogProps = {
 /**
  * "Continue as Agent" for a Chat or Plan conversation with history: a project, a permission mode
  * (described as AiDEX applies it), a model with native tool calling, and an optional first
- * instruction. "Continue here" (focused first) switches this conversation; "Continue in a new Agent
- * chat" copies the conversation into a new one and leaves this one as it is.
+ * instruction. Focus starts on the first field, and the project's folder is shown beside the confirm
+ * buttons. "Continue here" switches this conversation; "Continue in a new Agent chat" copies the
+ * conversation into a new one and leaves this one as it is.
  */
 export function ContinueAsAgentDialog({
   open,
@@ -71,10 +72,6 @@ export function ContinueAsAgentDialog({
   );
   const [pending, setPending] = useState<"here" | "new" | null>(null);
   const [error, setError] = useState<string>();
-  const [focusRequest, setFocusRequest] = useState(0);
-  const hereRef = useRef<HTMLButtonElement>(null);
-  const projectRef = useRef<HTMLSelectElement>(null);
-  const modelRef = useRef<HTMLSelectElement>(null);
   const available = workspaces.filter((workspace) => workspace.availability.state === "available");
   // Each opening starts from the conversation as it is now.
   useEffect(() => {
@@ -82,19 +79,11 @@ export function ContinueAsAgentDialog({
     setChoice(defaultContinuation({ workspaces, workspaceIds, models, modelKeys }));
     setError(undefined);
     setPending(null);
-    setFocusRequest((request) => request + 1);
   }, [open]);
-  // Once those choices have rendered (so "Continue here" is enabled when they are complete), focus
-  // it, or the first choice still missing. The Dialog has already opened by then.
-  useEffect(() => {
-    if (!focusRequest) return;
-    if (!choice.workspaceId) projectRef.current?.focus();
-    else if (!choice.modelKey) modelRef.current?.focus();
-    else hereRef.current?.focus();
-  }, [focusRequest]);
   const update = (patch: Partial<AgentContinuation>) => setChoice((current) => ({ ...current, ...patch }));
   const model = models.find((item) => item.key === choice.modelKey);
-  const ready = !!available.find((workspace) => workspace.id === choice.workspaceId) && !!model;
+  const project = available.find((workspace) => workspace.id === choice.workspaceId);
+  const ready = !!project && !!model;
   const warning = carriedAttachmentWarning(model, carried);
   const currentOffered = modelKeys[0] ? models.some((item) => item.key === modelKeys[0]) : true;
   const run = async (target: "here" | "new") => {
@@ -117,13 +106,30 @@ export function ContinueAsAgentDialog({
       onClose={() => {
         if (!pending) onClose();
       }}
+      footer={
+        <Stack gap={2} align="end">
+          {error && (
+            <Notice tone="danger" role="alert">
+              {error}
+            </Notice>
+          )}
+          {project && <Text tone="muted">Works in {project.path}</Text>}
+          <Stack direction="row" gap={2} wrap justify="end">
+            <Button variant="outline" disabled={!ready || !!pending} onClick={() => void run("new")}>
+              {pending === "new" ? "Creating…" : "Continue in a new Agent chat"}
+            </Button>
+            <Button variant="primary" disabled={!ready || !!pending} onClick={() => void run("here")}>
+              {pending === "here" ? "Continuing…" : "Continue here"}
+            </Button>
+          </Stack>
+        </Stack>
+      }
     >
       <Stack gap={4}>
         {available.length === 0 ? (
           <Notice tone="info">Add a workspace so the agent has a project to work in.</Notice>
         ) : (
           <Select
-            ref={projectRef}
             label="Project"
             value={choice.workspaceId}
             disabled={!!pending}
@@ -160,7 +166,6 @@ export function ContinueAsAgentDialog({
           </Notice>
         ) : (
           <Select
-            ref={modelRef}
             label="Model"
             value={choice.modelKey}
             disabled={!!pending}
@@ -185,19 +190,6 @@ export function ContinueAsAgentDialog({
         {composerAttachments > 0 && (
           <Text tone="muted">Files waiting in the composer stay in this conversation's composer.</Text>
         )}
-        {error && (
-          <Notice tone="danger" role="alert">
-            {error}
-          </Notice>
-        )}
-        <Stack direction="row" gap={2} wrap>
-          <Button ref={hereRef} variant="primary" disabled={!ready || !!pending} onClick={() => void run("here")}>
-            {pending === "here" ? "Continuing…" : "Continue here"}
-          </Button>
-          <Button variant="outline" disabled={!ready || !!pending} onClick={() => void run("new")}>
-            {pending === "new" ? "Creating…" : "Continue in a new Agent chat"}
-          </Button>
-        </Stack>
       </Stack>
     </Dialog>
   );
