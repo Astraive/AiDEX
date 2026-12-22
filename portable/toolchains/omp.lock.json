@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "component": "omp",
+  "version": "18.8.7",
+  "assets": [
+    {
+      "platform": "linux-arm64",
+      "file": "omp-linux-arm64",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v18.8.7/omp-linux-arm64",
+      "size": 220449064,
+      "sha256": "c8542530ed7cb54ce0edd6ac2cbbdab892e8b74cd740074686dc6d2c5786b0fc"
+    },
+    {
+      "platform": "linux-x64",
+      "file": "omp-linux-x64",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v18.8.7/omp-linux-x64",
+      "size": 258102752,
+      "sha256": "b87f9835a0acdbb81bbbad8273aa2d999b608a208598421a9584cffeb3139a8a"
+    },
+    {
+      "platform": "macos-arm64",
+      "file": "omp-darwin-arm64",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v18.8.7/omp-darwin-arm64",
+      "size": 200152352,
+      "sha256": "cf0227bdefca0c486bd2aed1771de3ab98930266883eb69d341caf5665caee14"
+    },
+    {
+      "platform": "macos-x64",
+      "file": "omp-darwin-x64",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v18.8.7/omp-darwin-x64",
+      "size": 210012704,
+      "sha256": "8c78893d62f4a431006706697df132a0b54ce0ca45e4d61e8995a14c7ad53b05"
+    },
+    {
+      "platform": "windows-arm64",
+      "file": "omp-windows-arm64.exe",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v18.8.7/omp-windows-arm64.exe",
+      "size": 214990848,
+      "sha256": "00fac24510e7c737a42c4614f9c95c5e5426653ef4f22843c7d1d83faf709f4a"
+    },
+    {
+      "platform": "windows-x64",
+      "file": "omp-windows-x64.exe",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v18.8.7/omp-windows-x64.exe",
+      "size": 225642496,
+      "sha256": "3fee68733791b3d0b2816e8c7b5987813afd103762f8cfd7239d57ed213286dc"
+    }
+  ],
+  "licenses": [
+    {
+      "component": "omp",
+      "version": "18.8.7",
+      "spdx": "MIT",
+      "source": "https://github.com/can1357/oh-my-pi",
+      "purl": "pkg:github/can1357/oh-my-pi@v18.8.7",
+      "file": "LICENSE",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v18.8.7/LICENSE",
+      "size": 1144,
+      "sha256": "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63"
+    },
+    {
+      "component": "omp-third-party",
+      "version": "18.8.7",
+      "spdx": "NOASSERTION",
+      "source": "https://github.com/can1357/oh-my-pi",
+      "purl": null,
+      "file": "THIRD-PARTY-NOTICES.txt",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v18.8.7/THIRD-PARTY-NOTICES.txt",
+      "size": 1076437,
+      "sha256": "d0c2e7c05bb4d755044b13fa560be58d01ab7c980b87892400a979397e569a8b"
+    },
+    {
+      "component": "bun",
+      "version": "1.4.2",
+      "spdx": "MIT",
+      "source": "https://github.com/oven-sh/bun",
+      "purl": "pkg:github/oven-sh/bun@bun-v1.4.2",
+      "file": "BUN-LICENSE.md",
+      "url": "https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.2/LICENSE.md",
+      "size": 5613,
+      "sha256": "b9caf52728691b4057e371232c221a132883198be2f3d2ddf92c90404c984b1a"
+    }
+  ]
+}
