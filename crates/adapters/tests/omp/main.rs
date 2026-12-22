@@ -287,7 +287,12 @@ fn a_silent_run_ends_with_its_own_error() {
 #[test]
 fn a_complete_reply_survives_silent_background_work() {
     let omp = peer("server").idle_after(Duration::from_secs(5));
-    assert_eq!(omp.turn().unwrap(), "hello world");
+    // The user is told that this work was cut off.
+    assert_eq!(
+        omp.turn().unwrap(),
+        "hello world\n\nWork was still running in the background. \
+         It sent nothing for too long, so AiDEX stopped it."
+    );
     assert!(omp.manager.process_registry().is_empty());
 }
 /// The limit in use, against the five minutes every run once ended at.

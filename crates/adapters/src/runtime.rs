@@ -35,6 +35,9 @@ const CREDENTIAL_POLL: Duration = Duration::from_millis(250);
 /// How long a model-list probe may take, start included. A CLI that starts
 /// from a slow drive or on a busy computer needs well over ten seconds.
 const PROBE_LIMIT: Duration = Duration::from_secs(45);
+/// Ends a reply whose background work went silent and was stopped.
+const STOPPED_WORK: &str =
+    "Work was still running in the background. It sent nothing for too long, so AiDEX stopped it.";
 struct Pending {
     wire: Value,
     request_id: String,
@@ -1077,8 +1080,12 @@ impl ExternalRuntime {
             }
             let v = match live.protocol.next(&mut live.transport, cancel) {
                 // The reply is complete; what went silent is work the vendor
-                // left running behind it.
+                // left running behind it. The user learns that it was stopped.
                 Err(e) if e.code == "idle_timeout" && live.protocol.answered() => {
+                    let gap = if live.text.is_empty() { "" } else { "\n\n" };
+                    let text = format!("{gap}{STOPPED_WORK}");
+                    live.text.push_str(&text);
+                    on_event(&RuntimeEvent::TextDelta { text });
                     return Ok(self.finish(live));
                 }
                 frame => frame?,
