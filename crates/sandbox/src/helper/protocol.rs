@@ -103,6 +103,9 @@ pub struct ProbeReport {
     pub landlock_error: Option<String>,
     pub user_namespace: bool,
     pub user_namespace_error: Option<String>,
+    /// `RLIMIT_NPROC` was seen to refuse a task inside the user namespace.
+    pub process_limit: bool,
+    pub process_limit_error: Option<String>,
     pub network_namespace: bool,
     pub network_namespace_error: Option<String>,
 }
