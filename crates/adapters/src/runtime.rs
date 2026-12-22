@@ -6,7 +6,7 @@ use crate::{
     protocol::{Protocol, prompt, uuid},
     snapshot::Capture,
     state::{Lease, ProfileLease, ProfileUse, State, error},
-    transport::Transport,
+    transport::{Idle, Transport},
 };
 use aidex_auth::AuthService;
 use aidex_core::CancelToken;
@@ -251,10 +251,11 @@ fn take_parked(parked: &Parked, run_id: &str, evict: impl FnOnce(&Live) -> bool)
     }
 }
 /// Watch one launch until it is dropped. Its tree is killed once its
-/// cancellation stops or the gate closes (a vault lock, emergency stop or
-/// going offline), also while it waits for an approval; a credential the
+/// cancellation stops, the gate closes (a vault lock, emergency stop or
+/// going offline) or it was silent for its idle limit, also while it waits
+/// for an approval; a credential the
 /// vendor refreshes is saved as it appears; and a launch parked for an
-/// approval whose tree ended (killed, exited or past its wall timeout) is
+/// approval whose tree ended (killed, exited or silent for too long) is
 /// released here, since no thread drives it. Only the entry of this very
 /// launch is released, never a newer launch of the same run.
 fn watch(
@@ -263,6 +264,7 @@ fn watch(
     run_id: String,
     cancel: CancelToken,
     network: NetworkGate,
+    idle: Arc<Idle>,
     credential: Option<Weak<CredentialSync>>,
 ) {
     let mut killed = false;
@@ -272,7 +274,7 @@ fn watch(
             return;
         };
         let running = tree.is_running();
-        if running && !killed && (cancel.is_stopped() || !network()) {
+        if running && !killed && (cancel.is_stopped() || !network() || idle.over()) {
             let _ = tree.kill_tree();
             killed = true;
         }
@@ -315,6 +317,8 @@ pub struct ExternalRuntime {
     auth: Arc<AuthService>,
     sandbox: Sandbox,
     network: NetworkGate,
+    /// How long a launch may stay silent.
+    idle_limit: Duration,
     live: Arc<Parked>,
 }
 /// Digest of what decides a runtime's credential: its driver, managed
@@ -356,6 +360,7 @@ impl ExternalRuntime {
         auth: Arc<AuthService>,
         sandbox: Sandbox,
         network: NetworkGate,
+        idle_limit: Duration,
     ) -> Self {
         Self {
             config,
@@ -364,6 +369,7 @@ impl ExternalRuntime {
             auth,
             sandbox,
             network,
+            idle_limit,
             live: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
@@ -694,7 +700,6 @@ impl ExternalRuntime {
             .with_mount(Mount::read_write(&cwd))
             .with_network(NetworkMode::Normal)
             .with_limits(ResourceLimits {
-                wall_timeout: Some(Duration::from_secs(300)),
                 max_output_bytes: crate::transport::MAX_OUTPUT,
                 ..Default::default()
             });
@@ -837,8 +842,13 @@ impl ExternalRuntime {
                     "Configured runtime executable could not be launched",
                 )
             })?;
+        let idle = Idle::new(self.idle_limit);
+        let mut transport = Transport::new(process, secrets, idle.clone());
+        if self.config.driver == Driver::Omp {
+            transport = transport.without_total_limit();
+        }
         let mut live = Live {
-            transport: Transport::new(process, secrets),
+            transport,
             protocol: Protocol::new(self.config.driver),
             profile,
             evidence,
@@ -861,11 +871,12 @@ impl ExternalRuntime {
             r.run_id.clone(),
             cancel.clone(),
             self.network.clone(),
+            idle,
             live.credential.as_ref().map(Arc::downgrade),
         );
         std::thread::spawn(move || {
-            let (process, parked, run_id, cancel, network, credential) = watched;
-            watch(process, parked, run_id, cancel, network, credential);
+            let (process, parked, run_id, cancel, network, idle, credential) = watched;
+            watch(process, parked, run_id, cancel, network, idle, credential);
         });
         if let Err(e) = self.start_turn(&mut live, r, cancel, begin, on_event) {
             abandon(&mut live);
@@ -1064,7 +1075,14 @@ impl ExternalRuntime {
                     "External runtimes were paused: offline mode, a locked vault or an emergency stop",
                 ));
             }
-            let v = live.protocol.next(&mut live.transport, cancel)?;
+            let v = match live.protocol.next(&mut live.transport, cancel) {
+                // The reply is complete; what went silent is work the vendor
+                // left running behind it.
+                Err(e) if e.code == "idle_timeout" && live.protocol.answered() => {
+                    return Ok(self.finish(live));
+                }
+                frame => frame?,
+            };
             if live
                 .credential
                 .as_ref()
@@ -1202,25 +1220,29 @@ impl ExternalRuntime {
                 {
                     live.text = aidex_events::redact_text(text).into_owned();
                 }
-                live.transport.stop();
-                // The vendor's work already ran: a snapshot that cannot be saved
-                // leaves the turn completed with a reference that is not resumable.
-                self.refresh_snapshot(live);
-                live.responded();
-                live.keep_credential();
-                if let Some(sync) = &live.credential {
-                    sync.release_lease();
-                }
-                let reference = self.reference(&live.protocol, &live.evidence);
-                // Frames are scrubbed one by one; the assembled text is scrubbed
-                // again for a credential split across streamed fragments.
-                let text = live.transport.scrub_text(std::mem::take(&mut live.text));
-                return Ok(RuntimeResponse {
-                    status: RuntimeStatus::Completed,
-                    runtime_ref: Some(reference),
-                    message: Some(aidex_providers::ChatMessage::assistant(text)),
-                });
+                return Ok(self.finish(live));
             }
+        }
+    }
+    /// End a completed turn: stop its tree and keep what it leaves.
+    fn finish(&self, live: &mut Live) -> RuntimeResponse {
+        live.transport.stop();
+        // The vendor's work already ran: a snapshot that cannot be saved
+        // leaves the turn completed with a reference that is not resumable.
+        self.refresh_snapshot(live);
+        live.responded();
+        live.keep_credential();
+        if let Some(sync) = &live.credential {
+            sync.release_lease();
+        }
+        let reference = self.reference(&live.protocol, &live.evidence);
+        // Frames are scrubbed one by one; the assembled text is scrubbed
+        // again for a credential split across streamed fragments.
+        let text = live.transport.scrub_text(std::mem::take(&mut live.text));
+        RuntimeResponse {
+            status: RuntimeStatus::Completed,
+            runtime_ref: Some(reference),
+            message: Some(aidex_providers::ChatMessage::assistant(text)),
         }
     }
     pub(crate) fn discover_models(
@@ -1417,7 +1439,7 @@ impl RuntimeExecutor for ExternalRuntime {
         self.release_run(run_id);
     }
     /// A launch parked for `run_id` whose request is still open and whose
-    /// tree still runs (not ended by its wall timeout, a crash, a cancel or
+    /// tree still runs (not ended by its idle limit, a crash, a cancel or
     /// the closed gate): what an `Approval` continuation needs.
     fn awaits_decision(&self, run_id: &str) -> bool {
         let open = (self.network)();
@@ -1489,6 +1511,7 @@ mod live_tests {
             Arc::new(AuthService::new(vault).unwrap()),
             Sandbox::locate(),
             Arc::new(|| true),
+            crate::transport::IDLE_LIMIT,
         );
         let r = RuntimeRequest {
             session_id: "probe".into(),

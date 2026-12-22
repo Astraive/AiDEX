@@ -24,6 +24,9 @@ pub(crate) struct Rpc {
     prompt: String,
     /// OMP answered the prompt command, so what settles now is this prompt.
     accepted: bool,
+    /// OMP completed the prompt, but work it runs in the background may still
+    /// add to the reply.
+    pub answered: bool,
     chunks: Chunks,
 }
 enum Reply {
@@ -94,6 +97,7 @@ impl Rpc {
     pub fn prompt(&mut self, t: &mut Transport, message: &str) -> Result<(), RuntimeError> {
         self.prompt = self.id();
         self.accepted = false;
+        self.answered = false;
         t.send(json!({"type":"prompt","id":self.prompt,"message":message}))
     }
     /// Send a command and wait for its response. A refused command is an
@@ -194,8 +198,8 @@ impl Rpc {
                     }
                     _ => return Err(failure(&frame["error"])),
                 }
-                // Work OMP still runs in the background may add to the reply;
-                // `session_settled` follows once it is done.
+                // `session_settled` follows once the background work is done.
+                self.answered = true;
                 Ok(frame["sessionSettled"] != false)
             }
             Some("session_settled") => Ok(self.accepted),

@@ -91,6 +91,13 @@ if driver=='omp':
             if scenario=='chunks':
                 chunks({'type':'message_update','assistantMessageEvent':{'type':'text_delta','contentIndex':0,'delta':'hello'},'message':{'role':'assistant'},'messageId':'msg-2'})
             else: text('hello')
+            if scenario=='silent': time.sleep(60)
+            if scenario.startswith('active-'):
+                # A command that prints now and then for this many seconds.
+                end=time.monotonic()+float(scenario[7:]); step=min(5,float(scenario[7:])/20)
+                while time.monotonic()<end:
+                    time.sleep(step)
+                    send({'type':'tool_execution_update','toolCallId':'tool-1','toolName':'bash','args':{'command':'build'},'partialResult':{'content':[{'type':'text','text':'working'}],'details':{}}})
             if scenario=='cut_chunks':
                 send({'type':'rpc_chunk','chunkId':'chunk-1','index':0,'count':2,'byteLength':2097152,'data':'e30='})
             # Neither a failed extension nor another widget ends the turn.
@@ -99,6 +106,9 @@ if driver=='omp':
             if scenario=='background': result(r,settled=False)
             time.sleep(.03)
             text(' world')
+            if scenario=='server':
+                # The agent started something that keeps running.
+                result(r,settled=False); time.sleep(60)
             if scenario!='background': result(r)
             send({'type':'session_settled'})
 if driver=='pi':

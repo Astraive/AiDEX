@@ -534,6 +534,10 @@ impl Protocol {
         }
         (v.get("id").is_some() && v.get("method").is_some()).then(|| json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"AiDEX does not implement this client method"}}))
     }
+    /// Whether the reply is complete although the turn is still open.
+    pub fn answered(&self) -> bool {
+        self.omp.answered
+    }
     pub fn completed(&mut self, v: &Value) -> Result<bool, RuntimeError> {
         if self.driver == Driver::Omp {
             return self.omp.completed(v);

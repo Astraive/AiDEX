@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 struct Fixture {
     root: tempfile::TempDir,
@@ -91,6 +92,10 @@ fn peer(scenario: &str) -> Fixture {
     )
 }
 impl Fixture {
+    fn idle_after(mut self, limit: Duration) -> Self {
+        self.manager = self.manager.with_idle_limit(limit);
+        self
+    }
     fn request(&self, message: &str) -> RuntimeRequest {
         RuntimeRequest {
             session_id: "session-1".into(),
@@ -260,4 +265,36 @@ fn a_model_omp_does_not_know_is_named_as_the_problem() {
         omp.received().last().unwrap(),
         &json!({"type":"prompt","id":"aidex-6","message":"\nuser: hello"})
     );
+}
+#[test]
+fn a_run_lasts_as_long_as_it_shows_activity() {
+    let limit = Duration::from_secs(2);
+    let omp = peer("active-6").idle_after(limit);
+    let started = Instant::now();
+    assert_eq!(omp.turn().unwrap(), "hello world");
+    assert!(started.elapsed() > 2 * limit);
+}
+#[test]
+fn a_silent_run_ends_with_its_own_error() {
+    let omp = peer("silent").idle_after(Duration::from_secs(2));
+    let started = Instant::now();
+    assert_eq!(omp.turn().unwrap_err().code, "idle_timeout");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(omp.manager.process_registry().is_empty());
+}
+#[test]
+fn a_complete_reply_survives_silent_background_work() {
+    let omp = peer("server").idle_after(Duration::from_secs(2));
+    assert_eq!(omp.turn().unwrap(), "hello world");
+    assert!(omp.manager.process_registry().is_empty());
+}
+/// The limit in use, against the five minutes every run once ended at.
+#[test]
+#[ignore = "takes more than five minutes"]
+fn a_run_of_more_than_five_minutes_completes() {
+    let omp = peer("active-320");
+    let started = Instant::now();
+    assert_eq!(omp.turn().unwrap(), "hello world");
+    println!("completed after {} s", started.elapsed().as_secs());
+    assert!(started.elapsed() > Duration::from_secs(320));
 }

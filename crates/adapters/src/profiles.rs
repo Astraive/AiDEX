@@ -5,7 +5,7 @@ use crate::{
     runtime::NetworkGate,
     snapshot,
     state::{State, error},
-    transport::Transport,
+    transport::{Idle, Transport},
 };
 use aidex_native_sessions::{RuntimeError, digest};
 use aidex_sandbox::{
@@ -288,6 +288,7 @@ impl Accounts {
                 true,
             )?,
             vec![],
+            Idle::new(LOGIN_TIMEOUT),
         );
         let mut random = [0u8; 24];
         getrandom::fill(&mut random)
