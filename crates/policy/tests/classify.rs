@@ -451,6 +451,133 @@ fn workspace_programs_and_code_loading_overrides_are_never_low() {
 }
 
 #[test]
+fn options_that_run_code_or_write_files_are_never_low() {
+    let raised = [
+        "sed '1e ./x' f",
+        "sed 's/a/b/e' f",
+        "sed 's/a/b/ge' f",
+        "sed 's/a/b/w out' f",
+        "sed -n 'w out' f",
+        "sed '1!W out' f",
+        "sed '/a\\/b/,$e ./x' f",
+        "sed 'p;e ./x' f",
+        "sed '/x/{p;e ./x\n}' f",
+        "sed 's|a|b|;1e ./x' f",
+        "sed 'y/a/b/;e' f",
+        "sed -e p -e '1e ./x' f",
+        "sed f -e '1e ./x'",
+        "sed -ne '1e ./x' f",
+        "sed -n --expression='1e ./x' f",
+        "sed --expr '1e ./x' f",
+        "sed -f script.sed f",
+        "sed -ni p f",
+        "sed -Ei.bak s/a/b/ f",
+        "sed -I '' s/a/b/ f",
+        "sed --in-pl s/a/b/ f",
+        "sed \"s/a/$x/\" f",
+        "sed -n \"${n}p\" f",
+        "sed \"$script\" f",
+        "sed 's/a/b' f",
+        "sort --compress-program=./x f",
+        "sort --comp ./x f",
+        "sort -o out f",
+        "sort -uoout f",
+        "sort --output=out f",
+        "uniq in out",
+        "man -P ./x ls",
+        "man -aP./x ls",
+        "man --pager=./x ls",
+        "man --pag ./x ls",
+        "man -H./x ls",
+        "man --html=./x ls",
+        "man -C ./man.conf ls",
+        "man --config-file=./man.conf ls",
+        "rg --pre ./x foo",
+        "rg --pre=./x foo",
+        "rg --hostname-bin ./x foo",
+        "rg --hostname-bin=./x foo",
+        "ag --pager ./x foo",
+        "ack --pager=./x foo",
+        "ack --ackrc=./x foo",
+        "awk 'BEGIN { \"./x\" | getline }'",
+        "awk '{ print | \"./x\" }' f",
+        "awk '{ print > \"out\" }' f",
+        "awk 'BEGIN { system (\"./x\") }'",
+        "awk -f prog.awk f",
+        "awk -fprog.awk f",
+        "gawk -i inplace '{ print }' f",
+        "gawk -l ./ext '{ print }' f",
+        "gawk '@load \"./ext\"' f",
+        "less -o out f",
+        "less '+!./x' f",
+        "tree -o out",
+        "xxd in out",
+        "xxd -r in out",
+        "yq -i '.a = 1' f.yml",
+        "yq --inplace '.a = 1' f.yml",
+        "find . -fprintf out '%p'",
+        "find . -fprint out",
+        "find . -fls out",
+        "openssl enc -d -a -in x -out y",
+    ];
+    for line in raised {
+        let result = classify_shell(line, UNIX);
+        assert!(result.risk >= Medium, "{line}: {result:#?}");
+    }
+    for line in [
+        "sed -n 5,10p f",
+        "sed -n '5,10p;10q' f",
+        "sed -n -e 5p -e '20,$p' f",
+        "sed -n '$p' f",
+        "sed 's/foo/bar/' f",
+        "sed -E 's/(a|b)+$/\\1/gI; /^#/d' f",
+        "sed 's|/usr/|/opt/|g' f",
+        "sed '/start/,/end/!d' f",
+        "sed -n '/fn main/,+20p' f",
+        "sed '1~2 { s/a/b/2 ; p }' f",
+        "sed -rn '\\,a,{=;p}' f",
+        "sed 'y/abc/ABC/' f",
+        "sed --quiet '$!N;P;D' f",
+        "echo x | sed 's/x/y/'",
+        "sort -t : -k 2,2n f",
+        "sort -to f",
+        "sort -u f | uniq -c",
+        "uniq -f 1 f",
+        "uniq -c - ",
+        "man ls",
+        "man -k print",
+        "man 3 printf",
+        "rg -n --pre-glob '*.pdf' foo src",
+        "rg -e '--pre' src",
+        "rg -- --pre src",
+        "ag foo",
+        "awk '{ print $1 }' f",
+        "awk -F: -v n=2 '$1 == n || NR >= 3 { printf \"%s\", $NF }' f",
+        "less -N f",
+        "tree -L 2",
+        "xxd -l 16 in",
+        "yq .a f.yml",
+        "find . -name x -print",
+        "echo aGk= | openssl base64 -d",
+    ] {
+        let result = classify_shell(line, UNIX);
+        assert_eq!(result.risk, Low, "{line}: {result:#?}");
+    }
+    let edits = classify_shell("sed -ni p f", UNIX);
+    assert!(edits.writes);
+    assert!(!classify_shell("sed -n 5p f", UNIX).writes);
+    check(&[
+        case("sort /o out.txt in.txt", WINDOWS, Medium, &[]),
+        case("certutil -decode in.b64 out.exe", WINDOWS, Medium, &[]),
+        case("Get-ChildItem | sort Name", WINDOWS, Low, &[]),
+        case("RIPGREP_CONFIG_PATH=./rc rg x", UNIX, High, &[]),
+        case("ACKRC=./rc ack x", UNIX, High, &[]),
+        case("npm version patch", UNIX, Medium, &[]),
+        case("npm version", UNIX, Low, &[]),
+    ]);
+}
+
+#[test]
 fn choosing_a_plain_pager_is_not_code_loading() {
     check(&[
         case("GIT_PAGER=cat git log", UNIX, Low, &[GitRead]),

@@ -78,6 +78,27 @@ pub(super) fn leading<'a>(args: &'a [String], spec: Spec) -> Options<'a> {
     parsed
 }
 
+/// Parse options that may stand between operands, as GNU programs accept them, and
+/// collect the operands.
+pub(super) fn permuted(args: &[String], spec: Spec) -> (Options<'_>, Vec<&str>) {
+    let mut parsed = Options::default();
+    let mut operands = Vec::new();
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        index += 1;
+        if arg == "--" {
+            operands.extend(args[index..].iter().map(String::as_str));
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            operands.push(arg);
+        } else if option(arg, args.get(index), spec, &mut parsed.given) {
+            index += 1;
+        }
+    }
+    (parsed, operands)
+}
+
 /// Record the options in `arg`; whether the last one takes `next` as its value.
 fn option<'a>(
     arg: &'a str,

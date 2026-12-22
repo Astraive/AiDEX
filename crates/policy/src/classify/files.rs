@@ -177,6 +177,10 @@ fn find(args: &[String], ctx: &mut Ctx<'_>) {
         }
         ctx.raise(ShellRisk::High, "deletes matched files");
     }
+    if has_flag(args, &["-fprint", "-fprint0", "-fprintf", "-fls"]) {
+        ctx.acc.writes();
+        ctx.raise(ShellRisk::Medium, "writes a list of files");
+    }
     let mut rest = args;
     let mut executes = false;
     while let Some(start) = rest

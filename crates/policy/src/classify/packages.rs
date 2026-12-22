@@ -135,6 +135,10 @@ fn node(program: &str, args: &[String], ctx: &mut Ctx<'_>) {
             ctx.acc.writes();
             ctx.raise(ShellRisk::Medium, "removes project packages");
         }
+        Some("version") if args.iter().filter(|arg| !arg.starts_with('-')).count() > 1 => {
+            ctx.acc.writes();
+            ctx.raise(ShellRisk::Medium, "runs version scripts and tags a release");
+        }
         Some(
             "view" | "info" | "ls" | "list" | "outdated" | "why" | "help" | "version" | "search"
             | "explain" | "pm",

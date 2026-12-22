@@ -103,7 +103,7 @@ pub(super) fn variable(name: &str, ctx: &mut Ctx<'_>) {
         "PROMPT_COMMAND",
         "RIPGREP_CONFIG_PATH",
     ];
-    const LOADERS: [&str; 3] = ["LD_", "DYLD_", "GIT_"];
+    const LOADERS: [&str; 4] = ["LD_", "DYLD_", "GIT_", "ACK"];
     // Read only by language runtimes and package managers, which matter to the
     // otherwise read-only `npm ls` or `pip list`.
     const RUNTIMES: [&str; 15] = [
