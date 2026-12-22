@@ -497,7 +497,9 @@ impl SessionStore {
     /// Use one step of the run's budget for an inference retry and count it in
     /// [`Run::inference_retries`], in one transaction. Refused, with nothing
     /// written, once the run has used `max_steps` steps or is no longer active
-    /// (a cancel stops further retries). Returns the run's retry count.
+    /// (a cancel stops further retries), or once its task or task graph has no
+    /// step to spare ([`TaskGraph::can_start_pending`]). Returns the run's
+    /// retry count.
     pub fn reserve_inference_retry(&self, run_id: &str) -> Result<u32, StoreError> {
         let session = self.session_of(run_id)?;
         self.update(&session, |s| {
