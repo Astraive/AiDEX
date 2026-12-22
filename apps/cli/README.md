@@ -113,13 +113,13 @@ Skill commands use the daemon's `skill.*` methods (all with `--drive PATH` and `
 - `aidex skills show <ID>` prints the skill's details, front matter, and redacted instructions; control characters in skill text are replaced before printing.
 - `aidex skills enable <ID>` / `aidex skills disable <ID>` record the decision in `private_config/skills.toml`. Project and repo skills start disabled and need `--workspace`; a skill with an error cannot be enabled (exit 2).
 
-`aidex` and `aidex chat` open Oh My Pi's interactive terminal UI. AiDEX passes `--approval-mode always-ask`, disables OMP extensions, MCP, LSP, skills, session persistence, and automatic title generation, and requests a limited tool set. OMP still owns its CLI tool lifecycle and approval implementation; this is not an AiDEX sandbox or policy boundary.
+`aidex` and `aidex chat` open Oh My Pi's interactive terminal UI. AiDEX passes `--approval-mode always-ask`, disables OMP extensions, LSP, skills, session persistence, and automatic title generation, and requests a limited tool set. OMP 18.8.7 has no option that turns MCP off, so AiDEX lays a `--config` overlay (`mcp.enableProjectConfig: false`) over it: servers named by a project's files are not started, while servers in the user's own OMP configuration still are. OMP still owns its CLI tool lifecycle and approval implementation; this is not an AiDEX sandbox or policy boundary.
 
 `aidex run` is headless, in-memory, and strictly restricts OMP SDK tools to `read`, `grep`, and `glob` (`restrictToolNames: true`). It disables MCP, LSP, extensions, custom tools, and skills. Writes and shell execution are not exposed in this mode.
 
 Interactive chat uses the user's existing OMP provider credentials. Configure them with `bun run login:omp`; model access still requires a provider account or API key.
 
-The source-tree `aidex run` adapter is `apps/cli/src/run.ts`. Packaged binaries must ship that script and set `AIDEX_RUNNER`; `AIDEX_BUN` can select a non-default Bun executable.
+The source-tree `aidex run` adapter is `apps/cli/src/run.ts`; debug builds find it in the checkout they were compiled from. Release builds hold no build path: ship that script and set `AIDEX_RUNNER`; `AIDEX_BUN` can select a non-default Bun executable.
 ## Machine-readable output
 
 The global `--json` flag makes `init`, `status`, `daemon start|status|stop`, `events show`, `vault ...`, `workspace ...`, `update ...`, `doctor`, and `agent list` print exactly one compact JSON document on stdout. Failures never write to stdout: with `--json` the error is a single JSON line on stderr,
