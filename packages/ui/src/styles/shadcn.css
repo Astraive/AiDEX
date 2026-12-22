@@ -80,6 +80,7 @@
   --color-sidebar-ring: var(--sidebar-ring);
 
   /* AiDEX names shadcn has no equivalent for. */
+  --color-primary-hover: var(--aidex-color-accent-hover);
   --color-link: var(--aidex-color-link);
   --color-success: var(--aidex-color-success);
   --color-warning: var(--aidex-color-warning);

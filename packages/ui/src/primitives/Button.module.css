@@ -74,7 +74,7 @@
 }
 
 .primary:hover:not(:disabled, [aria-disabled="true"]) {
-  background: var(--aidex-color-focus);
+  background: var(--aidex-color-accent-hover);
 }
 
 .tonal {

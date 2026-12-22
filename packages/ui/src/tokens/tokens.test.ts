@@ -20,7 +20,10 @@ const INLINE_COMPONENT_VARIABLES = [/^--aidex-popover-(available|anchor)-[a-z]+$
 /** Families that define the visual identity. They must not drift while sizing changes. */
 const IDENTITY = /^--aidex-(color|chart|font|brand)-/;
 
-/** Declarations at 1bfb684, in order: tokens.css `:root`, then the `html[data-theme="light"]` block. */
+/**
+ * The agreed identity values, in order: tokens.css `:root`, then the `html[data-theme="light"]` block.
+ * A change here changes how every screen looks, so make it on purpose and look at the screens.
+ */
 const FROZEN_ROOT = [
   "--aidex-color-bg: #09090a",
   "--aidex-color-surface: #0b0c0d",
@@ -36,6 +39,7 @@ const FROZEN_ROOT = [
   "--aidex-color-text-muted: #9aa6b6",
   "--aidex-color-accent: #1a8cff",
   "--aidex-color-accent-border: color-mix(in srgb, var(--aidex-color-accent) 80%, black)",
+  "--aidex-color-accent-hover: color-mix(in srgb, var(--aidex-color-accent) 75%, white)",
   "--aidex-color-accent-soft: color-mix(in srgb, var(--aidex-color-accent) 12%, var(--aidex-color-bg))",
   "--aidex-color-accent-subtle-border: color-mix(in srgb, var(--aidex-color-accent) 40%, var(--aidex-color-bg))",
   "--aidex-color-on-accent: #04111d",
@@ -162,12 +166,13 @@ function definedTokens(): Set<string> {
 }
 
 describe("tokens", () => {
-  test("every var(--aidex-*) used in packages/ui/src is defined", () => {
+  test("every --aidex-* variable used in packages/ui/src is defined", () => {
     const defined = definedTokens();
     const missing: string[] = [];
     for (const path of sourceFiles(SRC)) {
       const text = path.endsWith(".css") ? stripComments(read(path)) : read(path);
-      for (const match of text.matchAll(/var\(\s*(--aidex-[a-z0-9-]+)/g)) {
+      // `var(--aidex-…)`, and Tailwind's shorthand for it in a class such as `h-(--aidex-control-md)`.
+      for (const match of text.matchAll(/(?:var|-)\(\s*(--aidex-[a-z0-9-]+)/g)) {
         const name = match[1];
         if (defined.has(name) || INLINE_COMPONENT_VARIABLES.some((pattern) => pattern.test(name))) continue;
         missing.push(`${relative(SRC, path).replace(/\\/g, "/")}: ${name}`);
@@ -180,7 +185,7 @@ describe("tokens", () => {
     );
   });
 
-  test("colour, chart, font and brand declarations match 1bfb684", () => {
+  test("color, chart, font and brand declarations match the agreed values", () => {
     const root = block(read(TOKENS_CSS), ":root").declarations.filter(([name]) => IDENTITY.test(name));
     assert.deepEqual(
       root.map(([name, value]) => `${name}: ${value}`),

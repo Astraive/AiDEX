@@ -20,6 +20,8 @@
   /* Accent and status. The accent family derives from one color so it can be changed at runtime. */
   --aidex-color-accent: #1a8cff;
   --aidex-color-accent-border: color-mix(in srgb, var(--aidex-color-accent) 80%, black);
+  /* Hover fill of accent-filled controls. Lighter, never see-through: `on-accent` text is dark. */
+  --aidex-color-accent-hover: color-mix(in srgb, var(--aidex-color-accent) 75%, white);
   --aidex-color-accent-soft: color-mix(in srgb, var(--aidex-color-accent) 12%, var(--aidex-color-bg));
   --aidex-color-accent-subtle-border: color-mix(in srgb, var(--aidex-color-accent) 40%, var(--aidex-color-bg));
   --aidex-color-on-accent: #04111d;

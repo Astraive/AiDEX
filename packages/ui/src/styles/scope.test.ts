@@ -8,10 +8,6 @@ import { fileURLToPath } from "node:url";
 
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 
-/** Joined here because Tailwind also reads this file: written whole, the classes would end up in the real CSS. */
-const APP_CLASSES = [["bg", "fuchsia", "500"].join("-"), ["p", "[13px]"].join("-")].join(" ");
-const SHARED_CLASSES = ["bg-primary", ["p", "[17px]"].join("-")].join(" ");
-
 type PostCss = (plugins: unknown[]) => { process(css: string, options: { from: string }): Promise<{ css: string }> };
 
 /** Compiles `<root>/packages/ui/src/styles.css` the way an app in `<root>/apps/desktop` does. */
@@ -42,8 +38,9 @@ describe("utility scope", () => {
       });
     }
     symlinkSync(join(PACKAGE, "node_modules"), join(ui, "node_modules"), "junction");
-    writeFileSync(join(ui, "src", "Shared.tsx"), `export const a = <i className="${SHARED_CLASSES}" />;\n`);
-    writeFileSync(join(app, "Screen.tsx"), `export const b = <i className="${APP_CLASSES}" />;\n`);
+    writeFileSync(join(ui, "src", "Shared.tsx"), 'export const a = <i className="bg-primary p-[17px]" />;\n');
+    writeFileSync(join(ui, "src", "Shared.test.tsx"), 'export const t = <i className="bg-lime-500" />;\n');
+    writeFileSync(join(app, "Screen.tsx"), 'export const b = <i className="bg-fuchsia-500 p-[13px]" />;\n');
     css = await compile(root);
   });
 
@@ -57,6 +54,10 @@ describe("utility scope", () => {
   test("a class used only in an app produces no CSS", () => {
     assert.doesNotMatch(css, /fuchsia/);
     assert.doesNotMatch(css, /padding:\s*13px/);
+  });
+
+  test("a class used only in a test produces no CSS", () => {
+    assert.doesNotMatch(css, /lime/);
   });
 
   test("utilities read the live tokens instead of copied values", () => {

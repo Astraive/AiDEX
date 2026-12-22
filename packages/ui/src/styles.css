@@ -13,6 +13,7 @@
 @import "./styles/shadcn.css";
 
 @source "./**/*.{ts,tsx}";
+@source not "./**/*.test.{ts,tsx}";
 
 html {
   color-scheme: dark;
