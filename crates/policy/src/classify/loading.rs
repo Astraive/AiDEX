@@ -57,10 +57,23 @@ pub(super) fn program_path(word: &str, ctx: &mut Ctx<'_>) {
 /// Raise the risk of `NAME=value` words that change which code runs.
 pub(super) fn assignments<'a>(words: impl IntoIterator<Item = &'a String>, ctx: &mut Ctx<'_>) {
     for word in words {
-        if let Some(name) = assignment_name(word) {
+        let Some(name) = assignment_name(word) else {
+            continue;
+        };
+        // `NAME+=value` appends to a value this line does not show.
+        let value = word[name.len()..].strip_prefix('=');
+        if !(PAGERS.contains(&name) && value.is_some_and(plain_pager)) {
             variable(name, ctx);
         }
     }
+}
+
+/// Variables that name a pager.
+const PAGERS: [&str; 3] = ["PAGER", "GIT_PAGER", "MANPAGER"];
+
+/// Whether a pager setting names a pager from the system directories and nothing else.
+pub(super) fn plain_pager(value: &str) -> bool {
+    matches!(value, "cat" | "less" | "more")
 }
 
 /// Raise the risk of setting the environment variable `name`.

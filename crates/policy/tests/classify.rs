@@ -319,6 +319,30 @@ fn workspace_programs_and_code_loading_overrides_are_never_low() {
 }
 
 #[test]
+fn choosing_a_plain_pager_is_not_code_loading() {
+    check(&[
+        case("GIT_PAGER=cat git log", UNIX, Low, &[GitRead]),
+        case("PAGER=cat git diff", UNIX, Low, &[GitRead]),
+        case("env PAGER='less' git log", UNIX, Low, &[GitRead]),
+        case("MANPAGER=cat man ls", UNIX, Low, &[]),
+        case("git -c core.pager=cat log", UNIX, Low, &[GitRead]),
+        case("git -c pager.log=false log", UNIX, Low, &[GitRead]),
+        case("export PAGER=cat; git log", UNIX, Medium, &[GitRead]),
+        case("set PAGER=cat& git log", WINDOWS, Medium, &[GitRead]),
+        // Anything else still names a program to run.
+        case("PAGER=./cat git log", UNIX, High, &[]),
+        case("PAGER='cat; ./x' git log", UNIX, High, &[]),
+        case("PAGER=$(echo ./x) git log", UNIX, High, &[]),
+        case("PAGER+=cat git log", UNIX, High, &[]),
+        case("LD_PRELOAD=cat git log", UNIX, High, &[]),
+        case("GIT_EXTERNAL_DIFF=cat git diff", UNIX, High, &[]),
+        case("git -c core.pager='less -R; ./x' log", UNIX, High, &[]),
+        case("git -c alias.pager=cat pager", UNIX, High, &[]),
+        case("git --config-env=core.pager=cat log", UNIX, High, &[]),
+    ]);
+}
+
+#[test]
 fn disk_and_raw_device_commands_imply_hard_actions() {
     check(&[
         case("mkfs.ext4 /dev/sdb1", UNIX, Destructive, &[DiskFormat]),

@@ -1,7 +1,7 @@
 //! Git subcommand classification.
 
 use super::{
-    net,
+    loading, net,
     programs::{Ctx, has_flag, operands, short_flags},
     shell::ShellRisk,
 };
@@ -30,7 +30,10 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
         }
         index += 1;
         let configures = match arg.as_str() {
-            "-c" | "--config-env" => args.get(index).is_some_and(|value| executable_key(value)),
+            "-c" => args
+                .get(index)
+                .is_some_and(|value| executable_key(value) && !selects_plain_pager(value)),
+            "--config-env" => args.get(index).is_some_and(|value| executable_key(value)),
             _ => {
                 arg.starts_with("--exec-path=")
                     || arg
@@ -72,6 +75,16 @@ fn runs_helper(sub: &str, rest: &[String]) -> bool {
         "ls-remote" => options.any(|arg| arg.starts_with("--up") || arg.starts_with("--ex")),
         _ => options.any(|arg| arg.len() >= 5 && "--ext-diff".starts_with(arg.as_str())),
     }
+}
+
+/// `core.pager=cat` and `pager.<command>=<boolean or plain pager>`.
+fn selects_plain_pager(setting: &str) -> bool {
+    setting.split_once('=').is_some_and(|(key, value)| {
+        let key = key.to_ascii_lowercase();
+        let per_command = key.starts_with("pager.");
+        (per_command || key == "core.pager") && loading::plain_pager(value)
+            || per_command && matches!(value, "true" | "false")
+    })
 }
 
 /// Whether a configuration key (or `key=value`) names a command git runs, or a file
