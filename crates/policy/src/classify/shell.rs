@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
+    keywords,
     lexer::{Dialect, lex},
     network::{NetworkTarget, classify_network},
     programs::{SegmentFacts, classify_segment},
@@ -111,17 +112,26 @@ pub(crate) fn classify_text(text: &str, dialect: Dialect, depth: usize, acc: &mu
     if lexed.substitution {
         acc.raise(ShellRisk::Medium, "uses command substitution");
     }
+    if lexed.function {
+        acc.raise(ShellRisk::High, keywords::FUNCTION_REASON);
+    }
     for inner in &lexed.embedded {
         classify_text(inner, dialect, depth + 1, acc);
     }
     let mut pipeline = SegmentFacts::default();
+    // Open compound commands that read a pipe: every command inside reads it too.
+    let mut fed = 0_isize;
     for segment in &lexed.segments {
-        if !segment.piped {
+        let piped = segment.piped || fed > 0;
+        if piped && dialect == Dialect::Posix {
+            fed = (fed + keywords::nesting(&segment.words)).max(0);
+        }
+        if !piped {
             pipeline = SegmentFacts::default();
         }
         let mut facts = SegmentFacts::default();
         classify_segment(segment, dialect, depth, acc, &mut facts);
-        if segment.piped && facts.stdin_executor {
+        if piped && facts.stdin_executor {
             acc.raise(ShellRisk::Medium, "pipes data into an interpreter");
             if pipeline.fetcher {
                 acc.raise(
@@ -235,6 +245,17 @@ impl Accumulator {
     }
 
     fn finish(mut self) -> ShellClassification {
+        // Privacy and network floors apply to implied actions, so every network effect
+        // needs one that carries it.
+        self.network |= !self.targets.is_empty();
+        if self.network
+            && !self
+                .implied
+                .iter()
+                .any(|action| action.is_network_bearing())
+        {
+            self.imply(Action::NetworkRequest);
+        }
         if self.fetcher && self.evaluator {
             self.raise(ShellRisk::High, "evaluates remotely fetched code");
         }

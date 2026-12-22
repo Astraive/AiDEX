@@ -10,7 +10,7 @@ use aidex_policy::{
 use aidex_sandbox::{Sandbox, SandboxLevel};
 use aidex_tools::{
     ExecutionPermit, PermitIssuer, PlanFingerprint, ToolContext, ToolError, ToolId, ToolOutput,
-    ToolPlan, ToolRegistry,
+    ToolPlan, ToolRegistry, sandbox_can_contain,
 };
 use aidex_workspace::{WorkspaceHandle, WorkspaceRegistry};
 use std::{
@@ -366,6 +366,16 @@ impl Broker {
         {
             level = level.max(SandboxLevel::Restricted);
         }
+        // Classification misses programs that use the network, so with networking off
+        // every command runs where the sandbox denies it, if this host has one.
+        if plan.facts().command.is_some()
+            && self.network_context(profile).map_or(true, |context| {
+                context.effective_network_mode() == NetworkMode::Offline
+            })
+            && sandbox_can_contain(&self.sandbox)
+        {
+            level = level.max(SandboxLevel::Restricted);
+        }
         let launcher = self.launcher(
             plan.fingerprint(),
             level,
@@ -443,7 +453,7 @@ impl Broker {
         path: &str,
     ) -> Result<(), String> {
         const PROTECTED: &str = "the call could not be planned for a protected path";
-        let scope = aidex_tools::path_scope(handle.root(), path).map_err(|_| PROTECTED)?;
+        let scopes = aidex_tools::path_scopes(handle.root(), path).map_err(|_| PROTECTED)?;
         let action = self
             .tools
             .descriptor(tool)
@@ -463,7 +473,7 @@ impl Broker {
                 aidex_policy::Intent::new(action, session.clone(), "check a planning error")
                     .with_workspace(handle.id().clone())
                     .with_tool(tool.entity_id().clone());
-            intent.attributes.paths = vec![scope.clone()];
+            intent.attributes.paths = scopes.clone();
             evaluate(&policies, &context, &intent)
         };
         let read = decide(aidex_policy::Action::FsRead);

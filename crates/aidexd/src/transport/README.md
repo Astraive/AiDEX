@@ -10,6 +10,9 @@ this file describes how the transport enforces them.
 - The listener accepts only loopback peers and at most `max_connections`
   (64) concurrent connections, counting ones still handshaking. Extra
   connections receive one `server_busy` (-32013) error line and are closed.
+  When the process runs out of file descriptors (or the system out of socket
+  memory), a new connection waits in the backlog until one is free; the daemon
+  keeps serving.
 - Each connection has a reader thread and a writer thread. The reader frames
   lines (at most 1 MiB, `\n`-terminated, blank lines ignored), runs the
   handshake, and dispatches requests to the `Router` sequentially. The writer
@@ -57,6 +60,8 @@ On `daemon.stop`, `DaemonHandle::stop`, or drive removal the listener stops
 accepting, every connection gets `aidex.closing` (`shutting_down`, -32014) and
 drains its in-flight response, connections still open after
 `shutdown_grace` (5 s) are force-closed, and the endpoint file is removed.
+The port stays bound without accepting until then, so a client that connects
+meanwhile gets no answer and is disconnected when the daemon is done.
 
 ## Limits of this design
 

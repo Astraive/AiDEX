@@ -651,6 +651,15 @@ impl NativeEngine {
             },
             cancel,
         );
+        // Only a completed turn's message replaces what was streamed: any
+        // other ending keeps the text since the last save. A store that
+        // cannot be written (a locked vault) does not change that ending.
+        let completed = matches!(&result, Ok(response) if response.status == RuntimeStatus::Completed)
+            && problem.is_none()
+            && !cancel.is_stopped();
+        if !completed {
+            let _ = self.flush_partial(&mut turn);
+        }
         Attempt {
             result,
             problem,
@@ -659,6 +668,20 @@ impl NativeEngine {
             partial: turn.partial,
             approval: turn.approval,
         }
+    }
+    /// Save the text streamed since the last save, if any.
+    fn flush_partial(&self, turn: &mut Turn) -> Result<(), String> {
+        if turn.partial.len() > turn.saved {
+            if turn.index.is_some() {
+                self.store.update(&turn.run.session_id, |s| {
+                    turn.write_partial(s);
+                    Ok(())
+                })?;
+            }
+            turn.last = Instant::now();
+            turn.saved = turn.partial.len();
+        }
+        Ok(())
     }
     fn runtime_event(
         &self,
@@ -702,10 +725,10 @@ impl NativeEngine {
                 Ok(RuntimeControl::Continue)
             }
             RuntimeEvent::TextDelta { text } => {
-                turn.partial.push_str(text);
-                if turn.partial.len() > RUNTIME_OUTPUT_BYTES {
+                if turn.partial.len() + text.len() > RUNTIME_OUTPUT_BYTES {
                     return Err("runtime text exceeds output bound".into());
                 }
+                turn.partial.push_str(text);
                 if let Some(scope) = &turn.scope {
                     if let Some(agent_id) = &turn.agent_id {
                         let _ = self.events.emit(
@@ -725,17 +748,7 @@ impl NativeEngine {
                 if turn.last.elapsed() >= Duration::from_millis(100)
                     || turn.partial.len() - turn.saved >= 4096
                 {
-                    if let Some(index) = turn.index {
-                        let partial = &turn.partial;
-                        self.store.update(session, |s| {
-                            if let Some(message) = s.messages.get_mut(index) {
-                                message.content = partial.clone();
-                            }
-                            Ok(())
-                        })?;
-                    }
-                    turn.last = Instant::now();
-                    turn.saved = turn.partial.len();
+                    self.flush_partial(turn)?;
                 }
                 Ok(RuntimeControl::Continue)
             }
@@ -885,8 +898,9 @@ impl NativeEngine {
                     runtime_request_id: Some(request_id.clone()),
                     runtime_ref: Some(runtime_ref.clone()),
                 };
-                // The approval and the reference to continue from are saved
-                // together, before the runtime pauses.
+                // The approval, the reference to continue from, and the text
+                // streamed so far are saved together, before the runtime
+                // pauses.
                 self.store.update(session, |s| {
                     if s.approvals
                         .iter()
@@ -907,8 +921,10 @@ impl NativeEngine {
                         s.runtime_ref = Some(runtime_ref.clone());
                     }
                     s.approvals.push(approval.clone());
+                    turn.write_partial(s);
                     Ok(())
                 })?;
+                turn.saved = turn.partial.len();
                 if let Some(live) = relock(&self.live).get_mut(id) {
                     live.approvals.push(approval.id.clone());
                 }
@@ -1172,6 +1188,14 @@ struct Turn<'a> {
     /// The identity `SessionStarted` reported in this attempt.
     started: Option<Value>,
     approval: Option<EventKind>,
+}
+impl Turn<'_> {
+    /// Put the text streamed so far into the root run's placeholder.
+    fn write_partial(&self, s: &mut SessionDetail) {
+        if let Some(message) = self.index.and_then(|index| s.messages.get_mut(index)) {
+            message.content = self.partial.clone();
+        }
+    }
 }
 
 fn event_id(prefix: &str, value: &str) -> Result<EntityId, String> {

@@ -100,3 +100,22 @@ export function resolveConversationModel(
   if (local) return { key: nativeModelKey(local.model), model: local, state: "ready", origin: "local" };
   return { key: null, state: "none", origin: "none" };
 }
+
+/**
+ * Whether the page names an installed local model it can only learn from `inference.catalog`: the
+ * conversation's own model while it is not running, or one to suggest when no model can be chosen.
+ * Any other conversation must not ask: the catalog can hash every installed model.
+ */
+export function needsLocalCatalog(input: {
+  state: ConversationModelState;
+  /** Whether any model can be chosen at all. */
+  hasModels: boolean;
+  /** The conversation or the model list is still being read, so `state` may still change. */
+  loading: boolean;
+  inference: Pick<InferenceStatus, "state"> | undefined;
+}): boolean {
+  // Until the first status, a running local model reads as stopped too.
+  if (input.loading || !input.inference) return false;
+  if (input.state === "local-stopped") return true;
+  return input.state === "none" && !input.hasModels && input.inference.state === "stopped";
+}

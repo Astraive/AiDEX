@@ -268,8 +268,13 @@ fn gemini(r: &ChatRequest) -> Result<(String, Value), ProviderError> {
                     .and_then(|v| v.get("gemini"))
                     .and_then(|v| v.get("part"))
                 {
+                    // A call without arguments may omit `args`.
+                    let same_args = match &original["functionCall"]["args"] {
+                        Value::Null => args == json!({}),
+                        original => *original == args,
+                    };
                     if original["functionCall"]["name"] != call.name
-                        || original["functionCall"]["args"] != args
+                        || !same_args
                         || original["functionCall"]
                             .get("id")
                             .is_some_and(|id| id != &call.id)

@@ -14,7 +14,11 @@ use crate::{
     migration::migrate_v1_manifest,
     paths::create_dirs_beneath,
     platform::{available_bytes, is_windows_drive_root, require_removable},
+    staged::{remove_staged, sync_directory, write_staged},
 };
+
+/// Root-level staging file for a new manifest; stale copies are replaced.
+pub(crate) const INIT_TEMP_FILE_NAME: &str = "aidex-drive.json.init-tmp";
 
 const MIN_FREE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -179,37 +183,52 @@ pub(crate) fn initialize_at(root: &Path) -> Result<(), DriveError> {
         create_owned_dir(root, relative)?;
     }
 
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&manifest_path)
-    {
-        Ok(mut file) => {
-            let json = manifest
-                .to_json()
-                .map_err(|error| DriveError::Io(format!("cannot serialize manifest: {error}")))?;
-            file.write_all(json.as_bytes())
-                .and_then(|_| file.sync_all())
-                .map_err(|error| {
-                    DriveError::Io(format!(
-                        "cannot finish manifest `{}`: {error}",
-                        manifest_path.display()
-                    ))
-                })?;
-        }
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            if let (StoredManifest::V1(_), _) = read_stored_manifest(&manifest_path)? {
-                return Err(DriveError::MigrationRequired(root.to_path_buf()));
+    install_manifest(root, &manifest, &mut |staged, live| {
+        fs::rename(staged, live)
+    })
+}
+
+/// Write `manifest` unless the drive has one by now (it did before, or another `init` won):
+/// staged, synced, then renamed, so an interruption leaves no manifest or a whole one.
+fn install_manifest(
+    root: &Path,
+    manifest: &DriveManifest,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), DriveError> {
+    let manifest_path = root.join(MANIFEST_FILE_NAME);
+    let staged = root.join(INIT_TEMP_FILE_NAME);
+    let json = manifest
+        .to_json()
+        .map_err(|error| DriveError::Io(format!("cannot serialize manifest: {error}")))?;
+    let stored = || match read_stored_manifest(&manifest_path) {
+        Ok((StoredManifest::V2(_), _)) => Ok(true),
+        Ok((StoredManifest::V1(_), _)) => Err(DriveError::MigrationRequired(root.to_path_buf())),
+        Err(DriveError::MissingManifest(_)) => Ok(false),
+        Err(error) => Err(error),
+    };
+    if stored()? {
+        return Ok(());
+    }
+    write_staged(&staged, json.as_bytes())?;
+    // Removable filesystems offer no rename that refuses to replace, so look again.
+    let result = match stored() {
+        Ok(true) => Ok(()),
+        Ok(false) => match rename(&staged, &manifest_path) {
+            Ok(()) => {
+                sync_directory(root);
+                return Ok(());
             }
-        }
-        Err(error) => {
-            return Err(DriveError::Io(format!(
+            // A concurrent `init` may have renamed the staging file first.
+            Err(_) if matches!(stored(), Ok(true)) => Ok(()),
+            Err(error) => Err(DriveError::Io(format!(
                 "cannot create manifest `{}`: {error}",
                 manifest_path.display()
-            )));
-        }
-    }
-    Ok(())
+            ))),
+        },
+        Err(error) => Err(error),
+    };
+    remove_staged(&staged);
+    result
 }
 
 fn create_owned_dir(root: &Path, relative: &RelativePath) -> Result<(), DriveError> {

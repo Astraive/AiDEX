@@ -5,8 +5,9 @@ Newline-delimited JSON-RPC 2.0 on stdin/stdout, diagnostics on stderr.
 an unsupported protocol version), `exit` (exits during initialize), `silent`
 (never answers initialize), `flood-init` (never answers initialize, sends
 pings instead, and stops reading its input), `noisy` (prints a non-JSON line
-first), or `chatty` (also lists the `flood` and `unsolicited` tools, which every
-scenario answers).
+first), `chatty` (also lists the `flood` and `unsolicited` tools, which every
+scenario answers), or `growing` (lists only `grow`, which adds the `echo` tool,
+announces the change, and delays the next listing).
 """
 
 import json
@@ -53,6 +54,11 @@ CHATTY_TOOLS = [
 ]
 if SCENARIO == "chatty":
     TOOLS = TOOLS + CHATTY_TOOLS
+ECHO = TOOLS[0]
+if SCENARIO == "growing":
+    TOOLS = [{"name": "grow", "description": "Add a tool", "inputSchema": {"type": "object"}}]
+# Seconds the next tools/list waits before it is answered.
+listing_delay = 0.0
 
 
 def send(message):
@@ -78,6 +84,7 @@ def text(value, is_error=False):
 
 
 def call(request_id, params):
+    global listing_delay
     name = params.get("name")
     arguments = params.get("arguments") or {}
     if name == "echo":
@@ -106,6 +113,11 @@ def call(request_id, params):
             send({"jsonrpc": "2.0", "id": "flood-%d" % n, "method": "ping"})
         # Input is not read meanwhile, so the client's answers fill the pipe.
         time.sleep(float(arguments.get("seconds", 30)))
+    elif name == "grow":
+        TOOLS.append(ECHO)
+        listing_delay = float(arguments.get("seconds", 1.5))
+        send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        result(request_id, text("grown"))
     elif name == "unsolicited":
         result(request_id, text("sent"))
         pad = "u" * int(arguments.get("bytes", 1000))
@@ -118,6 +130,7 @@ def call(request_id, params):
 
 
 def main():
+    global listing_delay
     log("fixture starting (%s)" % SCENARIO)
     if SCENARIO == "noisy":
         sys.stdout.write("booting the fixture server\n")
@@ -159,6 +172,8 @@ def main():
                 },
             )
         elif method == "tools/list":
+            time.sleep(listing_delay)
+            listing_delay = 0.0
             cursor = (message.get("params") or {}).get("cursor")
             start = int(cursor) if cursor else 0
             page = {"tools": TOOLS[start : start + PAGE_SIZE]}

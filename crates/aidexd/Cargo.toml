@@ -32,6 +32,8 @@ aidex-vault = { path = "../vault" }
 aidex-web = { path = "../web" }
 aidex-workspace = { path = "../workspace" }
 base64 = "0.22"
+# The per-drive instance lock (std file locks need a newer Rust than the workspace).
+fs2 = "0.4"
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

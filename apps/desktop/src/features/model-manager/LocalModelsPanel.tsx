@@ -15,6 +15,7 @@ import type { InferenceBackend, ManagedModel } from "@aidex/client/dto/inference
 import { useRpc } from "../../hooks/useRpc";
 import { firstControl, useRemovalFocus } from "../../hooks/useRemovalFocus";
 import { ModelInventory } from "./ModelInventory";
+import { inferenceFailure } from "./inferenceFailure";
 import { LocalInferenceNotice } from "./LocalInferenceNotice";
 import { useInferenceStatus } from "../../hooks/useInferenceStatus";
 
@@ -28,6 +29,8 @@ export function LocalModelsPanel() {
   const [context, setContext] = useState("2048");
   const [threads, setThreads] = useState("2");
   const [busy, setBusy] = useState(false);
+  // The last operation's call broke off, but AiDEX Core may still be working on it.
+  const [unfinished, setUnfinished] = useState(false);
   const [error, setError] = useState<string>();
   // The remove confirmation; a failed remove is reported inside it.
   const [removing, setRemoving] = useState<ManagedModel>();
@@ -49,15 +52,31 @@ export function LocalModelsPanel() {
   ]);
   const act = async (operation: () => Promise<unknown>) => {
     setBusy(true);
+    setUnfinished(false);
     setError(undefined);
     try {
       await operation();
+    } catch (caught) {
+      const failure = inferenceFailure(caught);
+      setError(failure.message);
+      setUnfinished(failure.mayStillRun);
+    } finally {
+      setBusy(false);
+      // Also after a failure: the operation may have got as far as changing something.
+      catalog.refetch();
+      status.refetch();
+    }
+  };
+  const cancel = async () => {
+    try {
+      await call("inference.cancel");
+      if (!unfinished) return;
+      setUnfinished(false);
+      setError(undefined);
       catalog.refetch();
       status.refetch();
     } catch (caught) {
       setError(toAidexError(caught).message);
-    } finally {
-      setBusy(false);
     }
   };
   // After a remove, focus moves to the row that took its place, else to the import field shown
@@ -175,15 +194,8 @@ export function LocalModelsPanel() {
               </Button>
             </>
           )}
-          {busy && (
-            <Button
-              variant="outline"
-              onClick={() =>
-                void call("inference.cancel").catch((caught) =>
-                  setError(toAidexError(caught).message),
-                )
-              }
-            >
+          {(busy || unfinished) && (
+            <Button variant="outline" onClick={() => void cancel()}>
               Cancel operation
             </Button>
           )}

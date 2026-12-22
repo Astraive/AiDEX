@@ -6,7 +6,7 @@
 mod common;
 
 use aidex_broker::{BrokerOutcome, Origin, ToolInvocation};
-use aidex_policy::{Profile, Verdict};
+use aidex_policy::{Profile, SandboxLevel, Verdict};
 use aidex_tools::{PermitIssuer, ToolId};
 use common::{
     ALLOW_WAITING, Fixture, Options, SESSION, WORKSPACE, agent_call, assert_completed,
@@ -99,6 +99,58 @@ fn the_default_profile_asks_before_high_risk_actions() {
     let outcome = safe.submit("fs.delete", json!({"path": "notes.txt"}));
     pending(&outcome);
     assert!(safe.path("notes.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn programs_and_overrides_from_the_workspace_never_run_as_low_risk() {
+    let fixture = Fixture::new(Options::default());
+    let explain = |input| {
+        let call = agent_call("shell.exec", input);
+        fixture.broker.explain(&call).unwrap().decision
+    };
+    let system = explain(json!({"program": "cat", "args": ["README.md"]}));
+    assert_eq!(system.sandbox, SandboxLevel::Brokered);
+    let workspace = explain(json!({"program": "./cat", "args": ["README.md"]}));
+    assert_eq!(
+        workspace.verdict,
+        Verdict::sandbox(SandboxLevel::Restricted)
+    );
+    for command in [
+        "PATH=./bin:$PATH ls",
+        "git -c core.fsmonitor='touch /tmp/x #' status",
+    ] {
+        let decision = explain(json!({"command": command, "shell": true}));
+        assert!(
+            decision.verdict.requires_approval(),
+            "{command}: {decision:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn wrappers_do_not_run_a_destructive_command_unasked() {
+    let fixture = Fixture::new(Options::profile(Profile::Autonomous));
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    std::fs::create_dir(&victim).unwrap();
+    for wrapper in ["", "command -p ", "time -p ", "! time -p ", "nice -n 5 "] {
+        let command = format!("{wrapper}rm -rf '{}'", victim.display());
+        let outcome = fixture.submit("shell.exec", json!({"command": command, "shell": true}));
+        match &outcome {
+            // A host without the sandbox the approved command would need refuses outright.
+            BrokerOutcome::Denied { rule, .. }
+                if !aidex_tools::sandbox_can_contain(fixture.broker.sandbox()) =>
+            {
+                assert_eq!(rule, "broker:sandbox:unavailable");
+            }
+            _ => {
+                pending(&outcome);
+            }
+        }
+    }
+    assert!(victim.exists());
 }
 
 const DENY_WRITES: &str = r#"
@@ -336,10 +388,51 @@ fn allowed_processes_run_inside_the_sandbox() {
     let BrokerOutcome::Completed { output, permit, .. } = &outcome else {
         panic!("expected completion, got {outcome:?}");
     };
-    assert_eq!(permit.sandbox, aidex_policy::SandboxLevel::Brokered);
+    assert_eq!(permit.sandbox, SandboxLevel::Brokered);
     assert_eq!(output.content["exit_code"], 0, "{output:?}");
     let names = fixture.names();
     for expected in ["sandbox.negotiated", "process.started", "process.exited"] {
         assert!(names.contains(&expected), "{names:?}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_do_not_bypass_path_rules() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(Options::default());
+    let rules = "schema_version = 1\n[agent]\nnever_modify = [\"migrations/**\"]\n";
+    fixture.git_repository();
+    fixture.write(".aidex/rules.toml", rules);
+    fixture.write("migrations/1.sql", "one\n");
+    fixture.write(".env", "SECRET=abc\n");
+    let config = std::fs::read_to_string(fixture.path(".git/config")).unwrap();
+    for (target, link) in [
+        (".aidex", "pol"),
+        (".git", "alias"),
+        ("migrations", "m"),
+        (".env", "notes.txt"),
+    ] {
+        symlink(target, fixture.path(link)).unwrap();
+    }
+    let edit = |path: &str, old: &str| json!({"path": path, "edits": [{"old": old, "new": "x"}]});
+    for (tool, input) in [
+        ("fs.patch", edit("pol/rules.toml", "never_modify")),
+        ("fs.patch", edit("alias/config", "[core]")),
+        ("fs.patch", edit("m/1.sql", "one")),
+        ("fs.delete", json!({"path": "m/1.sql"})),
+    ] {
+        let outcome = fixture.submit(tool, input.clone());
+        let BrokerOutcome::Failed { failure, .. } = &outcome else {
+            panic!("{tool} {input}: expected a refusal, got {outcome:?}");
+        };
+        assert_eq!(failure.reason, "forbidden_path", "{tool} {input}");
+    }
+    let read = |path: &str| std::fs::read_to_string(fixture.path(path)).unwrap();
+    assert_eq!(read(".aidex/rules.toml"), rules);
+    assert_eq!(read(".git/config"), config);
+    assert_eq!(read("migrations/1.sql"), "one\n");
+    // A link to a credential file asks exactly like the file itself.
+    pending(&fixture.submit("fs.read", json!({"path": ".env"})));
+    pending(&fixture.submit("fs.read", json!({"path": "notes.txt"})));
 }

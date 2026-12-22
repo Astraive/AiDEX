@@ -275,6 +275,38 @@ fn the_launcher_runs_the_cli_with_the_drive_root_and_passthrough_arguments() {
     assert_eq!(stdout_json(&output)["args"], serde_json::json!([]));
 }
 
+/// Shells wait only for console programs, and only those write to the caller's terminal.
+#[cfg(windows)]
+#[test]
+fn windows_launcher_is_a_console_program() {
+    const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
+    let image = fs::read(LAUNCHER).unwrap();
+    let header = u32::from_le_bytes(image[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&image[header..header + 4], b"PE\0\0");
+    let subsystem = header + 24 + 68;
+    assert_eq!(
+        u16::from_le_bytes(image[subsystem..subsystem + 2].try_into().unwrap()),
+        IMAGE_SUBSYSTEM_WINDOWS_CUI
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_shell_gets_the_output_and_exit_code_of_the_cli() {
+    let drive = Drive::new();
+    let output = Command::new("cmd")
+        .args(["/d", "/c", "AiDEX.exe", "exit", "7"])
+        .current_dir(drive.path())
+        .env(DEV_TRUSTED_KEYS_ENV, trusted_keys_env(&drive.key))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    assert_eq!(
+        stdout_json(&output)["args"],
+        serde_json::json!(["exit", "7"])
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn the_unix_entry_script_selects_the_host_launcher() {

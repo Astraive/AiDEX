@@ -7,7 +7,11 @@ import {
   Notice,
   TranscriptDivider,
 } from "@aidex/ui/components";
-import { DockLayout } from "@aidex/ui/desktop";
+import {
+  ConversationEmpty,
+  ConversationLayout,
+  DockLayout,
+} from "@aidex/ui/desktop";
 import {
   ArrowRightLeftIcon,
   BotIcon,
@@ -93,6 +97,7 @@ import { ConversationSettingsDialog } from "./ConversationSettingsDialog";
 import { describeCurrentModel } from "./currentModel";
 import { ModelStateNotice } from "./ModelStateNotice";
 import {
+  needsLocalCatalog,
   resolveConversationModel,
   type ResolvedConversationModel,
 } from "./resolveConversationModel";
@@ -103,7 +108,7 @@ import {
   settingsConfiguration,
 } from "./sessionConfig";
 import { fallbackModelOptions, type SessionSettings } from "./sessionSettings";
-import styles from "./ConversationPage.module.css";
+
 const permissionOptions = (
   ["supervised", "auto_accept_edits", "auto", "full_access"] as const
 ).map((value) => ({ value, label: PERMISSION_LABELS[value] }));
@@ -212,10 +217,15 @@ export function ConversationPage({
   const current = describeCurrentModel(resolved, catalog);
   const modelName = current.name;
   const target = parseModelKey(resolved.key);
-  // Installed local models, to name the conversation's own local model while it is not running.
+  // Installed local models, only to name one. A failed read shows no alert: the model's id or a
+  // general hint stands in.
   const localCatalog = useRpc("inference.catalog", undefined, {
-    enabled:
-      inference?.state === "stopped" || resolved.state === "local-stopped",
+    enabled: needsLocalCatalog({
+      state: resolved.state,
+      hasModels: catalog.models.length > 0,
+      loading: catalog.loading || (!!route.id && !session.data),
+      inference,
+    }),
   });
   const ownLocalModelId =
     target?.kind === "native" && target.providerId === LOCAL_PROVIDER_ID
@@ -1129,13 +1139,12 @@ export function ConversationPage({
       disabledReason={external ? EXTERNAL_ATTACH_REASON : undefined}
     >
       <DockLayout width="prose" dock={dock}>
-        <div className={styles.conversation}>
-          <header className={styles.header}>
-            <h1 ref={headingRef} tabIndex={-1}>
-              {session.data?.title || "New chat"}
-            </h1>
-            {route.id && (
-              <Stack direction="row" gap={1}>
+        <ConversationLayout
+          title={session.data?.title || "New chat"}
+          titleRef={headingRef}
+          actions={
+            route.id && (
+              <>
                 {continueAvailable && (
                   <IconButton
                     size="sm"
@@ -1167,19 +1176,18 @@ export function ConversationPage({
                   icon={<BoxIcon />}
                   onClick={() => navigate({ page: "execution", id: route.id })}
                 />
-              </Stack>
-            )}
-          </header>
+              </>
+            )
+          }
+        >
           {(error ||
             session.error ||
             catalog.error ||
-            localCatalog.error ||
             workspaces.error) && (
             <Notice tone="danger" role="alert">
               {error ??
                 session.error?.message ??
                 catalog.error ??
-                localCatalog.error?.message ??
                 `Projects could not be read: ${workspaces.error?.message}`}
             </Notice>
           )}
@@ -1202,13 +1210,11 @@ export function ConversationPage({
             />
           )}
           {!session.data?.messages.length && !route.id && (
-            <div className={styles.empty}>
-              <ChatIcon size={28} />
-              <h2>What would you like to talk about?</h2>
-              <Text tone="muted">
-                Chat about anything. Add a project only when you need its context.
-              </Text>
-            </div>
+            <ConversationEmpty
+              icon={<ChatIcon size={28} />}
+              title="What would you like to talk about?"
+              description="Chat about anything. Add a project only when you need its context."
+            />
           )}
           <TranscriptProvider value={transcript}>
             <Stack gap={5} role="log" aria-label="Conversation">
@@ -1259,7 +1265,7 @@ export function ConversationPage({
             />
           ))}
           <div ref={endRef} />
-        </div>
+        </ConversationLayout>
         <Dialog
           open={popup === "mode"}
           title="Conversation mode"

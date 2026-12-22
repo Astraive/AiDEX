@@ -1,13 +1,14 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Dialog, InlineCode, KeyValueList, List, ListRow, MediaItem, Notice, SectionHeader, formatDateTime } from "@aidex/ui/components";
 import { BrandIcon, PencilIcon, PlayIcon, RefreshIcon, StopIcon, TrashIcon } from "@aidex/ui/icons";
 import { Badge, Button, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import type { McpServer, McpToolSummary } from "@aidex/client/dto/mcp";
 import type { Workspace } from "@aidex/client/dto/workspace";
-import { useAction } from "../data";
+import { useAction, useExtensionsQuery } from "../data";
 import { McpLogs } from "./McpLogs";
 import { McpSecrets } from "./McpSecrets";
+import { STARTING_POLL_MS, serverControls, unlessStopped, type ServerChange } from "./mcpLifecycle";
 import { canStart, serverBrand, sourceText, statusLabels, transportLabels } from "./mcpLabels";
 
 type Props = {
@@ -17,7 +18,7 @@ type Props = {
   onRemoved: () => void;
 };
 
-const lifecycleMethods = { start: "mcp.start", stop: "mcp.stop", restart: "mcp.restart" } as const;
+const startMethods = { start: "mcp.start", restart: "mcp.restart" } as const;
 
 function dateText(value: string | undefined): string | null {
   if (!value) return null;
@@ -43,10 +44,20 @@ function replacedRun(before: ServerRun, after: ServerRun): boolean {
 /** The selected server: status and lifecycle actions, facts, tools, secrets, and its log. */
 export function McpServerDetail({ server, workspaces, onEdit, onRemoved }: Props) {
   const action = useAction();
+  // Stop has a state of its own: it must work while a start is still in flight.
+  const stopAction = useAction();
+  const stopsSent = useRef(0);
   const [tools, setTools] = useState<LoadedTools | null>(null);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const status = statusLabels[server.status];
   const live = server.status === "running" || server.status === "starting";
+  const controls = serverControls({
+    status: server.status,
+    busy: action.busy as ServerChange | null,
+    stopping: stopAction.busy !== null,
+  });
+  // Every view of the list shares this read, so "Starting" shows while the start's own call waits.
+  useExtensionsQuery("mcp.list", undefined, { enabled: controls.startSent, pollMs: STARTING_POLL_MS });
   // `mcp.tools` answers for the run it listed. An edit (which stops the server), a stop or failure, or a
   // restart elsewhere drops it, so the list falls back to what `mcp.list` reports now.
   const run: ServerRun = { config: JSON.stringify(server.config), status: server.status, startedAt: server.started_at };
@@ -63,14 +74,27 @@ export function McpServerDetail({ server, workspaces, onEdit, onRemoved }: Props
     (id) => workspaces.find((workspace) => workspace.id === id)?.name ?? id,
   );
 
-  const lifecycle = (verb: keyof typeof lifecycleMethods) => {
-    // Start, Stop, and Restart all replace the running instance, and with it the tools it listed.
+  /** Sends a call that starts the server; a stop sent meanwhile ends it without an error. */
+  const send = <T,>(change: ServerChange, job: () => Promise<T>) => {
+    stopAction.clearError();
+    return action.run(change, () => unlessStopped(() => stopsSent.current, job));
+  };
+
+  // Start, Stop, and Restart all replace the running instance, and with it the tools it listed.
+  const start = (verb: keyof typeof startMethods) => {
     setTools(null);
-    void action.run(verb, () => call(lifecycleMethods[verb], { id: server.id }));
+    void send(verb, () => call(startMethods[verb], { id: server.id }));
+  };
+
+  const stop = () => {
+    setTools(null);
+    action.clearError();
+    stopsSent.current += 1;
+    void stopAction.run("stop", () => call("mcp.stop", { id: server.id }));
   };
 
   const loadTools = async () => {
-    const result = await action.run("tools", () => call("mcp.tools", { id: server.id }));
+    const result = await send("tools", () => call("mcp.tools", { id: server.id }));
     if (result) setTools({ list: result.tools, truncated: result.truncated, notes: result.notes });
   };
 
@@ -92,25 +116,25 @@ export function McpServerDetail({ server, workspaces, onEdit, onRemoved }: Props
           trailing={<StatusIndicator tone={status.tone} label={status.label} />}
         />
         <Stack direction="row" gap={2} wrap>
-          {live ? (
-            <>
-              <Button variant="outline" icon={<RefreshIcon />} disabled={action.busy !== null} onClick={() => lifecycle("restart")}>
-                Restart
-              </Button>
-              <Button variant="outline" icon={<StopIcon />} disabled={action.busy !== null} onClick={() => lifecycle("stop")}>
-                Stop
-              </Button>
-            </>
+          {controls.offersRestart ? (
+            <Button variant="outline" icon={<RefreshIcon />} disabled={controls.othersDisabled} onClick={() => start("restart")}>
+              Restart
+            </Button>
           ) : (
             <Button
               variant="primary"
               icon={<PlayIcon />}
-              disabled={!canStart(server) || action.busy !== null}
-              onClick={() => lifecycle(server.status === "failed" ? "restart" : "start")}
+              disabled={!canStart(server) || controls.othersDisabled}
+              onClick={() => start(server.status === "failed" ? "restart" : "start")}
             >
               {action.busy === "start" || action.busy === "restart" ? "Starting…" : "Start"}
             </Button>
           )}
+          {controls.offersStop ? (
+            <Button variant="outline" icon={<StopIcon />} disabled={controls.stopDisabled} onClick={stop}>
+              Stop
+            </Button>
+          ) : null}
           <Button variant="ghost" icon={<PencilIcon />} onClick={() => onEdit(server)}>
             Edit configuration
           </Button>
@@ -120,9 +144,9 @@ export function McpServerDetail({ server, workspaces, onEdit, onRemoved }: Props
             </Button>
           )}
         </Stack>
-        {action.error && !confirmingRemove ? (
+        {(stopAction.error ?? action.error) && !confirmingRemove ? (
           <Notice tone="danger" role="alert">
-            {action.error}
+            {stopAction.error ?? action.error}
           </Notice>
         ) : null}
         {!server.enabled ? (
@@ -169,7 +193,7 @@ export function McpServerDetail({ server, workspaces, onEdit, onRemoved }: Props
               <Button
                 variant="ghost"
                 icon={<RefreshIcon />}
-                disabled={!server.enabled || action.busy !== null}
+                disabled={!server.enabled || controls.othersDisabled}
                 onClick={() => void loadTools()}
               >
                 {action.busy === "tools" ? "Listing…" : live ? "Refresh tools" : "Start and list tools"}

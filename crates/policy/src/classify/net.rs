@@ -267,6 +267,17 @@ pub(super) fn remote_hosts(args: &[String], ctx: &mut Ctx<'_>, default_port: u16
     }
 }
 
+/// Bash opens a connection for a redirection from or to `/dev/tcp/<host>/<port>`.
+pub(super) fn shell_socket(word: &str, acc: &mut Accumulator) {
+    if ["/dev/tcp/", "/dev/udp/"]
+        .iter()
+        .any(|device| word.contains(device))
+    {
+        acc.network();
+        acc.raise(ShellRisk::Medium, "opens a network connection");
+    }
+}
+
 /// Signals carried by individual words regardless of program: credential paths,
 /// in-line .NET downloads, and base64 decoding.
 pub(super) fn scan_words(words: &[String], acc: &mut Accumulator, facts: &mut SegmentFacts) {

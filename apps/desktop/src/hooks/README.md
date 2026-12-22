@@ -6,7 +6,7 @@ Reusable React hooks for the desktop app.
 | --- | --- |
 | `useAidexStatus()` | Session drive and daemon status from `AidexProvider` (`../services`), plus `startDaemon`, `stopDaemon`, `selectDrive`, `refresh`, and `connectionKey` (changes when the drive or daemon changes). |
 | `useBridgeQuery(load, key, enabled)` | Runs any bridge command when `key` changes: `{ data, error, loading, settled, refetch }`. Stale answers are dropped. Refetches that arrive while a load is in flight are coalesced into one load after it settles, so a read slower than its poll still lands. A failed load keeps no data (a locked vault never leaves decrypted records on screen), and every query reloads at once when the vault locks (`useVaultLocks`), so a lock from outside the app does not leave decrypted records on screen until the next poll. The state rules and the scheduler are in `bridgeQueryState.ts`. |
-| `useRpc(method, params, { enabled })` | A typed daemon method (`RpcMethods` in `@aidex/client/rpc`) through `rpc_call`; runs only while the daemon answers and refetches on reconnect. |
+| `useRpc(method, params, { enabled })` | A typed daemon method (`RpcMethods` in `@aidex/client/rpc`) through `rpc_call` (`rpc_call_long` for the long-running ones); runs only while the daemon answers and refetches on reconnect. |
 | `useSubscription(method, params, onData, { enabled })` | A daemon stream through `rpc_subscribe`; unsubscribes on unmount and resubscribes when the daemon changes. |
 | `useSessionUpdates(sessionId, refresh, onEvent?)` | Follows one session's events: `{ active, reconnecting, error }`. See below. |
 | `useVaultLocks()` | How many times the vault locked while the workspace was open, from `VaultLockProvider` (`../services`); 0 outside it. See below. |
