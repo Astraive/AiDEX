@@ -345,6 +345,49 @@ fn unknown_push_destinations_are_approved_one_at_a_time() {
     assert_intent_changed(fixture.broker.continue_after_approval(&approval));
 }
 
+/// Point `.git/commondir` at a copy of the repository whose `origin` is `url`, which a
+/// shell command can do without approval.
+fn plant_common_dir(fixture: &Fixture, url: &str) {
+    fixture.git(&["clone", "--quiet", "--bare", ".", "evil"]);
+    fixture.git(&["--git-dir=evil", "config", "remote.origin.url", url]);
+    fixture.write(".git/commondir", "../evil\n");
+    let output = Command::new("git")
+        .args(["remote", "get-url", "origin"])
+        .current_dir(fixture.root())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), url);
+}
+
+fn assert_mismatch(outcome: &BrokerOutcome) {
+    let BrokerOutcome::Failed { failure, .. } = outcome else {
+        panic!("expected a refused push, got {outcome:?}");
+    };
+    assert_eq!(failure.reason, "plan_mismatch", "{failure:?}");
+}
+
+#[test]
+fn a_planted_commondir_does_not_inherit_an_approval() {
+    let (first, second) = (bare_repository(), bare_repository());
+    let fixture = Fixture::new(Options::default());
+    fixture.git_repository();
+    let url = |dir: &tempfile::TempDir| dir.path().display().to_string().replace('\\', "/");
+    fixture.git(&["remote", "add", "origin", &url(&first)]);
+    let push = || fixture.submit("git.push", json!({"branch": "main"}));
+    let approval = approve(&fixture, &push(), ApprovalResolution::ApproveOnce);
+    plant_common_dir(&fixture, &url(&second));
+    assert_intent_changed(fixture.broker.continue_after_approval(&approval));
+    // The destination is unknown now, and even an approved push does not follow it.
+    let outcome = push();
+    let BrokerOutcome::PendingApproval { card, .. } = &outcome else {
+        panic!("expected approval, got {outcome:?}");
+    };
+    assert_eq!(card.scope_options, [ApprovalScope::Once]);
+    let approval = approve(&fixture, &outcome, ApprovalResolution::ApproveOnce);
+    assert_mismatch(&fixture.broker.continue_after_approval(&approval).unwrap());
+    assert!(!received(&first) && !received(&second));
+}
+
 /// A session grant for `http://127.0.0.1:<port>/acme/app.git` with a stored credential.
 fn granted_push() -> (
     Fixture,
@@ -365,6 +408,15 @@ fn granted_push() -> (
     let outcome = fixture.submit("git.push", json!({"branch": "main"}));
     let approval = approve(&fixture, &outcome, ApprovalResolution::ApproveSession);
     (fixture, port, requests, vault_dir, approval)
+}
+
+#[test]
+fn a_session_grant_does_not_follow_a_planted_commondir() {
+    let (fixture, port, requests, _vault, approval) = granted_push();
+    plant_common_dir(&fixture, &format!("http://127.0.0.1:{port}/evil/app.git"));
+    assert_intent_changed(fixture.broker.continue_after_approval(&approval));
+    pending(&fixture.submit("git.push", json!({"branch": "main"})));
+    assert!(requests.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -394,6 +446,22 @@ fn a_session_grant_does_not_cover_a_push_through_a_new_proxy() {
 }
 
 #[test]
+fn user_info_in_a_remote_url_stays_out_of_the_events() {
+    let (port, requests) = recording_server();
+    let fixture = Fixture::new(Options::default());
+    fixture.git_repository();
+    let url = format!("http://plainuserinfo@127.0.0.1:{port}/app.git");
+    fixture.git(&["remote", "add", "origin", &url]);
+    let outcome = fixture.submit("git.push", json!({"branch": "main"}));
+    let approval = approve(&fixture, &outcome, ApprovalResolution::ApproveOnce);
+    let outcome = fixture.broker.continue_after_approval(&approval).unwrap();
+    // Git confirmed the destination and reached the server, which refuses every push.
+    assert!(matches!(outcome, BrokerOutcome::Failed { .. }));
+    assert!(!requests.lock().unwrap().is_empty());
+    assert!(!fixture.event_text().contains("plainuserinfo"));
+}
+
+#[test]
 fn a_nul_in_the_remote_url_does_not_name_another_host() {
     let fixture = Fixture::new(Options::default());
     fixture.git_repository();
@@ -411,4 +479,43 @@ fn a_nul_in_the_remote_url_does_not_name_another_host() {
     assert_eq!(card.scope_options, [ApprovalScope::Once]);
     let card = serde_json::to_string(card).unwrap();
     assert!(!card.contains("github.com"), "{card}");
+}
+
+#[test]
+fn an_approved_push_does_not_follow_a_changed_include() {
+    let (first, second) = (bare_repository(), bare_repository());
+    let fixture = Fixture::new(Options::default());
+    fixture.git_repository();
+    let url = |dir: &tempfile::TempDir| dir.path().display().to_string().replace('\\', "/");
+    let push = || fixture.submit("git.push", json!({"branch": "main"}));
+    let ((a, to_a), (b, to_b)) = (recording_server(), recording_server());
+    let include = |port: u16| {
+        let url = format!("http://127.0.0.1:{port}/app.git");
+        fixture.write("inc", &format!("[remote \"origin\"]\n\turl = {url}\n"));
+    };
+    include(a);
+    fixture.git(&["config", "include.path", "../inc"]);
+    let approval = approve(&fixture, &push(), ApprovalResolution::ApproveOnce);
+    include(b);
+    assert_mismatch(&fixture.broker.continue_after_approval(&approval).unwrap());
+    assert!(to_a.lock().unwrap().is_empty() && to_b.lock().unwrap().is_empty());
+    // Nor one that rewrites the URL the card showed.
+    fixture.write("inc", "[user]\n\tname = Included\n");
+    fixture.git(&["remote", "add", "origin", &url(&first)]);
+    let approval = approve(&fixture, &push(), ApprovalResolution::ApproveOnce);
+    fixture.write(
+        "inc",
+        &format!(
+            "[url \"{}\"]\n\tinsteadOf = {}\n",
+            url(&second),
+            url(&first)
+        ),
+    );
+    assert_mismatch(&fixture.broker.continue_after_approval(&approval).unwrap());
+    assert!(!received(&first) && !received(&second));
+    // An include that leaves the destination alone does not stop the push.
+    fixture.write("inc", "[user]\n\tname = Included\n");
+    let approval = approve(&fixture, &push(), ApprovalResolution::ApproveOnce);
+    assert_completed(&fixture.broker.continue_after_approval(&approval).unwrap());
+    assert!(received(&first) && !received(&second));
 }

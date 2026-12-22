@@ -9,9 +9,13 @@
 //! per-worktree configuration, several URLs, proxies and other `http.*` settings), and
 //! files with anything this parser does not read exactly as git does (escapes, control
 //! characters, continuation lines, malformed headers), are reported as inexact: the
-//! destination counts as unknown and no credential is injected.
+//! destination counts as unknown and no credential is injected. Before pushing, git
+//! itself is asked for the destination (see `confirm_destination`).
 
-use std::{fs, io::Read};
+use std::{
+    fs,
+    io::{ErrorKind, Read},
+};
 
 use aidex_core::WorkspacePath;
 use aidex_policy::{NetworkTarget, classify_network};
@@ -125,6 +129,11 @@ pub struct PushDestination {
     /// SHA-256 of `.git/config` when the destination is unknown or inexact, so that
     /// any change to the configuration still changes the plan.
     pub config_sha256: Option<String>,
+    /// Configuration that this plan cannot bind may decide the destination: an include,
+    /// per-worktree configuration, `.git/commondir`, or a `.git/config` that is missing
+    /// (a linked worktree) or not understood. The push then runs only if git itself
+    /// resolves exactly [`resolved`](Self::resolved).
+    pub external: bool,
 }
 
 impl PushDestination {
@@ -136,16 +145,32 @@ impl PushDestination {
 
 /// The push destination of `remote` as the workspace repository configures it now.
 pub(crate) fn push_destination(root: &ConfinedRoot, remote: &str) -> PushDestination {
-    let config = read_config(root);
-    let resolved = config
+    let bytes = read_config(root);
+    let config = bytes
         .as_deref()
-        .and_then(|bytes| from_config(&String::from_utf8_lossy(bytes), remote));
+        .map(|bytes| parse_config(&String::from_utf8_lossy(bytes)));
+    // Git reads the configuration of the directory this file names instead.
+    let redirected = has_common_dir(root);
+    let external = redirected
+        || config
+            .as_ref()
+            .is_none_or(|config| config.uncertain || config.variables.iter().any(includes));
+    let resolved = config
+        .filter(|_| !redirected)
+        .and_then(|config| resolve(&config, remote));
     let exact = resolved.as_ref().is_some_and(|remote| remote.exact);
     PushDestination {
         remote: remote.to_owned(),
         resolved,
-        config_sha256: config.filter(|_| !exact).map(|bytes| sha256_hex(&bytes)),
+        config_sha256: bytes.filter(|_| !exact).map(|bytes| sha256_hex(&bytes)),
+        external,
     }
+}
+
+/// Whether `.git/commondir` exists (or that cannot be ruled out).
+fn has_common_dir(root: &ConfinedRoot) -> bool {
+    !fs::symlink_metadata(root.root().join(".git/commondir"))
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
 /// The workspace repository's `.git/config`, or `None` when it cannot be read.
@@ -390,6 +415,26 @@ fn resolve(config: &Config, remote: &str) -> Option<GitRemote> {
             .iter()
             .any(|variable| redirects(variable, remote));
     Some(parsed)
+}
+
+/// Whether `url`, as git itself resolved `planned`'s remote, is the planned destination.
+pub(crate) fn is_destination(url: &str, planned: &GitRemote) -> bool {
+    parse_url(url).is_some_and(|found| {
+        found
+            == GitRemote {
+                name: String::new(),
+                exact: found.exact,
+                ..planned.clone()
+            }
+    })
+}
+
+/// A URL git resolved, without credentials.
+pub(crate) fn display_url(url: &str) -> String {
+    parse_url(url).map_or_else(
+        || "a URL AiDEX does not support".to_owned(),
+        |remote| remote.display,
+    )
 }
 
 /// Parse a git URL (`scheme://[user@]host[:port]/path`, scp-like `user@host:path`,

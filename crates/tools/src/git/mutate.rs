@@ -10,8 +10,9 @@ use serde_json::Value;
 
 use super::{
     GitRun, GitTransport, PushDestination, contained, pathspec_args, pathspecs,
-    refuse_repository_programs, refuse_uncontained_submodules, remote::push_destination,
-    require_repository, run, stdout, validate_branch,
+    refuse_repository_programs, refuse_uncontained_submodules,
+    remote::{display_url, is_destination, push_destination},
+    require_repository, run, run_privately, stdout, validate_branch,
 };
 use crate::{
     ExecutionPermit, InputError, NetworkFacts, PathAccess, PlanFacts, PlanParts, RiskProfile, Tool,
@@ -224,12 +225,68 @@ fn validate_push(input: &PushInput) -> Result<(), ToolError> {
 /// helper programs, remote helpers, and the programs run on a local "remote" side.
 const COMMAND_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy)|credential\.(.*\.)?helper|remote\..*\.(receivepack|uploadpack|vcs))$";
 
+/// How the checks before a push run git: with the arguments and environment of the push
+/// itself, so that they see the same configuration.
+fn push_checks(push: &PushDestination) -> GitRun {
+    GitRun {
+        writes: false,
+        network: true,
+        protocols: Some(allowed_protocols(push, false)),
+    }
+}
+
+/// Ask git itself where it would push, and refuse any other destination than the planned
+/// one. Returns whether the destination is confirmed; one that only `.git/config` leaves
+/// open (rewrites, several URLs) is not, but the plan binds that file's hash.
+fn confirm_destination(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    permit: &ExecutionPermit,
+    push: &PushDestination,
+) -> Result<bool, ToolError> {
+    if !push.is_exact() && !push.external {
+        return Ok(false);
+    }
+    let args = ["remote", "get-url", "--push", "--all", &push.remote]
+        .map(str::to_owned)
+        .to_vec();
+    let output = run_privately(ctx, plan, permit, args, push_checks(push))?
+        .output
+        .stdout;
+    let text = String::from_utf8_lossy(&output.bytes);
+    let urls: Vec<&str> = text.split_terminator('\n').collect();
+    if let (Some(planned), [url]) = (&push.resolved, urls.as_slice())
+        && !output.truncated
+        && is_destination(url, planned)
+    {
+        return Ok(true);
+    }
+    let found: Vec<String> = urls.iter().map(|url| display_url(url)).collect();
+    let planned = push
+        .resolved
+        .as_ref()
+        .map_or("an unknown destination", |remote| remote.display.as_str());
+    let hint = if push.external {
+        "; configuration outside `.git/config` (an include, `.git/commondir`, per-worktree \
+         configuration, or a linked worktree) decides it, so set the remote's URL in \
+         `.git/config` or push yourself"
+    } else {
+        ""
+    };
+    Err(ToolError::PlanMismatch(format!(
+        "git would push remote `{}` to {}, not to {planned} as planned{hint}",
+        push.remote,
+        found.join(", ")
+    )))
+}
+
 /// Protocols git may use for `push`: the planned one, or any network protocol git
-/// speaks itself when the destination is not exactly known. Never a remote helper
-/// (`ext::`), and a local repository only when it is the planned destination.
-fn allowed_protocols(push: &PushDestination) -> &'static str {
+/// speaks itself when the destination is neither exactly known nor `confirmed`. Never a
+/// remote helper (`ext::`), and a local repository only when it is the planned
+/// destination.
+fn allowed_protocols(push: &PushDestination, confirmed: bool) -> &'static str {
     match &push.resolved {
-        Some(remote) if remote.exact => match remote.transport {
+        Some(remote) if remote.exact || confirmed => match remote.transport {
             GitTransport::Https => "https",
             GitTransport::Http => "http:https",
             GitTransport::Ssh => "ssh",
@@ -367,13 +424,11 @@ impl Tool for GitPush {
             plan,
             permit,
             COMMAND_KEYS,
-            GitRun {
-                network: true,
-                ..GitRun::default()
-            },
+            push_checks(&push),
             "a program `git push` would run outside the sandbox; remove it from the repository's \
              git configuration, or push yourself",
         )?;
+        let confirmed = confirm_destination(ctx, plan, permit, &push)?;
         let mut args: Vec<String> = [
             "push",
             "--porcelain",
@@ -399,7 +454,7 @@ impl Tool for GitPush {
             GitRun {
                 writes: true,
                 network: true,
-                protocols: Some(allowed_protocols(&push)),
+                protocols: Some(allowed_protocols(&push, confirmed)),
             },
             None,
         )?;

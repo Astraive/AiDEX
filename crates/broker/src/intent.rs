@@ -240,6 +240,10 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
                     credentials.push(credential);
                 }
             }
+            None if push.external => warnings.push(format!(
+                "configuration outside this repository's .git/config decides where remote `{name}` \
+                 pushes, so the destination is unknown and git.push will refuse it"
+            )),
             None => warnings.push(format!(
                 "this repository's .git/config gives remote `{name}` no URL AiDEX can resolve; the destination is unknown"
             )),

@@ -262,6 +262,18 @@ pub(crate) fn run(
     )
 }
 
+/// Run `git <args>` for a plan that is not contained, without publishing its output.
+pub(crate) fn run_privately(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    permit: &ExecutionPermit,
+    args: Vec<String>,
+    options: GitRun,
+) -> Result<LaunchOutcome, ToolError> {
+    let request = request(ctx, plan, permit, args, options, None)?.with_private_output();
+    launch(ctx, request, plan.facts().contained)
+}
+
 /// Refuse when the repository's own configuration (includes and per-worktree files too)
 /// sets a key matching `keys`, which `why` describes. The machine's configuration and
 /// what the broker injects are not the repository's and stay allowed.
