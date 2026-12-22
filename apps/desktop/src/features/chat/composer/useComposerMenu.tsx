@@ -45,6 +45,8 @@ type Options = {
   /** Invocable skills for the conversation's project (see `invocableSkills`). */
   skills: readonly SkillSummary[];
   skillsLoading: boolean;
+  /** The skill list could not be read, so none listed does not mean none enabled. */
+  skillsFailed: boolean;
   /** False for external runtimes, which find their own skills: `$` then stays plain text. */
   skillsEnabled: boolean;
   commands: readonly SlashCommandState[];
@@ -110,6 +112,7 @@ export function useComposerMenu({
   anchorRef,
   skills,
   skillsLoading,
+  skillsFailed,
   skillsEnabled,
   commands,
   onCommand,
@@ -171,7 +174,9 @@ export function useComposerMenu({
                   id: MANAGE_SKILLS_ID,
                   title: "Manage skills",
                   description:
-                    skills.length === 0
+                    skillsFailed
+                      ? "Skills could not be read. Open Extensions → Skills."
+                      : skills.length === 0
                       ? "No skills are enabled here. Enable or create skills in Extensions → Skills."
                       : "Open Extensions → Skills.",
                   icon: <SettingsIcon />,
@@ -210,7 +215,7 @@ export function useComposerMenu({
         { id: "skills", label: "Skills", items: skillItems },
       ],
     };
-  }, [trigger?.kind, trigger?.query, disabled, isDismissed, skillsEnabled, skills, skillsLoading, commandList]);
+  }, [trigger?.kind, trigger?.query, disabled, isDismissed, skillsEnabled, skills, skillsLoading, skillsFailed, commandList]);
 
   // Tell the page a menu opened (once per opening), e.g. to refresh skills.
   const openKind = open ? (trigger?.kind ?? null) : null;

@@ -1,7 +1,9 @@
-import { CodeBlock, MediaItem, Notice } from "@aidex/ui/components";
+import { CodeBlock, CodeDiff, MediaItem, Notice } from "@aidex/ui/components";
 import { CheckIcon, ClipboardCheckIcon, XIcon } from "@aidex/ui/icons";
-import { Button, Card, IconBadge, Stack, StatusIndicator } from "@aidex/ui/primitives";
+import { Button, Card, IconBadge, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
 import type { Approval, ApprovalStatus } from "@aidex/client/dto/sessions";
+import { describeApproval } from "../../lib/approvalDescriptions";
+import { RawDisclosure } from "../system/RawDisclosure";
 import { approvable } from "./approvalDecision";
 import { decisionLabels } from "./approvalLabels";
 
@@ -25,12 +27,10 @@ const statusIndicator: Record<ApprovalStatus, { label: string; tone: "success" |
   expired: { label: "Expired", tone: "neutral" },
 };
 
-const json = (value: unknown): string => JSON.stringify(value, null, 2) ?? "null";
-
 /**
- * One broker approval request as the daemon reports it: the tool, its arguments and change preview
- * (untrusted text, shown as code), a warning when either was truncated, and Approve once / Deny while it
- * is pending. A truncated request can be denied but not approved. Used by the conversation and by the
+ * One broker approval request: the question in plain words, the command or file diff it would run
+ * (untrusted text, shown as code), the raw request behind a disclosure, a warning when the request was
+ * truncated, and Approve once / Deny while it is pending. A truncated request can be denied but not approved. Used by the conversation and by the
  * Security approvals.
  */
 export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrigin = false }: Props) {
@@ -38,20 +38,43 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
   const pending = approval.status === "pending";
   const truncated = approval.arguments_truncated || approval.preview_truncated;
   const origin = approval.runtime_id ? `Runtime ${approval.runtime_id}` : "AiDEX Native";
-  const labels = decisionLabels(approval, showOrigin);
+  const request = describeApproval(approval);
+  const labels = decisionLabels(approval, showOrigin, request.action);
 
   return (
     <Card padding="md">
       <Stack gap={4}>
         <MediaItem
           media={<IconBadge tone={pending ? "accent" : "neutral"} icon={<ClipboardCheckIcon />} />}
-          title={`Approval: ${approval.tool_name}`}
+          title={request.question}
           titleLevel={3}
           description={showOrigin ? `${origin} · Run ${approval.run_id}` : undefined}
           trailing={<StatusIndicator tone={status.tone} label={status.label} />}
         />
-        <CodeBlock title="Requested arguments" language="json" code={json(approval.arguments)} />
-        {approval.preview != null ? <CodeBlock title="Change preview" language="json" code={json(approval.preview)} /> : null}
+        {request.sections.map((section) => (
+          <CodeBlock key={section.title} title={section.title} code={section.text} />
+        ))}
+        {request.diffs.map((diff) => (
+          <Stack key={diff.path} gap={2}>
+            {!diff.patch ? (
+              <Text>{diff.path}</Text>
+            ) : diff.cut ? (
+              <CodeBlock title={diff.path} language="diff" code={diff.patch} />
+            ) : (
+              <CodeDiff fileName={diff.path} patch={diff.patch} />
+            )}
+            {diff.note ? <Text tone="muted">{diff.note}</Text> : null}
+          </Stack>
+        ))}
+        {request.notes.map((note) => (
+          <Text key={note} tone="muted">
+            {note}
+          </Text>
+        ))}
+        {/* Keyed by the request, so a different one starts from its own default. */}
+        <RawDisclosure key={approval.id} label="Raw request" defaultOpen={request.rawOpen}>
+          <CodeBlock title={approval.tool_name} language="json" code={request.raw} />
+        </RawDisclosure>
         {truncated ? (
           <Notice tone="warning">This request is too large to show completely. Deny it, or ask for a smaller action.</Notice>
         ) : null}

@@ -11,6 +11,8 @@ const NO_DRIVERS: RuntimeDriverInfo[] = [];
 
 export type RuntimeState = {
   runtimes: RuntimeConfig[];
+  /** The runtime list was read. */
+  listed: boolean;
   drivers: RuntimeDriverInfo[];
   health: Record<string, RuntimeHealthState>;
   models: Record<string, RuntimeModelsState>;
@@ -88,6 +90,7 @@ export function useRuntimeState(): RuntimeState {
 
   return {
     runtimes,
+    listed: list.data !== undefined,
     drivers: catalog.data ?? NO_DRIVERS,
     health,
     models,

@@ -64,13 +64,11 @@ export function HistoryMessages({
           >
             Previous messages
           </Button>
-          <Text>
-            {pageRangeLabel(
-              history.data?.offset ?? offset,
-              history.data?.messages.length ?? 0,
-              history.data?.total_messages ?? 0,
-            )}
-          </Text>
+          {history.data && (
+            <Text>
+              {pageRangeLabel(history.data.offset, history.data.messages.length, history.data.total_messages)}
+            </Text>
+          )}
           <Button
             variant="outline"
             disabled={history.data?.next_offset == null}

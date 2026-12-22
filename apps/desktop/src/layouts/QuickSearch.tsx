@@ -96,6 +96,8 @@ export function QuickSearch({
       query={query}
       onQueryChange={setQuery}
       sections={sections}
+      // A list that could not be read must not look like one with nothing in it.
+      emptyText={sessions.error || workspaces.error ? "Search is unavailable right now." : undefined}
       loading={sessions.loading || workspaces.loading}
       notice={
         sessions.error || workspaces.error ? (

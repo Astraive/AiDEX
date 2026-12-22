@@ -83,12 +83,18 @@ export function ProvidersPanel() {
         <ProviderList
           accounts={items.accounts}
           runtimes={items.runtimes}
+          read={catalog.read}
           selectedId={selected?.selectionId ?? null}
           onSelect={select}
           onAdd={() => setAdding(true)}
           runtimesNotice={runtimesNotice}
         />
-        <ProviderEditor item={selected} onAdd={() => setAdding(true)} />
+        {/* "No providers yet" is only true once the lists were read. */}
+        {selected || (catalog.read.accounts && (catalog.read.runtimes || catalog.runtimesError)) ? (
+          <ProviderEditor item={selected} onAdd={() => setAdding(true)} />
+        ) : (
+          <Text tone="muted">{catalog.loading ? "Loading providers…" : ""}</Text>
+        )}
       </Split>
       <Stack direction="row" gap={2} align="center">
         <LockIcon size={16} />

@@ -49,8 +49,8 @@ export function SkillsPanel({ selectedId, onSelect }: Props) {
   const list =
     visible.length === 0 ? (
       skills.length === 0 ? (
-        listing.loading || listing.error ? (
-          listing.error ? null : <Text tone="muted">Loading skills…</Text>
+        listing.data === undefined || listing.error ? (
+          !listing.loading || listing.error ? null : <Text tone="muted">Loading skills…</Text>
         ) : (
           <EmptyState
             icon={<LayersIcon />}

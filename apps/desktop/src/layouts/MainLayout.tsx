@@ -25,7 +25,6 @@ import {
   UsersIcon,
 } from "@aidex/ui/icons";
 import {
-  Badge,
   IconButton,
   layerCount,
   Menu,
@@ -46,7 +45,7 @@ import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useModifierKeyLabel } from "../hooks/useModifierKeyLabel";
 import { formatKeyChord } from "../lib/keyChord";
 import { railIdFor, railItems, type RailId } from "../lib/navigation";
-import { pageTitles, samplePages, screenKeyOf } from "../lib/routes";
+import { pageTitles, screenKeyOf } from "../lib/routes";
 import { ShellContext, type Shell } from "./shell";
 import { QuickSearch } from "./QuickSearch";
 
@@ -197,9 +196,6 @@ export function MainLayout({ Sidebar, onNewSession, children }: Props) {
               {pageTitles[route.page]}
             </Text>
           )}
-          {samplePages.has(route.page) ? (
-            <Badge tone="neutral">Sample data</Badge>
-          ) : null}
         </>
       }
       center={null}

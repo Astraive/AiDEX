@@ -12,6 +12,7 @@ import {
 import { DownloadIcon, GlobeIcon, PlugIcon, SparklesIcon } from "@aidex/ui/icons";
 import { Button, Stack, Text } from "@aidex/ui/primitives";
 import type { WebFetchToolResult, WebSearchToolResult } from "@aidex/client/dto/web";
+import { prettyJson } from "../../../lib/jsonText";
 import { ToolArguments } from "./MessageContent";
 import { useTranscript } from "./TranscriptContext";
 import {
@@ -195,11 +196,6 @@ export function McpRow({ entry }: { entry: ToolEntry }) {
       </Stack>
     </WorkLogRow>
   );
-}
-
-function prettyJson(text: string): string {
-  const parsed = parseJson<unknown>(text);
-  return parsed === null ? text : JSON.stringify(parsed, null, 2);
 }
 
 function McpOutput({ entry }: { entry: ToolEntry }) {
