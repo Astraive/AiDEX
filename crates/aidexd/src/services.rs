@@ -3,22 +3,40 @@
 //! [`Services`] is built once at startup and shared with handlers as
 //! `Arc<Services>`. Domain services (events, workspaces, sessions, vault, ...)
 //! are added here as fields constructed in [`Services::open`]; their JSON-RPC
-//! adapters live in `methods/<domain>.rs`.
+//! adapters live in `methods/<domain>.rs`. Services of the feature domains
+//! ([`DomainServices`]) start empty and take what they need from [`Services`]
+//! when a method calls them, so a domain changes only its own two files.
 
+mod automations;
+mod cleanup;
 pub mod contributions;
 mod extensions;
 mod inference;
 mod keep_alive;
 mod mcp;
 mod models;
+mod remote;
 mod runtime;
+mod scm;
+mod spaces;
+mod terminal;
+mod usage;
 mod vault_lock;
 mod web;
+mod worktrees;
 
+pub use automations::AutomationsService;
+pub use cleanup::CleanupService;
 pub use extensions::DaemonExtensions;
 pub use models::{EventsModelObserver, ModelServices, VaultCredentials, model_event_kind};
+pub use remote::RemoteService;
 pub(crate) use runtime::RuntimeSync;
+pub use scm::ScmService;
+pub use spaces::SpacesService;
+pub use terminal::TerminalService;
+pub use usage::UsageService;
 pub use web::WebServices;
+pub use worktrees::WorktreesService;
 
 use crate::{endpoint, lifecycle::ShutdownSignal};
 use aidex_broker::{Broker, BrokerConfig};
@@ -86,6 +104,21 @@ pub struct Services {
     mcp: Result<Arc<aidex_mcp::McpSupervisor>, String>,
     updates: Result<Arc<Updater>, String>,
     update_recovery: Mutex<Option<Result<UpdateRecovery, String>>>,
+    domains: DomainServices,
+}
+
+/// State of the feature domains, one service per domain. Building it opens
+/// nothing on the drive.
+#[derive(Debug, Default)]
+pub struct DomainServices {
+    pub automations: AutomationsService,
+    pub cleanup: CleanupService,
+    pub remote: RemoteService,
+    pub scm: ScmService,
+    pub spaces: SpacesService,
+    pub terminal: TerminalService,
+    pub usage: UsageService,
+    pub worktrees: WorktreesService,
 }
 
 impl Services {
@@ -248,6 +281,7 @@ impl Services {
             mcp,
             updates,
             update_recovery: Mutex::new(None),
+            domains: DomainServices::default(),
         })
     }
 
@@ -360,6 +394,11 @@ impl Services {
     /// a bundle target, or an invalid built-in trust configuration).
     pub fn updates(&self) -> Result<&Arc<Updater>, &str> {
         self.updates.as_ref().map_err(String::as_str)
+    }
+
+    /// State of the feature domains (`services/<domain>.rs`).
+    pub fn domains(&self) -> &DomainServices {
+        &self.domains
     }
 
     /// Recover an interrupted update or rollback. The daemon calls this once it owns

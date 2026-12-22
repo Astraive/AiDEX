@@ -10,7 +10,10 @@ pub mod approvals;
 pub mod artifacts;
 pub mod attachments;
 pub mod auth;
+pub mod automations;
+pub mod cleanup;
 pub mod context;
+pub mod conversation_meta;
 pub mod daemon;
 pub mod emergency;
 pub mod events;
@@ -24,16 +27,24 @@ pub mod native_history;
 pub mod native_view;
 pub mod plugins;
 pub mod policy;
+pub mod remote;
 pub mod runtime;
+pub mod runtime_session;
+pub mod scm;
 pub mod sessions;
 pub mod settings;
 pub mod skills;
+pub mod spaces;
+pub mod terminal;
+pub mod themes;
 pub mod tools;
 pub mod update;
+pub mod usage;
 pub mod vault;
 pub mod web;
 pub mod workspace;
 pub mod workspace_live;
+pub mod worktrees;
 
 use crate::{
     errors::RpcError,
@@ -100,5 +111,16 @@ pub(crate) fn register_all(
     vault::register(router, services)?;
     web::register(router, services)?;
     workspace::register(router, services)?;
+    automations::register(router, services)?;
+    cleanup::register(router, services)?;
+    conversation_meta::register(router, services)?;
+    remote::register(router, services)?;
+    runtime_session::register(router, services)?;
+    scm::register(router, services)?;
+    spaces::register(router, services)?;
+    terminal::register(router, services)?;
+    themes::register(router, services)?;
+    usage::register(router, services)?;
+    worktrees::register(router, services)?;
     Ok(())
 }
