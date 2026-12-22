@@ -22,6 +22,26 @@ The package ships TypeScript source, CSS Modules and Tailwind classes; consuming
 
 Dialogs (including the command palette and the image viewer), menus, tooltips, selects, toasts, scroll areas and collapsibles are built on [Base UI](https://base-ui.com) (`@base-ui/react`, pinned to 1.4.1 and imported by subpath, e.g. `@base-ui/react/menu`) and wrapped in CSS-module components with the APIs below; apps never import Base UI themselves. See [Overlays and layers](#overlays-and-layers).
 
+## Styling
+
+- Tailwind classes work in this package only. `src/styles.css` turns off Tailwind's search and names `src/` as the one source, so a class written in an app produces no CSS (`src/styles/scope.test.ts`). Apps compose components.
+- `src/styles/shadcn.css` maps the Tailwind and shadcn names onto the tokens: `bg-background`, `text-muted-foreground`, `border-border`, `bg-primary` (the accent), plus `text-accent-text`, `text-link`, `text-success`, `text-warning`, `text-info` and `bg-diff-*`. Tailwind's `accent` is a hover fill, not the AiDEX accent. `dark:` applies unless `data-theme="light"` is set.
+- Heights of controls and rows come from the density tokens: `h-(--aidex-control-md)`, `min-h-(--aidex-row-sm)`. A fixed `h-8` does not follow the density setting.
+- CSS Modules are unlayered and beat every Tailwind class, so style an element with one or the other.
+- `src/components/ui/` holds vendored [UI SDK](https://ui-sdk.dev) sources (`components.json` configures the generator). Wrap them; do not export or import them from an app. Do not use `@ui-sdk/react/agent`: it lets an agent press the buttons, including the ones that approve its own requests.
+- Inter and JetBrains Mono are bundled in `src/fonts/`. A rule that sets `--aidex-font-mono` also sets `font-variant-ligatures: none`, so code shows as written; `font-mono` does this by itself.
+- The licenses of everything the package ships are in `THIRD_PARTY_NOTICES.md` at the repository root. Run `bun run --cwd packages/ui notices` after a dependency change. Each app build copies the file into its export and fails if the export has a `<style>` tag, WebAssembly, or a font or stylesheet from the network.
+
+## Checks
+
+```sh
+bun run --cwd packages/ui check
+bun run --cwd packages/ui test
+bun run --cwd packages/ui test:e2e
+```
+
+`test:e2e` builds a gallery page (`e2e/gallery/`) and opens it in Chromium. It switches theme, accent and density through the functions the apps use, compares the painted colors and control heights with the tokens, and measures the contrast of every text, also under the pointer. Pictures go to `dist/e2e/shots/`. Add a new component to the gallery.
+
 ## Catalog
 
 Every component accepts its root element's props (including `ref` and `className`) unless noted. Sizes are px at the comfortable density. Compact takes 4px off control and row heights, and spacious adds 4px (`row-lg` is 40 / 44 / 52). The full table is in `src/tokens/README.md`.
@@ -236,7 +256,7 @@ Files enter through the `Composer` and render with `AttachmentTray` (before send
 
 - **Client only, lazy.** The header and a placeholder sized to the diff are prerendered (safe under `output: "export"`). After hydration the highlighter chunk (`CodeDiffRenderer`) loads with `React.lazy`; Shiki themes and grammars are further split into on-demand chunks, so a screen without diffs never downloads them.
 - **No WebAssembly, no network.** Shiki uses its JavaScript regex engine (`preferredHighlighter: "shiki-js"`), so the Tauri CSP needs no `wasm-unsafe-eval`. Themes and grammars are bundled; nothing is fetched at runtime.
-- **Theming.** Syntax colors come from the bundled `pierre-dark` theme. Surface, text, line tints, and fonts map onto `--aidex-*` tokens through the `--aidex-color-diff-*` tokens in `tokens.css`, set as `--diffs-*` custom properties on the library's host element. Code text uses `--aidex-text-code` at `--aidex-code-line-height` (`--diffs-font-size`, `--diffs-line-height`), so it follows the Appearance code size.
+- **Theming.** Syntax colors come from the two bundled GitHub themes the code blocks use, and follow the page's light or dark theme. Changed words are set in the plain text color on a stronger fill. Surface, text, line tints, and fonts map onto `--aidex-*` tokens through the `--aidex-color-diff-*` tokens in `tokens.css`, set as `--diffs-*` custom properties on the library's host element. Code text uses `--aidex-text-code` at `--aidex-code-line-height` (`--diffs-font-size`, `--diffs-line-height`), so it follows the Appearance code size.
 - **Accessibility.** Lines carry classic `+`/`-` markers, so changes never rely on color alone. Long lines wrap instead of scrolling, and the library's mouse-only hunk-expand controls are turned off.
 
 ## Checks
