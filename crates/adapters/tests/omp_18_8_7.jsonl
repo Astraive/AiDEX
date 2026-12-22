@@ -1,0 +1,27 @@
+{"type":"ready","protocolVersion":1,"supportedProtocolVersions":[1,2],"maxFrameBytes":1048576,"maxReassembledFrameBytes":67108864}
+{"type":"extension_ui_request","id":"15fec6bd69697961","method":"setWidget","widgetKey":"autoresearch"}
+{"type":"advisor_cost_changed"}
+{"type":"available_commands_update","commands":[{"name":"security","description":"Plan, run, inspect, import, and compare OMP-native security scans"},{"name":"model","description":"Show current model selection"}]}
+{"id":"n1","type":"response","command":"unknown","success":false,"error":"Unknown command: unknown"}
+{"id":"aidex-1","type":"response","command":"negotiate_protocol","success":true,"data":{"protocolVersion":2}}
+{"id":"aidex-2","type":"response","command":"set_event_filter","success":true,"data":{"events":["message_update","tool_execution_start","tool_execution_update","tool_execution_end"],"messageUpdates":"delta"}}
+{"id":"aidex-3","type":"response","command":"set_model","success":true,"data":{"id":"fake-1","name":"Fake","api":"openai-completions","provider":"fake","reasoning":false,"input":["text"],"contextWindow":128000,"maxTokens":16384}}
+{"id":"aidex-4","type":"response","command":"get_state","success":true,"data":{"model":{"id":"fake-1","name":"Fake","api":"openai-completions","provider":"fake","reasoning":false,"input":["text"],"contextWindow":128000,"maxTokens":16384},"isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","interruptMode":"immediate","sessionId":"01a29de5-a140-7000-b28f-c09aa87855a4","autoCompactionEnabled":true,"queuedMessageCount":0,"hasPendingAsyncWork":false,"isSettled":true,"queuedMessages":{"steering":[],"followUp":[]},"todoPhases":[],"fastModeEnabled":false,"tokensPerSecond":null,"fastModeActive":false,"slowModeSupported":false,"slowModeEnabled":false,"messageCount":0,"contextUsage":{"tokens":6171,"contextWindow":128000,"percent":4.82109375},"goal":null}}
+{"id":"aidex-5","type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"fake-1","name":"Fake","api":"openai-completions","provider":"fake","reasoning":false,"input":["text"],"contextWindow":128000,"maxTokens":16384}]}}
+{"id":"aidex-6","type":"response","command":"prompt","success":true}
+{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0},"message":{"role":"assistant"},"messageId":"msg-2"}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"calling "},"message":{"role":"assistant"},"messageId":"msg-2"}
+{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"calling "},"message":{"role":"assistant"},"messageId":"msg-2"}
+{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":1},"message":{"role":"assistant"},"messageId":"msg-2"}
+{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":"{\"command\":\"echo hi\",\"i\":\"t\"}"},"message":{"role":"assistant"},"messageId":"msg-2"}
+{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":1,"toolCall":{"type":"toolCall","id":"call_0","name":"bash","arguments":{"command":"echo hi","i":"t"},"partialArgs":"{\"command\":\"echo hi\",\"i\":\"t\"}","streamIndex":0}},"message":{"role":"assistant"},"messageId":"msg-2"}
+{"type":"tool_execution_start","toolCallId":"call_0","toolName":"bash","args":{"command":"echo hi"},"intent":"t"}
+{"type":"tool_execution_update","toolCallId":"call_0","toolName":"bash","args":{"command":"echo hi"},"partialResult":{"content":[{"type":"text","text":"hi\n"}],"details":{}}}
+{"type":"tool_execution_update","toolCallId":"call_0","toolName":"bash","args":{"command":"echo hi"},"partialResult":{"content":[{"type":"text","text":"hi\n\n\nWall time: 0.43 seconds"}],"details":{"timeoutSeconds":300,"wallTimeMs":432.4387139999999}}}
+{"type":"tool_execution_end","toolCallId":"call_0","toolName":"bash","result":{"content":[{"type":"text","text":"hi\n\n\nWall time: 0.43 seconds"}],"details":{"timeoutSeconds":300,"wallTimeMs":432.4387139999999}},"isError":false}
+{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0},"message":{"role":"assistant"},"messageId":"msg-4"}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Hello "},"message":{"role":"assistant"},"messageId":"msg-4"}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"from fake."},"message":{"role":"assistant"},"messageId":"msg-4"}
+{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Hello from fake."},"message":{"role":"assistant"},"messageId":"msg-4"}
+{"type":"extension_ui_request","id":"15fec6c583697963","method":"setWidget","widgetKey":"autoresearch"}
+{"type":"prompt_result","id":"aidex-6","agentInvoked":true,"status":"completed","sessionSettled":true}

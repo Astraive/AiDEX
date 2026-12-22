@@ -24,7 +24,67 @@ if driver in ('claude_code','cursor'):
     send({'type':'assistant','message':{'content':[{'type':'text','text':'hello'}]}})
     send({'type':'result','subtype':'success','result':'hello','session_id':'native-session'})
     sys.exit(0)
-if driver in ('pi','omp'):
+if driver=='omp':
+    # The start of a real OMP 18.8.7 session, recorded and shortened: what it
+    # says unasked, then how it answers each command.
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'omp_18_8_7.jsonl'),encoding='utf-8') as f:
+        recorded=[json.loads(line) for line in f]
+    answers={f['command']:f for f in recorded if f['type']=='response'}
+    workspace=sys.argv[sys.argv.index('--cwd')+1] if '--cwd' in sys.argv else os.getcwd()
+    def command():
+        line=sys.stdin.readline()
+        if not line: sys.exit(0)
+        # Every line received is kept for the test to check.
+        with open(os.path.join(workspace,'omp-received.jsonl'),'a',newline='') as f: f.write(line)
+        return json.loads(line)
+    # An unknown command is answered with a string error, under its own id.
+    def answer(r,**fields): send({**answers.get(r.get('type'),answers['unknown']),'id':r.get('id'),**fields})
+    def update(event): send({'type':'message_update','assistantMessageEvent':{'contentIndex':0,**event},'message':{'role':'assistant'},'messageId':'msg-2'})
+    def text(delta): update({'type':'text_delta','delta':delta})
+    def result(r,status='completed',settled=True,**fields): send({'type':'prompt_result','id':r['id'],'agentInvoked':True,'status':status,'sessionSettled':settled,**fields})
+    def dialog(id):
+        send({'type':'extension_ui_request','id':id,'method':'confirm','title':'Continue?','message':'An extension asks'})
+        assert command()=={'type':'extension_ui_response','id':id,'cancelled':True}
+    for frame in recorded:
+        if frame['type']=='response': break
+        send(frame)
+    while True:
+        r=command(); kind=r.get('type')
+        if kind=='get_state':
+            if scenario=='dialog': dialog('before-turn')
+            answer(r)
+        elif kind=='get_available_models':
+            answer(r,data={'models':[{'id':'fixture','provider':'fixture-provider','name':'Fixture'}]})
+        elif kind=='set_model' and r['provider']!='fixture-provider':
+            answer(r,success=False,error='Model not found: %s/%s'%(r['provider'],r['modelId']))
+        elif kind!='prompt': answer(r)
+        elif scenario=='local':
+            send({'type':'command_output','text':'Session: fixture'})
+            send({'type':'response','id':r['id'],'command':'prompt','success':True,'data':{'agentInvoked':False}})
+        elif scenario=='refused':
+            send({'type':'response','id':r['id'],'command':'prompt','success':False,'error':'No API key found for fixture-provider'})
+        else:
+            send({'type':'response','id':r['id'],'command':'prompt','success':True})
+            if scenario in('401','529'):
+                result(r,'error',error={'message':'private provider text','provider':'fixture-provider','model':'fixture','retryable':False,'httpStatus':int(scenario)})
+                continue
+            if scenario=='aborted':
+                result(r,'aborted'); continue
+            update({'type':'text_start'})
+            send({'type':'tool_execution_start','toolCallId':'tool-1','toolName':'read','args':{'path':'fixture.txt'},'intent':'Read'})
+            send({'type':'tool_execution_update','toolCallId':'tool-1','toolName':'read','args':{'path':'fixture.txt'},'partialResult':{'content':[]}})
+            send({'type':'tool_execution_end','toolCallId':'tool-1','toolName':'read','result':{'content':[]},'isError':False})
+            if scenario=='dialog': dialog('during-turn')
+            text('hello')
+            # Neither a failed extension nor another widget ends the turn.
+            send({'type':'extension_error','extensionPath':'fixture.ts','event':'turn_end','error':'Extension failed'})
+            send({**recorded[1],'id':'widget-2'})
+            if scenario=='background': result(r,settled=False)
+            time.sleep(.03)
+            text(' world')
+            if scenario!='background': result(r)
+            send({'type':'session_settled'})
+if driver=='pi':
     assert sys.argv[-2:] == ['--mode','rpc'] or '--mode' in sys.argv
     while True:
         r=read()
@@ -42,7 +102,7 @@ if driver in ('pi','omp'):
             send({'type':'agent_end','yielded':False})
             time.sleep(.03)
             send({'type':'message_update','assistantMessageEvent':{'type':'text_delta','delta':' world'}})
-            send({'type':'agent_settled' if driver=='pi' else 'session_settled'})
+            send({'type':'agent_settled'})
 if scenario=='rotate':
     # The CLI refreshes its stale credential at start, and the refresh token
     # rotates: one already used is rejected, as the provider does.

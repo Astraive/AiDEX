@@ -1,0 +1,208 @@
+//! OMP through its own RPC protocol, against `peer.py` replaying the start of
+//! a recorded session.
+use aidex_adapters::*;
+use aidex_auth::AuthService;
+use aidex_core::CancelToken;
+use aidex_native_sessions::*;
+use aidex_sandbox::Sandbox;
+use aidex_vault::{SecretString, VaultService, VaultServiceConfig};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+struct Fixture {
+    _root: tempfile::TempDir,
+    workspace: PathBuf,
+    manager: RuntimeManager,
+}
+/// A runtime of `executable` and `argv`, and an empty workspace.
+fn runtime(executable: String, argv: Vec<String>) -> Fixture {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let vault = Arc::new(
+        VaultService::open(
+            root.path().join("vault"),
+            VaultServiceConfig {
+                kdf: aidex_vault::KdfParams::new(8, 1, 1).unwrap(),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    vault
+        .init(
+            &SecretString::from("omp-fixture-strong-password".to_owned()),
+            false,
+        )
+        .unwrap();
+    let mut helper = std::env::current_exe().unwrap();
+    helper.pop();
+    helper.set_file_name(format!(
+        "aidex-sandbox-exec{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let manager = RuntimeManager::open(
+        root.path().to_path_buf(),
+        vault.clone(),
+        Arc::new(AuthService::new(vault).unwrap()),
+        Sandbox::new(helper),
+        Arc::new(|| true),
+    )
+    .unwrap();
+    manager
+        .save(RuntimeConfig {
+            id: "omp".into(),
+            driver: Driver::Omp,
+            executable,
+            argv,
+            profile: None,
+            enabled: true,
+            auth: RuntimeAuth::None,
+        })
+        .unwrap();
+    Fixture {
+        _root: root,
+        workspace,
+        manager,
+    }
+}
+fn peer(scenario: &str) -> Fixture {
+    let python = std::env::var("AIDEX_TEST_PYTHON").unwrap_or_else(|_| {
+        if cfg!(windows) {
+            "python.exe".into()
+        } else {
+            "/usr/bin/python3".into()
+        }
+    });
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/peer.py");
+    runtime(
+        python,
+        vec![
+            "-u".into(),
+            script.to_string_lossy().into_owned(),
+            "omp".into(),
+            scenario.into(),
+        ],
+    )
+}
+impl Fixture {
+    fn request(&self, message: &str) -> RuntimeRequest {
+        RuntimeRequest {
+            session_id: "session-1".into(),
+            run_id: "run-1".into(),
+            parent_run_id: None,
+            operation: RuntimeOperation::Start,
+            mode: Mode::Agent,
+            workspace: Some(RuntimeWorkspace {
+                workspace_id: "workspace".into(),
+                root: self.workspace.to_string_lossy().into_owned(),
+            }),
+            permission_mode: PermissionMode::FullAccess,
+            instructions: String::new(),
+            model: None,
+            messages: vec![aidex_providers::ChatMessage::user(message)],
+            max_steps: 16,
+            max_tokens: 4096,
+            runtime_ref: None,
+            approvals: vec![],
+        }
+    }
+    /// Run a turn: its final message and the text streamed on the way.
+    fn run(&self, request: &RuntimeRequest) -> Result<(String, String), RuntimeError> {
+        let mut streamed = String::new();
+        let done = self.manager.executors().unwrap().remove(0).execute(
+            request,
+            &mut |event| {
+                if let RuntimeEvent::TextDelta { text } = event {
+                    streamed.push_str(text);
+                }
+                RuntimeControl::Continue
+            },
+            &CancelToken::new(),
+        )?;
+        assert_eq!(done.status, RuntimeStatus::Completed);
+        Ok((done.message.unwrap().content, streamed))
+    }
+    fn turn(&self) -> Result<String, RuntimeError> {
+        self.run(&self.request("hello")).map(|(message, streamed)| {
+            assert_eq!(message, streamed);
+            message
+        })
+    }
+    /// Every line the peer read.
+    fn received(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.workspace.join("omp-received.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+#[test]
+fn a_recorded_start_and_a_turn_get_only_omp_commands() {
+    let omp = peer("normal");
+    assert_eq!(omp.turn().unwrap(), "hello world");
+    for line in omp.received() {
+        assert!(line.get("jsonrpc").is_none(), "{line}");
+        assert!(
+            matches!(
+                line["type"].as_str(),
+                Some("get_state" | "set_model" | "prompt")
+            ),
+            "{line}"
+        );
+    }
+}
+#[test]
+fn dialogs_before_and_during_a_turn_are_dismissed() {
+    let omp = peer("dialog");
+    assert_eq!(omp.turn().unwrap(), "hello world");
+    let dismissed: Vec<_> = omp
+        .received()
+        .into_iter()
+        .filter(|line| line["type"] == "extension_ui_response")
+        .collect();
+    // OMP's state is read twice before the turn.
+    assert_eq!(dismissed.len(), 3);
+    assert!(dismissed.iter().all(|line| line["cancelled"] == true));
+}
+#[test]
+fn a_message_omp_answers_itself_ends_the_turn() {
+    assert_eq!(peer("local").turn().unwrap(), "Session: fixture");
+}
+#[test]
+fn a_reply_background_work_adds_to_is_kept_whole() {
+    assert_eq!(peer("background").turn().unwrap(), "hello world");
+}
+#[test]
+fn a_failed_prompt_ends_the_turn_with_a_closed_error() {
+    for (scenario, code) in [
+        ("refused", "auth_required"),
+        ("401", "auth_required"),
+        ("529", "runtime_failed"),
+        ("aborted", "runtime_failed"),
+    ] {
+        let omp = peer(scenario);
+        let e = omp.turn().unwrap_err();
+        assert_eq!(e.code, code, "{scenario}");
+        assert!(!e.message.contains("private"), "{scenario}");
+        // The failed launch left nothing running.
+        assert!(omp.manager.process_registry().is_empty(), "{scenario}");
+    }
+}
+#[test]
+fn a_model_omp_does_not_know_is_named_as_the_problem() {
+    let omp = peer("normal");
+    let mut request = omp.request("hello");
+    request.model = Some("other/model".into());
+    assert_eq!(omp.run(&request).unwrap_err().code, "model_invalid");
+    assert!(omp.received().iter().all(|line| line["type"] != "prompt"));
+    request.model = Some(omp.manager.models("omp").unwrap()[0].id.clone());
+    assert_eq!(omp.run(&request).unwrap().0, "hello world");
+    assert_eq!(
+        omp.received().last().unwrap(),
+        &json!({"type":"prompt","id":"aidex-4","message":"\nuser: hello"})
+    );
+}
