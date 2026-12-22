@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { BridgeErrorPayload } from "../../errors";
 import type { InstallerCommands } from "../../methods/installer";
-import { createInstallerHost } from "./index";
+import { createInstallerHost } from "./host";
 import type { InstallerScenario } from "./options";
 
 function open(scenario?: InstallerScenario) {

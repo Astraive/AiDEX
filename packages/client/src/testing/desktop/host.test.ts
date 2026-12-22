@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import type { EventEnvelope } from "../../dto/daemon";
 import type { RpcMethod, RpcParams, RpcResult } from "../../rpc";
 import type { BridgeErrorPayload } from "../../errors";
-import { createDesktopHost } from "./index";
+import { createDesktopHost } from "./host";
 import type { DesktopScenario } from "./options";
 import { WRONG_PASSPHRASE } from "./vault";
 
