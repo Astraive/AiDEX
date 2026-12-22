@@ -51,6 +51,20 @@ describe("AsyncView", () => {
     }
   });
 
+  test("a result already read as empty stays up during the next read", () => {
+    const html = render({ data: [], loading: true });
+    assert.match(html, EMPTY);
+    assert.doesNotMatch(html, /Loading/);
+  });
+
+  test("a retry that is running cannot be started again", () => {
+    for (const data of [undefined, ["Website"]]) {
+      const button = (loading: boolean) => render({ data, loading, error: "Failed.", onRetry: () => {} }).match(/<button[^>]*>/)![0];
+      assert.match(button(true), /aria-disabled="true"|disabled=""/);
+      assert.doesNotMatch(button(false), /aria-disabled="true"|disabled=""/);
+    }
+  });
+
   test("locked hides content read earlier, and every other state", () => {
     const html = render({ data: ["Secret plan"], locked: true, offline: true, error: "Failed." });
     assert.match(html, /Unlock the drive vault/);

@@ -44,6 +44,7 @@ function Settings() {
         />
         <SettingRow title={LONG} description={PATH} control={<Button>Choose folder</Button>} />
       </div>
+      <EntityCard title="Nightly build" subtitle="Preview" footer={<Button size="sm">Release notes</Button>} />
     </SettingsSection>
   );
 }
@@ -56,9 +57,9 @@ export function Data() {
       <Stack gap={4}>
         <Heading level={2}>Data, feedback and settings</Heading>
         <Grid columns={3} gap={3}>
-          <StatTile label="Speed" value="42.1" hint="Tokens per second" tone="success" />
-          <StatTile label="Memory" value="14 GB" hint="Nearly all in use" tone="warning" />
-          <StatTile label="Failed runs" value="3" hint={PATH} tone="danger" icon={<FolderIcon />} />
+          <StatTile label="Speed" value="42.1" hint="Tokens per second" tone="success" statusLabel="Good" />
+          <StatTile label="Memory" value="14 GB" hint="Nearly all in use" tone="warning" statusLabel="Warning" />
+          <StatTile label="Failed runs" value="3" hint={PATH} tone="danger" statusLabel="Problem" icon={<FolderIcon />} />
         </Grid>
         <Grid columns={2} gap={3}>
           <EntityCard media={<FolderIcon />} title={LONG} subtitle={PATH} badges={<Badge tone="success">Ready</Badge>} description="Reads and edits files in one folder." footer={<Button size="sm">Details</Button>} onSelect={() => {}} />

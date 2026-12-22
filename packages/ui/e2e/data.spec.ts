@@ -105,3 +105,13 @@ for (const forcedColors of ["none", "active"] as const) {
     }
   });
 }
+
+test("a whole entity card is its title's target", async ({ gallery }) => {
+  const header = gallery.locator('[data-slot="card-header"]', { has: gallery.getByRole("button", { name: /^A project/ }) });
+  await expect(header).toHaveCSS("container-type", "normal");
+});
+
+test("a section keeps its bottom padding around a card with a footer", async ({ gallery }) => {
+  const outer = gallery.locator('[data-slot="card"]', { has: gallery.locator('[data-slot="card"] [data-slot="card-footer"]') });
+  await expect(outer.first()).toHaveCSS("padding-bottom", /^[1-9]/);
+});

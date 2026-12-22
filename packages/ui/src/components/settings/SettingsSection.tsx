@@ -30,7 +30,7 @@ export function SettingsSection({
   const Title = `h${titleLevel}` as const;
   return (
     <section aria-labelledby={titleId} className={cx("min-w-0", className)} {...props}>
-      <Card className={cx(CARD_SURFACE, "gap-(--aidex-space-3) [--card-spacing:var(--aidex-space-4)] py-(--aidex-space-3)")}>
+      <Card className={cx(CARD_SURFACE, "gap-(--aidex-space-3) [--card-spacing:var(--aidex-space-4)] py-(--aidex-space-3) has-data-[slot=card-footer]:pb-(--aidex-space-3)")}>
         <CardHeader className="flex min-w-0 flex-col gap-(--aidex-space-2)">
           <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-(--aidex-space-3)">
             <CardTitle className="flex min-w-0 flex-auto items-center gap-(--aidex-space-2)">

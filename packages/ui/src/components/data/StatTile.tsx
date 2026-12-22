@@ -16,14 +16,16 @@ export type StatTileProps = Omit<ComponentPropsWithRef<"div">, "children"> & {
   hint?: ReactNode;
   /** Decorative icon shown in a tinted chip. */
   icon?: ReactNode;
-  /** Colors the icon chip. A status tone also puts its own shape, named for screen readers, beside the label. */
+  /** An accent for the icon chip. It claims nothing by itself: say the status in `value`, `hint` or `statusLabel`. */
   tone?: StatTileTone;
+  /** The status in a word, for a status tone: adds that tone's shape beside the label, named by this word. */
+  statusLabel?: string;
 };
 
 const STATUS = {
-  success: { Icon: CheckCircleIcon, name: "Good", className: "text-success" },
-  warning: { Icon: AlertTriangleIcon, name: "Warning", className: "text-warning" },
-  danger: { Icon: XCircleIcon, name: "Problem", className: "text-destructive" },
+  success: { Icon: CheckCircleIcon, className: "text-success" },
+  warning: { Icon: AlertTriangleIcon, className: "text-warning" },
+  danger: { Icon: XCircleIcon, className: "text-destructive" },
 } as const;
 
 const CHIP: Record<StatTileTone, string> = {
@@ -35,8 +37,9 @@ const CHIP: Record<StatTileTone, string> = {
 };
 
 /** Dashboard metric tile: a label, a headline value, and an optional hint. */
-export function StatTile({ label, value, hint, icon, tone = "default", className, ...props }: StatTileProps) {
-  const status = tone === "success" || tone === "warning" || tone === "danger" ? STATUS[tone] : null;
+export function StatTile({ label, value, hint, icon, tone = "default", statusLabel, className, ...props }: StatTileProps) {
+  const status =
+    statusLabel && (tone === "success" || tone === "warning" || tone === "danger") ? STATUS[tone] : null;
   return (
     <Card className={cx(CARD_SURFACE, className)} {...props}>
       <CardContent className="flex items-start justify-between gap-(--aidex-space-4)">
@@ -46,7 +49,7 @@ export function StatTile({ label, value, hint, icon, tone = "default", className
               <status.Icon
                 size={14}
                 role="img"
-                aria-label={status.name}
+                aria-label={statusLabel}
                 aria-hidden={undefined}
                 className={cx("shrink-0", status.className)}
               />

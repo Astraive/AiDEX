@@ -41,14 +41,15 @@ export function EntityCard({
       aria-current={selected && !onSelect ? "true" : undefined}
       className={cx(
         CARD_SURFACE,
-        "relative h-full gap-(--aidex-space-3) has-data-[slot=card-footer]:pb-(--card-spacing)",
+        "relative h-full gap-(--aidex-space-3)",
         onSelect && "transition-colors hover:border-(--aidex-color-border-strong) hover:bg-(--aidex-color-surface-raised)",
         selected && "border-primary hover:border-primary",
         className,
       )}
       {...props}
     >
-      <CardHeader className="flex min-w-0 items-start gap-(--aidex-space-3)">
+      {/* Not a size container: some engines would then end the title's stretched target at the header. */}
+      <CardHeader className="flex min-w-0 items-start gap-(--aidex-space-3) [container-type:normal]">
         {media ? <span className="inline-flex shrink-0 text-(--aidex-color-text-secondary)">{media}</span> : null}
         <div className="flex min-w-0 flex-1 flex-col gap-(--aidex-space-1)">
           <CardTitle className="wrap-anywhere">

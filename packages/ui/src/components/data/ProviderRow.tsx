@@ -67,7 +67,7 @@ export function ProviderRow({
     >
       <Item
         render={
-// Named by what it shows, so a voice user can say what they read; `aria-pressed` says it selects.
+          // Named by what it shows, so a voice user can say what they read; `aria-pressed` says it selects.
           <button type="button" aria-pressed={selected} onClick={onSelect} />
         }
         className={cx(ROW_ITEM, "cursor-pointer px-(--aidex-space-3)")}

@@ -36,8 +36,9 @@ const nothing = (data: unknown) => data === null || (Array.isArray(data) && data
 /**
  * One read and everything it can be: locked, offline, failed, loading, empty, or there. An empty state
  * appears only for a read that succeeded and is still current, so a failed read never looks like
- * "nothing here". In order: locked, then offline, then error, then loading, then empty. Content from
- * an earlier read stays up when a later one fails or goes offline, with the problem shown above it.
+ * "nothing here". In order: locked, then offline, then error, then loading, then empty. Loading shows
+ * only while `data` is `undefined`: a result already read, empty or not, stays up during the next read.
+ * Content from an earlier read stays up when a later one fails or goes offline, with the problem above it.
  */
 export function AsyncView<Data>({
   data,
@@ -112,7 +113,7 @@ export function AsyncView<Data>({
   return (
     <>
       {offline || failed ? (
-        <InlineError onRetry={onRetry} className="mb-(--aidex-space-3)">
+        <InlineError onRetry={onRetry} retrying={loading} className="mb-(--aidex-space-3)">
           {offline ? "You're offline. This may be out of date." : `This may be out of date. ${error}`.trim()}
         </InlineError>
       ) : null}

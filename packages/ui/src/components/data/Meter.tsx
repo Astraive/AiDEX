@@ -51,9 +51,11 @@ export function Meter({
   const safeMax = Number.isFinite(max) && max > 0 ? max : 1;
   const resolvedTone = tone ?? toneFor(ratio, warnAt, dangerAt);
   const reading = valueText ?? `${Math.round(ratio * 100)}%`;
-  // Each elevated tone has its own shape and a spoken word, so it never relies on color alone.
+  // Each elevated tone has its own shape, so it never relies on color alone. A tone that comes from the
+  // thresholds is also spoken. A caller that fixes the tone says what it means in `valueText`.
   const Alert = resolvedTone === "warning" ? AlertTriangleIcon : resolvedTone === "danger" ? XCircleIcon : null;
-  const spoken = resolvedTone === "warning" ? `${reading}, warning` : resolvedTone === "danger" ? `${reading}, critical` : reading;
+  const word = tone ? null : resolvedTone === "warning" ? "warning" : resolvedTone === "danger" ? "critical" : null;
+  const spoken = word ? `${reading}, ${word}` : reading;
 
   // A meter's children are presentational, so the label and reading are announced once,
   // as the meter's name and value text.
