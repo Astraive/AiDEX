@@ -93,6 +93,7 @@ import { ConversationSettingsDialog } from "./ConversationSettingsDialog";
 import { describeCurrentModel } from "./currentModel";
 import { ModelStateNotice } from "./ModelStateNotice";
 import {
+  needsLocalCatalog,
   resolveConversationModel,
   type ResolvedConversationModel,
 } from "./resolveConversationModel";
@@ -212,10 +213,15 @@ export function ConversationPage({
   const current = describeCurrentModel(resolved, catalog);
   const modelName = current.name;
   const target = parseModelKey(resolved.key);
-  // Installed local models, to name the conversation's own local model while it is not running.
+  // Installed local models, only to name one. A failed read shows no alert: the model's id or a
+  // general hint stands in.
   const localCatalog = useRpc("inference.catalog", undefined, {
-    enabled:
-      inference?.state === "stopped" || resolved.state === "local-stopped",
+    enabled: needsLocalCatalog({
+      state: resolved.state,
+      hasModels: catalog.models.length > 0,
+      loading: catalog.loading || (!!route.id && !session.data),
+      inference,
+    }),
   });
   const ownLocalModelId =
     target?.kind === "native" && target.providerId === LOCAL_PROVIDER_ID
@@ -1172,13 +1178,11 @@ export function ConversationPage({
           {(error ||
             session.error ||
             catalog.error ||
-            localCatalog.error ||
             workspaces.error) && (
             <Notice tone="danger" role="alert">
               {error ??
                 session.error?.message ??
                 catalog.error ??
-                localCatalog.error?.message ??
                 `Projects could not be read: ${workspaces.error?.message}`}
             </Notice>
           )}
