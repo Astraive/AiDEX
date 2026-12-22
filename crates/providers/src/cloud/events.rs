@@ -9,6 +9,8 @@ pub(super) struct Assembler {
     calls: BTreeMap<u32, ToolCall>,
     usage: Usage,
     finish: Option<FinishReason>,
+    /// The model declined: its explanation arrived as refusal text.
+    refused: bool,
     pub done: bool,
 }
 impl Assembler {
@@ -144,7 +146,10 @@ impl Assembler {
         let v: Value = serde_json::from_str(payload).map_err(|_| protocol())?;
         if v.get("error").is_some() || v["type"] == "error" {
             if kind == ProviderKind::OpenaiResponses {
-                return Err(crate::openai::wire::stream_error(&v["error"]));
+                // The top-level `error` event carries its code and message
+                // itself (its `type` is "error").
+                let error = Some(&v["error"]).filter(|error| error.is_object());
+                return Err(crate::openai::wire::stream_error(error.unwrap_or(&v)));
             }
             return Err(ProviderError::unavailable(
                 "provider stream reported an error",
@@ -153,6 +158,10 @@ impl Assembler {
         match kind {
             ProviderKind::OpenaiResponses => match v["type"].as_str().ok_or_else(protocol)? {
                 "response.output_text.delta" => {
+                    self.text(v["delta"].as_str().ok_or_else(protocol)?, emit)?
+                }
+                "response.refusal.delta" => {
+                    self.refused = true;
                     self.text(v["delta"].as_str().ok_or_else(protocol)?, emit)?
                 }
                 "response.output_item.added" if v["item"]["type"] == "function_call" => self.call(
@@ -184,7 +193,18 @@ impl Assembler {
                 }
                 "response.incomplete" => {
                     self.done = true;
-                    self.finish = Some(FinishReason::Length);
+                    self.finish = Some(
+                        if v["response"]["incomplete_details"]["reason"] == "content_filter" {
+                            FinishReason::ContentFilter
+                        } else {
+                            FinishReason::Length
+                        },
+                    );
+                    self.usage(
+                        number(&v["response"]["usage"]["input_tokens"]),
+                        number(&v["response"]["usage"]["output_tokens"]),
+                        emit,
+                    );
                 }
                 "response.failed" => {
                     return Err(crate::openai::wire::stream_error(&v["response"]["error"]));
@@ -248,11 +268,17 @@ impl Assembler {
                             }
                             if let Some(call) = p.get("functionCall") {
                                 let index = self.calls.len() as u32;
+                                // `args` is optional: a call without
+                                // parameters leaves it out.
+                                let args = match &call["args"] {
+                                    Value::Null => "{}".to_owned(),
+                                    args => args.to_string(),
+                                };
                                 self.call(
                                     index,
                                     call["id"].as_str(),
                                     call["name"].as_str(),
-                                    &call["args"].to_string(),
+                                    &args,
                                     emit,
                                 )?;
                                 self.calls
@@ -283,6 +309,12 @@ impl Assembler {
                     if let Some(text) = c["delta"]["content"].as_str() {
                         self.text(text, emit)?;
                     }
+                    if let Some(text) = c["delta"]["refusal"].as_str()
+                        && !text.is_empty()
+                    {
+                        self.refused = true;
+                        self.text(text, emit)?;
+                    }
                     if let Some(calls) = c["delta"]["tool_calls"].as_array() {
                         for call in calls {
                             self.call(
@@ -308,9 +340,21 @@ impl Assembler {
         }
         Ok(())
     }
-    pub fn finish(self, emit: &mut dyn FnMut(&StreamEvent)) -> Result<ChatResponse, ProviderError> {
+    pub fn finish(
+        mut self,
+        emit: &mut dyn FnMut(&StreamEvent),
+    ) -> Result<ChatResponse, ProviderError> {
         if !self.done || self.finish.is_none() {
             return Err(protocol());
+        }
+        if self.refused {
+            self.finish = Some(FinishReason::ContentFilter);
+        }
+        for call in self.calls.values_mut() {
+            call.arguments = crate::openai::wire::call_arguments(
+                std::mem::take(&mut call.arguments),
+                self.finish,
+            );
         }
         if self
             .calls

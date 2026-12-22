@@ -334,6 +334,7 @@ impl RuleFile {
                 max_risk: when.max_risk,
                 only_programs: when.only_programs,
                 any_programs: when.any_programs,
+                platform: None,
                 hosts: when.hosts,
                 network_kinds: when.network_kinds,
                 model_locality: when.model_locality,

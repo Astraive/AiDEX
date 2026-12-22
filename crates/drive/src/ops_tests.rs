@@ -227,3 +227,65 @@ fn status_with_reports_a_developer_folder_that_status_refuses() {
     ));
     assert_eq!(fs::read_dir(empty.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn init_recovers_from_an_interrupted_manifest_write() {
+    let root = tempfile::tempdir().unwrap();
+    let staged = root.path().join(INIT_TEMP_FILE_NAME);
+    fs::write(&staged, "{\"schema_vers").unwrap();
+    assert!(matches!(
+        status_at(root.path(), true, Some(20)),
+        Err(DriveError::MissingManifest(_))
+    ));
+    initialize_at(root.path()).unwrap();
+    assert!(!staged.exists());
+    DrivePaths::open(root.path()).unwrap();
+}
+
+#[test]
+fn a_failed_manifest_write_leaves_no_manifest() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest_path = root.path().join(MANIFEST_FILE_NAME);
+    let staged_path = root.path().join(INIT_TEMP_FILE_NAME);
+    let manifest = DriveManifest::current();
+    let error = install_manifest(root.path(), &manifest, &mut |staged, live| {
+        // Everything is on disk under the staging name before the final name appears.
+        assert_eq!(live, manifest_path);
+        assert!(!live.exists());
+        let written = fs::read_to_string(staged).unwrap();
+        assert_eq!(DriveManifest::from_json(&written).unwrap(), manifest);
+        Err(ErrorKind::StorageFull.into())
+    })
+    .unwrap_err();
+    assert!(matches!(error, DriveError::Io(_)), "{error}");
+    assert!(!manifest_path.exists());
+    assert!(!staged_path.exists());
+
+    // Something else at the staging name is never followed or replaced.
+    fs::create_dir(&staged_path).unwrap();
+    assert!(matches!(
+        initialize_at(root.path()),
+        Err(DriveError::UnsafeComponent(_))
+    ));
+    assert!(!manifest_path.exists());
+    fs::remove_dir(&staged_path).unwrap();
+    initialize_at(root.path()).unwrap();
+}
+
+#[test]
+fn a_manifest_written_by_another_init_is_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest_path = root.path().join(MANIFEST_FILE_NAME);
+    let manifest = DriveManifest::current();
+    install_manifest(root.path(), &manifest, &mut |staged, live| {
+        fs::rename(staged, live)?;
+        Err(ErrorKind::NotFound.into())
+    })
+    .unwrap();
+    let before = fs::read(&manifest_path).unwrap();
+    install_manifest(root.path(), &manifest, &mut |_, _| {
+        panic!("an existing manifest must not be replaced")
+    })
+    .unwrap();
+    assert_eq!(fs::read(&manifest_path).unwrap(), before);
+}

@@ -3,11 +3,15 @@
 mod files;
 mod git;
 mod interpreters;
+mod keywords;
 mod lexer;
+mod loading;
 mod net;
 mod network;
+mod options;
 mod packages;
 mod programs;
+mod readers;
 mod redact;
 mod shell;
 mod system;

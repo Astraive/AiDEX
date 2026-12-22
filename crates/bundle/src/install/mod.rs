@@ -15,8 +15,8 @@
 //! during `verify`; [`install`] and [`install_with`] check integrity only and leave
 //! the trust decision to the launcher, which refuses unsigned bundles by default.
 //! Version directories are never modified once committed; reinstalling the same build
-//! reuses a verified copy, and a different build of the same version (or a repair of a
-//! corrupted copy) is committed under a digest-suffixed name instead of overwriting.
+//! reuses a verified copy with the same `bundle.sig`, and a different build of the same
+//! version (or a repair of a corrupted or differently signed copy) is committed under a digest-suffixed name instead of overwriting.
 
 mod place;
 mod stage;

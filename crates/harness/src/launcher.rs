@@ -14,6 +14,7 @@ use aidex_sandbox::{
 };
 use aidex_tools::{
     CancelToken, LaunchError, LaunchOutcome, LaunchRequest, PlanFingerprint, ProcessLauncher,
+    sandbox_can_contain,
 };
 use std::{
     path::PathBuf,
@@ -64,6 +65,13 @@ impl NativeLauncher {
             events,
             scope,
         }
+    }
+
+    /// The isolation `r` runs at. Git plans run repository-configured programs, so
+    /// they are restricted in every permission mode and in desktop inspection (on a host
+    /// that cannot do that, the tool refuses such repositories and asks for no more).
+    fn level_for(&self, r: &LaunchRequest) -> SandboxLevel {
+        self.level.max(r.minimum_level())
     }
 
     /// Publish the part of `bytes` after `offset` that is safe to show now
@@ -188,6 +196,10 @@ fn event_level(level: SandboxLevel) -> aidex_events::SandboxLevel {
 }
 
 impl ProcessLauncher for NativeLauncher {
+    fn can_contain(&self) -> bool {
+        sandbox_can_contain(&self.sandbox)
+    }
+
     fn launch(
         &self,
         r: &LaunchRequest,
@@ -198,14 +210,15 @@ impl ProcessLauncher for NativeLauncher {
                 "process plan fingerprint mismatch".into(),
             ));
         }
+        let level = self.level_for(r);
         let scratch = self.scratch.join(r.call_id().as_str());
         std::fs::create_dir_all(&scratch).map_err(|e| LaunchError::Io(e.to_string()))?;
-        let mut request = SandboxRequest::new(self.level, r.cwd(), &scratch)
+        let mut request = SandboxRequest::new(level, r.cwd(), &scratch)
             .with_mount(Mount {
                 host_path: r.workspace_root().clone(),
                 access: r.workspace_access(),
             })
-            .with_network(if self.level == SandboxLevel::Brokered {
+            .with_network(if level == SandboxLevel::Brokered {
                 NetworkMode::Unrestricted
             } else {
                 NetworkMode::Offline
@@ -243,9 +256,10 @@ impl ProcessLauncher for NativeLauncher {
             EventKind::ProcessStarted {
                 process_id: process.id().clone(),
                 command_summary: "native tool process".into(),
-                sandbox_level: event_level(self.level),
+                sandbox_level: event_level(level),
             },
         );
+        let publish = !r.private_output();
         let mut offsets = [0; 2];
         let mut last_output = Instant::now();
         loop {
@@ -257,7 +271,9 @@ impl ProcessLauncher for NativeLauncher {
                 .map_err(LaunchError::Sandbox)?
             {
                 let output = process.take_output();
-                self.stream_both(process.id(), &output, &mut offsets, true);
+                if publish {
+                    self.stream_both(process.id(), &output, &mut offsets, true);
+                }
                 let _ = self.events.emit(
                     self.scope.clone(),
                     EventKind::ProcessExited {
@@ -268,12 +284,12 @@ impl ProcessLauncher for NativeLauncher {
                 );
                 return Ok(LaunchOutcome {
                     process_id: Some(process.id().clone()),
-                    sandbox_level: self.level,
+                    sandbox_level: level,
                     status,
                     output,
                 });
             }
-            if last_output.elapsed() >= OUTPUT_INTERVAL {
+            if publish && last_output.elapsed() >= OUTPUT_INTERVAL {
                 last_output = Instant::now();
                 self.stream_both(process.id(), &process.output_so_far(), &mut offsets, false);
             }
@@ -295,6 +311,35 @@ mod tests {
             events,
             EventScope::global(),
         )
+    }
+
+    #[test]
+    fn contained_plans_are_restricted_whatever_level_was_chosen() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir(workspace.path().join(".git")).unwrap();
+        let events = Arc::new(aidex_events::MemoryEventSink::new());
+        let context = aidex_tools::ToolContext::new(
+            EntityId::new("session").unwrap(),
+            EntityId::new("workspace").unwrap(),
+            EntityId::new("call").unwrap(),
+            Arc::new(aidex_workspace::ConfinedRoot::new(workspace.path()).unwrap()),
+            events.clone(),
+        );
+        let level = |tool: &str, input: serde_json::Value| {
+            let plan = aidex_tools::ToolRegistry::with_builtin_tools()
+                .plan(&context, &aidex_tools::ToolId::new(tool).unwrap(), input)
+                .unwrap();
+            let issuer = aidex_tools::PermitIssuer::ReadOnly;
+            let permit = aidex_tools::ExecutionPermit::for_plan(&plan, issuer);
+            let request = LaunchRequest::new(&context, &plan, &permit, "git", vec![]).unwrap();
+            launcher(events.clone()).level_for(&request)
+        };
+        for tool in ["git.status", "git.diff", "git.log", "git.branch"] {
+            let input = serde_json::json!({});
+            assert_eq!(level(tool, input), SandboxLevel::Restricted, "{tool}");
+        }
+        let push = serde_json::json!({"branch": "main"});
+        assert_eq!(level("git.push", push), SandboxLevel::Brokered);
     }
 
     fn published(events: &aidex_events::MemoryEventSink) -> String {

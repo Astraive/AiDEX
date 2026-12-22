@@ -237,6 +237,32 @@ fn user_files_at_the_drive_root_are_never_replaced() {
 }
 
 #[test]
+fn a_torn_launcher_copy_does_not_block_the_next_install() {
+    for (target, name) in [
+        (Target::WindowsX64, "AiDEX.exe"),
+        (Target::LinuxX64, "aidex"),
+    ] {
+        let drive = common::temp_drive();
+        let (_a, first) = common::bundle(target, "0.1.0", "a");
+        let (_b, second) = common::bundle(target, "0.2.0", "b");
+        install_dir(&first, drive.path()).unwrap();
+        // What power loss during the copy leaves: a truncated file in staging, or next
+        // to the launcher when an older AiDEX wrote it.
+        let staged = drive.path().join("app/staging/upd_torn.launcher");
+        fs::write(&staged, "").unwrap();
+        fs::write(drive.path().join(format!("{name}.aidex-new")), "MZ").unwrap();
+
+        let report = install_dir(&second, drive.path()).unwrap();
+        assert_eq!(report.launchers[0].action, PlacementAction::Replaced);
+        let paths = DrivePaths::open(drive.path()).unwrap();
+        let launcher = fs::read_to_string(layout::launcher_path(&paths, target)).unwrap();
+        assert!(launcher.contains(" b "), "{launcher}");
+        fs::remove_file(&staged).unwrap();
+        assert_eq!(common::staging_leftovers(drive.path()), 0);
+    }
+}
+
+#[test]
 fn bundles_for_several_targets_share_one_drive() {
     let drive = common::temp_drive();
     let (_w, windows) = common::bundle(Target::WindowsX64, "0.1.0", "w");

@@ -79,6 +79,14 @@ impl Action {
         matches!(self, Self::FsWrite | Self::FsDelete)
     }
 
+    /// Whether the action reaches the network even when the intent names no destination.
+    pub(crate) const fn is_network_bearing(self) -> bool {
+        matches!(
+            self,
+            Self::NetworkRequest | Self::GitPush | Self::GitPull | Self::PackageInstall
+        )
+    }
+
     /// Whether the action runs a command line and therefore needs a classified command.
     pub const fn is_command(self) -> bool {
         matches!(self, Self::ShellExec | Self::ProcessSpawn)

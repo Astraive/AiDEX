@@ -28,7 +28,7 @@ pub(crate) use read::FsRead;
 pub(crate) use search::FsSearch;
 pub(crate) use write::FsWrite;
 
-use crate::{EntryKind, InputError, PathAccess, PlanPath, ToolContext, ToolError, walk};
+use crate::{EntryKind, InputError, PathAccess, PlanPath, ToolContext, ToolError, ToolPlan, walk};
 
 /// Files larger than this are not hashed (their plan facts carry no SHA-256).
 pub(crate) const MAX_HASH_BYTES: u64 = 256 * 1024 * 1024;
@@ -108,28 +108,153 @@ pub(crate) fn resolve(
 /// (which may depend on the file's content) reaches a model. Malformed paths,
 /// paths outside the workspace, and paths that cannot be resolved either way
 /// are errors.
+///
+/// This names the path as requested. When an in-workspace link leads elsewhere,
+/// policy must also see the target: use [`path_scopes`].
 pub fn path_scope(root: &ConfinedRoot, raw: &str) -> Result<PathScope, ToolError> {
+    path_scopes(root, raw).map(|mut scopes| scopes.swap_remove(0))
+}
+
+/// Every policy scope a read of the workspace path `raw` reports: the requested
+/// path first ([`path_scope`]), then the path it resolves to when an in-workspace
+/// link leads elsewhere. Policy must accept all of them.
+pub fn path_scopes(root: &ConfinedRoot, raw: &str) -> Result<Vec<PathScope>, ToolError> {
     let Some(path) = parse_dir("path", Some(raw))? else {
-        return Ok(PathScope::inside(
+        return Ok(vec![PathScope::inside(
             root.display_root().display().to_string(),
             "",
-        ));
+        )]);
     };
     let absolute = root
         .resolve(&path, Access::Read)
         .or_else(|_| root.resolve(&path, Access::Create))
         .map_err(|error| ToolError::from_workspace("path", error))?;
-    let scope = PathScope::inside(
-        aidex_workspace::display_path(&absolute)
-            .display()
-            .to_string(),
-        path.as_str(),
-    );
-    Ok(if crate::sensitive::looks_sensitive(path.as_str()) {
-        scope.with_class(PathClass::Sensitive)
+    let display = aidex_workspace::display_path(&absolute)
+        .display()
+        .to_string();
+    let real = real_path(root, "path", &absolute)?;
+    let mut names = vec![path.as_str()];
+    if real != path.as_str() {
+        names.push(&real);
+    }
+    Ok(names
+        .into_iter()
+        .map(|name| {
+            let scope = PathScope::inside(&display, name);
+            if crate::sensitive::looks_sensitive(name) {
+                scope.with_class(PathClass::Sensitive)
+            } else {
+                scope
+            }
+        })
+        .collect())
+}
+
+/// The workspace-relative path of an already resolved `absolute` path, with every
+/// link followed (`""` is the workspace root).
+fn real_path(root: &ConfinedRoot, field: &str, absolute: &Path) -> Result<String, ToolError> {
+    if absolute == root.root() {
+        return Ok(String::new());
+    }
+    root.relativize(absolute)
+        .map(|path| path.as_str().to_owned())
+        .map_err(|error| ToolError::from_workspace(field, error))
+}
+
+/// Path facts for reading or listing `path` (`None` = the workspace root), already
+/// resolved to `absolute`: the requested path first, then the path an in-workspace
+/// link leads to, so policy and the sensitive-name hint judge both.
+pub(crate) fn read_paths(
+    ctx: &ToolContext,
+    path: Option<&WorkspacePath>,
+    absolute: &Path,
+    access: PathAccess,
+    stat: &Stat,
+) -> Result<Vec<PlanPath>, ToolError> {
+    let requested = plan_path(path, absolute, access, stat, None);
+    let real = real_path(&ctx.root, "path", absolute)?;
+    if real == requested.path {
+        return Ok(vec![requested]);
+    }
+    let target = PlanPath {
+        sensitive: crate::sensitive::looks_sensitive(&real),
+        path: real,
+        ..requested.clone()
+    };
+    Ok(vec![requested, target])
+}
+
+/// Refuse to continue when `path` no longer resolves to what `plan` was judged on
+/// (a link was retargeted after planning).
+pub(crate) fn verify_resolved(
+    plan: &ToolPlan,
+    path: Option<&WorkspacePath>,
+    absolute: &Path,
+) -> Result<(), ToolError> {
+    let planned = plan
+        .facts()
+        .paths
+        .first()
+        .ok_or_else(|| ToolError::PlanMismatch("the plan names no path".into()))?;
+    let display = aidex_workspace::display_path(absolute)
+        .display()
+        .to_string();
+    if planned.display == display {
+        Ok(())
     } else {
-        scope
-    })
+        Err(ToolError::conflict(
+            path.map_or(".", WorkspacePath::as_str),
+            "it now resolves to a different file",
+        ))
+    }
+}
+
+/// Refuse to modify through a symbolic link or junction: the guards on `.git`,
+/// `.aidex`, protected, and sensitive paths judge the path as written, so it must be
+/// where the write lands. `components` limits the check (all but the leaf when the
+/// leaf entry itself is the target).
+pub(crate) fn reject_links(
+    ctx: &ToolContext,
+    path: &WorkspacePath,
+    components: usize,
+) -> Result<(), ToolError> {
+    let mut current = ctx.root.root().to_path_buf();
+    for component in path.as_str().split('/').take(components) {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let reason = match real_path(&ctx.root, "path", &current) {
+                    Ok(real) if !real.is_empty() => format!(
+                        "it passes through a symbolic link or junction to `{real}`; use the real path"
+                    ),
+                    _ => "it passes through a symbolic link or junction".to_owned(),
+                };
+                return Err(ToolError::Forbidden {
+                    path: path.as_str().to_owned(),
+                    reason,
+                });
+            }
+            Ok(_) => {}
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                break;
+            }
+            Err(error) => return Err(ToolError::io("cannot inspect the target", error)),
+        }
+    }
+    Ok(())
+}
+
+/// [`resolve`] for a path a tool will modify: refuses links anywhere in it.
+pub(crate) fn resolve_unlinked(
+    ctx: &ToolContext,
+    path: &WorkspacePath,
+    access: Access,
+) -> Result<PathBuf, ToolError> {
+    let absolute = resolve(ctx, "path", path, access)?;
+    reject_links(ctx, path, usize::MAX)?;
+    Ok(absolute)
 }
 
 /// Refuse modifications inside git metadata (hooks there would run code later).
