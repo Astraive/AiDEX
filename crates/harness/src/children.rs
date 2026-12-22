@@ -491,6 +491,13 @@ impl NativeEngine {
                     if child.status.active() || ending {
                         continue;
                     }
+                    // Cancelling a run stops its token before its children, so
+                    // a child it stopped is seen here only with the token set:
+                    // the graph was cancelled, it did not fail.
+                    if cancel.is_cancelled() {
+                        self.cancel_task_graphs(parent)?;
+                        return Err("run cancelled while waiting for task graph".into());
+                    }
                     did_work = true;
                     self.finish_graph_node(session_id, &graph.id, run_id, child)?;
                     if self
