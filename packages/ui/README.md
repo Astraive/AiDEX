@@ -257,13 +257,6 @@ Files enter through the `Composer` and render with `AttachmentTray` (before send
 `CodeDiff` is the one diff component; every diff in an app renders through it. It wraps [`@pierre/diffs`](https://diffs.com) (Shiki-based) and adds an accessible header: file name, `+N −M` counts with a spoken "N additions, M deletions" summary, a unified/split `SegmentedControl`, and an `actions` slot.
 
 - **Client only, lazy.** The header and a placeholder sized to the diff are prerendered (safe under `output: "export"`). After hydration the highlighter chunk (`CodeDiffRenderer`) loads with `React.lazy`; Shiki themes and grammars are further split into on-demand chunks, so a screen without diffs never downloads them.
-- **No WebAssembly, no network.** Shiki uses its JavaScript regex engine (`preferredHighlighter: "shiki-js"`), so the Tauri CSP needs no `wasm-unsafe-eval`. Themes and grammars are bundled; nothing is fetched at runtime.
+- **No WebAssembly, no network.** Shiki uses its JavaScript regex engine (`preferredHighlighter: "shiki-js"`), so the Tauri CSP needs no `wasm-unsafe-eval`. The library still names the WebAssembly engine, so the desktop's `next.config.ts` maps those modules to `no-webassembly.ts`, which keeps them out of the export. Themes and grammars are bundled; nothing is fetched at runtime.
 - **Theming.** Syntax colors come from the two bundled GitHub themes the code blocks use, and follow the page's light or dark theme. Changed words are set in the plain text color on a stronger fill. Surface, text, line tints, and fonts map onto `--aidex-*` tokens through the `--aidex-color-diff-*` tokens in `tokens.css`, set as `--diffs-*` custom properties on the library's host element. Code text uses `--aidex-text-code` at `--aidex-code-line-height` (`--diffs-font-size`, `--diffs-line-height`), so it follows the Appearance code size.
 - **Accessibility.** Lines carry classic `+`/`-` markers, so changes never rely on color alone. Long lines wrap instead of scrolling, and the library's mouse-only hunk-expand controls are turned off.
-
-## Checks
-
-```sh
-bun run --cwd packages/ui check
-bun run --cwd packages/ui test
-```
