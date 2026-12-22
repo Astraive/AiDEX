@@ -1,0 +1,56 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { Approval } from "@aidex/client/dto/sessions";
+import { ApprovalRequestCard } from "./ApprovalRequestCard";
+
+const approval: Approval = {
+  id: "approval_1",
+  run_id: "run_1",
+  tool_name: "fs_write",
+  arguments: { path: "src/auth.ts", content: "new\n" },
+  arguments_bytes: 40,
+  arguments_truncated: false,
+  fingerprint: "sha256:1",
+  status: "pending",
+  preview: {
+    files: [
+      {
+        path: "src/auth.ts",
+        kind: "modified",
+        additions: 1,
+        deletions: 1,
+        unified: "--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1 +1 @@\n-old\n+new\n",
+        binary: false,
+        truncated: false,
+      },
+    ],
+    files_omitted: 0,
+  },
+  preview_truncated: false,
+  runtime_id: null,
+  runtime_request_id: null,
+  runtime_ref_omitted: false,
+};
+
+const render = (value: Approval) => renderToStaticMarkup(<ApprovalRequestCard approval={value} onDecide={() => {}} />);
+
+test("the card asks a plain question, shows the file diff, and keeps the raw request closed", () => {
+  const html = render(approval);
+  assert.ok(html.includes("Allow AiDEX to change auth.ts?"));
+  assert.ok(html.includes('aria-label="Changes to src/auth.ts"'), "the diff component renders the file");
+  assert.ok(html.includes("1 addition, 1 deletion"), "the patch parses to the daemon's counts");
+  assert.ok(html.includes('aria-expanded="false"'));
+  assert.ok(html.includes('aria-label="Approve once: change auth.ts"'));
+  assert.ok(!html.includes("Approval: fs_write"));
+});
+
+test("without a diff the raw request starts open", () => {
+  const html = render({ ...approval, preview: null });
+  assert.ok(html.includes('aria-expanded="true"'));
+});
+
+test("a truncated request can be denied but not approved", () => {
+  const html = render({ ...approval, preview_truncated: true });
+  assert.match(html, /<button[^>]*disabled[^>]*aria-label="Approve once: change auth.ts"|<button[^>]*aria-label="Approve once: change auth.ts"[^>]*disabled/);
+});

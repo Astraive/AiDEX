@@ -2,6 +2,7 @@ import { Fragment, useMemo, type ReactNode } from "react";
 import { Stack } from "@aidex/ui/primitives";
 import type { Message } from "@aidex/client/dto/sessions";
 import { ArtifactResultRow, PlanProposalRow } from "./ArtifactRows";
+import { CodingToolRow } from "./CodingToolRow";
 import { MessageContent } from "./MessageContent";
 import { McpRow, SkillLoadRow, WebFetchRow, WebSearchGroupRow, WebSearchRow } from "./ToolRows";
 import {
@@ -26,13 +27,15 @@ function ToolEntryView({ entry }: { entry: ToolEntry }) {
       return <ArtifactResultRow entry={entry} />;
     case "plan_propose":
       return <PlanProposalRow entry={entry} />;
+    case "coding":
+      return <CodingToolRow entry={entry} />;
   }
 }
 
 /** Work-log rows sit close together; messages and cards keep the transcript's spacing. */
 function isWorkLogRow(item: TranscriptItem): boolean {
   if (item.type === "web-searches") return true;
-  return item.type === "tool" && ["web_search", "web_fetch", "mcp", "skill_load"].includes(item.entry.kind);
+  return item.type === "tool" && ["web_search", "web_fetch", "mcp", "skill_load", "coding"].includes(item.entry.kind);
 }
 
 function renderItem(item: TranscriptItem): ReactNode {
@@ -61,8 +64,8 @@ export type TranscriptMarker = {
 };
 
 /**
- * Messages as a transcript: chat bubbles and Markdown replies, with web, MCP, skill, artifact, and
- * plan tool calls as work-log rows and cards. Other tools keep their arguments and output inline.
+ * Messages as a transcript: chat bubbles and Markdown replies, with coding, web, MCP, skill, artifact,
+ * and plan tool calls as work-log rows and cards. Other tools keep their arguments and output inline.
  * `markers` sit between messages by history index. Needs a `TranscriptProvider`.
  */
 export function Transcript({

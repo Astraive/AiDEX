@@ -2,6 +2,7 @@
 // their results (rendered as work-log rows and cards), and runs of web searches grouped together.
 // Pure functions, so they run during prerendering.
 import { MCP_TOOL_PREFIX, NATIVE_TOOL_NAMES, type Message, type ToolCall } from "@aidex/client/dto/sessions";
+import { isCodingTool, textFailure, type PendingState } from "../../../lib/toolDescriptions";
 
 export type ToolKind =
   | "web_search"
@@ -10,7 +11,8 @@ export type ToolKind =
   | "artifact_create"
   | "artifact_update"
   | "plan_propose"
-  | "mcp";
+  | "mcp"
+  | "coding";
 
 const nativeKinds: Record<string, ToolKind> = {
   [NATIVE_TOOL_NAMES.webSearch]: "web_search",
@@ -24,6 +26,7 @@ const nativeKinds: Record<string, ToolKind> = {
 /** The harness tool a model-facing tool name refers to; null for other tools (shown as before). */
 export function toolKindOf(name: string): ToolKind | null {
   if (nativeKinds[name]) return nativeKinds[name];
+  if (isCodingTool(name)) return "coding";
   return parseMcpToolName(name) ? "mcp" : null;
 }
 
@@ -35,15 +38,6 @@ export function parseMcpToolName(name: string): { server: string; tool: string }
   if (split <= 0 || split + 2 >= rest.length) return null;
   return { server: rest.slice(0, split), tool: rest.slice(split + 2) };
 }
-
-/** What a tool call without a result means here. */
-export type PendingState =
-  /** The run is still working on it. */
-  | "running"
-  /** The run ended without a result (interrupted or cancelled). */
-  | "missing"
-  /** The result may be on another page of history. */
-  | "unknown";
 
 export type ToolEntry = {
   key: string;
@@ -143,13 +137,6 @@ function groupWebSearches(items: TranscriptItem[]): TranscriptItem[] {
 
 export type ToolOutcome = { status: "running" | "completed" | "failed"; statusText?: string };
 
-const failurePrefixes: readonly [string, string][] = [
-  ["Tool execution denied by user.", "Denied"],
-  ["Tool refused:", "Refused"],
-  ["Tool failed:", "Failed"],
-  ["The MCP tool reported an error:", "Error"],
-];
-
 /** Status of a call from its result text (the harness's failure prefixes) or its pending state. */
 export function toolOutcome(entry: ToolEntry): ToolOutcome {
   if (!entry.result) {
@@ -157,10 +144,8 @@ export function toolOutcome(entry: ToolEntry): ToolOutcome {
     if (entry.pending === "missing") return { status: "failed", statusText: "No result" };
     return { status: "completed" };
   }
-  const text = entry.result.content.trimStart();
-  for (const [prefix, statusText] of failurePrefixes)
-    if (text.startsWith(prefix)) return { status: "failed", statusText };
-  return { status: "completed" };
+  const statusText = textFailure(entry.result.content);
+  return statusText ? { status: "failed", statusText } : { status: "completed" };
 }
 
 /** Aggregate status of a group: running while any member runs, failed when one failed. */
@@ -172,32 +157,4 @@ export function groupOutcome(entries: readonly ToolEntry[]): ToolOutcome {
   return { status: "completed" };
 }
 
-/** Parses JSON, or null when it is not valid (for example a cut-off excerpt). */
-export function parseJson<T>(text: string | undefined): T | null {
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * A top-level string field from JSON text that may be cut off (tool arguments and results arrive as
- * bounded excerpts). The full object is preferred when it parses.
- */
-export function jsonStringField(text: string | undefined, field: string): string | null {
-  if (!text) return null;
-  const whole = parseJson<Record<string, unknown>>(text);
-  if (whole && typeof whole === "object") {
-    const value = whole[field];
-    return typeof value === "string" ? value : null;
-  }
-  const match = new RegExp(`"${field}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`).exec(text);
-  if (!match) return null;
-  try {
-    return JSON.parse(`"${match[1]}"`) as string;
-  } catch {
-    return null;
-  }
-}
+export { jsonStringField, parseJson } from "../../../lib/jsonText";
