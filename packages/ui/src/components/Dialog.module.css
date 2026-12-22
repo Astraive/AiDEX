@@ -27,6 +27,20 @@
   opacity: 0;
 }
 
+/*
+ * The base styles hide `[hidden]` with `!important`. Only a rule in the same layer can undo that: an
+ * important declaration in a layer beats every unlayered one.
+ */
+@layer base {
+  .viewport[hidden][data-open] {
+    display: grid !important;
+  }
+
+  .popup[hidden][data-open] {
+    display: flex !important;
+  }
+}
+
 /* Centers the popup and keeps 16px to the window edges. */
 .viewport {
   position: fixed;

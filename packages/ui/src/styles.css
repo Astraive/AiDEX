@@ -1,10 +1,18 @@
+/*
+ * Cascade layers, lowest first: ui-sdk, then Tailwind's theme, base, components and utilities.
+ * CSS Modules are unlayered and beat all of them, so style an element with one or the other, not both.
+ *
+ * `source(none)` turns off Tailwind's search of the consuming app. The one @source below means only
+ * classes written in this package produce CSS; a class written in an app does nothing.
+ */
+@layer ui-sdk;
+@import "tailwindcss" source(none);
+@import "tw-animate-css";
 @import "./tokens/tokens.css";
+@import "./styles/shadcn-utilities.css";
+@import "./styles/shadcn.css";
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
+@source "./**/*.{ts,tsx}";
 
 html {
   color-scheme: dark;
@@ -112,84 +120,85 @@ html[data-reduce-motion="true"] {
   --aidex-duration-panel: 0ms;
 }
 
-html[data-reduce-motion="true"] *,
-html[data-reduce-motion="true"] *::before,
-html[data-reduce-motion="true"] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
-  scroll-behavior: auto !important;
-}
-
-html[data-keyboard-hints="false"] kbd {
-  display: none;
-}
-
-/* The app frames scroll inside their own regions; the document itself never scrolls. */
-html,
-body {
-  overflow: hidden;
-}
-
-body {
-  margin: 0;
-  background: var(--aidex-color-bg);
-  color: var(--aidex-color-text);
-  font-family: var(--aidex-font-sans);
-  font-size: var(--aidex-text-md);
-  /* Unitless, so text that sets only its own font size gets a proportional line height. */
-  line-height: var(--aidex-leading-body);
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-}
-
-button,
-input,
-textarea,
-select {
-  font: inherit;
-  color: inherit;
-}
-
-:focus-visible {
-  outline: 2px solid var(--aidex-color-focus);
-  outline-offset: 2px;
-}
-
-/*
- * Thin scrollbars everywhere. Chromium ignores these rules on any element that sets `scrollbar-width`
- * or `scrollbar-color` (and scrollbar-color inherits), so components leave both unset unless they
- * hide the bar on purpose with `scrollbar-width: none`.
- */
-::-webkit-scrollbar {
-  width: var(--aidex-scrollbar-size);
-  height: var(--aidex-scrollbar-size);
-}
-
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  border-radius: var(--aidex-radius-full);
-  background: var(--aidex-color-border);
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: var(--aidex-color-border-strong);
-}
-
 @media (prefers-reduced-motion: reduce) {
   :root {
     --aidex-duration-panel: 0ms;
   }
+}
 
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
+/* Unlayered on purpose: it has to beat the display a Kbd sets on itself. */
+html[data-keyboard-hints="false"] kbd {
+  display: none;
+}
+
+/*
+ * Element defaults on top of Tailwind's preflight. They are in the base layer so that utilities and CSS
+ * Modules both override them; the !important motion rules win from here because layer order is reversed
+ * for !important declarations.
+ */
+@layer base {
+  /* The app frames scroll inside their own regions; the document itself never scrolls. */
+  html,
+  body {
+    overflow: hidden;
+  }
+
+  body {
+    background: var(--aidex-color-bg);
+    color: var(--aidex-color-text);
+    font-family: var(--aidex-font-sans);
+    font-size: var(--aidex-text-md);
+    /* Unitless, so text that sets only its own font size gets a proportional line height. */
+    line-height: var(--aidex-leading-body);
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--aidex-color-focus);
+    outline-offset: 2px;
+  }
+
+  /*
+   * Thin scrollbars everywhere. Chromium ignores these rules on any element that sets `scrollbar-width`
+   * or `scrollbar-color` (and scrollbar-color inherits), so components leave both unset unless they
+   * hide the bar on purpose with `scrollbar-width: none`.
+   */
+  ::-webkit-scrollbar {
+    width: var(--aidex-scrollbar-size);
+    height: var(--aidex-scrollbar-size);
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border-radius: var(--aidex-radius-full);
+    background: var(--aidex-color-border);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--aidex-color-border-strong);
+  }
+
+  html[data-reduce-motion="true"] *,
+  html[data-reduce-motion="true"] *::before,
+  html[data-reduce-motion="true"] *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 }

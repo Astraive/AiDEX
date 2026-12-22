@@ -58,8 +58,10 @@
 
 /* Lists */
 
+/* The base styles take list markers away; prose keeps the browser's own (numbers, disc, circle). */
 .list {
   padding-left: var(--aidex-space-5);
+  list-style: revert;
 }
 
 .item::marker {

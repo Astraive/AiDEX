@@ -5,11 +5,20 @@
   "sideEffects": [
     "**/*.css"
   ],
+  "imports": {
+    "#components/*": "./src/components/*.tsx",
+    "#hooks/*": "./src/hooks/*.ts",
+    "#lib/*": [
+      "./src/lib/*.ts",
+      "./src/lib/*.tsx"
+    ]
+  },
   "exports": {
     "./components": "./src/components/index.ts",
     "./desktop": "./src/desktop/index.ts",
     "./icons": "./src/icons/index.ts",
     "./installer": "./src/installer/index.ts",
+    "./postcss.config": "./postcss.config.mjs",
     "./primitives": "./src/primitives/index.ts",
     "./styles.css": "./src/styles.css",
     "./themes": "./src/themes/index.ts"
