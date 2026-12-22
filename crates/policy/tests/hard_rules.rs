@@ -76,6 +76,9 @@ fn commands_implying_hard_actions_are_denied_even_when_shell_is_allowed() {
             "for i in 1; do rm -rf ~; done",
             "hard.directory-delete-arbitrary",
         ),
+        ("time -p rm -rf /", "hard.directory-delete-arbitrary"),
+        ("command -p rm -rf /", "hard.directory-delete-arbitrary"),
+        ("exec -c rm -rf /", "hard.directory-delete-arbitrary"),
         (
             "sudo rm -rf --no-preserve-root /",
             "hard.directory-delete-arbitrary",

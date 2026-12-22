@@ -171,24 +171,6 @@ pub(crate) fn operands(args: &[String]) -> impl Iterator<Item = &String> {
     args.iter().filter(|arg| !arg.starts_with('-'))
 }
 
-/// Drop leading options; `with_value` options also consume the following word.
-pub(super) fn skip_options<'a>(args: &'a [String], with_value: &[&str]) -> &'a [String] {
-    let mut index = 0;
-    while let Some(arg) = args.get(index) {
-        if !arg.starts_with('-') || arg == "-" {
-            break;
-        }
-        index += 1;
-        if arg == "--" {
-            break;
-        }
-        if with_value.iter().any(|name| arg == name) {
-            index += 1;
-        }
-    }
-    args.get(index..).unwrap_or_default()
-}
-
 fn dispatch(program: &str, args: &[String], ctx: &mut Ctx<'_>) {
     if files::classify(program, args, ctx)
         || git::classify(program, args, ctx)

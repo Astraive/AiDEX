@@ -177,22 +177,27 @@ fn find(args: &[String], ctx: &mut Ctx<'_>) {
         }
         ctx.raise(ShellRisk::High, "deletes matched files");
     }
-    let exec = args
+    let mut rest = args;
+    let mut executes = false;
+    while let Some(start) = rest
         .iter()
-        .position(|arg| matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"));
-    if let Some(start) = exec {
-        let command = &args[start + 1..];
+        .position(|arg| matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+    {
+        executes = true;
+        let command = &rest[start + 1..];
         let end = command
             .iter()
             .position(|arg| arg == ";" || arg == "+")
             .unwrap_or(command.len());
+        rest = &command[end..];
         let command: Vec<String> = command[..end]
             .iter()
             .filter(|arg| arg.as_str() != "{}")
             .cloned()
             .collect();
         classify_words(&command, ctx);
-    } else if !has_flag(args, &["-delete"]) {
+    }
+    if !executes && !has_flag(args, &["-delete"]) {
         ctx.raise(ShellRisk::Low, "searches for files");
     }
 }

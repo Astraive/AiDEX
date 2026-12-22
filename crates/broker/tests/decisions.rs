@@ -128,6 +128,20 @@ fn programs_and_overrides_from_the_workspace_never_run_as_low_risk() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn wrappers_do_not_run_a_destructive_command_unasked() {
+    let fixture = Fixture::new(Options::profile(Profile::Autonomous));
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    std::fs::create_dir(&victim).unwrap();
+    for wrapper in ["", "command -p ", "time -p ", "! time -p ", "nice -n 5 "] {
+        let command = format!("{wrapper}rm -rf '{}'", victim.display());
+        pending(&fixture.submit("shell.exec", json!({"command": command, "shell": true})));
+    }
+    assert!(victim.exists());
+}
+
 const DENY_WRITES: &str = r#"
 schema_version = 1
 scope = "global"

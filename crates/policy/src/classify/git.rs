@@ -1,8 +1,9 @@
 //! Git subcommand classification.
 
 use super::{
+    lexer::Dialect,
     loading, net,
-    programs::{Ctx, has_flag, operands, short_flags},
+    programs::{Ctx, classify_words, has_flag, operands, short_flags},
     shell::ShellRisk,
 };
 use crate::Action;
@@ -157,18 +158,14 @@ fn subcommand(sub: &str, rest: &[String], ctx: &mut Ctx<'_>) {
             net::remote_hosts(rest, ctx, 22);
             ctx.raise(ShellRisk::Low, "lists references in a remote repository");
         }
-        "submodule" => {
-            if rest
-                .first()
-                .is_some_and(|op| matches!(op.as_str(), "update" | "add" | "sync" | "init"))
-            {
-                ctx.acc.imply(Action::GitPull);
-                ctx.acc.network();
-                ctx.acc.writes();
-                ctx.raise(ShellRisk::Medium, "downloads submodules");
-            } else {
-                read(ctx);
-            }
+        "submodule" => match rest.iter().position(|arg| !arg.starts_with('-')) {
+            None => read(ctx),
+            Some(index) => submodule(&rest[index], &rest[index + 1..], ctx),
+        },
+        "bisect" if rest.first().is_some_and(|op| op == "run") => {
+            ctx.acc.writes();
+            ctx.raise(ShellRisk::Medium, "runs a command for each bisected commit");
+            classify_words(&rest[1..], ctx);
         }
         "remote" => match rest.first().map(String::as_str) {
             None | Some("-v" | "--verbose" | "show" | "get-url") => read(ctx),
@@ -284,6 +281,27 @@ fn subcommand(sub: &str, rest: &[String], ctx: &mut Ctx<'_>) {
 fn read(ctx: &mut Ctx<'_>) {
     ctx.acc.imply(Action::GitRead);
     ctx.raise(ShellRisk::Low, "reads git history or status");
+}
+
+fn submodule(operation: &str, rest: &[String], ctx: &mut Ctx<'_>) {
+    match operation {
+        "status" | "summary" => read(ctx),
+        "update" | "add" | "sync" | "init" => {
+            ctx.acc.imply(Action::GitPull);
+            ctx.acc.network();
+            ctx.acc.writes();
+            ctx.raise(ShellRisk::Medium, "downloads submodules");
+        }
+        "foreach" => {
+            ctx.raise(ShellRisk::Medium, "runs a command in each submodule");
+            let skip = rest.iter().take_while(|arg| arg.starts_with('-')).count();
+            ctx.nested(&rest[skip..].join(" "), Dialect::Posix);
+        }
+        _ => {
+            ctx.acc.writes();
+            ctx.raise(ShellRisk::Medium, "changes submodules");
+        }
+    }
 }
 
 fn push(rest: &[String], ctx: &mut Ctx<'_>) {

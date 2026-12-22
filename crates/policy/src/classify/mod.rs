@@ -8,6 +8,7 @@ mod lexer;
 mod loading;
 mod net;
 mod network;
+mod options;
 mod packages;
 mod programs;
 mod redact;
