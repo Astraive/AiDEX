@@ -25,7 +25,8 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "bun test src"
+    "notices": "bun scripts/notices.ts",
+    "test": "bun test src scripts"
   },
   "dependencies": {
     "@base-ui/react": "1.4.1",
