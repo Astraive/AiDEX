@@ -10,6 +10,8 @@ export type ApprovalDiff = {
   patch: string | null;
   additions: number;
   deletions: number;
+  /** The patch stops early: show it as plain text, since line counts read from it would be wrong. */
+  cut: boolean;
   /** Why the diff is missing or partial. */
   note?: string;
 };
@@ -38,12 +40,44 @@ const asNumber = (value: unknown): number => (typeof value === "number" ? value 
 
 const baseName = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
-function readDiffs(preview: unknown): { diffs: ApprovalDiff[]; omitted: number; complete: boolean } {
+/** What the daemon puts where a request is too large to send (`bounded_value` in its native view). */
+const PLACEHOLDER = "[truncated]";
+/** It also cuts strings to 512 bytes, or up to 3 fewer to keep the last character whole. */
+const CUT_STRING_BYTES = 509;
+
+/** Whether a patch holds exactly the changed lines the daemon counted for the whole file. */
+function patchMatches(patch: string, additions: number, deletions: number): boolean {
+  const lines = patch.split(/\r\n|\r|\n/);
+  const hunks = lines.slice(lines.findIndex((line) => line.startsWith("@@")));
+  const starting = (sign: string) => hunks.filter((line) => line.startsWith(sign)).length;
+  return starting("+") === additions && starting("-") === deletions;
+}
+
+/** Why a file has no patch, and whether that leaves the change fully described. */
+function withoutPatch(file: Fields): { note: string; complete: boolean } {
+  if (file.kind === "deleted") {
+    if (file.binary === true) return { note: "This binary file will be deleted.", complete: false };
+    if (file.truncated === true)
+      return { note: "This file will be deleted. It is too large to show.", complete: false };
+    // A folder delete lists its files without patches or line counts.
+    return { note: "This file will be deleted. Its contents are not shown.", complete: true };
+  }
+  if (file.binary === true) return { note: "Binary file, so there is no text to compare.", complete: false };
+  if (file.truncated === true) return { note: "This diff is cut short.", complete: false };
+  if (file.additions === 0 && file.deletions === 0)
+    return file.kind === "created" ? { note: "Empty file.", complete: true } : { note: "No lines change.", complete: true };
+  return { note: "No diff was sent for this file.", complete: false };
+}
+
+/** `trimmed` is the daemon's `preview_truncated`: parts of the preview are cut or replaced. */
+function readDiffs(preview: unknown, trimmed: boolean): { diffs: ApprovalDiff[]; omitted: number; complete: boolean } {
   const value = asObject(preview);
   const files = Array.isArray(value?.files) ? value.files : [];
-  let complete = files.length > 0;
+  let complete = files.length > 0 && !trimmed;
   const diffs = files.flatMap((item): ApprovalDiff[] => {
-    const file = asObject(item);
+    const sent = asObject(item);
+    const file =
+      sent && trimmed ? Object.fromEntries(Object.entries(sent).filter(([, field]) => field !== PLACEHOLDER)) : sent;
     const path = asString(file?.path);
     if (!file || !path) {
       complete = false;
@@ -52,18 +86,17 @@ function readDiffs(preview: unknown): { diffs: ApprovalDiff[]; omitted: number; 
     const patch = asString(file.unified);
     const additions = asNumber(file.additions);
     const deletions = asNumber(file.deletions);
-    const note =
-      file.binary === true
-        ? "Binary file, so there is no text to compare."
-        : file.truncated === true
-          ? "This diff is cut short."
-          : !patch && additions + deletions === 0
-            ? "No lines change."
-            : !patch
-              ? "No diff was sent for this file."
-              : undefined;
-    if (note && note !== "No lines change.") complete = false;
-    return [{ path, patch, additions, deletions, note }];
+    const cut =
+      patch !== null &&
+      (file.truncated === true ||
+        (trimmed && new TextEncoder().encode(patch).length >= CUT_STRING_BYTES) ||
+        !patchMatches(patch, additions, deletions));
+    const missing = patch ? null : withoutPatch(file);
+    const note = cut
+      ? "This diff is cut short."
+      : (missing?.note ?? (file.binary === true ? "Binary file, so there is no text to compare." : undefined));
+    if (cut || file.binary === true || missing?.complete === false) complete = false;
+    return [{ path, patch, additions, deletions, cut, note }];
   });
   const omitted = asNumber(value?.files_omitted);
   return { diffs, omitted, complete: complete && omitted === 0 };
@@ -72,7 +105,9 @@ function readDiffs(preview: unknown): { diffs: ApprovalDiff[]; omitted: number; 
 type Plan = { action: string; sections?: ToolSection[]; needsDiff?: boolean; complete?: boolean };
 
 /** The plain action for a built-in tool's arguments; null when they are not what the tool expects. */
-function planNative(tool: string, args: Fields, preview: Fields | null): Plan | null {
+function planNative(tool: string, args: Fields, preview: Fields | null, argsCut: boolean): Plan | null {
+  // The daemon trimmed the arguments: what is shown of them may be only the start.
+  const title = (text: string) => (argsCut ? `${text} (cut short)` : text);
   const path = asString(args.path);
   const exists = Array.isArray(preview?.files) && asObject(preview.files[0])?.kind;
   switch (tool) {
@@ -96,8 +131,8 @@ function planNative(tool: string, args: Fields, preview: Fields | null): Plan | 
         action: "run a command",
         complete: true,
         sections: [
-          { title: folder ? `Command, run in ${folder}` : "Command", text: line },
-          ...(stdin ? [{ title: "Input sent to the command", text: stdin }] : []),
+          { title: title(folder ? `Command, run in ${folder}` : "Command"), text: line },
+          ...(stdin ? [{ title: title("Input sent to the command"), text: stdin }] : []),
         ],
       };
     }
@@ -106,11 +141,11 @@ function planNative(tool: string, args: Fields, preview: Fields | null): Plan | 
       const paths = Array.isArray(args.paths) ? args.paths.filter((item) => typeof item === "string") : [];
       if (!message || !paths.length) return null;
       return {
-        action: `commit ${count(paths.length, "file")}`,
+        action: argsCut ? "commit files" : `commit ${count(paths.length, "file")}`,
         complete: true,
         sections: [
-          { title: "Message", text: message },
-          { title: "Files", text: paths.join("\n") },
+          { title: title("Message"), text: message },
+          { title: title("Files"), text: paths.join("\n") },
         ],
       };
     }
@@ -121,7 +156,7 @@ function planNative(tool: string, args: Fields, preview: Fields | null): Plan | 
     }
     case "web_fetch": {
       const url = asString(args.url);
-      return url ? { action: "open a web page", complete: true, sections: [{ title: "Address", text: url }] } : null;
+      return url ? { action: "open a web page", complete: true, sections: [{ title: title("Address"), text: url }] } : null;
     }
     default:
       return null;
@@ -129,30 +164,38 @@ function planNative(tool: string, args: Fields, preview: Fields | null): Plan | 
 }
 
 export function describeApproval(
-  approval: Pick<Approval, "tool_name" | "arguments" | "preview" | "runtime_id">,
+  approval: Pick<
+    Approval,
+    "tool_name" | "arguments" | "arguments_truncated" | "preview" | "preview_truncated" | "runtime_id"
+  >,
 ): ApprovalDescription {
   const actor = approval.runtime_id ?? "AiDEX";
   const args = asObject(approval.arguments) ?? {};
   const preview = asObject(approval.preview);
   // An outside runtime's tools have their own argument shapes: never guess what they mean.
-  const native = approval.runtime_id ? null : planNative(approval.tool_name, args, preview);
+  const native = approval.runtime_id ? null : planNative(approval.tool_name, args, preview, approval.arguments_truncated);
   const mcp = !approval.runtime_id && preview?.tool === "mcp.call" ? preview : null;
   const plan: Plan = native ?? {
     action: mcp
       ? `use ${String(mcp.server_tool)} from ${String(mcp.server_name ?? mcp.server)}`
       : `use the tool ${approval.tool_name}`,
   };
+  const trimmed = approval.preview_truncated;
   const { diffs, omitted, complete } = plan.needsDiff
-    ? readDiffs(approval.preview)
+    ? readDiffs(approval.preview, trimmed)
     : { diffs: [], omitted: 0, complete: false };
-  const rawOpen = plan.needsDiff ? !complete : !plan.complete;
+  const rawOpen = approval.arguments_truncated || trimmed || (plan.needsDiff ? !complete : !plan.complete);
   const totals = diffs.reduce(
     (sum, diff) => ({ additions: sum.additions + diff.additions, deletions: sum.deletions + diff.deletions }),
     { additions: 0, deletions: 0 },
   );
+  // A trimmed preview has lost files or counts, so no number of files or lines is true for it.
+  const counted = !trimmed && diffs.length > 1;
+  const lines = diffs.some((diff) => diff.patch) ? `, ${lineStats(totals.additions, totals.deletions)}` : "";
   const notes = [
-    ...(omitted ? [`${count(omitted, "more file")} not shown here.`] : []),
-    ...(diffs.length > 1 ? [`${count(diffs.length + omitted, "file")}, ${lineStats(totals.additions, totals.deletions)}`] : []),
+    ...(plan.needsDiff && trimmed && diffs.length ? ["Some of this change may not be shown here."] : []),
+    ...(!trimmed && omitted ? [`${count(omitted, "more file")} not shown here.`] : []),
+    ...(counted ? [`${count(diffs.length + omitted, "file")}${lines}`] : []),
     ...(plan.needsDiff && !diffs.length ? ["No diff is available. Check the raw request before you decide."] : []),
   ];
   return {
@@ -162,7 +205,8 @@ export function describeApproval(
     diffs,
     notes,
     raw: JSON.stringify(
-      { tool: approval.tool_name, arguments: approval.arguments, ...(diffs.length ? {} : { preview: approval.preview }) },
+      // The preview is left out only when the diffs above show all of it.
+      { tool: approval.tool_name, arguments: approval.arguments, ...(complete ? {} : { preview: approval.preview }) },
       null,
       2,
     ),

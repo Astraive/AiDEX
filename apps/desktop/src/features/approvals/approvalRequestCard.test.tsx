@@ -54,3 +54,19 @@ test("a truncated request can be denied but not approved", () => {
   const html = render({ ...approval, preview_truncated: true });
   assert.match(html, /<button[^>]*disabled[^>]*aria-label="Approve once: change auth.ts"|<button[^>]*aria-label="Approve once: change auth.ts"[^>]*disabled/);
 });
+
+test("a cut patch is shown as plain text, with no line counts of its own", () => {
+  const html = render({
+    ...approval,
+    preview_truncated: true,
+    preview: {
+      files: [{ path: "src/auth.ts", kind: "modified", additions: 40, deletions: 40, unified: "@@ -1 +1 @@\n-old\n+con" }],
+      files_omitted: 0,
+    },
+  });
+  assert.ok(html.includes("This diff is cut short."));
+  assert.ok(html.includes("+con"));
+  assert.ok(!html.includes('aria-label="Changes to src/auth.ts"'));
+  assert.ok(!html.includes("1 addition"));
+  assert.ok(html.includes('aria-expanded="true"'));
+});

@@ -56,10 +56,12 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
         ))}
         {request.diffs.map((diff) => (
           <Stack key={diff.path} gap={2}>
-            {diff.patch ? (
-              <CodeDiff fileName={diff.path} patch={diff.patch} />
-            ) : (
+            {!diff.patch ? (
               <Text>{diff.path}</Text>
+            ) : diff.cut ? (
+              <CodeBlock title={diff.path} language="diff" code={diff.patch} />
+            ) : (
+              <CodeDiff fileName={diff.path} patch={diff.patch} />
             )}
             {diff.note ? <Text tone="muted">{diff.note}</Text> : null}
           </Stack>
