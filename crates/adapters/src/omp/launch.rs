@@ -43,21 +43,45 @@ pub(crate) fn launch(
         .to_string(),
     )
     .map_err(unavailable)?;
-    let path = |path: &Path| path.to_string_lossy().into_owned();
     Ok(Launch {
         cwd,
         args: vec![
             "--session-dir".into(),
-            path(&home.join("sessions")),
+            argument(&home.join("sessions")),
             "--no-extensions".into(),
             "--no-lsp".into(),
             "--config".into(),
-            path(&settings),
+            argument(&settings),
             "--cwd".into(),
-            path(workspace),
+            argument(workspace),
         ],
         // The name of OMP's folder in a project and in the home. No project
         // can know this one, and the home is this launch's own.
         env: vec![("PI_CONFIG_DIR".into(), format!(".omp-{}", uuid()))],
     })
+}
+/// A path without the Windows verbatim prefix, which the drive's own root
+/// carries and many programs do not take.
+fn argument(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(local) if local.as_bytes().get(1) == Some(&b':') => local.into(),
+        _ => text.into_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_verbatim_drive_path_becomes_an_ordinary_one() {
+        for (path, expected) in [
+            (r"\\?\E:\AiDEX", r"E:\AiDEX"),
+            (r"\\?\UNC\server\share", r"\\?\UNC\server\share"),
+            (r"C:\work", r"C:\work"),
+            ("/home/me/work", "/home/me/work"),
+        ] {
+            assert_eq!(argument(Path::new(path)), expected);
+        }
+    }
 }
