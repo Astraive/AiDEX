@@ -8,6 +8,8 @@ use aidexd::{
 };
 use common::{PATIENCE, Raw, client, options, start};
 use serde_json::{Value, json};
+#[cfg(not(windows))]
+use std::path::{Path, PathBuf};
 use std::{
     fs,
     net::TcpListener,
@@ -119,7 +121,7 @@ fn removed_drive_stops_the_daemon_and_closes_connections() {
     let removed = Arc::new(AtomicBool::new(false));
     let mut options = options();
     let probe = Arc::clone(&removed);
-    options.drive_present = Arc::new(move |_| !probe.load(Ordering::SeqCst));
+    options.drive_present = Some(Arc::new(move |_| !probe.load(Ordering::SeqCst)));
     let daemon = start(root.path(), options, |_| {});
     let mut connection = Raw::authenticated(daemon.endpoint());
 
@@ -155,6 +157,53 @@ fn daemon_exits_after_the_drive_directory_disappears() {
     fs::rename(&root, &moved).unwrap();
     assert_eq!(daemon.wait().unwrap(), StopReason::DriveRemoved);
     assert_eq!(fs::read(moved.join("user-data.txt")).unwrap(), b"preserve");
+}
+
+/// What an unplugged drive can leave at its path: an empty mount point, or
+/// another drive. Neither is written to.
+#[cfg(not(windows))]
+#[test]
+fn daemon_exits_when_something_else_takes_the_drives_place() {
+    let empty = |_: &Path| {};
+    let replacement = |root: &Path| common::init_drive(root);
+    for put in [&empty as &dyn Fn(&Path), &replacement] {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("drive");
+        fs::create_dir(&root).unwrap();
+        common::init_drive(&root);
+        let next = parent.path().join("next");
+        fs::create_dir(&next).unwrap();
+        put(&next);
+        let before = tree(&next);
+
+        let daemon = start(&root, options(), |_| {});
+        client(daemon.endpoint())
+            .call("daemon.ping", Value::Null)
+            .unwrap();
+        fs::rename(&root, parent.path().join("unplugged")).unwrap();
+        fs::rename(&next, &root).unwrap();
+
+        assert_eq!(daemon.wait().unwrap(), StopReason::DriveRemoved);
+        assert_eq!(tree(&root), before);
+    }
+}
+
+/// Every file and folder below `root`.
+#[cfg(not(windows))]
+fn tree(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            found.push(path.strip_prefix(root).unwrap().to_path_buf());
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 #[test]

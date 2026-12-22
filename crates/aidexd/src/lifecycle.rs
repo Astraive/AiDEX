@@ -5,6 +5,7 @@
 
 mod detach;
 mod drive_lock;
+mod presence;
 
 use crate::{
     client::{Client, ClientError},
@@ -77,8 +78,9 @@ pub struct DaemonOptions {
     pub transport: TransportConfig,
     /// Listener poll interval for stop requests and drive presence.
     pub poll_interval: Duration,
-    /// Defaults to `root.is_dir()`; a `false` result stops the daemon.
-    pub drive_present: DriveProbe,
+    /// A `false` result stops the daemon. `None` checks that the drive the
+    /// daemon started on is still at its path, with its manifest.
+    pub drive_present: Option<DriveProbe>,
     /// Updater trust store and self-test; `None` uses the built-in trust store and
     /// the process self-test (tests inject run-time keys here).
     pub updater: Option<aidex_updater::UpdaterConfig>,
@@ -89,7 +91,7 @@ impl Default for DaemonOptions {
         Self {
             transport: TransportConfig::default(),
             poll_interval: Duration::from_millis(50),
-            drive_present: Arc::new(|root: &Path| root.is_dir()),
+            drive_present: None,
             updater: None,
         }
     }
@@ -201,6 +203,7 @@ pub struct Daemon {
     router: Router,
     options: DaemonOptions,
     shutdown: ShutdownSignal,
+    drive_present: DriveProbe,
     /// Released last, after the services.
     lock: DriveLock,
 }
@@ -221,6 +224,12 @@ impl Daemon {
         DrivePaths::open(root).map_err(|error| {
             DaemonError::Services(ServicesError::new("drive", error.code(), error.to_string()))
         })?;
+        // Taken before the services open, so a drive swapped meanwhile is noticed.
+        let drive_present = match &options.drive_present {
+            Some(probe) => Arc::clone(probe),
+            None => presence::probe(root)
+                .map_err(|_| DaemonError::DriveUnavailable(root.to_path_buf()))?,
+        };
         let lock = claim_drive(root)?;
         let shutdown = ShutdownSignal::new();
         let services = Arc::new(
@@ -235,6 +244,7 @@ impl Daemon {
             router,
             options,
             shutdown,
+            drive_present,
             lock,
         })
     }
@@ -298,6 +308,7 @@ impl Daemon {
         drop(self.services);
         let root = self.root.clone();
         let options = self.options;
+        let drive_present = self.drive_present;
         let own = published.clone();
         let thread = thread::Builder::new()
             .name("aidexd-accept".into())
@@ -305,29 +316,24 @@ impl Daemon {
                 // The saved model is verified and loaded on its own worker;
                 // accepting IPC never waits for GGUF hashing or llama.cpp readiness.
                 let _ = inference.restore_saved();
-                let outcome = server.run(
-                    &root,
-                    options.poll_interval,
-                    &options.drive_present,
-                    |outcome| {
-                        native.shutdown();
-                        // Official logins end and no vendor process outlives
-                        // the daemon; nothing starts on this manager afterwards.
-                        if let Some(runtime) = &runtime {
-                            let _ = runtime.shutdown();
-                        }
-                        let _ = inference.shutdown();
-                        record_stopping(&events, outcome);
-                        // No tool process outlives the daemon (or the drive).
-                        broker.shutdown_processes(matches!(outcome, Ok(StopReason::DriveRemoved)));
-                    },
-                );
+                let outcome = server.run(&root, options.poll_interval, &drive_present, |outcome| {
+                    native.shutdown();
+                    // Official logins end and no vendor process outlives
+                    // the daemon; nothing starts on this manager afterwards.
+                    if let Some(runtime) = &runtime {
+                        let _ = runtime.shutdown();
+                    }
+                    let _ = inference.shutdown();
+                    record_stopping(&events, outcome);
+                    // No tool process outlives the daemon (or the drive).
+                    broker.shutdown_processes(matches!(outcome, Ok(StopReason::DriveRemoved)));
+                });
                 let _ = inference.shutdown();
                 let cleanup = own.remove();
                 match (outcome, cleanup) {
                     (Ok(reason), Ok(())) => Ok(reason),
                     // A removed drive cannot be cleaned; recovery handles the leftover file.
-                    (Ok(reason), Err(_)) if !root.is_dir() => Ok(reason),
+                    (Ok(StopReason::DriveRemoved), Err(_)) => Ok(StopReason::DriveRemoved),
                     (Ok(_), Err(error)) => Err(DaemonError::Endpoint(error)),
                     (Err(source), _) => Err(DaemonError::Io {
                         context: "daemon listener failed",
