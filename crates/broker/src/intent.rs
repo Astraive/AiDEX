@@ -205,9 +205,9 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
                 }
                 if !found.exact {
                     warnings.push(
-                        "git configuration (insteadOf, includes, several URLs, or syntax AiDEX does \
-                         not read) may change where this pushes; the destination is treated as \
-                         unknown"
+                        "git configuration (insteadOf, includes, several URLs, a proxy or other \
+                         http settings, or syntax AiDEX does not read) may change where this pushes; \
+                         the destination is treated as unknown"
                             .to_owned(),
                     );
                 }

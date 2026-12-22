@@ -345,6 +345,54 @@ fn unknown_push_destinations_are_approved_one_at_a_time() {
     assert_intent_changed(fixture.broker.continue_after_approval(&approval));
 }
 
+/// A session grant for `http://127.0.0.1:<port>/acme/app.git` with a stored credential.
+fn granted_push() -> (
+    Fixture,
+    u16,
+    Arc<Mutex<Vec<String>>>,
+    tempfile::TempDir,
+    EntityId,
+) {
+    let (port, requests) = recording_server();
+    let (vault_dir, vault, _token, _consumer) = forge_vault(port);
+    let fixture = Fixture::new(Options {
+        vault: Some(vault),
+        ..Options::default()
+    });
+    fixture.git_repository();
+    let url = format!("http://127.0.0.1:{port}/acme/app.git");
+    fixture.git(&["remote", "add", "origin", &url]);
+    let outcome = fixture.submit("git.push", json!({"branch": "main"}));
+    let approval = approve(&fixture, &outcome, ApprovalResolution::ApproveSession);
+    (fixture, port, requests, vault_dir, approval)
+}
+
+#[test]
+fn a_session_grant_does_not_cover_a_push_through_a_new_proxy() {
+    let (fixture, _port, requests, _vault, approval) = granted_push();
+    let (proxy, proxied) = recording_server();
+    let proxy = format!("http://127.0.0.1:{proxy}");
+    for (key, value) in [
+        ("http.proxy", proxy.as_str()),
+        ("http.http://127.0.0.1/.proxy", &proxy),
+        ("remote.origin.proxy", &proxy),
+        ("http.sslVerify", "false"),
+        ("http.sslCAInfo", "ca.pem"),
+        ("http.curloptResolve", "127.0.0.1:1:127.0.0.1"),
+    ] {
+        fixture.git(&["config", key, value]);
+        assert_intent_changed(fixture.broker.continue_after_approval(&approval));
+        let outcome = fixture.submit("git.push", json!({"branch": "main"}));
+        let BrokerOutcome::PendingApproval { card, .. } = &outcome else {
+            panic!("{key}: expected approval, got {outcome:?}");
+        };
+        assert_eq!(card.scope_options, [ApprovalScope::Once], "{key}");
+        assert!(card.secrets.is_empty(), "{key} offered the credential");
+        fixture.git(&["config", "--unset", key]);
+    }
+    assert!(requests.lock().unwrap().is_empty() && proxied.lock().unwrap().is_empty());
+}
+
 #[test]
 fn a_nul_in_the_remote_url_does_not_name_another_host() {
     let fixture = Fixture::new(Options::default());

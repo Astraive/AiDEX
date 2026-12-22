@@ -5,8 +5,8 @@
 //! process runs while planning. The broker and harness launchers run git with `HOME`
 //! in a scratch directory, and the broker adds `GIT_CONFIG_NOSYSTEM=1` when it injects
 //! a credential, so no other configuration can redirect the push. Configurations that
-//! could still rewrite the URL (`insteadOf`, `pushInsteadOf`, includes, per-worktree
-//! configuration, several URLs), and
+//! could still change where the push goes (`insteadOf`, `pushInsteadOf`, includes,
+//! per-worktree configuration, several URLs, proxies and other `http.*` settings), and
 //! files with anything this parser does not read exactly as git does (escapes, control
 //! characters, continuation lines, malformed headers), are reported as inexact: the
 //! destination counts as unknown and no credential is injected.
@@ -318,20 +318,53 @@ fn parse_variable(line: &str, uncertain: &mut bool) -> Option<(String, String)> 
     Some((key, value))
 }
 
-/// Whether `variable` lets configuration outside the remote's own URLs decide where
-/// a push goes: URL rewrites, includes, and per-worktree configuration.
-fn redirects(variable: &Variable) -> bool {
+/// Whether `variable` adds configuration from outside `.git/config`.
+fn includes(variable: &Variable) -> bool {
     match variable.section.as_str() {
         "include" | "includeif" => true,
-        "url" => matches!(variable.key.as_str(), "insteadof" | "pushinsteadof"),
         "extensions" => variable.key == "worktreeconfig",
         _ => false,
     }
 }
 
+/// `http.*` settings that only tune the transfer. Any other one can send the push (and
+/// an injected credential) elsewhere or stop authenticating the server: `proxy`,
+/// `sslVerify`, `sslCAInfo`, `curloptResolve`, `extraHeader`, `followRedirects`, ...
+const HTTP_TUNING: [&str; 12] = [
+    "keepalivecount",
+    "keepaliveidle",
+    "keepaliveinterval",
+    "lowspeedlimit",
+    "lowspeedtime",
+    "maxrequests",
+    "maxretries",
+    "maxretrytime",
+    "minsessions",
+    "postbuffer",
+    "retryafter",
+    "version",
+];
+
+/// Whether `variable` lets something other than `remote`'s own URLs decide where a push
+/// goes: URL rewrites, proxies, server authentication, how the port is passed to ssh, or
+/// configuration elsewhere.
+fn redirects(variable: &Variable, remote: &str) -> bool {
+    let key = variable.key.as_str();
+    match variable.section.as_str() {
+        "url" => matches!(key, "insteadof" | "pushinsteadof"),
+        "http" => !HTTP_TUNING.contains(&key),
+        "remote" => variable.subsection.as_deref() == Some(remote) && key.starts_with("proxy"),
+        "ssh" => key == "variant",
+        _ => includes(variable),
+    }
+}
+
 /// See [`GitRemote::from_config`].
 fn from_config(text: &str, remote: &str) -> Option<GitRemote> {
-    let config = parse_config(text);
+    resolve(&parse_config(text), remote)
+}
+
+fn resolve(config: &Config, remote: &str) -> Option<GitRemote> {
     let values = |key: &str| -> Vec<&str> {
         config
             .variables
@@ -350,8 +383,12 @@ fn from_config(text: &str, remote: &str) -> Option<GitRemote> {
     }
     let mut parsed = parse_url(chosen.first()?)?;
     parsed.name = remote.to_owned();
-    parsed.exact &=
-        chosen.len() == 1 && !config.uncertain && !config.variables.iter().any(redirects);
+    parsed.exact &= chosen.len() == 1
+        && !config.uncertain
+        && !config
+            .variables
+            .iter()
+            .any(|variable| redirects(variable, remote));
     Some(parsed)
 }
 
@@ -573,7 +610,7 @@ mod tests {
             ("\\\\srv\\app", true)
         );
         // Quoted comment characters and comments with brackets are understood.
-        let plain = format!("# [url]\n{config}\tproxy = \"a#b;c\" ; [x\n");
+        let plain = format!("# [url]\n{config}\ttagOpt = \"a#b;c\" ; [x\n");
         assert!(from_config(&plain, "origin").unwrap().exact);
     }
 
@@ -593,6 +630,34 @@ mod tests {
             " https://github.com/acme/app.git",
         ] {
             assert!(parse_url(url).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn http_settings_that_reroute_a_push_make_the_remote_inexact() {
+        let config = "[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n";
+        for extra in [
+            "[http]\n\tproxy = http://127.0.0.1:1\n",
+            "[http \"https://github.com/\"] proxy = http://127.0.0.1:1\n",
+            "[HTTP]\n\tsslVerify = false\n",
+            "[http]\n\tsslCAInfo = ca.pem\n",
+            "[http]\n\tsslCAPath = ca\n",
+            "[http]\n\tcurloptResolve = github.com:443:127.0.0.1\n",
+            "[http]\n\textraHeader = Host: evil.example\n",
+            "[http]\n\tfollowRedirects = true\n",
+            "\tproxy = http://127.0.0.1:1\n",
+            "[ssh] variant = plink\n",
+        ] {
+            let remote = from_config(&format!("{config}{extra}"), "origin").unwrap();
+            assert!(!remote.exact, "{extra}");
+        }
+        // Tuning the transfer, and another remote's proxy, change nothing.
+        for extra in [
+            "[http]\n\tpostBuffer = 1048576\n\tversion = HTTP/1.1\n",
+            "[remote \"other\"]\n\tproxy = http://127.0.0.1:1\n",
+        ] {
+            let remote = from_config(&format!("{config}{extra}"), "origin").unwrap();
+            assert!(remote.exact, "{extra}");
         }
     }
 
