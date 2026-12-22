@@ -21,10 +21,12 @@ export type ApprovalDescription = {
   question: string;
   /** "edit auth.ts", for button names and confirmations. */
   action: string;
-  /** Input the decision depends on: the command, its input, a commit message. */
+  /** Input the decision depends on: the command, its input, a commit message, where a push goes. */
   sections: ToolSection[];
   diffs: ApprovalDiff[];
   notes: string[];
+  /** What makes the request riskier than it reads. */
+  warnings: string[];
   /** The complete request as the daemon sent it, for the disclosure. */
   raw: string;
   /** The summary above does not show everything, so the raw request starts open. */
@@ -102,10 +104,37 @@ function readDiffs(preview: unknown, trimmed: boolean): { diffs: ApprovalDiff[];
   return { diffs, omitted, complete: complete && omitted === 0 };
 }
 
-type Plan = { action: string; sections?: ToolSection[]; needsDiff?: boolean; complete?: boolean };
+type Plan = { action: string; sections?: ToolSection[]; warnings?: string[]; needsDiff?: boolean; complete?: boolean };
+
+/**
+ * Where a push goes (`PushDestination` in `crates/tools/src/git/remote.rs`). The call names only a remote,
+ * and the repository decides where that leads, so the address is part of the question.
+ */
+function pushDestination(preview: Fields | null, trimmed: boolean): Pick<Plan, "sections" | "warnings" | "complete"> {
+  const destination = asObject(preview?.destination);
+  const resolved = asObject(destination?.resolved);
+  const address = asString(resolved?.display);
+  if (!address) return { warnings: ["AiDEX cannot tell where this push goes."], complete: false };
+  const sections = [{ title: trimmed ? "Address (cut short)" : "Address", text: address }];
+  if (destination?.external !== false)
+    return {
+      sections,
+      warnings: ["Git settings outside this repository's config file also apply. The push stops if they lead to another address."],
+      complete: false,
+    };
+  if (resolved?.exact !== true)
+    return { sections, warnings: ["This repository's Git settings can send the push to another address."], complete: false };
+  return { sections, complete: true };
+}
 
 /** The plain action for a built-in tool's arguments; null when they are not what the tool expects. */
-function planNative(tool: string, args: Fields, preview: Fields | null, argsCut: boolean): Plan | null {
+function planNative(
+  tool: string,
+  args: Fields,
+  preview: Fields | null,
+  argsCut: boolean,
+  previewCut: boolean,
+): Plan | null {
   // The daemon trimmed the arguments: what is shown of them may be only the start.
   const title = (text: string) => (argsCut ? `${text} (cut short)` : text);
   const path = asString(args.path);
@@ -152,7 +181,7 @@ function planNative(tool: string, args: Fields, preview: Fields | null, argsCut:
     case "git_push": {
       const branch = asString(args.branch);
       if (!branch) return null;
-      return { action: `push ${branch} to ${asString(args.remote) ?? "origin"}`, complete: true };
+      return { action: `push ${branch} to ${asString(args.remote) ?? "origin"}`, ...pushDestination(preview, previewCut) };
     }
     case "web_fetch": {
       const url = asString(args.url);
@@ -173,7 +202,9 @@ export function describeApproval(
   const args = asObject(approval.arguments) ?? {};
   const preview = asObject(approval.preview);
   // An outside runtime's tools have their own argument shapes: never guess what they mean.
-  const native = approval.runtime_id ? null : planNative(approval.tool_name, args, preview, approval.arguments_truncated);
+  const native = approval.runtime_id
+    ? null
+    : planNative(approval.tool_name, args, preview, approval.arguments_truncated, approval.preview_truncated);
   const mcp = !approval.runtime_id && preview?.tool === "mcp.call" ? preview : null;
   const plan: Plan = native ?? {
     action: mcp
@@ -204,6 +235,7 @@ export function describeApproval(
     sections: plan.sections ?? [],
     diffs,
     notes,
+    warnings: plan.warnings ?? [],
     raw: JSON.stringify(
       // The preview is left out only when the diffs above show all of it.
       { tool: approval.tool_name, arguments: approval.arguments, ...(complete ? {} : { preview: approval.preview }) },
