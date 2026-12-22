@@ -1299,6 +1299,10 @@ impl NativeEngine {
         // state cannot be saved (a locked vault): `reconcile_after_unlock`
         // then interrupts its run.
         relock(&self.pending).clear();
+        // Every token first: the runs are cancelled newest first, so a parent
+        // would otherwise see its child stopped before knowing that it is
+        // being stopped too, and record its task graph as failed.
+        self.signal_cancel_all();
         if let Ok(runs) = self.store.run_summaries() {
             for run in runs {
                 if run.status.active() && !paused.contains(&run.id) {
@@ -1306,6 +1310,7 @@ impl NativeEngine {
                 }
             }
         }
+        // Again, for whatever launched meanwhile.
         self.signal_cancel_all();
         // A runtime paused for approval whose run could not be cancelled (a
         // locked vault) gives up its process and restored home now; its run

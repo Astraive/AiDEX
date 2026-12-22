@@ -3390,6 +3390,56 @@ fn graph_and_node_budgets_stop_before_an_extra_workspace_effect() {
 }
 
 #[test]
+fn stopping_every_run_saves_its_task_graph_as_cancelled() {
+    // An emergency stop and a vault lock the user asked for. The graph's
+    // thread races the stop, so each is tried several times.
+    let stops: [fn(&NativeEngine); 2] = [
+        NativeEngine::cancel_all,
+        NativeEngine::cancel_all_but_paused,
+    ];
+    for stop in stops.into_iter().cycle().take(6) {
+        let (_drive, _ws, e, s, p, _events) = fixture(
+            vec![
+                graph_call(
+                    1,
+                    6,
+                    serde_json::json!([
+                        {"id":"slow","prompt":"Perform slow work","role":"worker","depends_on":[],"input_artifacts":[],"step_budget":2},
+                        {"id":"verify","prompt":"Verify completed work","role":"verifier","depends_on":["slow"],"input_artifacts":[],"step_budget":2}
+                    ]),
+                ),
+                FakeTurn::text("The orchestration request was accepted."),
+                FakeTurn::text("This response should be cancelled.")
+                    .with_delay(Duration::from_secs(30)),
+            ],
+            Mode::Agent,
+        );
+        let root = e
+            .start(&s, "perform and verify slow work", "graph-stop", None)
+            .unwrap();
+        // The child is waiting for its model, so only the stop can end it.
+        wait_for_request_count(&p, 3);
+        let running = wait_for_node_status(&e, &s, &root.id, "slow", TaskNodeStatus::Running);
+        let child = running
+            .nodes
+            .iter()
+            .find_map(|node| node.run_id.clone())
+            .unwrap();
+        stop(&e);
+        assert_eq!(wait(&e, &root.id).status, RunStatus::Cancelled);
+        assert_eq!(wait(&e, &child).status, RunStatus::Cancelled);
+        let graph = saved_graph(&e, &s, &root.id);
+        assert_eq!(graph.status, TaskGraphStatus::Cancelled);
+        assert!(
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.status == TaskNodeStatus::Cancelled)
+        );
+    }
+}
+
+#[test]
 fn parent_cancellation_cancels_active_graph_children_and_persists_states() {
     let (_drive, _ws, e, s, p, _events) = fixture(
         vec![
