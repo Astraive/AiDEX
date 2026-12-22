@@ -1,8 +1,8 @@
-import { useId, type ComponentPropsWithRef, type ReactNode } from "react";
-import { AlertTriangleIcon } from "../../icons/interface";
+import type { ComponentPropsWithRef, ReactNode } from "react";
+import { Meter as MeterRoot, MeterIndicator, MeterLabel, MeterTrack } from "@ui-sdk/react/meter";
+import { AlertTriangleIcon, XCircleIcon } from "../../icons/interface";
 import { cx } from "../../utils/cx";
 import { toNonNegative, toRatio } from "./chart";
-import styles from "./Meter.module.css";
 
 export type MeterTone = "accent" | "success" | "warning" | "danger";
 
@@ -27,6 +27,14 @@ function toneFor(ratio: number, warnAt: number, dangerAt: number): MeterTone {
   return "accent";
 }
 
+// The track is a dim step of the fill's own hue, so the state reads across the whole bar.
+const TONE: Record<MeterTone, { track: string; fill: string }> = {
+  accent: { track: "bg-primary/20", fill: "bg-primary" },
+  success: { track: "bg-success/20", fill: "bg-success" },
+  warning: { track: "bg-warning/20", fill: "bg-warning" },
+  danger: { track: "bg-destructive/20", fill: "bg-destructive" },
+};
+
 /** Labelled usage bar for a single value against a limit, such as disk or memory use. */
 export function Meter({
   label,
@@ -39,39 +47,37 @@ export function Meter({
   className,
   ...props
 }: MeterProps) {
-  const labelId = useId();
   const ratio = toRatio(value, max);
   const safeMax = Number.isFinite(max) && max > 0 ? max : 1;
   const resolvedTone = tone ?? toneFor(ratio, warnAt, dangerAt);
   const reading = valueText ?? `${Math.round(ratio * 100)}%`;
-  const elevated = resolvedTone === "warning" || resolvedTone === "danger";
+  // Each elevated tone has its own shape and a spoken word, so it never relies on color alone.
+  const Alert = resolvedTone === "warning" ? AlertTriangleIcon : resolvedTone === "danger" ? XCircleIcon : null;
+  const spoken = resolvedTone === "warning" ? `${reading}, warning` : resolvedTone === "danger" ? `${reading}, critical` : reading;
 
-  // role="meter" makes its children presentational, so the label and reading are announced once,
+  // A meter's children are presentational, so the label and reading are announced once,
   // as the meter's name and value text.
   return (
-    <div
-      role="meter"
-      aria-labelledby={labelId}
-      aria-valuemin={0}
-      aria-valuemax={safeMax}
-      aria-valuenow={Math.min(toNonNegative(value), safeMax)}
-      aria-valuetext={reading}
-      className={cx(styles.meter, styles[resolvedTone], className)}
+    <MeterRoot
+      value={Math.min(toNonNegative(value), safeMax)}
+      max={safeMax}
+      getValueLabel={() => spoken}
+      data-tone={resolvedTone}
+      className={cx("flex min-w-0 flex-col gap-(--aidex-space-2)", className)}
       {...props}
     >
-      <div className={styles.header}>
-        <span id={labelId} className={styles.label}>
-          {label}
-        </span>
-        <span className={styles.reading}>
-          {/* The icon is a shape cue so an elevated reading never relies on color alone. */}
-          {elevated ? <AlertTriangleIcon size={14} className={styles.alert} /> : null}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-(--aidex-space-3) text-sm wrap-anywhere">
+        <MeterLabel className="min-w-0 font-medium">{label}</MeterLabel>
+        <span className="inline-flex items-center gap-(--aidex-space-1) text-(--aidex-color-text-secondary)">
+          {Alert ? (
+            <Alert size={14} className={resolvedTone === "warning" ? "text-warning" : "text-destructive"} />
+          ) : null}
           {reading}
         </span>
       </div>
-      <div className={styles.track}>
-        <div className={styles.fill} style={{ width: `${ratio * 100}%` }} />
-      </div>
-    </div>
+      <MeterTrack className={cx("h-2 overflow-hidden rounded-full", TONE[resolvedTone].track)}>
+        <MeterIndicator className={cx("h-full rounded-full transition-[width]", TONE[resolvedTone].fill)} />
+      </MeterTrack>
+    </MeterRoot>
   );
 }

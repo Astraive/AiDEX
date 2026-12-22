@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { cx } from "../../utils/cx";
-import styles from "./MediaItem.module.css";
+import { Item, ItemActions, ItemContent, ItemMedia } from "../ui/item";
 
 export type MediaItemProps = {
   /** Leading visual, typically an `IconBadge` or icon. */
@@ -20,13 +20,13 @@ export type MediaItemProps = {
 export function MediaItem({ media, title, description, trailing, titleLevel, size = "md", className }: MediaItemProps) {
   const Title = titleLevel ? (`h${titleLevel}` as const) : "p";
   return (
-    <div className={cx(styles.item, styles[size], className)}>
-      {media ? <span className={styles.media}>{media}</span> : null}
-      <div className={styles.text}>
-        <Title className={styles.title}>{title}</Title>
-        {description ? <p className={styles.description}>{description}</p> : null}
-      </div>
-      {trailing ? <span className={styles.trailing}>{trailing}</span> : null}
-    </div>
+    <Item className={cx("min-w-0 gap-(--aidex-space-4) rounded-none border-0 p-0", className)}>
+      {media ? <ItemMedia className="translate-y-0! self-center!">{media}</ItemMedia> : null}
+      <ItemContent className="min-w-0 flex-[1_1_10rem] gap-(--aidex-space-1)">
+        <Title className={cx("leading-snug font-semibold wrap-anywhere", size === "lg" ? "text-xl" : "text-base")}>{title}</Title>
+        {description ? <p className="text-sm leading-normal wrap-anywhere text-(--aidex-color-text-secondary)">{description}</p> : null}
+      </ItemContent>
+      {trailing ? <ItemActions>{trailing}</ItemActions> : null}
+    </Item>
   );
 }
