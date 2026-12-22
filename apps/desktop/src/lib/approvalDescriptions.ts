@@ -3,6 +3,7 @@
 // card opens the raw request.
 import type { Approval } from "@aidex/client/dto/sessions";
 import { commandLine, count, lineStats, type ToolSection } from "./toolDescriptions";
+import { countedGaps, reorders, visibleHost, visibleText } from "./visibleText";
 
 export type ApprovalDiff = {
   path: string;
@@ -94,37 +95,84 @@ function readDiffs(preview: unknown, trimmed: boolean): { diffs: ApprovalDiff[];
         (trimmed && new TextEncoder().encode(patch).length >= CUT_STRING_BYTES) ||
         !patchMatches(patch, additions, deletions));
     const missing = patch ? null : withoutPatch(file);
+    const reordered = patch !== null && reorders(patch);
     const note = cut
       ? "This diff is cut short."
-      : (missing?.note ?? (file.binary === true ? "Binary file, so there is no text to compare." : undefined));
-    if (cut || file.binary === true || missing?.complete === false) complete = false;
-    return [{ path, patch, additions, deletions, cut, note }];
+      : reordered
+        ? "This file has hidden characters that change the order its text is shown in. The raw request marks them."
+        : (missing?.note ?? (file.binary === true ? "Binary file, so there is no text to compare." : undefined));
+    if (cut || reordered || file.binary === true || missing?.complete === false) complete = false;
+    return [{ path: visibleText(path), patch, additions, deletions, cut, note }];
   });
   const omitted = asNumber(value?.files_omitted);
   return { diffs, omitted, complete: complete && omitted === 0 };
 }
 
-type Plan = { action: string; sections?: ToolSection[]; warnings?: string[]; needsDiff?: boolean; complete?: boolean };
+type Plan = {
+  action: string;
+  sections?: ToolSection[];
+  notes?: string[];
+  warnings?: string[];
+  needsDiff?: boolean;
+  complete?: boolean;
+};
+
+/** An address the request reaches, with a warning when it can be mistaken for another one. */
+function readAddress(text: string, host: string | null, trimmed: boolean): { section: ToolSection; warnings: string[] } {
+  const shown = visibleText(text).replace(/\s{2,}/g, (gap) => ` [${gap.length} spaces] `);
+  // `git@github.com@other.example:app` names a user "git@github.com" on other.example.
+  const users = text.replace(/^[a-z][a-z\d+.-]*:\/\//i, "").split("/")[0].split("@").length - 1;
+  const misleading = shown !== text || users > 1 || (host !== null && visibleHost(host) !== host);
+  const target = host === null ? "" : ` It leads to ${visibleHost(host)}.`;
+  return {
+    section: { title: trimmed ? "Address (cut short)" : "Address", text: shown },
+    warnings: misleading ? [`This address can be mistaken for another one.${target}`] : [],
+  };
+}
 
 /**
- * Where a push goes (`PushDestination` in `crates/tools/src/git/remote.rs`). The call names only a remote,
- * and the repository decides where that leads, so the address is part of the question.
+ * A push, with where it goes (`PushDestination` in `crates/tools/src/git/remote.rs`). The call names only a
+ * remote and the repository decides where that leads, so the server is part of the question.
  */
-function pushDestination(preview: Fields | null, trimmed: boolean): Pick<Plan, "sections" | "warnings" | "complete"> {
+function planPush(args: Fields, preview: Fields | null, trimmed: boolean): Plan | null {
+  const branch = asString(args.branch);
+  if (!branch) return null;
+  const remote = asString(args.remote) ?? "origin";
+  const push = `push ${branch} to ${remote}`;
+  const upstream = args.set_upstream === true ? [`${remote} also becomes the place this branch pulls from.`] : [];
+
   const destination = asObject(preview?.destination);
   const resolved = asObject(destination?.resolved);
-  const address = asString(resolved?.display);
-  if (!address) return { warnings: ["AiDEX cannot tell where this push goes."], complete: false };
-  const sections = [{ title: trimmed ? "Address (cut short)" : "Address", text: address }];
-  if (destination?.external !== false)
+  const display = asString(resolved?.display);
+  const local = resolved?.transport === "local";
+  const name = asString(resolved?.host);
+  if (!display || (!name && !local))
     return {
-      sections,
-      warnings: ["Git settings outside this repository's config file also apply. The push stops if they lead to another address."],
+      action: push,
+      notes: upstream,
+      warnings: [
+        destination?.external === true
+          ? "AiDEX cannot tell where this push goes, so it will not run. Set the remote's address in the repository's config file, or push yourself."
+          : "AiDEX cannot tell where this push goes.",
+      ],
       complete: false,
     };
-  if (resolved?.exact !== true)
-    return { sections, warnings: ["This repository's Git settings can send the push to another address."], complete: false };
-  return { sections, complete: true };
+
+  const host = name && `${name}${typeof resolved?.port === "number" ? `:${resolved.port}` : ""}`;
+  const address = readAddress(display, host, trimmed);
+  const login = resolved?.embeds_credentials === true ? ["The address holds a login, which is not shown here."] : [];
+  const warnings = [...address.warnings];
+  if (destination?.external !== false)
+    warnings.push("Git settings outside this repository's config file may also apply. The push stops if they lead to another address.");
+  else if (resolved?.exact !== true)
+    warnings.push("This repository's Git settings can send the push to a different address, or to more than one. AiDEX does not stop that.");
+  return {
+    action: `${push} (${host ? visibleHost(host) : "a folder on this computer"})`,
+    sections: [address.section],
+    notes: [...login, ...upstream],
+    warnings,
+    complete: warnings.length === 0,
+  };
 }
 
 /** The plain action for a built-in tool's arguments; null when they are not what the tool expects. */
@@ -178,14 +226,19 @@ function planNative(
         ],
       };
     }
-    case "git_push": {
-      const branch = asString(args.branch);
-      if (!branch) return null;
-      return { action: `push ${branch} to ${asString(args.remote) ?? "origin"}`, ...pushDestination(preview, previewCut) };
-    }
+    case "git_push":
+      return planPush(args, preview, previewCut);
     case "web_fetch": {
       const url = asString(args.url);
-      return url ? { action: "open a web page", complete: true, sections: [{ title: title("Address"), text: url }] } : null;
+      if (!url) return null;
+      const host = asString(preview?.host);
+      const address = readAddress(url, host, argsCut);
+      return {
+        action: host ? `open a web page on ${visibleHost(host)}` : "open a web page",
+        sections: [address.section],
+        warnings: address.warnings,
+        complete: host !== null && !address.warnings.length,
+      };
     }
     default:
       return null;
@@ -224,23 +277,31 @@ export function describeApproval(
   const counted = !trimmed && diffs.length > 1;
   const lines = diffs.some((diff) => diff.patch) ? `, ${lineStats(totals.additions, totals.deletions)}` : "";
   const notes = [
+    ...(plan.notes ?? []),
     ...(plan.needsDiff && trimmed && diffs.length ? ["Some of this change may not be shown here."] : []),
     ...(!trimmed && omitted ? [`${count(omitted, "more file")} not shown here.`] : []),
     ...(counted ? [`${count(diffs.length + omitted, "file")}${lines}`] : []),
     ...(plan.needsDiff && !diffs.length ? ["No diff is available. Check the raw request before you decide."] : []),
   ];
+  const action = visibleText(plan.action);
   return {
-    question: `Allow ${actor} to ${plan.action}?`,
-    action: plan.action,
-    sections: plan.sections ?? [],
+    question: `Allow ${actor} to ${action}?`,
+    action,
+    sections: (plan.sections ?? []).map((section) => ({
+      ...section,
+      title: visibleText(section.title),
+      text: countedGaps(visibleText(section.text)),
+    })),
     diffs,
-    notes,
+    notes: notes.map(visibleText),
     warnings: plan.warnings ?? [],
-    raw: JSON.stringify(
-      // The preview is left out only when the diffs above show all of it.
-      { tool: approval.tool_name, arguments: approval.arguments, ...(complete ? {} : { preview: approval.preview }) },
-      null,
-      2,
+    raw: visibleText(
+      JSON.stringify(
+        // The preview is left out only when the diffs above show all of it.
+        { tool: approval.tool_name, arguments: approval.arguments, ...(complete ? {} : { preview: approval.preview }) },
+        null,
+        2,
+      ),
     ),
     rawOpen,
   };
