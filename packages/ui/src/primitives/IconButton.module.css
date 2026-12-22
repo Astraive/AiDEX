@@ -105,11 +105,11 @@
 }
 
 .primary:hover:not(:disabled) {
-  background: var(--aidex-color-accent-border);
+  background: var(--aidex-color-accent-hover);
 }
 
 .selected,
 .selected:hover:not(:disabled) {
   background: var(--aidex-color-accent-soft);
-  color: var(--aidex-color-accent);
+  color: var(--aidex-color-accent-text);
 }

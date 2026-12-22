@@ -1,8 +1,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { block, blocks, read, sourceFiles, stripComments, type Block } from "./stylesheets";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const TOKENS_CSS = join(SRC, "tokens", "tokens.css");
@@ -45,21 +45,23 @@ const FROZEN_ROOT = [
   "--aidex-color-on-accent: #04111d",
   "--aidex-color-success: #10c77e",
   "--aidex-color-warning: #e0a33a",
-  "--aidex-color-danger: #f26d78",
+  "--aidex-color-danger: #f47a84",
   "--aidex-color-focus: color-mix(in srgb, var(--aidex-color-accent) 75%, white)",
   "--aidex-color-accent-ring: color-mix(in srgb, var(--aidex-color-accent) 20%, transparent)",
-  "--aidex-color-link: color-mix(in srgb, var(--aidex-color-accent) 75%, var(--aidex-color-text))",
+  "--aidex-color-accent-text: oklch(from var(--aidex-color-accent) max(l, 0.74) c h)",
+  "--aidex-color-link: var(--aidex-color-accent-text)",
   "--aidex-color-shadow: color-mix(in srgb, var(--aidex-color-bg) 72%, transparent)",
   "--aidex-brand-color-strength: 100%",
   "--aidex-color-diff-bg: var(--aidex-color-surface)",
   "--aidex-color-diff-addition: var(--aidex-color-success)",
   "--aidex-color-diff-deletion: var(--aidex-color-danger)",
+  "--aidex-color-diff-modified: var(--aidex-color-accent-text)",
   "--aidex-color-diff-addition-bg: color-mix(in srgb, var(--aidex-color-diff-addition) 12%, var(--aidex-color-diff-bg))",
   "--aidex-color-diff-deletion-bg: color-mix(in srgb, var(--aidex-color-diff-deletion) 12%, var(--aidex-color-diff-bg))",
   "--aidex-color-diff-addition-emphasis: color-mix(in srgb, var(--aidex-color-diff-addition) 30%, transparent)",
   "--aidex-color-diff-deletion-emphasis: color-mix(in srgb, var(--aidex-color-diff-deletion) 30%, transparent)",
   '--aidex-font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif',
-  '--aidex-font-display: "Inter Display", "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
+  '--aidex-font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
   '--aidex-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, monospace',
   "--aidex-chart-1: #1a8cff",
   "--aidex-chart-2: #d95926",
@@ -82,11 +84,18 @@ const FROZEN_LIGHT = [
   "--aidex-color-text: #151a23",
   "--aidex-color-text-secondary: #354359",
   "--aidex-color-text-muted: #56657a",
-  "--aidex-color-success: #08794f",
-  "--aidex-color-warning: #936010",
-  "--aidex-color-danger: #b82940",
+  "--aidex-color-accent-text: oklch(from var(--aidex-color-accent) min(l, 0.45) c h)",
+  "--aidex-color-success: #056240",
+  "--aidex-color-warning: #7a4c04",
+  "--aidex-color-danger: #a31a32",
   "--aidex-color-shadow: color-mix(in srgb, var(--aidex-color-text) 16%, transparent)",
   "--aidex-brand-color-strength: 78%",
+  "--aidex-chart-1: #1a74d9",
+  "--aidex-chart-2: #c9501f",
+  "--aidex-chart-3: #0a8068",
+  "--aidex-chart-4: #b07500",
+  "--aidex-chart-5: #c23c6c",
+  "--aidex-chart-6: #006e00",
 ];
 
 /** The only tokens a density block may remap. The shell frame (shell-pad, shell-gap) is deliberately absent. */
@@ -111,48 +120,6 @@ const DENSITY_TOKENS = [
   "--aidex-page-pad-top",
   "--aidex-page-gap",
 ];
-
-type Block = { selector: string; body: string; declarations: [name: string, value: string][] };
-
-function read(path: string): string {
-  return readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
-}
-
-function stripComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, "");
-}
-
-/** Innermost rule blocks with their custom property declarations (enough for these flat stylesheets). */
-function blocks(css: string): Block[] {
-  const result: Block[] = [];
-  for (const match of stripComments(css).matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
-    const declarations: Block["declarations"] = [];
-    for (const decl of match[2].matchAll(/(--aidex-[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
-      declarations.push([decl[1], decl[2].trim().replace(/\s+/g, " ")]);
-    }
-    result.push({ selector: match[1].trim().replace(/\s+/g, " "), body: match[2], declarations });
-  }
-  return result;
-}
-
-function block(css: string, selector: string): Block {
-  const found = blocks(css).find((b) => b.selector === selector);
-  assert.ok(found, `missing block ${selector}`);
-  return found;
-}
-
-function sourceFiles(dir: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name !== "node_modules") files.push(...sourceFiles(path));
-    } else if (/\.(css|tsx?)$/.test(entry.name)) {
-      files.push(path);
-    }
-  }
-  return files;
-}
 
 function definedTokens(): Set<string> {
   const defined = new Set<string>();

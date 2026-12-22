@@ -45,7 +45,7 @@
 .icon,
 .status { display: inline-flex; flex: none; }
 .icon { color: var(--aidex-color-text-secondary); }
-.rootNode .icon { color: var(--aidex-color-accent); }
+.rootNode .icon { color: var(--aidex-color-accent-text); }
 .icon svg,
 .status svg { width: var(--aidex-icon-md); height: var(--aidex-icon-md); }
 
@@ -56,7 +56,7 @@
 .detail { color: var(--aidex-color-text-muted); font-size: var(--aidex-text-xs); }
 
 .done .status { color: var(--aidex-color-success); }
-.running .status { color: var(--aidex-color-accent); }
+.running .status { color: var(--aidex-color-accent-text); }
 .pending .status { color: var(--aidex-color-text-muted); }
 .failed .status { color: var(--aidex-color-danger); }
 .running .status svg { animation: spin 900ms linear infinite; }

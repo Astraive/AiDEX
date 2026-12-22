@@ -31,7 +31,7 @@ describe("utility scope", () => {
     const app = join(root, "apps", "desktop", "src");
     mkdirSync(join(ui, "src"), { recursive: true });
     mkdirSync(app, { recursive: true });
-    for (const path of ["styles.css", "tokens", "styles"]) {
+    for (const path of ["styles.css", "fonts", "tokens", "styles"]) {
       cpSync(join(PACKAGE, "src", path), join(ui, "src", path), {
         recursive: true,
         filter: (source) => !/\.tsx?$/.test(source),

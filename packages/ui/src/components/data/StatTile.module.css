@@ -84,6 +84,10 @@
   color: var(--tile-tone);
 }
 
+.accent .icon {
+  color: var(--aidex-color-accent-text);
+}
+
 .icon svg {
   width: var(--aidex-icon-md);
   height: var(--aidex-icon-md);

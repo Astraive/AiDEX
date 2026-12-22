@@ -14,7 +14,8 @@ CLI 4.24.1). They are source code to build on, not a dependency.
 - Control, row, badge and key hint heights use `--aidex-control-*`, `--aidex-row-*`,
   `--aidex-badge-height` and `--aidex-kbd-height`, so they follow the density setting. Avatars, media and
   icons keep a fixed size.
-- Text links use `text-link` instead of `text-primary`, which is too light for text in the light theme.
+- Text links use `text-link` instead of `text-primary`, which is too light for text in the light theme, and
+  `trace.tsx` and `attachment.tsx` show their dimmed text at full strength.
 - Filled accent controls turn lighter on hover (`bg-primary-hover`) instead of see-through, which kept
   too little contrast on dark surfaces.
 - Tinted destructive surfaces use the same 10% fill (15% on hover) in both themes for the same reason.
@@ -27,8 +28,8 @@ both, since the app shell already stores its layout and owns that shortcut.
 
 ## Adding or updating a component
 
-Run the CLI from `packages/ui`, then apply the changes above. The checks in `vendor.test.ts` fail on a fixed
-control height or a blocked import.
+Run the CLI from `packages/ui`, then apply the changes above. `vendor.test.ts` fails on a fixed control
+height or a blocked import, and `../../tokens/contrast.test.ts` on a text color that is hard to read.
 
 ```sh
 bunx shadcn@4.24.1 add <component>

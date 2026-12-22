@@ -24,7 +24,7 @@
 }
 
 .success .icon {
-  color: var(--aidex-color-accent);
+  color: var(--aidex-color-accent-text);
 }
 
 .warning .icon {
