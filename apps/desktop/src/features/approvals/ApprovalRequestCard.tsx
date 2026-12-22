@@ -71,6 +71,11 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
             {note}
           </Text>
         ))}
+        {request.warnings.map((warning) => (
+          <Notice key={warning} tone="warning">
+            {warning}
+          </Notice>
+        ))}
         {/* Keyed by the request, so a different one starts from its own default. */}
         <RawDisclosure key={approval.id} label="Raw request" defaultOpen={request.rawOpen}>
           <CodeBlock title={approval.tool_name} language="json" code={request.raw} />
