@@ -1,7 +1,7 @@
 //! Bridge behaviour against an in-process daemon on a temporary drive.
 
 use super::{
-    connection::call_dedicated, Bridge, Connection, EndedPayload, NotificationEmitter,
+    call_long, connection::call_dedicated, Bridge, Connection, EndedPayload, NotificationEmitter,
     NotificationPayload,
 };
 use crate::error::kind;
@@ -257,6 +257,43 @@ fn a_slow_call_times_out_the_shared_connection_but_not_its_own() {
         shared.is_connected(),
         "the shared connection was never touched"
     );
+}
+
+#[test]
+fn a_long_inference_call_leaves_the_shared_connection_free() {
+    let root = temp_drive();
+    let gate = Arc::new(Gate::default());
+    let _daemon = start_gated_daemon(root.path(), Arc::clone(&gate));
+    let shared = Arc::new(Connection::default());
+    let holder = {
+        let shared = Arc::clone(&shared);
+        let drive = root.path().to_path_buf();
+        thread::spawn(move || shared.call(&drive, "test.slow", Value::Null))
+    };
+    gate.wait_for_calls(1);
+
+    // The shared slot is held, so an answer now proves these calls never take it (and that a
+    // slow one cannot keep `inference.cancel` waiting behind it).
+    let catalog = call_long(root.path(), "inference.catalog", Value::Null).unwrap();
+    assert_eq!(catalog["models"], json!([]));
+    let missing = root.path().join("missing.gguf");
+    for (method, params) in [
+        ("inference.import", json!({ "source": missing })),
+        ("inference.runtime.install", json!({ "source": missing })),
+        ("inference.start", json!({ "model_id": "none" })),
+        ("inference.model.remove", json!({ "id": "none" })),
+    ] {
+        let error = call_long(root.path(), method, params).unwrap_err();
+        assert!(error.rpc_code.is_some(), "{method}: {error}");
+    }
+    assert!(!holder.is_finished(), "the shared connection is still busy");
+    gate.open();
+    holder.join().unwrap().unwrap();
+
+    let cancelled = shared
+        .call(root.path(), "inference.cancel", Value::Null)
+        .unwrap();
+    assert_eq!(cancelled, json!({ "cancelled": true }));
 }
 
 #[test]

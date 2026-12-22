@@ -7,10 +7,11 @@
 //! connection level drops the connection, and the next call reconnects. A failed call
 //! is never re-sent, so no request can run twice.
 //!
-//! The methods in [`LONG_CALL_METHODS`] can run for minutes. [`call_long`] sends each on a
-//! connection of its own with [`UPDATE_CALL_TIMEOUT`], so they never hold the shared slot
-//! (every other screen would wait behind them) and never hit its 60 s limit, which would
-//! drop the shared connection and report a failure for an update the daemon still finishes.
+//! The methods in [`LONG_CALLS`] can run for minutes. [`call_long`] sends each on a
+//! connection of its own with that method's limit, so they never hold the shared slot
+//! (every other screen, and the call that cancels them, would wait behind them) and never
+//! hit its 60 s limit, which would drop the shared connection and report a failure for an
+//! operation the daemon still finishes.
 
 use crate::error::{kind, BridgeError};
 use aidex_core::ServiceErrorCode;
@@ -31,8 +32,22 @@ pub const CLIENT_NAME: &str = "aidex-desktop";
 pub const HEALTH_CHECK_AFTER: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_METHOD_LEN: usize = 128;
-/// Methods [`call_long`] accepts: they verify, stage, hash, and self-test a whole bundle.
-pub const LONG_CALL_METHODS: &[&str] = &["update.check", "update.apply", "update.rollback"];
+/// Time a local inference operation is given, the same as in the CLI: copying and hashing
+/// a model of many GB on a slow USB drive can take more than an hour.
+const INFERENCE_CALL_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
+/// Methods [`call_long`] accepts, each with the time it is given. The updates verify, stage,
+/// hash, and self-test a whole bundle; the inference methods copy or hash whole models.
+/// `LONG_RPC_METHODS` in `packages/client/src/rpc.ts` lists the same methods.
+const LONG_CALLS: &[(&str, Duration)] = &[
+    ("update.check", UPDATE_CALL_TIMEOUT),
+    ("update.apply", UPDATE_CALL_TIMEOUT),
+    ("update.rollback", UPDATE_CALL_TIMEOUT),
+    ("inference.catalog", INFERENCE_CALL_TIMEOUT),
+    ("inference.import", INFERENCE_CALL_TIMEOUT),
+    ("inference.model.remove", INFERENCE_CALL_TIMEOUT),
+    ("inference.runtime.install", INFERENCE_CALL_TIMEOUT),
+    ("inference.start", INFERENCE_CALL_TIMEOUT),
+];
 
 struct Live {
     root: PathBuf,
@@ -123,18 +138,18 @@ impl Connection {
     }
 }
 
-/// Call one of [`LONG_CALL_METHODS`] on the daemon serving `root`, on a connection of its
-/// own that waits up to [`UPDATE_CALL_TIMEOUT`] and is closed afterwards. Any other method is
-/// refused: it belongs on the shared connection ([`Connection::call`]).
+/// Call one of [`LONG_CALLS`] on the daemon serving `root`, on a connection of its own that
+/// waits up to that method's limit and is closed afterwards. Any other method is refused: it
+/// belongs on the shared connection ([`Connection::call`]).
 pub fn call_long(root: &Path, method: &str, params: Value) -> Result<Value, BridgeError> {
-    if !LONG_CALL_METHODS.contains(&method) {
+    let Some((_, timeout)) = LONG_CALLS.iter().find(|(name, _)| *name == method) else {
         return Err(BridgeError::new(
             ServiceErrorCode::InvalidArgument,
             kind::INVALID_METHOD,
             format!("`{method}` is not a long-running method; call it with `rpc_call`"),
         ));
-    }
-    call_dedicated(root, method, params, UPDATE_CALL_TIMEOUT)
+    };
+    call_dedicated(root, method, params, *timeout)
 }
 
 /// Send one call on a new connection that is dropped afterwards. The shared slot is never
@@ -220,20 +235,33 @@ mod tests {
     }
 
     #[test]
-    fn long_calls_accept_only_the_update_operations() {
+    fn long_calls_accept_only_the_long_running_operations() {
         let root = tempfile::tempdir().unwrap();
         for method in [
             "daemon.status",
             "update.status",
             "vault.lock",
             "update.apply.extra",
+            // What follows or stops a long call must stay on the shared connection.
+            "inference.status",
+            "inference.stop",
+            "inference.cancel",
         ] {
             let error = call_long(root.path(), method, Value::Null).unwrap_err();
             assert_eq!(error.kind, kind::INVALID_METHOD, "{method}");
             assert_eq!(error.code, "invalid_argument");
         }
         // Allowed methods get as far as connecting (no daemon runs here).
-        for method in LONG_CALL_METHODS {
+        for method in [
+            "update.check",
+            "update.apply",
+            "update.rollback",
+            "inference.catalog",
+            "inference.import",
+            "inference.model.remove",
+            "inference.runtime.install",
+            "inference.start",
+        ] {
             let error = call_long(root.path(), method, Value::Null).unwrap_err();
             assert_eq!(error.kind, kind::DAEMON_UNAVAILABLE, "{method}");
         }

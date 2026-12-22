@@ -425,12 +425,37 @@ export type RpcMethod = keyof RpcMethods;
 export type RpcParams<M extends RpcMethod> = RpcMethods[M]["params"];
 export type RpcResult<M extends RpcMethod> = RpcMethods[M]["result"];
 
-/** Call a typed daemon method through the desktop bridge (`rpc_call`). */
+/**
+ * Daemon methods that can run for minutes: they copy, hash, or self-test whole models or bundles, on a
+ * USB drive. `call` sends each through `rpc_call_long`, on a connection of its own with a longer limit
+ * (`LONG_CALLS` in apps/desktop/src-tauri/src/bridge/connection.rs, which lists the same methods), so
+ * it neither times out at the shared connection's 60 s nor holds up other calls, such as the one that
+ * cancels it.
+ */
+export const LONG_RPC_METHODS = [
+  "update.check",
+  "update.apply",
+  "update.rollback",
+  "inference.catalog",
+  "inference.import",
+  "inference.model.remove",
+  "inference.runtime.install",
+  "inference.start",
+] as const satisfies readonly RpcMethod[];
+
+/**
+ * Call a typed daemon method through the desktop bridge: `rpc_call_long` for `LONG_RPC_METHODS`,
+ * `rpc_call` for the rest.
+ */
 export function call<M extends RpcMethod>(
   method: M,
   params?: RpcParams<M>,
 ): Promise<RpcResult<M>> {
-  return command<RpcResult<M>>("rpc_call", { method, params: params ?? null });
+  const long = (LONG_RPC_METHODS as readonly RpcMethod[]).includes(method);
+  return command<RpcResult<M>>(long ? "rpc_call_long" : "rpc_call", {
+    method,
+    params: params ?? null,
+  });
 }
 
 /** Call any daemon method by name; errors keep the daemon's `kind` (e.g. `method_not_found`). */

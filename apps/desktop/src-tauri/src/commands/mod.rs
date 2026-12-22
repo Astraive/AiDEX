@@ -122,9 +122,10 @@ pub async fn rpc_call(
     .await
 }
 
-/// Call `update.check`, `update.apply`, or `update.rollback` (refusing anything else) on a
-/// connection of its own with the 30-minute update limit, so a slow package on a USB drive
-/// neither times out nor holds up every other call on the shared connection.
+/// Call one of the long-running methods (`LONG_CALLS` in `../bridge/connection.rs`, refusing
+/// anything else) on a connection of its own with that method's limit, so a slow update or
+/// model import on a USB drive neither times out nor holds up every other call on the shared
+/// connection.
 #[tauri::command]
 pub async fn rpc_call_long(
     state: Shared<'_>,
