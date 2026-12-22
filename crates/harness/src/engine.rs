@@ -1283,14 +1283,24 @@ impl NativeEngine {
     /// cleanup cannot save a cancel, so [`Self::reconcile_after_unlock`]
     /// interrupts the run (its approval expires) and an explicit
     /// [`Self::resume`] continues it from its saved reference. A paused
-    /// child whose parent is executing is still cancelled with its parent
-    /// ([`Self::cancel`] cancels a run's active children).
+    /// child whose parent is executing is still cancelled with its parent.
     pub fn cancel_all_but_paused(&self) {
-        let paused = relock(&self.live)
-            .iter()
-            .filter(|(_, entry)| !entry.executing && entry.runtime.is_some())
-            .map(|(id, _)| id.clone())
-            .collect::<HashSet<_>>();
+        let (mut paused, mut executing) = (HashSet::new(), HashSet::new());
+        for (id, entry) in relock(&self.live).iter() {
+            if entry.executing {
+                executing.insert(id.clone());
+            } else if entry.runtime.is_some() {
+                paused.insert(id.clone());
+            }
+        }
+        // An executing parent may record itself cancelled before it is reached
+        // here, and then no longer cancels its children.
+        paused.retain(|id| {
+            !self.store.run(id).is_ok_and(|run| {
+                run.parent_run_id
+                    .is_some_and(|parent| executing.contains(&parent))
+            })
+        });
         self.cancel_all_except(&paused);
     }
     fn cancel_all_except(&self, paused: &HashSet<String>) {
