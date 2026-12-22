@@ -311,6 +311,8 @@ cargo run -p aidex-packager -- --json smoke --archive dist/aidex-0.1.0-windows-x
 | `linux-arm64` | no | no | Not supported: the target name exists, but no bundle is built or tested. |
 | `macos-x64` | no | no | Not supported: the target name exists, but no bundle is built or tested. |
 
+CI builds and smoke-tests all three targets on `main` and for pull requests that change the bundle, launcher, packager, or updater crates, this directory, or the workflow. Pull requests that change only other crates, `Cargo.toml`, `Cargo.lock`, or `rust-toolchain.toml` build and smoke-test `linux-x64`.
+
 A macOS `AiDEX.app` entry (a signed and notarized app bundle that opens Terminal on `./aidex`) is future work; it needs signing infrastructure that does not exist yet.
 
 ## Not included yet
