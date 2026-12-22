@@ -6,6 +6,8 @@ const devHost = process.env.TAURI_DEV_HOST ?? "localhost";
 const config: NextConfig = {
   output: "export",
   images: { unoptimized: true },
+  // Stops `next dev` from adding its upgrade instructions to AGENTS.md.
+  experimental: { agentUpgrade: false },
   assetPrefix: isProduction ? undefined : `http://${devHost}:3311`,
   transpilePackages: ["@aidex/client", "@aidex/ui"],
 };
