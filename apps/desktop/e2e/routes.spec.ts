@@ -18,7 +18,13 @@ const scenarios: DesktopScenario[] = ["live", "empty", "locked", "setup", "no-dr
 const records: Partial<Record<string, string[]>> = {
   workspace: ["wsp_01FINAPP", "wsp_01OLD"],
   chat: ["session_CHAT", "session_MISSING"],
-  agent: ["session_AGENT", "session_APPROVAL", "session_PLAN", "session_FAILED"],
+  agent: [
+    "session_AGENT",
+    "session_COMMAND",
+    "session_APPROVAL",
+    "session_PLAN",
+    "session_FAILED",
+  ],
   execution: ["session_AGENT"],
   review: ["session_AGENT"],
   checkpoints: ["session_AGENT"],
