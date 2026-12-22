@@ -598,8 +598,20 @@ impl Protocol {
             }
             return Ok(true);
         }
-        Ok(v["id"] == self.prompt_id
-            && v.pointer("/result/stopReason").and_then(Value::as_str) == Some("end_turn"))
+        // The answer to `session/prompt` ends the turn whatever its reason:
+        // the agent sends nothing more.
+        if v["id"] != self.prompt_id {
+            return Ok(false);
+        }
+        match v.pointer("/result/stopReason").and_then(Value::as_str) {
+            Some("end_turn" | "max_tokens" | "max_turn_requests") => Ok(true),
+            Some("refusal") => Err(error("runtime_refused", "Runtime refused to continue")),
+            Some("cancelled") => Err(error("cancelled", "Runtime cancelled the turn")),
+            _ => Err(error(
+                "protocol_error",
+                "Runtime ended the turn without a known stop reason",
+            )),
+        }
     }
 }
 pub(crate) fn required(v: &Value, path: &str) -> Result<String, RuntimeError> {

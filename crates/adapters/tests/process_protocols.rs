@@ -2285,6 +2285,32 @@ fn acp_follow_up_continues_from_a_spec_shaped_load_without_its_history_replay() 
     }
 }
 #[test]
+fn acp_turn_ends_on_every_stop_reason() {
+    for (reason, failure) in [
+        ("max_tokens", None),
+        ("max_turn_requests", None),
+        ("refusal", Some("runtime_refused")),
+        ("cancelled", Some("cancelled")),
+        ("invented", Some("protocol_error")),
+        ("", Some("protocol_error")),
+    ] {
+        let (_dir, manager, request) = setup(Driver::Acp, &format!("stop:{reason}"));
+        let cancel = CancelToken::new().with_timeout(Duration::from_secs(10));
+        let result = manager.executors().unwrap()[0].execute(&request, &mut continue_all, &cancel);
+        assert!(!cancel.is_stopped(), "{reason}: the turn never ended");
+        match failure {
+            None => {
+                let done = result.unwrap_or_else(|e| panic!("{reason}: {e}"));
+                assert_eq!(done.status, RuntimeStatus::Completed);
+                assert_eq!(done.message.unwrap().content, "hello");
+                assert!(is_resumable_reference(&done.runtime_ref.unwrap()));
+            }
+            Some(code) => assert_eq!(result.unwrap_err().code, code, "{reason}"),
+        }
+        assert!(manager.process_registry().is_empty());
+    }
+}
+#[test]
 fn acp_that_cannot_load_its_session_refuses_the_resume_as_unavailable() {
     for scenario in ["no_load", "load_error"] {
         let (dir, manager, mut request) = setup(Driver::Acp, scenario);

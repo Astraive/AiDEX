@@ -168,4 +168,6 @@ while True:
             send({'method':'session/update','params':{'sessionId':'native-session','update':{'sessionUpdate':'tool_call_update','toolCallId':'tool-1','status':'completed'}}})
             send({'method':'session/update','params':{'sessionId':'child','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'child'}}}})
             send({'method':'session/update','params':{'sessionId':'native-session','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'hello'}}}})
-            reply(r,{'stopReason':'end_turn'})
+            # `stop:<reason>` ends the turn with that reason, `stop:` with none.
+            if scenario=='stop:': reply(r,{})
+            else: reply(r,{'stopReason':scenario[5:] if scenario.startswith('stop:') else 'end_turn'})
