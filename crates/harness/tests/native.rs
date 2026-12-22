@@ -3441,6 +3441,44 @@ fn a_graph_out_of_budget_lets_a_granted_step_finish() {
 }
 
 #[test]
+fn a_graph_that_cannot_finish_grants_no_further_step() {
+    let node = |id: &str, role: &str, after: &[&str]| serde_json::json!({"id":id,"prompt":format!("Do {id}"),"role":role,"depends_on":after,"input_artifacts":[],"step_budget":6});
+    let writes = (1..=5)
+        .map(|index| fs_write_call(&format!("step-{index}.txt"), "effect"))
+        .collect();
+    let (_drive, ws, e, s, p, _events) = fixture(
+        vec![
+            graph_call(
+                1,
+                6,
+                serde_json::json!([
+                    node("first", "worker", &[]),
+                    node("second", "worker", &["first"]),
+                    node("third", "worker", &["second"]),
+                    node("verify", "verifier", &["third"])
+                ]),
+            ),
+            FakeTurn::text("The orchestration request was accepted."),
+            FakeTurn::tool_calls(writes),
+        ],
+        Mode::Agent,
+    );
+    set_permission(&e, &s, PermissionMode::AutoAcceptEdits);
+    let root = e.start(&s, "work in a chain", "chain", None).unwrap();
+    assert_eq!(wait(&e, &root.id).status, RunStatus::Failed);
+    // The model turn and three writes leave two steps for three more nodes.
+    let written = (1..=5)
+        .filter(|index| ws.path().join(format!("step-{index}.txt")).exists())
+        .collect::<Vec<_>>();
+    assert_eq!(written, [1, 2, 3]);
+    let graph = saved_graph(&e, &s, &root.id);
+    assert_eq!(graph.status, TaskGraphStatus::Failed);
+    assert_eq!(graph.steps_used, 4);
+    assert!(graph.nodes[1..].iter().all(|node| node.run_id.is_none()));
+    assert_eq!(p.requests().len(), 3);
+}
+
+#[test]
 fn parent_cancellation_cancels_active_graph_children_and_persists_states() {
     let (_drive, _ws, e, s, p, _events) = fixture(
         vec![

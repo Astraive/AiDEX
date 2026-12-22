@@ -327,6 +327,16 @@ pub struct TaskVerification {
 }
 
 impl TaskGraph {
+    /// Whether enough steps are left to start every node that has not begun.
+    /// A graph for which this is false can no longer complete.
+    pub fn can_start_pending(&self) -> bool {
+        let pending = self
+            .nodes
+            .iter()
+            .filter(|node| node.status == TaskNodeStatus::Pending)
+            .count();
+        self.max_steps.saturating_sub(self.steps_used) as usize >= pending
+    }
     /// Validate persisted graph structure and runtime bounds before mutation.
     pub fn validate(&self) -> Result<(), String> {
         const ID_MAX: usize = 128;

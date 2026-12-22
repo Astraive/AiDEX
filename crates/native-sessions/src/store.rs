@@ -543,6 +543,11 @@ impl SessionStore {
                 if graph.steps_used >= graph.max_steps {
                     return Err("task graph step budget exhausted before inference retry".into());
                 }
+                if !graph.can_start_pending() {
+                    return Err("task graph step budget cannot start every remaining node; \
+                         inference retry refused"
+                        .into());
+                }
                 if graph.nodes[node_index].steps_used >= graph.nodes[node_index].step_budget {
                     return Err("task node step budget exhausted before inference retry".into());
                 }

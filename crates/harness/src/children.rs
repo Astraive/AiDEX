@@ -23,6 +23,8 @@ const CHILD_RESULTS_BYTES: usize = 8 * 1024;
 const RESULT_FRAMING: usize = 192;
 /// How often the run index is read while children work.
 const POLL: Duration = Duration::from_millis(50);
+const GRAPH_BUDGET_SHORT: &str =
+    "orchestration graph step budget cannot start every remaining node";
 /// First line of the transcript message that gives a parent its children's
 /// results. The JSON list after it is stored as produced and wrapped as
 /// untrusted data when the prompt is assembled. The line itself says so: a
@@ -270,6 +272,7 @@ impl NativeEngine {
                 .position(|node| &node.id == node_id)
                 .ok_or("orchestration node not found")?;
             let graph = &mut session.task_graphs[graph_index];
+            let can_finish = graph.can_start_pending();
             let node = &mut graph.nodes[node_index];
             if graph.status != TaskGraphStatus::Running || node.status != TaskNodeStatus::Running {
                 return Err("orchestration task is no longer running".into());
@@ -284,6 +287,11 @@ impl NativeEngine {
             }
             if graph.steps_used >= graph.max_steps || node.steps_used >= node.step_budget {
                 return Err("orchestration task or graph step budget exhausted".into());
+            }
+            // The graph can no longer complete: the step under way ends, and
+            // no further one is granted or asked approval for.
+            if !can_finish {
+                return Err(GRAPH_BUDGET_SHORT.into());
             }
             stored_run.steps += 1;
             graph.steps_used += 1;
@@ -435,15 +443,10 @@ impl NativeEngine {
                     self.fail_graph(session_id, &graph.id, "a prerequisite task did not succeed")?;
                     continue;
                 }
-                let pending_count = graph
-                    .nodes
-                    .iter()
-                    .filter(|node| node.status == TaskNodeStatus::Pending)
-                    .count() as u32;
-                if graph.max_steps.saturating_sub(graph.steps_used) < pending_count {
+                if !graph.can_start_pending() {
                     // A running task may be in the middle of a step it was
-                    // granted, so it ends by itself: its next step past the
-                    // budget is refused. Nothing new starts meanwhile.
+                    // granted, so it ends by itself: its next step is
+                    // refused. Nothing new starts meanwhile.
                     if graph
                         .nodes
                         .iter()
@@ -451,11 +454,7 @@ impl NativeEngine {
                     {
                         continue;
                     }
-                    self.fail_graph(
-                        session_id,
-                        &graph.id,
-                        "orchestration graph step budget cannot start every remaining node",
-                    )?;
+                    self.fail_graph(session_id, &graph.id, GRAPH_BUDGET_SHORT)?;
                     continue;
                 }
                 let mut active_count = graph

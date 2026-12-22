@@ -244,6 +244,41 @@ fn graph(status: TaskGraphStatus, node_status: TaskNodeStatus, verifier: bool) -
 }
 
 #[test]
+fn an_inference_retry_leaves_a_step_for_every_task_that_has_not_begun() {
+    let (_dir, _vault, store) = fixture();
+    let s = store.create(config()).unwrap();
+    let run = store.begin(&s.id, "hello", "once", None).unwrap();
+    let mut graph = graph(TaskGraphStatus::Running, TaskNodeStatus::Running, false);
+    graph.root_run_id = run.id.clone();
+    graph.max_steps = 4;
+    graph.steps_used = 2;
+    graph.nodes[0].run_id = Some(run.id.clone());
+    for id in ["node-2", "node-3"] {
+        let mut pending = graph.nodes[0].clone();
+        pending.id = id.into();
+        pending.run_id = None;
+        pending.status = TaskNodeStatus::Pending;
+        graph.nodes.push(pending);
+    }
+    store
+        .update(&s.id, |s| {
+            s.configuration.max_steps = 8;
+            s.runs[0].status = RunStatus::Running;
+            s.runs[0].task_graph_id = Some(graph.id.clone());
+            s.runs[0].task_node_id = Some("node-1".into());
+            s.task_graphs.push(graph.clone());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.reserve_inference_retry(&run.id).unwrap(), 1);
+    let error = store.reserve_inference_retry(&run.id).unwrap_err();
+    assert!(error.contains("every remaining node"), "{error}");
+    let saved = store.get(&s.id).unwrap();
+    assert_eq!(saved.task_graphs[0].steps_used, 3);
+    assert_eq!(saved.runs[0].inference_retries, 1);
+}
+
+#[test]
 fn legacy_session_detail_without_task_graphs_defaults_empty() {
     let (_dir, _vault, store) = fixture();
     let session = store.create(config()).unwrap();
