@@ -282,18 +282,9 @@ fn a_model_without_metadata_is_listed_corrupt_and_can_be_removed() {
         assert_eq!(models.len(), 2);
         assert_eq!(state(&healthy.id), "available");
         assert_eq!(state(&broken.id), "corrupt");
-        let start = |id: &str| {
-            let options = StartOptions {
-                model_id: id.into(),
-                backend: Backend::Cpu,
-                context_window: None,
-                threads: None,
-            };
-            s.start(options, &CancelToken::new()).unwrap_err()
-        };
         // The healthy model gets as far as the missing runtime.
-        assert!(start(&healthy.id).to_string().contains("runtime"));
-        assert!(matches!(start(&broken.id), InferenceError::Integrity(_)));
+        assert!(start(&s, &healthy).to_string().contains("runtime"));
+        assert!(matches!(start(&s, &broken), InferenceError::Integrity(_)));
 
         let third = import(&root, &s, 3);
         s.remove_model(&broken.id).unwrap();
@@ -330,4 +321,60 @@ fn an_interrupted_removal_is_not_listed_and_is_finished_on_open() {
     drop(s);
     let _reopened = open(&root);
     assert_eq!(fs::read_dir(&models).unwrap().count(), 0);
+}
+
+/// Change one weight byte of `model` without changing its size or timestamp.
+fn tamper_silently(root: &tempfile::TempDir, model: &ManagedModel) {
+    let path = root.path().join(&model.path);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut data = fs::read(&path).unwrap();
+    *data.last_mut().unwrap() ^= 0x40;
+    fs::write(&path, data).unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+fn start(s: &InferenceService, model: &ManagedModel) -> InferenceError {
+    let options = StartOptions {
+        model_id: model.id.clone(),
+        backend: Backend::Cpu,
+        context_window: None,
+        threads: None,
+    };
+    s.start(options, &CancelToken::new()).unwrap_err()
+}
+
+#[test]
+fn catalog_does_not_rehash_unchanged_models() {
+    let (root, s) = fixture();
+    let model = import(&root, &s, 1);
+    let state = |s: &InferenceService| s.catalog().unwrap().models[0].availability.as_str();
+    // Only reading the weights could reveal this change.
+    tamper_silently(&root, &model);
+    assert_eq!(state(&s), "available", "hashed by the import");
+    drop(s);
+    let s = open(&root);
+    assert_eq!(state(&s), "available", "never hashed by this service");
+    // A size or header that does not match needs no hash to be seen.
+    let path = root.path().join(&model.path);
+    let good = fs::read(&path).unwrap();
+    fs::write(&path, &good[1..]).unwrap();
+    assert_eq!(state(&s), "corrupt");
+    fs::write(&path, vec![0; good.len()]).unwrap();
+    assert_eq!(state(&s), "corrupt");
+}
+
+#[test]
+fn start_still_refuses_a_modified_model() {
+    let (root, s) = fixture();
+    let model = import(&root, &s, 1);
+    // Intact, it gets as far as the missing runtime.
+    assert!(matches!(start(&s, &model), InferenceError::NotFound(_)));
+    tamper_silently(&root, &model);
+    assert!(matches!(start(&s, &model), InferenceError::Integrity(_)));
+    // What a start found out is reported from then on.
+    assert_eq!(
+        s.catalog().unwrap().models[0].availability.as_str(),
+        "corrupt"
+    );
 }

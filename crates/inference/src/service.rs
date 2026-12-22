@@ -64,6 +64,7 @@ pub struct InferenceService {
     shutdown: AtomicBool,
     restore_cancel: Mutex<Option<CancelToken>>,
     gpu: Mutex<GpuStatus>,
+    digests: catalog::DigestCache,
 }
 struct Operation<'a> {
     service: &'a InferenceService,
@@ -98,6 +99,7 @@ impl InferenceService {
             shutdown: AtomicBool::new(false),
             restore_cancel: Mutex::new(None),
             gpu: Mutex::new(GpuStatus::NotProbed),
+            digests: catalog::DigestCache::default(),
         })
     }
     fn begin(&self, cancel: &CancelToken) -> Result<Operation<'_>, InferenceError> {
@@ -125,7 +127,7 @@ impl InferenceService {
         cancel: &CancelToken,
     ) -> Result<ManagedModel, InferenceError> {
         let _operation = self.begin(cancel)?;
-        catalog::import(&self.paths, source, name, cancel)
+        catalog::import(&self.paths, source, name, &self.digests, cancel)
     }
     pub fn catalog(&self) -> Result<Catalog, InferenceError> {
         let path = self.paths.config().join(SETTINGS);
@@ -135,7 +137,7 @@ impl InferenceService {
             None
         };
         Ok(Catalog {
-            models: catalog::list(&self.paths)?,
+            models: catalog::list(&self.paths, &self.digests, &CancelToken::new())?,
             runtime: runtime::inspect(&self.paths)?.map(|p| p.0),
             settings,
         })
@@ -151,7 +153,7 @@ impl InferenceService {
                 "stop the loaded model before removing it".into(),
             ));
         }
-        catalog::remove(&self.paths, id)
+        catalog::remove(&self.paths, id, &self.digests)
     }
     pub fn install_runtime(
         &self,
@@ -230,11 +232,8 @@ impl InferenceService {
                 "local-llama provider id is already registered".into(),
             ));
         }
-        catalog::validate_id(&options.model_id)?;
-        let model = catalog::list_with_cancel(&self.paths, cancel)?
-            .into_iter()
-            .find(|m| m.id == options.model_id)
-            .ok_or_else(|| InferenceError::NotFound("model is not installed".into()))?;
+        // Always the bytes themselves, whatever the catalog remembers of them.
+        let model = catalog::verified(&self.paths, &options.model_id, &self.digests, cancel)?;
         lock(&self.state).model_name = Some(model.name.clone());
         lock(&self.state).startup_error = None;
         if model.availability != Availability::Available {
