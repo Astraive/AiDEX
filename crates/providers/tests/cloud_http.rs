@@ -679,3 +679,61 @@ fn responses_discovery_retains_context_metadata_and_custom_overrides() {
     assert_eq!(found.context_window, 32768);
     assert_eq!(found.source, CapabilitySource::Discovered);
 }
+
+#[test]
+fn anthropic_tool_call_without_arguments_yields_an_empty_object() {
+    let start = r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call1","name":"list","input":{}}}"#;
+    let blank = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}"#;
+    let stop = r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":7}}"#;
+    let cut = r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":7}}"#;
+    let end = r#"{"type":"message_stop"}"#;
+    for events in [vec![start, blank, stop, end], vec![start, stop, end]] {
+        let server = FakeServer::start(vec![Reply::sse(&events)]);
+        let result = provider("anthropic", &server)
+            .chat(&request(), &mut |_| {}, &CancelToken::new())
+            .unwrap();
+        assert_eq!(result.message.tool_calls[0].arguments, "{}");
+        assert_eq!(result.finish_reason, FinishReason::ToolCalls);
+    }
+    // Cut off before its arguments: never a call the model did not finish.
+    let server = FakeServer::start(vec![Reply::sse(&[start, cut, end])]);
+    let error = provider("anthropic", &server)
+        .chat(&request(), &mut |_| {}, &CancelToken::new())
+        .unwrap_err();
+    assert_eq!(error.kind(), ProviderErrorKind::Protocol);
+}
+
+#[test]
+fn gemini_function_call_without_args_yields_an_empty_object_and_replays() {
+    for part in [
+        json!({"functionCall":{"id":"call1","name":"list"},"thoughtSignature":"c2ln"}),
+        json!({"functionCall":{"id":"call1","name":"list","args":null}}),
+    ] {
+        let first =
+            json!({"candidates":[{"content":{"parts":[part.clone()]},"finishReason":"STOP"}]})
+                .to_string();
+        let server = FakeServer::start(vec![
+            Reply::sse(&[&first]),
+            Reply::sse(&[
+                r#"{"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}]}"#,
+            ]),
+        ]);
+        let p = provider("gemini", &server);
+        let assistant = p
+            .chat(&request(), &mut |_| {}, &CancelToken::new())
+            .unwrap()
+            .message;
+        assert_eq!(assistant.tool_calls[0].arguments, "{}");
+        let continuation = ChatRequest::new(
+            ModelId::new("fixture-model").unwrap(),
+            vec![
+                ChatMessage::user("hello"),
+                assistant,
+                ChatMessage::tool_result("call1", "none"),
+            ],
+        );
+        p.chat(&continuation, &mut |_| {}, &CancelToken::new())
+            .unwrap();
+        assert_eq!(server.requests()[1].json()["contents"][1]["parts"][0], part);
+    }
+}

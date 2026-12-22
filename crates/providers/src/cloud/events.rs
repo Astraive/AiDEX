@@ -248,11 +248,17 @@ impl Assembler {
                             }
                             if let Some(call) = p.get("functionCall") {
                                 let index = self.calls.len() as u32;
+                                // `args` is optional: a call without
+                                // parameters leaves it out.
+                                let args = match &call["args"] {
+                                    Value::Null => "{}".to_owned(),
+                                    args => args.to_string(),
+                                };
                                 self.call(
                                     index,
                                     call["id"].as_str(),
                                     call["name"].as_str(),
-                                    &call["args"].to_string(),
+                                    &args,
                                     emit,
                                 )?;
                                 self.calls
@@ -308,9 +314,18 @@ impl Assembler {
         }
         Ok(())
     }
-    pub fn finish(self, emit: &mut dyn FnMut(&StreamEvent)) -> Result<ChatResponse, ProviderError> {
+    pub fn finish(
+        mut self,
+        emit: &mut dyn FnMut(&StreamEvent),
+    ) -> Result<ChatResponse, ProviderError> {
         if !self.done || self.finish.is_none() {
             return Err(protocol());
+        }
+        for call in self.calls.values_mut() {
+            call.arguments = crate::openai::wire::call_arguments(
+                std::mem::take(&mut call.arguments),
+                self.finish,
+            );
         }
         if self
             .calls

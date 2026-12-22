@@ -219,8 +219,9 @@ Requests map text, assistant function calls, tool results, tool schemas/choices,
 token limits, temperature and supported structured output into each protocol.
 Responses and Anthropic assemble split function argument events; Gemini maps
 complete `functionCall` objects; Bedrock assembles tool-use input fragments.
-Noncompatible endpoints must actually return their streaming protocol. Malformed,
-CRC-corrupt, incomplete and invalid tool JSON responses fail explicitly.
+Noncompatible endpoints must actually return their streaming protocol. A tool
+call that completes without any arguments yields `"{}"` on every protocol.
+Malformed, CRC-corrupt, incomplete and invalid tool JSON responses fail explicitly.
 
 OpenAI Responses also accepts the ChatGPT plan-token model catalog's
 `models`/`slug` envelope, displaying only entries with `visibility: "list"`

@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::{ChatMessage, ChatResponse, FinishReason, ProviderError, StreamEvent, ToolCall, Usage};
 
-use super::wire::{WireUsage, finish_reason, stream_error};
+use super::wire::{WireUsage, call_arguments, finish_reason, stream_error};
 
 /// Largest assembled text accepted from one response.
 const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
@@ -262,7 +262,7 @@ impl StreamAccumulator {
                 provider_metadata: None,
                 id: call.id.unwrap_or_else(|| format!("call_{index}")),
                 name: call.name,
-                arguments: call.arguments,
+                arguments: call_arguments(call.arguments, self.finish),
             });
         }
         let finish_reason = match self.finish {

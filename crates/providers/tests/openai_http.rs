@@ -147,6 +147,22 @@ fn streamed_tool_calls_are_assembled_and_json_schema_is_passed_through() {
 }
 
 #[test]
+fn a_streamed_tool_call_without_arguments_yields_an_empty_object() {
+    for (stop, expected) in [("tool_calls", "{}"), ("length", "")] {
+        let end = format!(r#"{{"choices":[{{"delta":{{}},"finish_reason":"{stop}"}}]}}"#);
+        let server = FakeServer::start(vec![Reply::sse(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"list","arguments":""}}]}}]}"#,
+            &end,
+            "[DONE]",
+        ])]);
+        let response = provider_for(&server, |_| {})
+            .chat(&request("x"), &mut |_| {}, &CancelToken::new())
+            .unwrap();
+        assert_eq!(response.message.tool_calls[0].arguments, expected);
+    }
+}
+
+#[test]
 fn a_json_answer_to_a_streaming_request_is_still_understood() {
     let server = FakeServer::start(vec![Reply::Json(
         200,

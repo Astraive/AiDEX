@@ -208,6 +208,17 @@ pub(crate) fn finish_reason(reason: &str) -> FinishReason {
     }
 }
 
+/// Final arguments of one tool call. A model that calls a tool without
+/// arguments may stream none, which means the empty object. A reply cut off at
+/// its length limit keeps the blank, because its arguments may be missing.
+pub(crate) fn call_arguments(arguments: String, finish: Option<FinishReason>) -> String {
+    if arguments.trim().is_empty() && finish != Some(FinishReason::Length) {
+        "{}".into()
+    } else {
+        arguments
+    }
+}
+
 #[derive(Deserialize)]
 struct Completion {
     #[serde(default)]
@@ -263,6 +274,7 @@ pub(crate) fn parse_completion(
     if !text.is_empty() {
         on_event(&StreamEvent::TextDelta { text: text.clone() });
     }
+    let finish = choice.finish_reason.as_deref().map(finish_reason);
     let mut tool_calls = Vec::new();
     for (index, call) in choice.message.tool_calls.into_iter().enumerate() {
         if call.function.name.is_empty() {
@@ -282,7 +294,7 @@ pub(crate) fn parse_completion(
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(|| format!("call_{index}")),
             name: call.function.name,
-            arguments,
+            arguments: call_arguments(arguments, finish),
         };
         on_event(&StreamEvent::ToolCallDelta {
             index: u32::try_from(index).unwrap_or(u32::MAX),
@@ -294,7 +306,7 @@ pub(crate) fn parse_completion(
     }
     let usage: Usage = completion.usage.unwrap_or_default().into();
     on_event(&StreamEvent::Usage(usage));
-    let finish_reason = match choice.finish_reason.as_deref().map(finish_reason) {
+    let finish_reason = match finish {
         Some(FinishReason::Stop) | None if !tool_calls.is_empty() => FinishReason::ToolCalls,
         Some(reason) => reason,
         None => FinishReason::Stop,
@@ -944,5 +956,18 @@ mod tests {
         assert_eq!(response.message.tool_calls[0].arguments, r#"{"a":1}"#);
         assert_eq!(response.finish_reason, FinishReason::ToolCalls);
         assert_eq!(events.len(), 3);
+    }
+
+    #[test]
+    fn completed_calls_without_arguments_carry_an_empty_object() {
+        for arguments in [r#","arguments":"""#, r#","arguments":null"#, ""] {
+            for (reason, expected) in [("tool_calls", "{}"), ("length", "")] {
+                let body = format!(
+                    r#"{{"choices":[{{"message":{{"tool_calls":[{{"id":"x","function":{{"name":"f"{arguments}}}}}]}},"finish_reason":"{reason}"}}]}}"#
+                );
+                let response = parse_completion(&body, &mut |_| {}).unwrap();
+                assert_eq!(response.message.tool_calls[0].arguments, expected);
+            }
+        }
     }
 }
