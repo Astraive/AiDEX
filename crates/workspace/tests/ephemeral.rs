@@ -777,6 +777,73 @@ fn newly_ignored_baseline_files_still_count_toward_review_limits() {
     assert_eq!(registry.review(&copy.id).unwrap().changes.len(), 1);
 }
 
+/// Build output and local files written in the copy of `source`, which the
+/// repository ignores from above it, are neither reviewed, counted, nor applied.
+fn assert_inherited_rules_apply_to_review(
+    source: &std::path::Path,
+    ignored: &[&str],
+    kept: &[&str],
+) {
+    let drive = Drive::new();
+    let registry = drive.registry().with_limits(EphemeralLimits {
+        max_files: 4,
+        ..EphemeralLimits::default()
+    });
+    let source_ws = registry.add_host(source, None).unwrap();
+    let copy = registry.create_ephemeral(&source_ws.id).unwrap().workspace;
+    let tree = registry.confined_root(&copy.id).unwrap();
+    for path in ignored.iter().chain(kept) {
+        write(tree.root(), path, "new");
+    }
+    let diff = registry.review(&copy.id).unwrap();
+    let added: Vec<_> = diff.changes.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(added, kept);
+    let report = registry
+        .apply(&copy.id, &ApplySelection::All, Some(&diff.digest))
+        .unwrap();
+    assert_eq!(report.applied.len(), kept.len());
+    for path in ignored {
+        assert!(!source.join(path).exists(), "{path}");
+    }
+}
+
+#[test]
+fn review_honours_ignore_rules_above_a_subdirectory_source() {
+    let repo = project(&[
+        (".git/HEAD", "ref"),
+        (".git/info/exclude", "*.local\n"),
+        (".gitignore", "target/\n.env\n/app/anchored\n"),
+        ("app/main.rs", "fn main() {}"),
+        ("app/nested/.gitignore", "!.env\n"),
+    ]);
+    assert_inherited_rules_apply_to_review(
+        &repo.path().join("app"),
+        &[
+            ".env",
+            "anchored",
+            "dev.local",
+            "target/debug/a.o",
+            "target/debug/b.o",
+        ],
+        // A rule inside the copy still overrides the ones above it.
+        &["nested/.env", "nested/anchored"],
+    );
+}
+
+#[test]
+fn review_honours_git_info_exclude_for_a_repository_root_source() {
+    let repo = project(&[
+        (".git/HEAD", "ref"),
+        (".git/info/exclude", "*.local\n/out/\n"),
+        ("main.rs", "fn main() {}"),
+    ]);
+    assert_inherited_rules_apply_to_review(
+        repo.path(),
+        &["a.local", "b.local", "out/a.o", "out/b.o"],
+        &["new.rs"],
+    );
+}
+
 #[test]
 fn separate_git_dir_excludes_apply_to_repository_and_subdirectory_sources() {
     for absolute in [false, true] {

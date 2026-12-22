@@ -27,8 +27,7 @@ pub(crate) fn copy_tree(
         bytes: 0,
         skipped: Vec::new(),
     };
-    let inherited = walk::inherited_matchers(source.root());
-    walk::walk(source.root(), inherited, |item| {
+    walk::walk(source.root(), source.root(), |item| {
         match item {
             Item::Dir { absolute } => {
                 let target = target_for(source, destination, &absolute)?;

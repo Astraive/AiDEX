@@ -198,7 +198,7 @@ struct ScannedTree {
 
 fn scan(input: &ReviewInput<'_>) -> Result<ScannedTree, WorkspaceError> {
     let mut scanned = ScannedTree::default();
-    walk::walk(input.tree.root(), Vec::new(), |item| {
+    walk::walk(input.tree.root(), input.source.root(), |item| {
         match item {
             Item::File { path, len, .. } => {
                 scanned.count.account_file(len, input.limits)?;
