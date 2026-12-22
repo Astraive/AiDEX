@@ -409,14 +409,7 @@ impl Broker {
         {
             level = level.max(SandboxLevel::Restricted);
         }
-        // Classification misses programs that use the network, so with networking off
-        // every command runs where the sandbox denies it, if this host has one.
-        if plan.facts().command.is_some()
-            && self.network_context(mode).map_or(true, |context| {
-                context.effective_network_mode() == NetworkMode::Offline
-            })
-            && sandbox_can_contain(&self.sandbox)
-        {
+        if plan.facts().command.is_some() && self.must_cut_network(mode) {
             level = level.max(SandboxLevel::Restricted);
         }
         let launcher = self.launcher(
@@ -546,6 +539,13 @@ impl Broker {
         }
         Ok(self.drive_context(mode))
     }
+    /// Classification misses programs that use the network, so with networking
+    /// off every command runs where the sandbox denies it, if this host has one.
+    fn must_cut_network(&self, mode: PermissionMode) -> bool {
+        self.network_context(mode).map_or(true, |context| {
+            context.effective_network_mode() == NetworkMode::Offline
+        }) && sandbox_can_contain(&self.sandbox)
+    }
     /// Run a prepared plan without publishing events (checkpoint restores,
     /// automatic prompt context).
     pub fn execute(&self, p: &Prepared, issuer: PermitIssuer) -> Result<ToolOutput, String> {
@@ -588,7 +588,10 @@ impl Broker {
         } else {
             self.drive_context(p.mode)
         };
-        if current != p.evaluation {
+        // The offline switch leaves those settings as they are, and a command
+        // planned with a network must not keep it.
+        let keeps_network = p.plan.facts().command.is_some() && p.level < SandboxLevel::Restricted;
+        if current != p.evaluation || (keeps_network && self.must_cut_network(p.mode)) {
             return Err("policy changed since tool planning; request a new plan".into());
         }
         self.tools
@@ -602,14 +605,23 @@ mod tests {
     use super::*;
     use crate::{NetworkState, NoExtensions};
     use serde_json::{Value, json};
-    use std::sync::Mutex;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
 
-    struct Drive(Mutex<EvaluationContext>);
+    struct Drive {
+        context: Mutex<EvaluationContext>,
+        offline: AtomicBool,
+    }
     impl Extensions for Drive {
         fn network(&self) -> NetworkState {
             NetworkState {
-                blocked: None,
-                context: self.0.lock().unwrap().clone(),
+                blocked: self
+                    .offline
+                    .load(Ordering::SeqCst)
+                    .then(|| "offline mode is on".to_owned()),
+                context: self.context.lock().unwrap().clone(),
             }
         }
     }
@@ -637,7 +649,10 @@ mod tests {
         let added = workspaces
             .add_host(workspace.path(), Some("fixture"))
             .unwrap();
-        let drive = Arc::new(Drive(Mutex::new(NoExtensions.network().context)));
+        let drive = Arc::new(Drive {
+            context: Mutex::new(NoExtensions.network().context),
+            offline: AtomicBool::new(false),
+        });
         Fixture {
             broker: Broker::new(workspaces, drive_dir.path().join("scratch"), drive.clone()),
             workspace: added.id.as_str().to_owned(),
@@ -649,7 +664,7 @@ mod tests {
 
     impl Fixture {
         fn set(&self, profile: Profile, host_trust: HostTrust) {
-            let mut context = self.drive.0.lock().unwrap();
+            let mut context = self.drive.context.lock().unwrap();
             context.profile = profile;
             context.host_trust = host_trust;
         }
@@ -800,8 +815,131 @@ mod tests {
         let refused = invoke(&external).unwrap_err();
         assert!(refused.contains("needs an approval"), "{refused}");
         f.set(Profile::Balanced, HostTrust::Known);
-        f.drive.0.lock().unwrap().privacy = PrivacyMode::LocalOnly;
+        f.drive.context.lock().unwrap().privacy = PrivacyMode::LocalOnly;
         assert!(invoke(&external).unwrap_err().contains("policy denied"));
+    }
+
+    const MODES: [PermissionMode; 4] = [
+        PermissionMode::Supervised,
+        PermissionMode::AutoAcceptEdits,
+        PermissionMode::Auto,
+        PermissionMode::FullAccess,
+    ];
+
+    /// Each way the drive can have networking off.
+    #[cfg(unix)]
+    const NETWORKING_OFF: [&str; 4] = [
+        "offline switch",
+        "offline mode",
+        "air-gapped",
+        "offline-secure profile",
+    ];
+
+    #[cfg(unix)]
+    impl Fixture {
+        fn turn_networking_off(&self, how: &str) {
+            let mut context = self.drive.context.lock().unwrap();
+            match how {
+                "offline switch" => self.drive.offline.store(true, Ordering::SeqCst),
+                "offline mode" => context.network_mode = NetworkMode::Offline,
+                "air-gapped" => context.privacy = PrivacyMode::AirGapped,
+                _ => context.profile = Profile::OfflineSecure,
+            }
+        }
+
+        /// Networking on, on a drive that does not itself confine commands.
+        fn turn_networking_on(&self) {
+            self.drive.offline.store(false, Ordering::SeqCst);
+            *self.drive.context.lock().unwrap() = NoExtensions.network().context;
+            self.set(Profile::Autonomous, HostTrust::Known);
+        }
+
+        /// A script in the workspace that connects to the returned listener,
+        /// and the call that runs it. Nothing in the call says it connects.
+        fn connecting_call(&self) -> (std::net::TcpListener, Value) {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::fs::write(
+                self._workspace.path().join("x.py"),
+                format!("import socket; socket.create_connection(('127.0.0.1', {port}), 5)\n"),
+            )
+            .unwrap();
+            (listener, json!({"program": "python3", "args": ["x.py"]}))
+        }
+    }
+
+    /// Whether this host's sandbox can take the network from a command.
+    #[cfg(unix)]
+    fn can_contain() -> bool {
+        let contained = sandbox_can_contain(&Sandbox::locate());
+        if !contained {
+            eprintln!("note: `restricted` is unavailable here; skipping");
+        }
+        contained
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commands_have_no_network_in_any_mode_while_networking_is_off() {
+        if !can_contain() {
+            return;
+        }
+        let f = fixture();
+        let (listener, call) = f.connecting_call();
+        let connects = |mode| {
+            let prepared = f.prepare(mode, "shell_exec", call.clone());
+            f.broker
+                .execute(&prepared, PermitIssuer::Development)
+                .unwrap();
+            listener.accept().is_ok()
+        };
+        for mode in MODES {
+            f.turn_networking_on();
+            // Only full access on an autonomous drive leaves a command its network.
+            assert_eq!(
+                connects(mode),
+                mode == PermissionMode::FullAccess,
+                "{mode:?}"
+            );
+            for how in NETWORKING_OFF {
+                f.turn_networking_on();
+                f.turn_networking_off(how);
+                assert!(!connects(mode), "{mode:?}, {how}");
+                // The drive's profile and host trust still decide what is asked.
+                for (profile, trust) in TIGHTENED {
+                    f.set(profile, trust);
+                    assert_eq!(
+                        f.decision(mode, "shell_exec", call.clone()),
+                        (true, true),
+                        "{mode:?}, {how}, {profile} {trust}"
+                    );
+                    assert!(!connects(mode), "{mode:?}, {how}, {profile} {trust}");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_planned_with_a_network_is_refused_once_networking_is_off() {
+        if !can_contain() {
+            return;
+        }
+        let f = fixture();
+        let (listener, call) = f.connecting_call();
+        for how in NETWORKING_OFF {
+            f.turn_networking_on();
+            // As a call that waited for approval.
+            let prepared = f.prepare(PermissionMode::FullAccess, "shell_exec", call.clone());
+            f.turn_networking_off(how);
+            let refused = f
+                .broker
+                .execute(&prepared, PermitIssuer::Development)
+                .unwrap_err();
+            assert!(refused.contains("policy changed"), "{how}: {refused}");
+            assert!(listener.accept().is_err(), "{how}");
+        }
     }
 
     /// What is left in the folder process calls get their scratch space in.
