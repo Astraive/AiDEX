@@ -38,7 +38,7 @@ impl ProjectRules { pub fn load(path: impl AsRef<Path>) -> Result<ProjectRules, 
 
 ## Precedence algorithm
 
-Each intent is split into **units**: its own action once per path, plus every action its classified command implies (`npm install` → `package.install`, `git push` → `git.push`, `mkfs` → `disk.format`, `curl` → `network.request`) once per extracted destination. Units are evaluated independently and combined by strictness, so allowing `shell.exec` never allows the package install, push, or network request the command performs.
+Each intent is split into **units**: its own action once per path, plus every action its classified command implies (`npm install` → `package.install`, `git push` → `git.push`, `mkfs` → `disk.format`, `curl` → `network.request`; any other command that reaches the network also implies `network.request`) once per extracted destination. Units are evaluated independently and combined by strictness, so allowing `shell.exec` never allows the package install, push, or network request the command performs.
 
 | Step | Source | Effect |
 | --- | --- | --- |

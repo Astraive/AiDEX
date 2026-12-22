@@ -1,6 +1,7 @@
 //! Deletion, disk, raw-device, permission, and redirection classification.
 
 use super::{
+    lexer::Dialect,
     net,
     programs::{Ctx, classify_words, has_flag, operands, short_flags},
     shell::{Accumulator, ShellRisk},
@@ -26,7 +27,11 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
         "find" => find(args, ctx),
         "rsync" => {
             ctx.acc.writes();
-            net::remote_hosts(args, ctx, 22);
+            if operands(args).any(|path| is_remote_path(path, ctx.dialect)) {
+                ctx.acc.network();
+                net::remote_hosts(args, ctx, 22);
+                ctx.raise(ShellRisk::High, "transfers files to or from another host");
+            }
             if has_flag(
                 args,
                 &["--delete", "--delete-before", "--delete-after", "--del"],
@@ -87,6 +92,15 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
         _ => return false,
     }
     true
+}
+
+/// rsync's own rule: a path is remote when a `:` precedes any separator. Hosts the
+/// classifier cannot name (`$HOST:/srv`) still count.
+fn is_remote_path(path: &str, dialect: Dialect) -> bool {
+    path.split_once(':').is_some_and(|(host, _)| {
+        let drive = dialect != Dialect::Posix && host.len() == 1;
+        !(host.is_empty() || drive || host.contains(['/', '\\']))
+    })
 }
 
 /// Classify an output redirection target.

@@ -61,6 +61,37 @@ fn air_gapped_denies_every_network_destination_even_loopback_and_explicit_allows
     }
 }
 
+#[test]
+fn every_networked_command_is_denied_when_air_gapped_and_offline() {
+    for policies in [PolicySet::new(), allow_everything()] {
+        for profile in [Profile::Balanced, Profile::Autonomous] {
+            for (privacy, mode) in [
+                (PrivacyMode::AirGapped, NetworkMode::Unrestricted),
+                (PrivacyMode::Hybrid, NetworkMode::Offline),
+            ] {
+                let context = ctx(profile, privacy, HostTrust::Trusted, mode);
+                for line in [
+                    "git lfs fetch",
+                    "git lfs fetch; python3 x.py",
+                    "git ls-remote https://example.com/x.git",
+                    "npm audit",
+                    "pip download requests",
+                    "rsync -a ./ user@example.com:/x",
+                    "rsync -a ./ $HOST:/x",
+                    "if curl https://example.com; then :; fi",
+                ] {
+                    let decision = decide(&policies, &context, &shell(line));
+                    assert_eq!(
+                        decision.verdict,
+                        Verdict::Deny,
+                        "{line} under {profile}/{privacy}/{mode}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 trait EffectHint {
     fn effect_hint(&self) -> String;
 }

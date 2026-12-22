@@ -47,7 +47,7 @@ fn units(intent: &Intent) -> Vec<Facts<'_>> {
     let attributes = &intent.attributes;
     let own_network = match &attributes.network {
         Some(target) => NetworkFact::Target(target),
-        None if network_bearing(intent.action) && intent.action != Action::NetworkRequest => {
+        None if intent.action.is_network_bearing() && intent.action != Action::NetworkRequest => {
             NetworkFact::Unknown
         }
         None => NetworkFact::Absent,
@@ -83,7 +83,7 @@ fn units(intent: &Intent) -> Vec<Facts<'_>> {
             path: None,
             network,
         };
-        if !network_bearing(action) {
+        if !action.is_network_bearing() {
             units.push(unit(NetworkFact::Absent));
         } else if let Some(target) = &attributes.network {
             units.push(unit(NetworkFact::Target(target)));
@@ -99,14 +99,6 @@ fn units(intent: &Intent) -> Vec<Facts<'_>> {
         }
     }
     units
-}
-
-/// Actions that reach the network even when the intent names no destination.
-fn network_bearing(action: Action) -> bool {
-    matches!(
-        action,
-        Action::NetworkRequest | Action::GitPush | Action::GitPull | Action::PackageInstall
-    )
 }
 
 fn incomplete(unit: &Facts<'_>) -> Option<Outcome> {

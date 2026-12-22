@@ -245,6 +245,17 @@ impl Accumulator {
     }
 
     fn finish(mut self) -> ShellClassification {
+        // Privacy and network floors apply to implied actions, so every network effect
+        // needs one that carries it.
+        self.network |= !self.targets.is_empty();
+        if self.network
+            && !self
+                .implied
+                .iter()
+                .any(|action| action.is_network_bearing())
+        {
+            self.imply(Action::NetworkRequest);
+        }
         if self.fetcher && self.evaluator {
             self.raise(ShellRisk::High, "evaluates remotely fetched code");
         }
