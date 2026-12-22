@@ -1160,6 +1160,9 @@ fn option_values_do_not_hide_a_package_manager_command() {
         "composer -d show install",
         "rustup run ./tc ./evil.sh",
         "rustup default nightly",
+        "rustup default list",
+        "rustup override set list",
+        "rustup toolchain link list ./tc",
         "go list -toolexec ./x .",
         "go list --toolexec=./x .",
         "go env -w GOFLAGS=-toolexec=./x",
@@ -1183,6 +1186,9 @@ fn option_values_do_not_hide_a_package_manager_command() {
         case("cargo --version", UNIX, Low, &[]),
         case("cargo --offline tree", UNIX, Low, &[]),
         case("go version", UNIX, Low, &[]),
+        case("rustup show", UNIX, Low, &[]),
+        case("rustup toolchain list -v", UNIX, Low, &[]),
+        case("rustup update", UNIX, Medium, &[PackageInstall]),
     ]);
 }
 

@@ -239,25 +239,27 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
         }
         "rustup" => {
             let (command, rest) = subcommand(program, args, ctx);
-            if command.as_deref() == Some("run") {
-                // `rustup run [--install] <toolchain> <command>`; a toolchain may be a path.
-                ctx.raise(ShellRisk::Medium, "runs a command with a Rust toolchain");
-                let command = leading(rest, Spec::new("", &[])).operands;
-                classify_words(command.get(1..).unwrap_or_default(), ctx);
-            } else if matches!(
-                command.as_deref(),
-                Some("default" | "override" | "set" | "target" | "component")
-            ) && !has_flag(args, &["list", "install", "add"])
-            {
-                ctx.acc.writes();
-                ctx.raise(ShellRisk::Medium, "changes the Rust toolchain setup");
-            } else if has_flag(args, &["install", "update", "add", "toolchain", "self"]) {
-                install(ctx, ShellRisk::Medium, "installs Rust toolchain components");
-            } else {
-                if has_flag(args, &["check"]) {
-                    registry(ctx, ShellRisk::Low);
+            let action = rest.iter().find(|arg| !arg.starts_with('-'));
+            match (command.as_deref(), action.map(String::as_str)) {
+                (Some("run"), _) => {
+                    // `rustup run [--install] <toolchain> <command>`; a toolchain may be a path.
+                    ctx.raise(ShellRisk::Medium, "runs a command with a Rust toolchain");
+                    let command = leading(rest, Spec::new("", &[])).operands;
+                    classify_words(command.get(1..).unwrap_or_default(), ctx);
                 }
-                ctx.raise(ShellRisk::Low, "inspects the Rust toolchain");
+                (Some("check"), _) => registry(ctx, ShellRisk::Low),
+                (None | Some("show" | "which" | "doc" | "help"), _)
+                | (Some("toolchain" | "target" | "component" | "override"), Some("list")) => {
+                    ctx.raise(ShellRisk::Low, "inspects the Rust toolchain");
+                }
+                (Some("default"), None) => {
+                    ctx.raise(ShellRisk::Low, "inspects the Rust toolchain");
+                }
+                (Some("default" | "override"), _) => {
+                    ctx.acc.writes();
+                    ctx.raise(ShellRisk::Medium, "changes the Rust toolchain setup");
+                }
+                _ => install(ctx, ShellRisk::Medium, "installs Rust toolchain components"),
             }
         }
         "apt" | "apt-get" | "aptitude" | "yum" | "dnf" | "pacman" | "zypper" | "apk" | "emerge"
