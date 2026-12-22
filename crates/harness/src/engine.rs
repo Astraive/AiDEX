@@ -1776,6 +1776,18 @@ mod tests {
         }
     }
 
+    /// Wait until no run's thread is still finishing.
+    fn idle(engine: &NativeEngine) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while engine.has_executing() {
+            assert!(
+                std::time::Instant::now() < until,
+                "a run is still executing"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn a_worker_thread_that_cannot_start_leaves_nothing_executing() {
         let (_drive, _ws, engine, session) =
@@ -1795,6 +1807,8 @@ mod tests {
             .start(&session, "hello again", "spawn-works", None)
             .unwrap();
         assert_eq!(settled(&engine, &next.id).status, RunStatus::Completed);
+        // Its thread leaves the registry only after saving that status.
+        idle(&engine);
         // A relaunch (a resume) returns to interrupted and can try again.
         let interrupted = engine
             .store()
