@@ -1,7 +1,7 @@
 import { DataTable, KeyValueList, List, ListRow, Notice, SectionHeader, type DataTableColumn } from "@aidex/ui/components";
 import { LaptopIcon, MonitorIcon, RefreshIcon, ServerIcon } from "@aidex/ui/icons";
 import { Button, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
-import type { BackendKind, Capability, Requirement } from "@aidex/client/dto/sandbox";
+import { isActive, type BackendKind, type Capability, type Requirement } from "@aidex/client/dto/sandbox";
 import type { ExecutionStatus } from "@aidex/client/dto/execution";
 import { useSandboxCapabilities } from "../../hooks/useCoreReports";
 import { enforcementDetail, enforcementLabel, enforcementTone, levelLabel, osLabel, requirementLabels } from "../system/labels";
@@ -64,6 +64,7 @@ export function SandboxPanel({ execution }: Props) {
     enforced(report.capabilities, "filesystem_read_confinement") &&
     enforced(report.capabilities, "filesystem_write_confinement");
   const networkDenied = report && enforced(report.capabilities, "network_deny");
+  const processesLimited = report && report.capabilities.some((capability) => capability.requirement === "process_count_limit" && isActive(capability.enforcement));
 
   return (
     <Stack gap={10}>
@@ -96,6 +97,11 @@ export function SandboxPanel({ execution }: Props) {
                 <Notice tone="warning">
                   Processes are not kept off the network on this computer. Offline mode (Overview) stops AiDEX's own network
                   requests, not those of a process.
+                </Notice>
+              ) : null}
+              {!processesLimited ? (
+                <Notice tone="warning">
+                  AiDEX cannot cap how many processes a command starts on this computer, so a runaway command can slow it down.
                 </Notice>
               ) : null}
               <KeyValueList

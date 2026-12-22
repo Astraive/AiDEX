@@ -138,6 +138,33 @@ fn apply_landlock(plan: &LandlockPlan) -> Result<(), HelperFailure> {
     Ok(())
 }
 
+/// Check that the kernel stops this namespace at two tasks: one extra thread must
+/// start and a second must be refused. The host's root user is never refused, even
+/// inside a private user namespace, so entering the namespace alone does not prove
+/// the limit holds. A refusal of the first thread has another cause (memory, a
+/// cgroup, or a kernel that counts the user's other processes) and proves nothing.
+/// Lowers this process's own limit, so only the probe may call it.
+fn process_limit_refuses_tasks() -> Result<(), String> {
+    set_limit(Resource::RLIMIT_NPROC, 2, "rlimit_nproc").map_err(|failure| failure.message)?;
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let first = std::thread::Builder::new()
+        .spawn(move || {
+            let _ = held.recv();
+        })
+        .map_err(|error| format!("could not test RLIMIT_NPROC: {error}"))?;
+    let second = std::thread::Builder::new().spawn(|| {});
+    drop(release);
+    let _ = first.join();
+    match second {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+        Err(error) => Err(format!("could not test RLIMIT_NPROC: {error}")),
+        Ok(task) => {
+            let _ = task.join();
+            Err("the kernel does not apply RLIMIT_NPROC to this user (host root is exempt)".into())
+        }
+    }
+}
+
 /// Observe kernel facilities. Runs in a disposable helper process, so entering
 /// namespaces and restricting itself has no effect on the parent.
 pub(crate) fn probe() -> ProbeReport {
@@ -182,7 +209,14 @@ pub(crate) fn probe() -> ProbeReport {
         }
         Err(error) => {
             report.network_namespace_error = Some(format!("requires a user namespace: {error}"));
+            report.process_limit_error = Some(format!("requires a user namespace: {error}"));
             report.user_namespace_error = Some(error);
+        }
+    }
+    if report.user_namespace {
+        match process_limit_refuses_tasks() {
+            Ok(()) => report.process_limit = true,
+            Err(error) => report.process_limit_error = Some(error),
         }
     }
 

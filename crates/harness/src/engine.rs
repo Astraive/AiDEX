@@ -1787,7 +1787,7 @@ mod tests {
         }
         let (drive, ws, mut engine, session) = engine_fixture(vec![]);
         let helper = drive.path().join("helper");
-        let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":true,"user_namespace_error":null,"network_namespace":true,"network_namespace_error":null}"#;
+        let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":true,"user_namespace_error":null,"process_limit":true,"process_limit_error":null,"network_namespace":true,"network_namespace_error":null}"#;
         let script = format!(
             "#!/bin/sh\nif [ \"$1\" = --probe ]; then echo '{report}'; else exec '{}' \"$@\"; fi\n",
             located.helper_path().display()
@@ -1852,6 +1852,18 @@ mod tests {
         assert!(!marker.exists());
     }
 
+    /// Wait until no run's thread is still finishing.
+    fn idle(engine: &NativeEngine) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while engine.has_executing() {
+            assert!(
+                std::time::Instant::now() < until,
+                "a run is still executing"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn a_worker_thread_that_cannot_start_leaves_nothing_executing() {
         let (_drive, _ws, engine, session) =
@@ -1871,16 +1883,8 @@ mod tests {
             .start(&session, "hello again", "spawn-works", None)
             .unwrap();
         assert_eq!(settled(&engine, &next.id).status, RunStatus::Completed);
-        // Its thread still counts as executing until it leaves the registry,
-        // shortly after the final state is saved.
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while engine.has_executing() {
-            assert!(
-                std::time::Instant::now() < until,
-                "worker thread never finished"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        // Its thread leaves the registry only after saving that status.
+        idle(&engine);
         // A relaunch (a resume) returns to interrupted and can try again.
         let interrupted = engine
             .store()

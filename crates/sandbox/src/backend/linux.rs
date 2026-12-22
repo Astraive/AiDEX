@@ -79,6 +79,7 @@ pub(crate) fn probe(helper: HelperStatus) -> BackendCapabilities {
         None => "landlock_abi=unsupported".into(),
     });
     facts.push(format!("user_namespace={}", report.user_namespace));
+    facts.push(format!("process_limit={}", report.process_limit));
     facts.push(format!("network_namespace={}", report.network_namespace));
 
     let filesystem = if report.landlock_enforced && report.landlock_abi.is_some_and(|abi| abi >= 3)
@@ -112,7 +113,7 @@ pub(crate) fn probe(helper: HelperStatus) -> BackendCapabilities {
             Enforcement::enforced("SIGKILL to the process group led by the target; the target dies with its parent thread (PR_SET_PDEATHSIG)"),
         )
         .limited("a descendant that calls setsid() or setpgid() leaves the group and is not terminated"),
-        if report.user_namespace {
+        if report.process_limit {
             Capability::new(
                 Requirement::ProcessCountLimit,
                 Enforcement::enforced("RLIMIT_NPROC inside a private user namespace"),
@@ -121,9 +122,7 @@ pub(crate) fn probe(helper: HelperStatus) -> BackendCapabilities {
         } else {
             Capability::new(
                 Requirement::ProcessCountLimit,
-                unavailable(&report.user_namespace_error.as_ref().map(|error| {
-                    format!("a private user namespace is required so RLIMIT_NPROC counts only the sandbox: {error}")
-                })),
+                unavailable(&report.process_limit_error),
             )
         },
         Capability::new(

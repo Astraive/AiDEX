@@ -69,7 +69,7 @@ impl Default for Options {
 pub fn unrestricted_sandbox(dir: &Path) -> Sandbox {
     use std::os::unix::fs::PermissionsExt;
     let helper = dir.join("helper");
-    let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":true,"user_namespace_error":null,"network_namespace":true,"network_namespace_error":null}"#;
+    let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":true,"user_namespace_error":null,"process_limit":true,"process_limit_error":null,"network_namespace":true,"network_namespace_error":null}"#;
     let script = format!(
         "#!/bin/sh\nif [ \"$1\" = --probe ]; then echo '{report}'; else exec '{HELPER}' \"$@\"; fi\n"
     );
