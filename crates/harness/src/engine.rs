@@ -1795,6 +1795,16 @@ mod tests {
             .start(&session, "hello again", "spawn-works", None)
             .unwrap();
         assert_eq!(settled(&engine, &next.id).status, RunStatus::Completed);
+        // Its thread still counts as executing until it leaves the registry,
+        // shortly after the final state is saved.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while engine.has_executing() {
+            assert!(
+                std::time::Instant::now() < until,
+                "worker thread never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         // A relaunch (a resume) returns to interrupted and can try again.
         let interrupted = engine
             .store()
