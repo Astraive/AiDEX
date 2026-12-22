@@ -616,7 +616,10 @@ pub(crate) fn http_error(
     classify(status, error, retry_after, model)
 }
 
-/// An `{"error": ...}` object received inside a stream.
+/// An `{"error": ...}` object received inside a stream, whose HTTP status was
+/// already 200: the machine code or type supplies the status the same failure
+/// has as an HTTP response, so it keeps its meaning (and is not retried when
+/// the request itself is at fault). Unrecognized failures count as 500.
 pub(crate) fn stream_error(error: &Value) -> ProviderError {
     let status = error
         .get("code")
@@ -629,8 +632,42 @@ pub(crate) fn stream_error(error: &Value) -> ProviderError {
                 .and_then(|code| u16::try_from(code).ok())
                 .filter(|code| (400..600).contains(code))
         })
+        .or_else(|| {
+            ["code", "type"]
+                .into_iter()
+                .filter_map(|name| error.get(name).and_then(Value::as_str))
+                .find_map(machine_code_status)
+        })
+        .or_else(|| is_context_overflow(error).then_some(400))
         .unwrap_or(500);
     classify(status, Some(error), None, None)
+}
+
+fn machine_code_status(code: &str) -> Option<u16> {
+    Some(match code {
+        "context_length_exceeded" | "exceed_context_size_error" => 400,
+        "rate_limit_exceeded" | "rate_limit_error" | "insufficient_quota" => 429,
+        "authentication_error" | "invalid_api_key" => 401,
+        "model_not_found" => 404,
+        code if code.starts_with("invalid_") => 400,
+        _ => return None,
+    })
+}
+
+fn is_context_overflow(error: &Value) -> bool {
+    let field = |name: &str| error.get(name).and_then(Value::as_str).unwrap_or_default();
+    let message = field("message").to_ascii_lowercase();
+    field("code") == "context_length_exceeded"
+        || field("type") == "context_length_exceeded"
+        || field("type") == "exceed_context_size_error"
+        || [
+            "context length",
+            "context size",
+            "context window",
+            "maximum context",
+        ]
+        .iter()
+        .any(|needle| message.contains(needle))
 }
 
 fn classify(
@@ -654,7 +691,6 @@ fn classify(
     {
         return ProviderError::Http { status, code };
     }
-    let kind = field("type").unwrap_or_default();
     let message = field("message").unwrap_or_default().to_ascii_lowercase();
     let number = |name: &str| {
         error
@@ -662,21 +698,11 @@ fn classify(
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
     };
-    let context_overflow = code.as_deref() == Some("context_length_exceeded")
-        || kind == "exceed_context_size_error"
-        || [
-            "context length",
-            "context size",
-            "context window",
-            "maximum context",
-        ]
-        .iter()
-        .any(|needle| message.contains(needle));
     match status {
         401 | 403 => ProviderError::Unauthorized,
         408 => ProviderError::Timeout,
         429 => ProviderError::RateLimited { retry_after },
-        400 | 413 if context_overflow => ProviderError::ContextOverflow {
+        400 | 413 if error.is_some_and(is_context_overflow) => ProviderError::ContextOverflow {
             limit: number("n_ctx"),
             requested: number("n_prompt_tokens"),
         },
@@ -705,6 +731,7 @@ fn sanitize_code(code: &str) -> Option<String> {
             | "exceed_context_size_error"
             | "invalid_request_error"
             | "invalid_request"
+            | "invalid_prompt"
             | "model_not_found"
             | "rate_limit_exceeded"
             | "rate_limit_error"

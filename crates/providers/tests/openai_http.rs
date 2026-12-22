@@ -231,6 +231,58 @@ fn http_failures_become_typed_errors() {
 }
 
 #[test]
+fn in_stream_errors_keep_their_meaning() {
+    let overflow = ProviderError::ContextOverflow {
+        limit: None,
+        requested: None,
+    };
+    let http = |status, code: Option<&str>| ProviderError::Http {
+        status,
+        code: code.map(str::to_owned),
+    };
+    for (error, expected, retryable) in [
+        (
+            r#"{"code":"context_length_exceeded"}"#,
+            overflow.clone(),
+            false,
+        ),
+        (
+            r#"{"code":400,"type":"exceed_context_size_error"}"#,
+            overflow,
+            false,
+        ),
+        (
+            r#"{"type":"insufficient_quota","code":null}"#,
+            ProviderError::RateLimited { retry_after: None },
+            true,
+        ),
+        (
+            r#"{"type":"invalid_request_error","code":"image_too_large"}"#,
+            http(400, None),
+            false,
+        ),
+        (
+            r#"{"code":502,"message":"upstream"}"#,
+            http(502, None),
+            true,
+        ),
+        (
+            r#"{"type":"server_error"}"#,
+            http(500, Some("server_error")),
+            true,
+        ),
+    ] {
+        let frame = format!(r#"{{"error":{error}}}"#);
+        let server = FakeServer::start(vec![Reply::sse(&[&frame])]);
+        let failure = provider_for(&server, |_| {})
+            .chat(&request("x"), &mut |_| {}, &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(failure, expected, "{error}");
+        assert_eq!(failure.is_retryable(), retryable, "{error}");
+    }
+}
+
+#[test]
 fn unreachable_servers_are_unavailable_not_success() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

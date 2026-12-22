@@ -144,7 +144,10 @@ impl Assembler {
         let v: Value = serde_json::from_str(payload).map_err(|_| protocol())?;
         if v.get("error").is_some() || v["type"] == "error" {
             if kind == ProviderKind::OpenaiResponses {
-                return Err(crate::openai::wire::stream_error(&v["error"]));
+                // The top-level `error` event carries its code and message
+                // itself (its `type` is "error").
+                let error = Some(&v["error"]).filter(|error| error.is_object());
+                return Err(crate::openai::wire::stream_error(error.unwrap_or(&v)));
             }
             return Err(ProviderError::unavailable(
                 "provider stream reported an error",

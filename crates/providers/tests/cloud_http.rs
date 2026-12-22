@@ -737,3 +737,43 @@ fn gemini_function_call_without_args_yields_an_empty_object_and_replays() {
         assert_eq!(server.requests()[1].json()["contents"][1]["parts"][0], part);
     }
 }
+
+#[test]
+fn in_stream_errors_keep_their_meaning() {
+    for (code, kind, retryable) in [
+        (
+            "context_length_exceeded",
+            ProviderErrorKind::ContextOverflow,
+            false,
+        ),
+        ("rate_limit_exceeded", ProviderErrorKind::RateLimited, true),
+        ("invalid_prompt", ProviderErrorKind::Http, false),
+        ("invalid_api_key", ProviderErrorKind::Unauthorized, false),
+        ("model_not_found", ProviderErrorKind::ModelNotFound, false),
+        ("server_error", ProviderErrorKind::Http, true),
+        ("private-prompt", ProviderErrorKind::Http, true),
+    ] {
+        let error = json!({"code":code,"message":"private-prompt"});
+        for event in [
+            json!({"type":"response.failed","response":{"status":"failed","error":error}}),
+            json!({"type":"error","code":code,"message":"private-prompt","param":null}),
+            json!({"type":"error","error":error}),
+        ] {
+            let server = FakeServer::start(vec![Reply::sse(&[&event.to_string()])]);
+            let failure = provider("openai-responses", &server)
+                .chat(&request(), &mut |_| {}, &CancelToken::new())
+                .unwrap_err();
+            assert_eq!(failure.kind(), kind, "{event}");
+            assert_eq!(failure.is_retryable(), retryable, "{event}");
+            assert!(!format!("{failure} {failure:?}").contains("private-prompt"));
+        }
+    }
+    // Without a code, the message still identifies an overflow.
+    let server = FakeServer::start(vec![Reply::sse(&[
+        r#"{"type":"error","code":null,"message":"Your input exceeds the context window of this model."}"#,
+    ])]);
+    let failure = provider("openai-responses", &server)
+        .chat(&request(), &mut |_| {}, &CancelToken::new())
+        .unwrap_err();
+    assert_eq!(failure.kind(), ProviderErrorKind::ContextOverflow);
+}
