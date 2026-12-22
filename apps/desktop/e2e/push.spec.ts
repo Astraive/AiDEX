@@ -44,10 +44,14 @@ const waiting = (display: string | null, exact: boolean): ApprovalList => ({
 
 const address = "https://git.example.com/team/app.git";
 
+/** What git accepts as an address on git.example.com, although it reads like one on github.com. */
+const lookalike = "git@github.com@git.example.com:team/app.git";
+
 for (const { name, list, shown, warning } of [
-  { name: "a known address", list: waiting(address, true), shown: true, warning: null },
-  { name: "an address other settings can change", list: waiting(address, false), shown: true, warning: /another address/ },
-  { name: "no address", list: waiting(null, false), shown: false, warning: /cannot tell where this push goes/ },
+  { name: "a known address", list: waiting(address, true), shown: address, warning: null },
+  { name: "an address other settings can change", list: waiting(address, false), shown: address, warning: /a different address/ },
+  { name: "an address made to look like another one", list: waiting(lookalike, true), shown: lookalike, warning: /It leads to git\.example\.com/ },
+  { name: "no address", list: waiting(null, false), shown: null, warning: /cannot tell where this push goes/ },
 ]) {
   test(`a push with ${name} shows what is known before it can be approved`, async ({ page, open }) => {
     await open();
@@ -56,9 +60,11 @@ for (const { name, list, shown, warning } of [
     await openRoute(page, { page: "security", tab: "approvals" });
 
     const main = page.getByRole("main");
-    await expect(main.getByRole("heading", { name: "Allow AiDEX to push main to origin?" })).toBeVisible();
-    await expect(main.getByText(address, { exact: true })).toHaveCount(shown ? 1 : 0);
-    await expect(main.getByText(/this push goes|another address/)).toHaveCount(warning ? 1 : 0);
+    const question = `Allow AiDEX to push main to origin${shown ? " (git.example.com)" : ""}?`;
+    await expect(main.getByRole("heading", { name: question, exact: true })).toBeVisible();
+    await expect(main.getByRole("figure", { name: "Address" })).toHaveCount(shown ? 1 : 0);
+    if (shown) await expect(main.getByRole("figure", { name: "Address" })).toContainText(shown);
+    await expect(main.getByText(/this push goes|a different address|mistaken/)).toHaveCount(warning ? 1 : 0);
     if (warning) await expect(main.getByText(warning)).toBeVisible();
     await expect(main.getByRole("button", { name: /^approve once/i })).toBeVisible();
     await page.screenshot({ path: `dist/e2e/desktop/push-${name.replaceAll(" ", "-")}.png` });
