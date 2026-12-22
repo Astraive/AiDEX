@@ -14,16 +14,16 @@ import {
   type Ref,
   type SyntheticEvent,
 } from "react";
-import { ArrowUpIcon, PaperclipIcon } from "../icons/actions";
-import { InfoIcon, UploadIcon } from "../icons/interface";
-import { IconButton } from "../primitives/IconButton";
-import { cx } from "../utils/cx";
-import { useOverflowEdges } from "../utils/useOverflowEdges";
-import { DropOverlay } from "./attachments/DropOverlay";
-import { useInsideFileDropZone } from "./attachments/FileDropZone";
-import { isLargePaste, LARGE_PASTE_BYTES, shouldClaimFilePaste, type FileIntakeSource } from "./attachments/model";
-import { useFileDrop } from "./attachments/useFileDrop";
-import { commandMenuFieldProps, type CommandMenuFieldState } from "./CommandMenu/model";
+import { ArrowUpIcon, PaperclipIcon } from "../../icons/actions";
+import { InfoIcon, UploadIcon } from "../../icons/interface";
+import { IconButton } from "../../primitives/IconButton";
+import { cx } from "../../utils/cx";
+import { useOverflowEdges } from "../../utils/useOverflowEdges";
+import { DropOverlay } from "../attachments/DropOverlay";
+import { useInsideFileDropZone } from "../attachments/FileDropZone";
+import { isLargePaste, LARGE_PASTE_BYTES, shouldClaimFilePaste, type FileIntakeSource } from "../attachments/model";
+import { useFileDrop } from "../attachments/useFileDrop";
+import { commandMenuFieldProps, type CommandMenuFieldState } from "../overlay/CommandMenu/model";
 import { ComposerAttachMenu, type ComposerAttachAction } from "./ComposerAttachMenu";
 import styles from "./Composer.module.css";
 

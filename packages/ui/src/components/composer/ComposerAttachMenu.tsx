@@ -10,9 +10,9 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { tabbableAfter } from "../primitives/layers";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../primitives/Menu";
-import { Tooltip } from "../primitives/Tooltip";
+import { tabbableAfter } from "../../primitives/layers";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../primitives/Menu";
+import { Tooltip } from "../../primitives/Tooltip";
 import styles from "./ComposerAttachMenu.module.css";
 
 export type ComposerAttachAction = {

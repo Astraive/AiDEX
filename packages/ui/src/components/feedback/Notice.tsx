@@ -1,6 +1,6 @@
 import type { ComponentPropsWithRef } from "react";
-import { AlertTriangleIcon, CheckCircleIcon, InfoIcon, XCircleIcon } from "../icons";
-import { cx } from "../utils/cx";
+import { AlertTriangleIcon, CheckCircleIcon, InfoIcon, XCircleIcon } from "../../icons";
+import { cx } from "../../utils/cx";
 import styles from "./Notice.module.css";
 
 export type NoticeProps = ComponentPropsWithRef<"div"> & {

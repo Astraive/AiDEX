@@ -1,6 +1,6 @@
 // Plan markdown helpers for `PlanCard`. Pure functions, so they run during prerendering and in tests.
 
-import { markdownInlineText, parseMarkdown } from "../content/parseMarkdown";
+import { markdownInlineText, parseMarkdown } from "./parseMarkdown";
 
 /** Characters per line assumed when estimating how tall a long source line renders. */
 const WRAP_COLUMNS = 100;

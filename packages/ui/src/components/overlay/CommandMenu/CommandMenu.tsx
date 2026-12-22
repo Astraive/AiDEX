@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
-import { LoaderIcon } from "../../icons/interface";
-import { Badge, type BadgeTone } from "../../primitives/Badge";
-import { Popover, type PopoverPlacement } from "../../primitives/Popover";
-import { Tooltip } from "../../primitives/Tooltip";
-import { cx } from "../../utils/cx";
+import { LoaderIcon } from "../../../icons/interface";
+import { Badge, type BadgeTone } from "../../../primitives/Badge";
+import { Popover, type PopoverPlacement } from "../../../primitives/Popover";
+import { Tooltip } from "../../../primitives/Tooltip";
+import { cx } from "../../../utils/cx";
 import {
   commandMenuKeyAction,
   commandMenuOptionId,
@@ -13,7 +13,7 @@ import {
   highlightMatch,
   resolveCommandMenuActive,
 } from "./model";
-import a11y from "../content/a11y.module.css";
+import a11y from "../../content/a11y.module.css";
 import styles from "./CommandMenu.module.css";
 import { useTextCut } from "./useTextCut";
 

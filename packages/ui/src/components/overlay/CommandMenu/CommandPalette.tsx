@@ -13,12 +13,12 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { SearchIcon } from "../../icons/actions";
-import { LoaderIcon } from "../../icons/interface";
-import { Kbd } from "../../primitives/Kbd";
-import { isTopLayer, LAYER_ATTRIBUTE, PORTAL_ROOT_ATTRIBUTE, pushLayer } from "../../primitives/layers";
-import { cx } from "../../utils/cx";
-import a11y from "../content/a11y.module.css";
+import { SearchIcon } from "../../../icons/actions";
+import { LoaderIcon } from "../../../icons/interface";
+import { Kbd } from "../../../primitives/Kbd";
+import { isTopLayer, LAYER_ATTRIBUTE, PORTAL_ROOT_ATTRIBUTE, pushLayer } from "../../../primitives/layers";
+import { cx } from "../../../utils/cx";
+import a11y from "../../content/a11y.module.css";
 import {
   CommandMenuOption,
   type CommandMenuItem,

@@ -1,5 +1,5 @@
 import type { ReactNode, Ref } from "react";
-import { LogoMark } from "../icons/LogoMark";
+import { LogoMark } from "../../icons/LogoMark";
 import styles from "./SetupWindow.module.css";
 
 export type SetupWindowProps = {

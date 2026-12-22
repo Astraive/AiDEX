@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { Card } from "../primitives/Card";
-import { cx } from "../utils/cx";
+import { Card } from "../../primitives/Card";
+import { cx } from "../../utils/cx";
 import styles from "./InfoCard.module.css";
 
 export type InfoCardProps = {

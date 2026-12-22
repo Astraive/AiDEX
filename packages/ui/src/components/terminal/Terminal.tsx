@@ -1,7 +1,7 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
 import { TerminalIcon } from "../../icons";
 import { cx } from "../../utils/cx";
-import a11y from "./a11y.module.css";
+import a11y from "../content/a11y.module.css";
 import styles from "./Terminal.module.css";
 
 export type TerminalLineKind = "command" | "output" | "error";

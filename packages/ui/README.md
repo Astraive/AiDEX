@@ -6,15 +6,19 @@
 
 | Import | Contents |
 | --- | --- |
-| `@aidex/ui/styles.css` | Design tokens, base element styles, the light theme, density blocks (`html[data-ui-density]`, legacy `html[data-density="compact"]`), the `data-chat-width` / `data-message-spacing` blocks, thin 6px scrollbars, and `html, body { overflow: hidden }`. Import once in the app root layout. |
+| `@aidex/ui/styles.css` | Design tokens, bundled fonts, Tailwind, base element styles, the light theme, density blocks (`html[data-ui-density]`, legacy `html[data-density="compact"]`), the `data-chat-width` / `data-message-spacing` blocks, thin 6px scrollbars, and `html, body { overflow: hidden }`. Import once in the app root layout. |
 | `@aidex/ui/themes` | `accentPresets`, `DEFAULT_ACCENT`, and `applyAccent(color)` for runtime accent changes; `applyAppearance(tokens, root?)`, `appearanceAttributes`, `appearanceVariables`, `codeLineHeight`, `DEFAULT_APPEARANCE_TOKENS`, the `*_RANGE` constants (chat text 12–20, code text 10–18, sidebar 208–480px), and the `AppearanceTokens` / `UiDensity` / `ChatWidth` / `MessageSpacing` types (plus the `AppearanceAttributes` / `AppearanceVariables` / `AppearanceRoot` result types) for the sizing and layout options. Interface scale is not here: the desktop host sets it as webview zoom. |
 | `@aidex/ui/icons` | Project-owned 24×24 stroke icons, the AiDEX `LogoMark`, and `BrandIcon` provider logos. |
 | `@aidex/ui/primitives` | Controls, form fields, display atoms, and layout. |
-| `@aidex/ui/components` | Product components, data display, and content display. |
+| `@aidex/ui/components` | Product components, data display, and content display. Every family below, plus page headings and `Brand`. |
+| `@aidex/ui/components/<family>` | One family on its own: `attachments`, `composer`, `content`, `data`, `diff`, `feedback`, `model-picker`, `overlay`, `plugins`, `settings`, `spaces`, `terminal`. |
+| `@aidex/ui/chat` | Transcript parts. |
+| `@aidex/ui/shell` | Page headings and the brand mark. |
+| `@aidex/ui/postcss.config` | The PostCSS setup each app re-exports from its own `postcss.config.mjs`. |
 | `@aidex/ui/desktop` | Desktop frames: shell, navigation, page layouts. |
 | `@aidex/ui/installer` | Installer wizard frame. |
 
-The package ships TypeScript source and CSS Modules; consuming Next.js apps list it in `transpilePackages`. Styles reference the `--aidex-*` custom properties in `src/tokens/tokens.css` instead of literal values. The accent family (border, soft, ring, focus) derives from `--aidex-color-accent`, so `applyAccent` re-themes all of it. Sizes are px tokens at the comfortable density (`--aidex-control-*`, `--aidex-row-*`, `--aidex-icon-*`, spacing, radius, shell and page widths, the `--aidex-z-*` ladder); `src/tokens/README.md` lists them with the density tables and the breakpoint constants. Keep body leading unitless (`--aidex-leading-body`).
+The package ships TypeScript source, CSS Modules and Tailwind classes; consuming Next.js apps list it in `transpilePackages`. Styles reference the `--aidex-*` custom properties in `src/tokens/tokens.css` instead of literal values. The accent family (border, soft, ring, focus) derives from `--aidex-color-accent`, so `applyAccent` re-themes all of it. Sizes are px tokens at the comfortable density (`--aidex-control-*`, `--aidex-row-*`, `--aidex-icon-*`, spacing, radius, shell and page widths, the `--aidex-z-*` ladder); `src/tokens/README.md` lists them with the density tables and the breakpoint constants. Keep body leading unitless (`--aidex-leading-body`).
 
 Dialogs (including the command palette and the image viewer), menus, tooltips, selects, toasts, scroll areas and collapsibles are built on [Base UI](https://base-ui.com) (`@base-ui/react`, pinned to 1.4.1 and imported by subpath, e.g. `@base-ui/react/menu`) and wrapped in CSS-module components with the APIs below; apps never import Base UI themselves. See [Overlays and layers](#overlays-and-layers).
 

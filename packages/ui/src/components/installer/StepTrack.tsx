@@ -1,5 +1,5 @@
-import { CheckIcon } from "../icons/interface";
-import { cx } from "../utils/cx";
+import { CheckIcon } from "../../icons/interface";
+import { cx } from "../../utils/cx";
 import styles from "./StepTrack.module.css";
 
 export type StepTrackStatus = "complete" | "current" | "upcoming";

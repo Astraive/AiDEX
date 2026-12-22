@@ -5,7 +5,7 @@ import { CheckIcon, ChevronDownIcon } from "../../icons/interface";
 import { ClipboardCheckIcon } from "../../icons/system";
 import { Badge, type BadgeTone } from "../../primitives/Badge";
 import { cx } from "../../utils/cx";
-import { Markdown, type MarkdownCodeBlock } from "../content/Markdown";
+import { Markdown, type MarkdownCodeBlock } from "./Markdown";
 import { planLineCount, planPreview, splitPlanMarkdown } from "./planText";
 import styles from "./PlanCard.module.css";
 

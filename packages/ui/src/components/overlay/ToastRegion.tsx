@@ -11,10 +11,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { CheckCircleIcon, InfoIcon, XCircleIcon, XIcon } from "../icons";
-import { IconButton } from "../primitives/IconButton";
-import { LAYER_ATTRIBUTE } from "../primitives/layers";
-import { cx } from "../utils/cx";
+import { CheckCircleIcon, InfoIcon, XCircleIcon, XIcon } from "../../icons";
+import { IconButton } from "../../primitives/IconButton";
+import { LAYER_ATTRIBUTE } from "../../primitives/layers";
+import { cx } from "../../utils/cx";
 import styles from "./ToastRegion.module.css";
 
 export type ToastTone = "info" | "success" | "danger";

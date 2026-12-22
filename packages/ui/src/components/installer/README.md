@@ -1,6 +1,6 @@
 # Installer UI
 
-Installer-specific UI components belong here. Keep cross-device components in `../components/`.
+Installer-specific UI components belong here. Keep cross-device components in the other families under `../`.
 
 | Component | Key props |
 | --- | --- |

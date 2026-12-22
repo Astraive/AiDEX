@@ -2,8 +2,8 @@
 
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { XIcon } from "../icons/interface";
-import { IconButton } from "../primitives/IconButton";
+import { XIcon } from "../../icons/interface";
+import { IconButton } from "../../primitives/IconButton";
 import {
   canRestoreFocus,
   isTopLayer,
@@ -13,11 +13,11 @@ import {
   recentlyFocused,
   tabbablesIn,
   trackFocusHistory,
-} from "../primitives/layers";
-import { ScrollArea } from "../primitives/ScrollArea";
-import { cx } from "../utils/cx";
-import { FileDropZoneContext } from "./attachments/FileDropZone";
-import { containFileDrag } from "./attachments/fileDropGuard";
+} from "../../primitives/layers";
+import { ScrollArea } from "../../primitives/ScrollArea";
+import { cx } from "../../utils/cx";
+import { FileDropZoneContext } from "../attachments/FileDropZone";
+import { containFileDrag } from "../attachments/fileDropGuard";
 import styles from "./Dialog.module.css";
 
 export type DialogProps = {
