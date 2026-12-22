@@ -890,6 +890,7 @@ impl NativeEngine {
                 EventKind::ApprovalApproved {
                     approval_id: approval_id.clone(),
                     scope: aidex_events::ApprovalScope::Once,
+                    stored_call_id: None,
                 },
             );
             let current = self.store.run(&run.id)?;
@@ -910,6 +911,7 @@ impl NativeEngine {
                 EventKind::ApprovalDenied {
                     approval_id: EntityId::new(id).map_err(|e| e.to_string())?,
                     reason: None,
+                    stored_call_id: None,
                 },
             );
             self.emit(
@@ -917,6 +919,7 @@ impl NativeEngine {
                 EventKind::ToolDenied {
                     call_id: prepared.call_id().clone(),
                     reason: "user denied native tool".into(),
+                    stored_call_id: None,
                 },
             );
             self.append_result(&run.id, &call.id, "Tool execution denied by user.".into())?;

@@ -67,12 +67,20 @@ handlers without sockets.
    and push `sessions.event` notifications.
 3. **Wire it** — add `pub mod sessions;` and `sessions::register(router, services)?;`
    to `methods/mod.rs`.
+   The modules `automations`, `cleanup`, `conversation_meta`, `remote`,
+   `runtime_session`, `scm`, `spaces`, `terminal`, `themes`, `usage` and `worktrees`
+   are wired already and register nothing yet. State that has to outlive a call
+   belongs in `services/<domain>.rs`, reached as `services.domains().<domain>`;
+   these services open nothing on the drive when the daemon starts.
 4. **CLI** — create `crates/aidex-cli/src/commands/sessions.rs` with a clap
    `Subcommand` enum and `pub fn run(command, output: Output) -> Result<Exit, CliError>`
    that calls `commands::daemon::connect(drive)?` and `client.call_as(..)`; add
    `pub mod sessions;` plus a dispatch arm in `commands/mod.rs`, a variant in
    `cli::Commands`, and its label in `Commands::label`.
-5. **Tests** — unit-test handlers with `Router::call`; test wire behaviour with an
+5. **Document it** — add one table row per method to `protocol/commands/<domain>.md`,
+   and the file to the index in `protocol/commands/README.md`. A test compares the
+   tables with the registered methods in both directions.
+6. **Tests** — unit-test handlers with `Router::call`; test wire behaviour with an
    in-process `Daemon` (see `tests/common`).
 
 ## Guarantees

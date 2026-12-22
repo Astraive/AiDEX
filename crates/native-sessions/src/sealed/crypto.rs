@@ -25,6 +25,7 @@ pub(crate) const OVERHEAD: u64 = 40;
 pub(crate) enum Domain {
     Artifact,
     Attachment,
+    SessionMeta,
 }
 
 impl Domain {
@@ -32,6 +33,7 @@ impl Domain {
         match self {
             Self::Artifact => "artifact",
             Self::Attachment => "attachment",
+            Self::SessionMeta => "session-meta",
         }
     }
 

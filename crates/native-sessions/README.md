@@ -55,9 +55,27 @@ Users send images, PDFs and text files with a message. Bytes reach the store thr
   - On open, without the key: rows of sessions an older daemon deleted are dropped, staged attachments older than 24 hours are deleted with their blobs, and the attachments directory is swept of temporary files and unreferenced blobs. The artifacts sweep (in this daemon and older ones) never touches that directory, and the attachments sweep never touches `native-artifacts/`.
 - **Authority.** The table is the authoritative record of which message an attachment belongs to. `Run::attachments` is only a cache; older daemons drop it when they re-save a session.
 
+## Metadata
+
+`session_meta(session_id)` and `update_session_meta(session_id, change)` keep what a list shows about a conversation and what its next run starts from, apart from the conversation: `SessionMeta { updated_at, archived_at, snoozed_until, settled_at, unread, effort, worktree, verification, usage }`. Reading it decrypts one small record instead of the whole history, and changing it rewrites no message. The store does not fill or act on any of these fields itself, and the daemon serves none of them yet.
+
+- **Storage.** The additive table `session_meta(session_id, payload)` is created with `IF NOT EXISTS` on open, so daemons that predate it keep opening the same database and never read it. The record is sealed with AAD `aidex-native-v1:session-meta:<session>:<session>` and is unavailable while the vault is locked. Deleting a session deletes it; records of sessions an older daemon deleted are dropped when the store opens. A fork starts without one.
+- **Fields.** Every field is optional: absent means that nobody set it, so a conversation without a record reads as the default. A field this daemon does not know (also inside `worktree`, a verification command or `usage`) is kept when the record is read and written again. `SessionConfig` is closed to unknown fields and must not be widened for this.
+- **Values.** Times are Unix milliseconds. `worktree.path` is relative to the drive root. Costs are millionths of a US dollar, and a token count nobody reported is absent, not zero.
+
 ## External runtimes
 
 `RuntimeExecutor`, `RuntimeRequest` and `RuntimeEvent` are the contract for separately owned adapters. `RuntimeEvent::SessionStarted { runtime_ref }` reports a launch's native identity before its first turn can produce effects; it lives in memory only, and the harness decides what to persist. `is_resumable_reference(&runtime_ref)` is the one rule adapters and the harness share for `RuntimeOperation::Resume`: the reference must be an object with non-empty `native_branch_id` and `snapshot_digest` strings. References saved before native continuation have neither, so those conversations continue with `Start` and a transcript replay. Two hooks have default no-ops: `release(run_id)`, called when the harness will not continue what a launch kept for an approval decision (a paused process and its temporary home), and `forget(&runtime_ref)`, called when nothing that may still continue a native thread names the state a reference names (a refused, superseded or finished thread). Both are best effort and idempotent. `awaits_decision(run_id)` (default `true`) tells whether a launch paused for an approval can still take its decision; the harness asks before recording one, and a paused process that already ended (its wall timeout, a crash) expires the approval and returns the run to `interrupted` instead, as does a continuation `execute` refuses with `approval_expired`.
+
+### Live details
+
+Besides its text, tool progress and approval requests, an adapter may report details of a turn: `ThinkingDelta`, `ToolDetail`, `Usage`, `Todos`, `Subagent`, `Queue`, `Question` and `Notice`. The harness passes each on as the `agent.*` or `tool.detail` event of the same name (`protocol/events/README.md`) and stores none of them, so an adapter must not rely on them for anything the conversation has to keep. They are bounded on the way: a tool text keeps 15 KiB (the end of output, the start of the rest) and says that it was cut, lists keep 100 entries, and questions over 64 KiB, or with one text over 16 KiB, fail the run because the user could not answer what is not shown. A `ToolDetail` follows the rules of `ToolProgress`: only in Agent mode and not after a pause. No adapter in this repository reports a live detail yet.
+
+### Open sessions
+
+`execute` starts a runtime for one turn. `RuntimeExecutor::open_session(&request)` is for a runtime that stays open between turns; it returns a `LiveRuntimeSession` with `send`, `steer`, `queue`, `respond`, `interrupt`, `set_model`, `set_effort`, `commands` and `close`. `send` has the contract of `execute` (events, approval pause, cancellation) and runs on the calling thread; the other methods are called from other threads. `RuntimeExecutor::capabilities()` tells which of them work, and which efforts `set_effort` takes.
+
+Everything is off by default. `capabilities()` reports nothing, and `open_session` and every session method answer `RuntimeError::unsupported(...)` (code `unsupported`, `RuntimeError::is_unsupported()`) until an adapter overrides them, so existing adapters keep running every turn through `execute`. No adapter in this repository opens a session yet.
 
 ## Runs and forks
 

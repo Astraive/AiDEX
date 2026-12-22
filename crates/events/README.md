@@ -17,7 +17,9 @@ let log = EventLog::open(dir.join("events.sqlite3"), RetentionPolicy::default())
 // Emit. Domain crates take `&dyn EventSink` / `Arc<dyn EventSink>`, never the log itself.
 let cursor: Cursor = log.emit(
     EventScope::session(workspace_id, session_id),
-    EventKind::ToolRequested { call_id, tool_id, summary: "read src/main.rs".into(), risk: RiskLevel::Low },
+    EventKind::ToolRequested {
+        call_id, tool_id, summary: "read src/main.rs".into(), risk: RiskLevel::Low, stored_call_id: None,
+    },
 )?;
 let envelope: EventEnvelope = log.append(EventScope::global(), EventKind::DriveSafeToRemove {})?;
 
@@ -47,7 +49,8 @@ let discard = NullEventSink;
 let clean: Cow<str> = redact_text("Authorization: Bearer abc.def.ghi"); // "Authorization: Bearer [REDACTED]"
 ```
 
-Key types: `EventKind` (catalog; `name()`, `domain()`, `is_durable()`), `EventEnvelope
+Key types: `EventKind` (catalog; `name()`, `domain()`, `is_durable()`,
+`is_live_detail()`), `EventEnvelope
 { version, cursor, scope, occurred_at, event }` (`decode()` rejects unknown versions
 first), `Cursor(u64)` (`Cursor::ZERO`), `EventScope { workspace_id, session_id }`
 (`global()`, `workspace(..)`, `session(ws, ses)`), `EventFilter { workspace_id,
@@ -56,8 +59,10 @@ session_id, kinds }`, `RetentionPolicy { max_events, max_age }`, `ReplayPage`,
 `EventError` (with `code() -> ServiceErrorCode`),
 `LegacyImport`. Small payload enums: `Outcome`, `MessageRole`, `RiskLevel`,
 `ApprovalScope`, `Verdict`, `ProcessStream`, `FileChange`, `SandboxLevel`,
-`WorkspaceKind`, `DaemonStopReason`, `ExtensionKind`, `LegacyRecord`,
-`LegacyApprovalDecision`.
+`WorkspaceKind`, `DaemonStopReason`, `ExtensionKind`, `ToolDetailPart`,
+`TodoStatus`, `SubagentStatus`, `QuestionStatus`, `NoticeLevel`, `LegacyRecord`,
+`LegacyApprovalDecision`. Structured payloads: `TokenUsage`, `TodoPhase`,
+`TodoItem`, `Question`, `QuestionOption`.
 
 ## Guarantees
 
@@ -91,11 +96,19 @@ session_id, kinds }`, `RetentionPolicy { max_events, max_age }`, `ReplayPage`,
   live events, without increasing `Subscription::lag_count()` (which counts live
   queue overflows). If import retention removed unseen history, they report
   `CursorExpired` rather than skipping it. Dropping a subscription unregisters it.
-- **Ephemeral events** (`agent.delta`, `agent.run_delta`, `process.output`) are
-  never stored and take no cursor; their envelope carries the latest durable
-  cursor. They reach live subscribers only, and are lost while a subscriber lags.
+- **Ephemeral events** (`agent.delta`, `agent.run_delta`, `process.output`, and
+  the live details below) are never stored and take no cursor; their envelope
+  carries the latest durable cursor. They reach live subscribers only, and are
+  lost while a subscriber lags.
   The harness emits `agent.run_delta` (keyed by run id) for every run's text and
   `agent.delta` for root runs only, so a root run's text arrives as both.
+- **Live details** (`EventKind::is_live_detail()`: `agent.thinking_delta`,
+  `agent.usage`, `agent.todos`, `agent.subagent`, `agent.queue`,
+  `agent.question`, `agent.notice`, `tool.detail`) are ephemeral events with the
+  private content of a run, which the unencrypted log must not hold. A
+  subscription withholds them unless `Subscription::with_live_details(readable)` was called, and then
+  delivers one only if `readable()` holds at that moment. A detail queued before
+  `readable` turned false is dropped. The daemon passes "the vault is unlocked".
 - **Redaction and bounds.** Before storage or delivery every string in the payload
   goes through `redact_text` and is truncated to 16 KiB with a
   `[TRUNCATED: N bytes omitted]` marker. An identifier (payload or scope) that looks

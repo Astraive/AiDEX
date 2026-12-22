@@ -1,4 +1,6 @@
 //! Injected external execution with the same encrypted history and approvals.
+mod detail;
+
 use crate::{
     NativeEngine,
     engine::{check_runtime_bounds, relock},
@@ -282,11 +284,13 @@ impl NativeEngine {
                 EventKind::ApprovalApproved {
                     approval_id,
                     scope: aidex_events::ApprovalScope::Once,
+                    stored_call_id: None,
                 }
             } else {
                 EventKind::ApprovalDenied {
                     approval_id,
                     reason: None,
+                    stored_call_id: None,
                 }
             },
         );
@@ -788,18 +792,24 @@ impl NativeEngine {
                         tool_id: event_id("tool", tool_name)?,
                         summary: "external runtime tool requested".into(),
                         risk: RiskLevel::Medium,
+                        stored_call_id: None,
                     },
-                    RuntimeToolStatus::Started => EventKind::ToolStarted { call_id },
+                    RuntimeToolStatus::Started => EventKind::ToolStarted {
+                        call_id,
+                        stored_call_id: None,
+                    },
                     RuntimeToolStatus::Completed => EventKind::ToolCompleted {
                         call_id,
                         duration_ms: 0,
                         summary: "external runtime tool completed".into(),
+                        stored_call_id: None,
                     },
                     RuntimeToolStatus::Failed => EventKind::ToolFailed {
                         call_id,
                         code: "external_tool_failed".into(),
                         message: "external runtime tool failed; details in encrypted run history"
                             .into(),
+                        stored_call_id: None,
                     },
                 };
                 self.emit(session, kind);
@@ -934,9 +944,28 @@ impl NativeEngine {
                     summary: "review external runtime tool arguments".into(),
                     scope: aidex_events::ApprovalScope::Once,
                     expires_at: None,
+                    stored_call_id: None,
                 });
                 turn.paused = true;
                 Ok(RuntimeControl::Pause)
+            }
+            RuntimeEvent::ToolDetail { .. } if turn.paused || turn.request.mode != Mode::Agent => {
+                Err("runtime reported a tool call outside an active agent scope".into())
+            }
+            RuntimeEvent::ThinkingDelta { .. }
+            | RuntimeEvent::ToolDetail { .. }
+            | RuntimeEvent::Usage { .. }
+            | RuntimeEvent::Todos { .. }
+            | RuntimeEvent::Subagent { .. }
+            | RuntimeEvent::Queue { .. }
+            | RuntimeEvent::Question { .. }
+            | RuntimeEvent::Notice { .. } => {
+                if let (Some(scope), Some(run)) = (&turn.scope, &turn.agent_id)
+                    && let Some(detail) = detail::live_detail(run, event)?
+                {
+                    let _ = self.events.emit(scope.clone(), detail);
+                }
+                Ok(RuntimeControl::Continue)
             }
         }
     }
@@ -1018,6 +1047,7 @@ impl NativeEngine {
                 &run.session_id,
                 EventKind::ApprovalExpired {
                     approval_id: EntityId::new(&id).map_err(|e| e.to_string())?,
+                    stored_call_id: None,
                 },
             );
         }

@@ -58,6 +58,7 @@ impl SessionStore {
         // artifact rows; drop them so the sweep below reclaims their blobs.
         db.execute(crate::artifacts::PURGE_ORPHANS, [])
             .map_err(|e| e.to_string())?;
+        crate::meta::prepare(&db)?;
         let blobs = crate::sealed::BlobDir::beside(path, crate::sealed::Domain::Artifact);
         blobs.sweep(|address| {
             db.query_row(
@@ -632,6 +633,7 @@ impl SessionStore {
             .map_err(|e| e.to_string())?;
         let blobs = Self::delete_session_artifacts(&tx, id)?;
         let attachment_blobs = Self::delete_session_attachments(&tx, id)?;
+        crate::meta::delete(&tx, id)?;
         let n = tx
             .execute("DELETE FROM sessions WHERE id=?", [id])
             .map_err(|e| e.to_string())?;
