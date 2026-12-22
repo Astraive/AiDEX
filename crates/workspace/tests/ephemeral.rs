@@ -640,6 +640,45 @@ fn large_diffs_are_bounded() {
 }
 
 #[test]
+fn reviewing_a_fully_rewritten_large_file_is_bounded_in_time() {
+    let lines = |label: &str| -> String {
+        (0..20_000)
+            .map(|index| format!("{label} content {index}\n"))
+            .collect()
+    };
+    let (old, new) = (lines("old"), lines("new"));
+    let names = ["a.txt", "b.txt", "c.txt"];
+    let fixture = Fixture::new(&names.map(|name| (name, old.as_str())));
+    let copy = fixture
+        .registry
+        .create_ephemeral(&fixture.source_ws.id)
+        .unwrap()
+        .workspace;
+    for name in names {
+        write(&fixture.tree(&copy), name, &new);
+    }
+    // Unbounded, each file alone takes minutes in this build.
+    let started = std::time::Instant::now();
+    let diff = fixture.registry.review(&copy.id).unwrap();
+    assert_eq!(diff.changes.len(), names.len());
+    for change in &diff.changes {
+        assert!(change.diff_truncated);
+        assert!(change.unified_diff.as_deref().unwrap().contains("-old"));
+    }
+    let report = fixture
+        .registry
+        .apply(&copy.id, &ApplySelection::All, Some(&diff.digest))
+        .unwrap();
+    assert_eq!(report.applied.len(), names.len());
+    assert_eq!(fixture.source_text("a.txt"), Some(new));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn mutable_review_enforces_file_count_and_byte_limits_before_apply() {
     let drive = Drive::new();
     let source = project(&[("a", "12")]);

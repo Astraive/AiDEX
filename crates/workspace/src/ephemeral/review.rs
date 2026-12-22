@@ -6,6 +6,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use aidex_core::{EntityId, WorkspacePath};
@@ -21,6 +22,10 @@ use crate::{
     platform::component_keys,
     walk::{self, Item},
 };
+
+/// Time one review spends refining line diffs, shared by all of its files.
+/// Afterwards diffs get coarser (whole blocks replaced) but stay correct.
+const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What a confined root holds at a workspace path, without following links.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -146,6 +151,16 @@ pub(crate) struct ReviewInput<'a> {
     pub tree: &'a ConfinedRoot,
     pub baseline: &'a Baseline,
     pub limits: &'a EphemeralLimits,
+    /// Whether to compute unified diffs. Without them `binary`,
+    /// `unified_diff`, and `diff_truncated` are left unset; the digest, which
+    /// covers only paths, hashes, and conflicts, is the same.
+    pub with_text: bool,
+}
+
+/// What is left of one review's allowance for text diffs.
+struct DiffBudget {
+    bytes: usize,
+    time: Duration,
 }
 
 #[derive(Default)]
@@ -300,7 +315,10 @@ fn review_scanned(
     pending.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
     unsupported.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let mut budget = input.limits.max_total_diff_bytes;
+    let mut budget = DiffBudget {
+        bytes: input.limits.max_total_diff_bytes,
+        time: DIFF_TIMEOUT,
+    };
     // Source conflict checks have their own aggregate cap, so reviewing a tree
     // at its byte limit does not spend that same allowance a second time.
     let mut source_bytes = input.limits.max_bytes;
@@ -329,16 +347,20 @@ fn review_scanned(
             }),
             _ => None,
         };
-        let text = diff_text(
-            &path,
-            old_file,
-            new.as_ref().map(|state| DiffSide {
-                root: input.tree,
-                state,
-            }),
-            input.limits,
-            &mut budget,
-        )?;
+        let text = if input.with_text {
+            diff_text(
+                &path,
+                old_file,
+                new.as_ref().map(|state| DiffSide {
+                    root: input.tree,
+                    state,
+                }),
+                input.limits,
+                &mut budget,
+            )?
+        } else {
+            DiffText::default()
+        };
         changes.push(FileChange {
             path,
             kind,
@@ -438,6 +460,7 @@ pub(crate) fn digest(changes: &[FileChange]) -> String {
     fsutil::hex(&hasher.finalize())
 }
 
+#[derive(Default)]
 struct DiffText {
     binary: bool,
     diff: Option<String>,
@@ -505,7 +528,7 @@ fn diff_text(
     old: Option<DiffSide<'_>>,
     new: Option<DiffSide<'_>>,
     limits: &EphemeralLimits,
-    budget: &mut usize,
+    budget: &mut DiffBudget,
 ) -> Result<DiffText, WorkspaceError> {
     let too_large = [old, new]
         .into_iter()
@@ -537,7 +560,7 @@ fn diff_text(
             truncated: false,
         });
     }
-    if *budget == 0 {
+    if budget.bytes == 0 {
         return Ok(DiffText {
             binary: false,
             diff: None,
@@ -552,12 +575,17 @@ fn diff_text(
         || "/dev/null".to_owned(),
         |_| format!("b/{}", path.as_str()),
     );
-    let mut text = TextDiff::from_lines(old_text, new_text)
+    let started = Instant::now();
+    let diff = TextDiff::configure()
+        .timeout(budget.time)
+        .diff_lines(old_text, new_text);
+    budget.time = budget.time.saturating_sub(started.elapsed());
+    let mut text = diff
         .unified_diff()
         .context_radius(3)
         .header(&old_header, &new_header)
         .to_string();
-    let cap = limits.max_file_diff_bytes.min(*budget);
+    let cap = limits.max_file_diff_bytes.min(budget.bytes);
     let mut truncated = false;
     if text.len() > cap {
         let mut cut = cap;
@@ -568,7 +596,7 @@ fn diff_text(
         text.truncate(cut);
         truncated = true;
     }
-    *budget -= text.len();
+    budget.bytes -= text.len();
     Ok(DiffText {
         binary: false,
         diff: Some(text),
@@ -647,7 +675,10 @@ mod tests {
         };
         for bytes in [b"abcd".as_slice(), b"ab", b"xyz"] {
             fs::write(tree.root().join("a"), bytes).unwrap();
-            let mut budget = limits.max_total_diff_bytes;
+            let mut budget = DiffBudget {
+                bytes: limits.max_total_diff_bytes,
+                time: DIFF_TIMEOUT,
+            };
             assert!(matches!(
                 diff_text(
                     &path,
@@ -699,6 +730,7 @@ mod tests {
                 tree: &tree,
                 baseline: &baseline,
                 limits: &limits,
+                with_text: true,
             };
             let scanned = scan(&input).unwrap();
             // The real walk recorded four bytes. Each file still fits individually.

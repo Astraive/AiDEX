@@ -112,7 +112,7 @@ impl WorkspaceRegistry {
     /// Requires the source to be available (conflicts cannot be judged otherwise).
     pub fn review(&self, id: &EntityId) -> Result<EphemeralDiff, WorkspaceError> {
         let context = self.context(id)?;
-        self.review_context(&context)
+        self.review_context(&context, true)
     }
 
     /// Apply the selected non-conflicting changes to the source atomically per file.
@@ -133,7 +133,8 @@ impl WorkspaceRegistry {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let context = self.context(id)?;
-        let diff = self.review_context(&context)?;
+        // Nobody reads the text here, and the operation lock is held.
+        let diff = self.review_context(&context, false)?;
         if let Some(expected) = expected_digest
             && expected != diff.digest
         {
@@ -207,7 +208,11 @@ impl WorkspaceRegistry {
         })
     }
 
-    fn review_context(&self, context: &Context) -> Result<EphemeralDiff, WorkspaceError> {
+    fn review_context(
+        &self,
+        context: &Context,
+        with_text: bool,
+    ) -> Result<EphemeralDiff, WorkspaceError> {
         let baseline = Baseline::load(&context.base, &context.record.id)?;
         if baseline.source_id != context.source_id {
             return Err(WorkspaceError::Corrupt(format!(
@@ -222,6 +227,7 @@ impl WorkspaceRegistry {
             tree: &context.tree,
             baseline: &baseline,
             limits: &self.limits,
+            with_text,
         })
     }
 }
