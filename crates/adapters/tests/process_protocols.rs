@@ -794,6 +794,32 @@ fn claude_subagent_error_result_does_not_fail_root() {
 }
 
 #[test]
+fn a_claude_api_retry_notice_does_not_end_the_turn() {
+    let (_dir, manager, request) = setup(Driver::ClaudeCode, "api_retry");
+    let done = manager.executors().unwrap()[0]
+        .execute(&request, &mut continue_all, &CancelToken::new())
+        .unwrap();
+    assert_eq!(done.status, RuntimeStatus::Completed);
+    assert_eq!(done.message.unwrap().content, "hello");
+    // An error that answers a request still ends the turn.
+    for driver in [Driver::Acp, Driver::Codex] {
+        let (_dir, manager, request) = setup(driver, "rpc_error");
+        assert_eq!(
+            manager.executors().unwrap()[0]
+                .execute(
+                    &request,
+                    &mut continue_all,
+                    &CancelToken::new().with_timeout(Duration::from_secs(10)),
+                )
+                .unwrap_err()
+                .code,
+            "protocol_error",
+            "{driver:?}"
+        );
+    }
+}
+
+#[test]
 fn cursor_keeps_every_assistant_segment() {
     let (_dir, manager, mut request) = setup(Driver::Cursor, "segments");
     let executor = manager.executors().unwrap().remove(0);

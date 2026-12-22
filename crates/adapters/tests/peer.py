@@ -19,6 +19,9 @@ if driver in ('claude_code','cursor'):
     # A subagent has its own session and its own (here failed) result.
     send({'type':'assistant','parent_tool_use_id':'child','session_id':'child-session','message':{'content':[{'type':'text','text':'child'}]}})
     send({'type':'result','parent_tool_use_id':'child','session_id':'child-session','is_error':True,'subtype':'error_fixture_child'})
+    if scenario=='api_retry':
+        # The CLI retries by itself; the notice is not the end of the turn.
+        send({'type':'system','subtype':'api_retry','attempt':1,'max_retries':10,'retry_delay_ms':500,'error_status':529,'error':'overloaded','session_id':'native-session'})
     if scenario=='segments':
         # Cursor sends one whole assistant frame per segment between tool calls.
         for i,segment in enumerate(('I will read the file.','Now the fix. ')):
@@ -137,6 +140,7 @@ while True:
             if accepted:
                 with open('effect.txt','a',newline='') as f:f.write('once\n')
         if scenario=='auth': send({'id':r['id'],'error':{'code':-32000,'message':'authentication required'}});continue
+        if scenario=='rpc_error': send({'jsonrpc':'2.0','id':r['id'],'error':{'code':-32603,'message':'Internal error'}});continue
         if driver=='codex':
             send({'method':'item/started','params':{'threadId':'native-session','turnId':'native-turn','item':{'type':'commandExecution','id':'tool-1','command':'read fixture'}}})
             send({'method':'item/completed','params':{'threadId':'native-session','turnId':'native-turn','item':{'type':'commandExecution','id':'tool-1','command':'read fixture'}}})

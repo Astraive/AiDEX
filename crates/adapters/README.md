@@ -77,6 +77,7 @@ Only Codex's official account commands and portable `auth.json` format are verif
 - Cursor sends its text as one whole root `assistant` frame per message segment between tool calls: each is streamed and kept, with a blank line between segments that have no whitespace of their own. Claude Code streams deltas, so its `assistant` frames add text only to a turn that streamed none. Both count toward the turn's output budget (`output_limit`).
 - Vendor frames are scrubbed of every credential handed to the process, in string values, object keys and numeric or boolean reflections, and a turn's completed message is scrubbed again as a whole, for a value split across streamed fragments. The fragments themselves are not: per-frame scrubbing is hygiene, not a boundary against a full-access vendor that holds the credential. Approval arguments are redacted again before they reach callers.
 - A process that ends early reports `process_closed` with its exit code, stderr byte count, a truncation flag and a closed stderr category (`assertion_failed`, `dependency_missing`, `access_denied`, `syntax_error`, `sandbox_helper_failed`, `vendor_output_withheld`, `none`), never vendor output.
+- An `error` fails the turn only in an answer to a request (an `id` and no `method`). An event that carries one (Claude Code's `api_retry` notice, after which it retries by itself) does not; Claude Code and Cursor report a failed turn in their `result` frame.
 - JSON-RPC `-32602` maps to `protocol_parameters`; messages mentioning auth or login to `auth_required`.
 
 ## Installer

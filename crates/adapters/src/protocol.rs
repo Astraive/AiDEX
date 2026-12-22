@@ -537,7 +537,15 @@ impl Protocol {
         true
     }
     pub fn completed(&self, v: &Value) -> Result<bool, RuntimeError> {
-        if v.get("error").is_some() {
+        // Only an answer to a request fails the turn. An event may carry an
+        // `error` its vendor recovers from by itself (Claude Code's
+        // `api_retry`), and Claude Code and Cursor report a failed turn in
+        // their `result` frame.
+        if !matches!(self.driver, Driver::ClaudeCode | Driver::Cursor)
+            && v.get("error").is_some()
+            && v.get("id").is_some()
+            && v.get("method").is_none()
+        {
             return Err(classify_error(v));
         }
         if matches!(self.driver, Driver::Pi | Driver::Omp) {
