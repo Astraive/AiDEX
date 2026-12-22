@@ -1,7 +1,15 @@
-import type { SessionDetail } from "../../dto/sessions";
+import type { Approval, SessionDetail, ToolCall } from "../../dto/sessions";
 import type { EventLog } from "../events";
 import { refuse, type HandlerTable } from "../handlers";
 import type { DesktopScenario } from "./options";
+
+/** A call a run still has to handle, the approval it asks for, and what running it comes to. */
+export type PendingCall = {
+  call: ToolCall;
+  approval: Approval;
+  /** The result that is saved, or the error that fails the run. */
+  outcome: { result: string } | { error: string };
+};
 
 /** What the domains share. Records a single domain owns live in its own file. */
 export type DesktopState = {
@@ -12,6 +20,8 @@ export type DesktopState = {
   vault: "missing" | "locked" | "unlocked";
   /** Newest first. Runs, approvals and checkpoints are the ones inside their conversation. */
   conversations: SessionDetail[];
+  /** What each run still has to handle, in order: it asks for one approval at a time. */
+  readonly pendingCalls: Map<string, PendingCall[]>;
   readonly events: EventLog;
 };
 

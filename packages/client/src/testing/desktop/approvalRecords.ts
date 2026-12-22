@@ -1,17 +1,18 @@
-// What the run of `session_APPROVAL` waits on: a command, a small edit the daemon sends whole, and a
-// new file too long to send, whose arguments and diff arrive trimmed.
-import type { Approval, ToolCall } from "../../dto/sessions";
-import { approval, call } from "./nativeView";
+// What the waiting runs of the live drive ask for: a small edit the daemon sends whole, a new file
+// too long to send, whose arguments and diff arrive trimmed, and a command.
+import {
+  AFTER,
+  approval,
+  BEFORE,
+  call,
+  changeKind,
+  editOutput,
+  type FileChange,
+} from "./nativeView";
+import type { PendingCall } from "./state";
 
-/** One file change, with its text on both sides (`null`: no such file) and the diff between them. */
-export type FileChange = {
-  path: string;
-  before: string | null;
-  after: string;
-  unified: string;
-  additions: number;
-  deletions: number;
-};
+/** A file change with the diff an approval shows. */
+export type ReviewedChange = FileChange & { unified: string };
 
 const serverBefore = `import { createApp } from "./app";
 
@@ -19,7 +20,7 @@ const app = createApp();
 
 app.listen(3000);
 `;
-export const serverEdit: FileChange = {
+export const serverEdit: ReviewedChange = {
   path: "src/server.ts",
   before: serverBefore,
   after: `import { createApp } from "./app";
@@ -69,7 +70,7 @@ export async function rateLimit(req: Request, next: Handler): Promise<Response> 
 }
 `;
 const limiterLines = limiter.trimEnd().split("\n");
-export const limiterFile: FileChange = {
+export const limiterFile: ReviewedChange = {
   path: "src/middleware/rate-limit.ts",
   before: null,
   after: limiter,
@@ -85,24 +86,23 @@ export const limiterFile: FileChange = {
 };
 
 /** The `DiffPreview` of crates/tools/src/diff.rs. */
-const preview = ({ path, before, unified, additions, deletions }: FileChange) => ({
+const preview = (change: ReviewedChange) => ({
   files: [
     {
-      path,
-      kind: before === null ? "created" : "modified",
-      additions,
-      deletions,
-      unified,
+      path: change.path,
+      kind: changeKind(change),
+      additions: change.additions,
+      deletions: change.deletions,
+      unified: change.unified,
       binary: false,
       truncated: false,
-      before_sha256: before === null ? null : "11".repeat(32),
-      after_sha256: "7be1".repeat(16),
+      before_sha256: change.before === null ? null : BEFORE,
+      after_sha256: AFTER,
     },
   ],
   files_omitted: 0,
 });
 
-const install = { program: "npm", args: ["install", "rate-limiter-flexible"] };
 const edits = [
   {
     old: 'import { createApp } from "./app";\n',
@@ -112,40 +112,54 @@ const edits = [
   { old: "app.listen", new: 'app.use("/api", rateLimit);\napp.listen' },
 ];
 const newFile = { path: limiterFile.path, content: limiterFile.after };
+const command = { program: "bun", args: ["test"] };
 
-/** The calls the run made, one per approval. */
-export const requestedCalls: ToolCall[] = [
-  call("p1", "shell_exec", install),
-  call("p2", "fs_patch", { path: serverEdit.path, edits }),
-  call("p3", "fs_write", newFile),
+// Approval ids are numbered in the order the approvals are made, and their arguments are the
+// validated input with its defaults filled in.
+
+/** Two file changes of one answer: the run asks for the second once the first is decided. */
+export const fileCalls = (run_id: string): [PendingCall, PendingCall] => [
+  {
+    call: call("p1", "fs_patch", { path: serverEdit.path, edits }),
+    approval: approval(
+      "approval_1",
+      run_id,
+      "fs_patch",
+      {
+        path: serverEdit.path,
+        edits: edits.map((edit) => ({ ...edit, expected_occurrences: null })),
+        unified_diff: null,
+        expected_sha256: null,
+      },
+      preview(serverEdit),
+    ),
+    outcome: { result: editOutput("fs_patch", serverEdit) },
+  },
+  {
+    call: call("p2", "fs_write", newFile),
+    approval: approval(
+      "approval_3",
+      run_id,
+      "fs_write",
+      { ...newFile, create_only: false, expected_sha256: null },
+      preview(limiterFile),
+    ),
+    outcome: { result: editOutput("fs_write", limiterFile) },
+  },
 ];
 
-/** The approvals, whose arguments are the validated input with its defaults filled in. */
-export const pendingApprovals = (run_id: string): Approval[] => [
-  approval(
-    "approval_1",
-    run_id,
-    "shell_exec",
-    { ...install, command: null, shell: false, cwd: null, timeout_ms: null, stdin: null },
-    null,
-  ),
-  approval(
+/** A command. The mock computer runs Windows, where one needs full access: approved, it fails. */
+export const commandCall = (run_id: string): PendingCall => ({
+  call: call("t1", "shell_exec", command),
+  approval: approval(
     "approval_2",
     run_id,
-    "fs_patch",
-    {
-      path: serverEdit.path,
-      edits: edits.map((edit) => ({ ...edit, expected_occurrences: null })),
-      unified_diff: null,
-      expected_sha256: null,
-    },
-    preview(serverEdit),
+    "shell_exec",
+    { ...command, command: null, shell: false, cwd: null, timeout_ms: null, stdin: null },
+    null,
   ),
-  approval(
-    "approval_3",
-    run_id,
-    "fs_write",
-    { ...newFile, create_only: false, expected_sha256: null },
-    preview(limiterFile),
-  ),
-];
+  outcome: {
+    error:
+      "sandbox: sandbox level 2 (restricted) cannot be enforced on this host; missing: filesystem_read_confinement, filesystem_write_confinement, network_deny",
+  },
+});

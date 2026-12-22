@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ToolCall } from "../../dto/sessions";
 import {
+  commandCall,
+  fileCalls,
   limiterFile,
-  pendingApprovals,
-  requestedCalls,
   serverEdit,
-  type FileChange,
+  type ReviewedChange,
 } from "./approvalRecords";
 import { bytesOf } from "./nativeView";
 
@@ -42,13 +41,14 @@ function applyDiff(before: string, unified: string): string {
   return [...result, ...source.slice(next)].join("\n");
 }
 
-const changed = ({ unified }: FileChange, sign: string): number =>
+const changed = ({ unified }: ReviewedChange, sign: string): number =>
   unified
     .split("\n")
     .slice(2)
     .filter((line) => line.startsWith(sign)).length;
 
-const [command, edit, newFile] = pendingApprovals("run_APPROVAL");
+const calls = [...fileCalls("run_APPROVAL"), commandCall("run_COMMAND")];
+const [edit, newFile, command] = calls.map(({ approval }) => approval);
 const fileOf = ({ preview }: { preview: unknown }) => (preview as Preview).files[0];
 
 describe("the approvals of the live drive", () => {
@@ -98,11 +98,13 @@ describe("the approvals of the live drive", () => {
     assert.ok(newFile.arguments_bytes > bytesOf(limiterFile.after));
   });
 
-  it("answers one call of the run each", () => {
-    const names = (calls: Pick<ToolCall, "name">[]) => calls.map(({ name }) => name);
-    assert.deepEqual(
-      [command, edit, newFile].map(({ tool_name }) => tool_name),
-      names(requestedCalls),
-    );
+  it("asks for the call that was made", () => {
+    for (const { call, approval } of calls) {
+      assert.equal(approval.tool_name, call.name);
+      if (call.arguments_truncated) continue;
+      const checked = Object.keys(approval.arguments as object);
+      for (const name of Object.keys(JSON.parse(call.arguments) as object))
+        assert.ok(checked.includes(name), `${call.name} is asked for with its ${name}`);
+    }
   });
 });

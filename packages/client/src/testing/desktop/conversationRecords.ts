@@ -1,17 +1,23 @@
 // The conversations of the `live` drive, one per state a conversation can be in.
 import type { ArtifactMeta } from "../../dto/artifacts";
 import type { Checkpoint, Message, Run, SessionConfig, SessionDetail } from "../../dto/sessions";
-import { pendingApprovals, requestedCalls } from "./approvalRecords";
+import { commandCall, fileCalls } from "./approvalRecords";
 import {
+  AFTER,
+  BEFORE,
   bytesOf,
   call,
   conversation,
+  editOutput,
   message,
   run,
   toolOutput as output,
   type Contents,
+  type FileChange,
 } from "./nativeView";
-import { msAgo, NOW } from "./state";
+import { msAgo, NOW, type DesktopState, type PendingCall } from "./state";
+
+const runOf = (session_id: string): string => `run_${session_id.slice("session_".length)}`;
 
 /** One conversation of the drive, with a single root run in `status`. */
 function record(
@@ -21,7 +27,11 @@ function record(
   minutesAgo: number,
   status: Run["status"],
   workspace_id: string | null,
-  contents: Contents & { run?: Partial<Run> } = {},
+  {
+    run: extra,
+    permission_mode = "supervised",
+    ...contents
+  }: Contents & { run?: Partial<Run>; permission_mode?: SessionConfig["permission_mode"] } = {},
 ): SessionDetail {
   const config: SessionConfig = {
     title,
@@ -29,13 +39,13 @@ function record(
     mode,
     provider_id: "anthropic",
     model_id: "claude-sonnet",
-    permission_mode: "supervised",
+    permission_mode,
   };
   const created_at = msAgo(minutesAgo);
   return conversation(id, config, created_at, {
     messages: [message(0, "user", title)],
     ...contents,
-    runs: [run(`run_${id.slice(8)}`, { id, mode, workspace_id }, status, created_at, contents.run)],
+    runs: [run(runOf(id), { id, ...config }, status, created_at, extra)],
   });
 }
 
@@ -61,9 +71,14 @@ export async function withAuth(req, next) {
   return next(req);
 }
 `;
-const BEFORE = "11".repeat(32);
-const AFTER = "7be1".repeat(16);
 const PATH = "src/middleware/auth.ts";
+export const middlewareChange: FileChange = {
+  path: PATH,
+  before: middlewareBefore,
+  after: middleware,
+  additions: 6,
+  deletions: 6,
+};
 
 const checkpoint: Checkpoint = {
   id: "checkpoint_1",
@@ -206,10 +221,10 @@ const agentMessages: Message[] = [
   message(
     2,
     "tool",
-    output("2 entries in src/middleware", {
+    output("listed src/middleware (2 entries)", {
       path: "src/middleware",
       entries: [
-        { path: PATH, kind: "file", size: 1423 },
+        { path: PATH, kind: "file", size: bytesOf(middlewareBefore) },
         { path: "src/middleware/cors.ts", kind: "file", size: 611 },
       ],
       truncated: false,
@@ -220,7 +235,7 @@ const agentMessages: Message[] = [
   message(
     3,
     "tool",
-    output(`Read ${PATH} (10 lines)`, {
+    output(`read ${PATH} lines 1-10 of a ${bytesOf(middlewareBefore)}-byte file`, {
       path: PATH,
       size: bytesOf(middlewareBefore),
       sha256: BEFORE,
@@ -243,25 +258,7 @@ const agentMessages: Message[] = [
   message(
     5,
     "tool",
-    output(
-      `Changed ${PATH} (+6 -6)`,
-      {
-        path: PATH,
-        created: false,
-        changed: true,
-        bytes: bytesOf(middleware),
-        sha256: AFTER,
-        additions: 6,
-        deletions: 6,
-      },
-      {
-        diff_stats: {
-          files: [{ path: PATH, kind: "modified", additions: 6, deletions: 6, binary: false }],
-          files_omitted: 0,
-        },
-        changes: [{ path: PATH, kind: "modified" }],
-      },
-    ),
+    editOutput("fs_write", middlewareChange),
     { answers: "a3" },
   ),
   message(6, "assistant", "Now the tests.", {
@@ -273,7 +270,7 @@ const agentMessages: Message[] = [
   message(
     7,
     "tool",
-    output("bun exited with code 0 in 214 ms", {
+    output("bun test src/middleware exited with 0", {
       exit_code: 0,
       signal: null,
       timed_out: false,
@@ -295,8 +292,30 @@ const agentMessages: Message[] = [
   ),
 ];
 
-/** Newest first, as `conversation.list` returns them. */
-export function liveConversations(): SessionDetail[] {
+/** The conversations, newest first as `conversation.list` returns them, and their open calls. */
+export function liveRecords(): Pick<DesktopState, "conversations" | "pendingCalls"> {
+  const pendingCalls = new Map<string, PendingCall[]>();
+  /** A run parked on the first call of its answer: the others are asked for one after the other. */
+  const waiting = (
+    id: string,
+    title: string,
+    minutesAgo: number,
+    workspace_id: string,
+    answer: string,
+    callsOf: (run_id: string) => PendingCall[],
+  ) => {
+    const calls = callsOf(runOf(id));
+    pendingCalls.set(runOf(id), calls);
+    return record(id, title, "agent", minutesAgo, "waiting_approval", workspace_id, {
+      messages: [
+        message(0, "user", title),
+        message(1, "assistant", answer, { calls: calls.map(({ call }) => call) }),
+      ],
+      approvals: [calls[0].approval],
+      run: { pending_call_count: calls.length },
+    });
+  };
+
   const agent = record(
     "session_AGENT",
     "Fix token refresh race in the auth middleware",
@@ -305,6 +324,8 @@ export function liveConversations(): SessionDetail[] {
     "running",
     "wsp_01FINAPP",
     {
+      // Its edit and its command ran without asking.
+      permission_mode: "full_access",
       messages: agentMessages,
       checkpoints: [checkpoint],
       task_graphs: [
@@ -364,31 +385,26 @@ export function liveConversations(): SessionDetail[] {
     },
   );
 
-  return [
+  const conversations = [
     { ...agent, pinned: true },
+    waiting(
+      "session_COMMAND",
+      "Run the tests before I open the pull request",
+      30,
+      "wsp_01LATTICE",
+      "I'll run the whole suite.",
+      (run_id) => [commandCall(run_id)],
+    ),
     record("session_CHAT", "Explain exFAT journaling trade-offs", "chat", 48, "completed", null, {
       messages: chatMessages,
     }),
-    record(
+    waiting(
       "session_APPROVAL",
       "Add rate limiting to the public API",
-      "agent",
       75,
-      "waiting_approval",
       "wsp_01FINAPP",
-      {
-        messages: [
-          message(0, "user", "Add rate limiting to the public API."),
-          message(
-            1,
-            "assistant",
-            "I'll use `rate-limiter-flexible` and put it in front of every `/api` route.",
-            { calls: requestedCalls },
-          ),
-        ],
-        approvals: pendingApprovals("run_APPROVAL"),
-        run: { pending_call_count: requestedCalls.length },
-      },
+      "I'll use `rate-limiter-flexible` and put it in front of every `/api` route.",
+      fileCalls,
     ),
     record("session_PLAN", "Plan the graph sync feature", "plan", 300, "completed", "wsp_01LATTICE", {
       messages: [
@@ -438,4 +454,5 @@ export function liveConversations(): SessionDetail[] {
       null,
     ),
   ];
+  return { conversations, pendingCalls };
 }

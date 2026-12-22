@@ -1,32 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { EventEnvelope } from "../../dto/daemon";
-import type { RpcMethod, RpcParams, RpcResult } from "../../rpc";
-import type { BridgeErrorPayload } from "../../errors";
-import { createDesktopHost } from "./host";
-import type { DesktopScenario } from "./options";
+import { open } from "./openHost";
 import { WRONG_PASSPHRASE } from "./vault";
-
-function open(scenario: DesktopScenario = "live") {
-  const events: EventEnvelope["event"][] = [];
-  const host = createDesktopHost(
-    { scenario },
-    {
-      notification: ({ method, data }) => {
-        if (method === "events.event") events.push((data as EventEnvelope).event);
-      },
-      ended: () => undefined,
-    },
-  );
-  const call = <M extends RpcMethod>(method: M, params?: RpcParams<M>) =>
-    host.invoke("rpc_call", { method, params: params ?? null }) as Promise<RpcResult<M>>;
-  const refusal = async (method: RpcMethod, params?: unknown): Promise<BridgeErrorPayload> =>
-    host.invoke("rpc_call", { method, params }).then(
-      () => assert.fail(`${method} was answered`),
-      (error: BridgeErrorPayload) => error,
-    );
-  return { host, call, refusal, events };
-}
 
 describe("the mock desktop host", () => {
   it("answers the way the daemon does while the vault is locked", async () => {
@@ -104,11 +79,8 @@ describe("the mock desktop host", () => {
   });
 
   it("streams the private details of a run only while the vault is unlocked", async () => {
-    const { host, call, events } = open();
-    await host.invoke("rpc_subscribe", {
-      method: "events.subscribe",
-      params: { after: 0, filter: { session_id: "session_AGENT" } },
-    });
+    const { host, call, events, follow } = open();
+    await follow("session_AGENT");
     const scope = { session_id: "session_AGENT" };
     const thinking = (text: string) =>
       host.emit({ type: "agent.thinking_delta", data: { agent_id: "run_AGENT", text } }, scope);
@@ -125,49 +97,13 @@ describe("the mock desktop host", () => {
     assert.ok(stored.every(({ event }) => event.type !== "agent.thinking_delta"));
   });
 
-  it("streams and finishes the run a message starts", async () => {
-    const { host, call, events } = open();
-    const session_id = "session_CHAT";
-    const before = (await call("conversation.get", { id: session_id })).total_messages;
-    await host.invoke("rpc_subscribe", {
-      method: "events.subscribe",
-      params: { after: 0, filter: { session_id } },
-    });
-    const run = await call("message.send", { session_id, content: "Go on", command_id: "c1" });
-    host.chat.stream(run.id, "Hel");
-    host.chat.stream(run.id, "lo");
-    host.chat.finish(run.id, { reply: "Hello" });
-    assert.deepEqual(
-      events.map(({ type }) => type),
-      [
-        "task.started",
-        "agent.delta",
-        "agent.run_delta",
-        "agent.delta",
-        "agent.run_delta",
-        "task.completed",
-      ],
-    );
-    const after = await call("conversation.get", { id: session_id });
-    assert.equal(after.total_messages, before + 2);
-    assert.equal(after.messages.at(-1)?.content, "Hello");
-    assert.equal(after.runs.at(-1)?.status, "completed");
-  });
-
-  it("moves a run on once every approval is answered", async () => {
-    const { call } = open();
-    const { approvals } = await call("approval.list", { status: "pending" });
-    assert.ok(approvals.length > 1);
-    for (const { id, fingerprint } of approvals)
-      await call("approval.respond", { id, fingerprint, approved: true, command_id: id });
-    assert.deepEqual((await call("approval.list", { status: "pending" })).approvals, []);
-    const session = await call("conversation.get", { id: "session_APPROVAL" });
-    assert.equal(session.runs[0].status, "running");
-  });
-
-  it("lists the newest approvals unless a page is asked for", async () => {
+  it("lists approvals oldest first, and the newest unless a page is asked for", async () => {
     const { call } = open();
     const all = await call("approval.list");
+    assert.deepEqual(
+      all.approvals.map(({ run_id }) => run_id),
+      ["run_APPROVAL", "run_COMMAND"],
+    );
     assert.equal(all.truncated, false);
     const newest = await call("approval.list", { limit: 1 });
     assert.deepEqual(newest.approvals, all.approvals.slice(-1));

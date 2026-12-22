@@ -8,14 +8,10 @@ import type { ConversationMethods } from "../../methods/conversation";
 import { find, pageOf, type Handlers } from "../handlers";
 import { conversation } from "./nativeView";
 import { sandbox } from "./drive";
+import { requireIdle } from "./runs";
 import { requireVault, whileUnlocked, type DesktopState } from "./state";
 
 const statusOf = (session: SessionDetail): string => session.runs.at(-1)?.status ?? "idle";
-
-export const scopeOf = ({ id, workspace_id }: SessionDetail) => ({
-  session_id: id,
-  ...(workspace_id === null ? {} : { workspace_id }),
-});
 
 /** Everything about conversations but sending and running, which is in `chat.ts`. */
 export function conversationHandlers(state: DesktopState): Handlers<ConversationMethods> {
@@ -92,11 +88,14 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
       },
       "conversation.delete": ({ id }) => {
         const session = byId(id);
+        requireIdle(session, "deleting session");
         state.conversations = state.conversations.filter((existing) => existing !== session);
         return { deleted: true };
       },
       "agent.configuration.set": ({ session_id, configuration }) => {
-        Object.assign(byId(session_id), configuration);
+        const session = byId(session_id);
+        requireIdle(session, "changing configuration");
+        Object.assign(session, configuration);
         return configuration;
       },
       "history.list": ({ session_id, run_id, ...params }) => {

@@ -86,12 +86,37 @@ export function call(id: string, name: string, args: unknown): ToolCall {
   };
 }
 
+/** Digests of a changed file, before and after. */
+export const BEFORE = "11".repeat(32);
+export const AFTER = "7be1".repeat(16);
+
+/** One file change, with its text on both sides (`null`: no such file) and its counts. */
+export type FileChange = {
+  path: string;
+  before: string | null;
+  after: string;
+  additions: number;
+  deletions: number;
+};
+export const changeKind = ({ before }: FileChange) => (before === null ? "created" : "modified");
+
 /** A project tool's result as history stores it: `ToolOutput` of crates/tools. */
-export const toolOutput = (
-  summary: string,
-  content: unknown,
-  extra: Record<string, unknown> = {},
-): string => JSON.stringify({ summary, content, diff: null, changes: [], warnings: [], ...extra });
+export const toolOutput = (summary: string, content: unknown): string =>
+  JSON.stringify({ summary, content, diff: null, changes: [], warnings: [] });
+
+/** A file edit's result: history keeps counts in place of its diff (crates/harness/src/tool_view.rs). */
+export function editOutput(tool: "fs_write" | "fs_patch", change: FileChange): string {
+  const { path, after, additions, deletions } = change;
+  const kind = changeKind(change);
+  const written = tool === "fs_write" ? { created: kind === "created", changed: true } : {};
+  return JSON.stringify({
+    summary: `${tool === "fs_write" ? "wrote" : "patched"} ${path} (+${additions} -${deletions})`,
+    content: { path, ...written, bytes: bytesOf(after), sha256: AFTER, additions, deletions },
+    diff_stats: { files: [{ path, kind, additions, deletions, binary: false }], files_omitted: 0 },
+    changes: [{ path, change: kind }],
+    warnings: [],
+  });
+}
 
 /** A request waiting for an answer, whose `args` and `preview` are given whole. */
 export function approval(
@@ -122,7 +147,7 @@ export function approval(
 
 export function run(
   id: string,
-  session: { id: string; mode: SessionConfig["mode"]; workspace_id: string | null },
+  session: { id: string } & Pick<SessionConfig, "mode" | "permission_mode" | "workspace_id">,
   status: Run["status"],
   created_at: number,
   extra: Partial<Run> = {},
@@ -145,7 +170,7 @@ export function run(
     pending_call_count: 0,
     message_index: 0,
     mode: session.mode,
-    permission_mode: "supervised",
+    permission_mode: session.permission_mode,
     ...(session.workspace_id === null ? {} : { workspace_id: session.workspace_id }),
     inference_retries: 0,
     context_trimmed_messages: 0,

@@ -13,7 +13,7 @@ import { checkpointsHandlers } from "./checkpoints";
 import { cleanupHandlers } from "./cleanup";
 import { conversationHandlers } from "./conversation";
 import { conversationMetaHandlers } from "./conversationMeta";
-import { liveConversations } from "./conversationRecords";
+import { liveRecords } from "./conversationRecords";
 import { daemonHandlers } from "./daemon";
 import { driveCommands, requireDaemon } from "./drive";
 import { eventsHandlers } from "./events";
@@ -57,7 +57,7 @@ export type DesktopHost = {
   lockVault: () => void;
   /** Answer `method` with `result` from now on. */
   respond: <M extends RpcMethod>(method: M, result: RpcResult<M>) => void;
-  /** Stream and finish the runs that messages start. */
+  /** Move runs along: stream their output, go on after an approval, and end them. */
   chat: ChatScript;
 };
 
@@ -73,7 +73,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     theme: options.theme ?? "dark",
     empty,
     vault: scenario === "setup" ? "missing" : scenario === "locked" ? "locked" : "unlocked",
-    conversations: empty ? [] : liveConversations(),
+    ...(empty ? { conversations: [], pendingCalls: new Map() } : liveRecords()),
     events: createEventLog(sink, () => state.vault === "unlocked"),
   };
   const chat = createChat(state);
