@@ -10,6 +10,7 @@ use std::{
     net::{TcpListener, TcpStream},
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 #[cfg(unix)]
 use std::{
@@ -179,6 +180,28 @@ fn real_omp_completes_two_turns() {
     for text in ["first question", "Working.", "Answer 1.", "second question"] {
         assert!(last.contains(text), "{text}");
     }
+}
+/// OMP moves a command to the background after a minute unless told not to,
+/// and says nothing about it from then on.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7, and takes two minutes"]
+fn real_omp_finishes_a_long_command_that_prints() {
+    let limit = Duration::from_secs(40);
+    let server = serve(vec![(
+        "bash",
+        json!({"command":"for n in $(seq 23); do echo step $n; sleep 5; done; echo finished > long.txt","timeout":0,"i":"Build"}),
+    )]);
+    let omp = real(&server).idle_after(limit);
+    let mut request = omp.request("Build it");
+    request.model = Some("local/local-1".into());
+    let started = Instant::now();
+    assert_eq!(omp.run(&request).unwrap().0, "Working.\n\nAnswer 1.");
+    println!("completed after {} s", started.elapsed().as_secs());
+    assert!(started.elapsed() > Duration::from_secs(60) + limit);
+    assert!(omp.workspace.join("long.txt").is_file());
+    // The model saw the output of the whole command.
+    let requests = server.requests.lock().unwrap();
+    assert!(requests.last().unwrap().1.to_string().contains("step 23"));
 }
 /// A project that brings something to run in each place OMP and Claude Code
 /// look. Whatever runs leaves a file named after it in `marks`.

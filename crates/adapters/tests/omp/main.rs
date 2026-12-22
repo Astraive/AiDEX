@@ -188,6 +188,9 @@ fn a_projects_extensions_stay_off() {
             "mcp": {"enableProjectConfig": false},
             "debug": {"enabled": false},
             "task": {"maxRecursionDepth": 0},
+            "async": {"enabled": false},
+            "bash": {"autoBackground": {"enabled": false}},
+            "launch": {"enabled": false},
         })
     );
     // OMP starts in an empty folder of the launch, never in the project.

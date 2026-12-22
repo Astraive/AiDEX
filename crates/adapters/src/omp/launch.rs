@@ -42,6 +42,12 @@ pub(crate) fn launch(
             "debug": {"enabled": false},
             // A depth of 0 means no subagents.
             "task": {"maxRecursionDepth": 0},
+            // Every command stays in the foreground. OMP reports nothing
+            // while one runs in the background, so AiDEX could not tell it
+            // from one that hangs, and a turn ends the whole process anyway.
+            "async": {"enabled": false},
+            "bash": {"autoBackground": {"enabled": false}},
+            "launch": {"enabled": false},
         })
         .to_string(),
     )
