@@ -5,8 +5,8 @@ use std::fmt;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 use crate::{
-    ActionPattern, DomainPattern, ModelLocality, NetworkKind, PathClass, PolicyError, ShellRisk,
-    Verdict,
+    ActionPattern, DomainPattern, ModelLocality, NetworkKind, PathClass, PolicyError,
+    ShellPlatform, ShellRisk, Verdict,
     facts::{Facts, NetworkFact},
     macros::string_enum,
 };
@@ -141,6 +141,8 @@ pub struct Conditions {
     pub only_programs: Vec<String>,
     /// At least one program the command runs is one of these (for deny rules).
     pub any_programs: Vec<String>,
+    /// The command line is for this platform (built-in rules only; not in documents).
+    pub platform: Option<ShellPlatform>,
     pub hosts: Vec<DomainPattern>,
     pub network_kinds: Vec<NetworkKind>,
     pub model_locality: Option<ModelLocality>,
@@ -190,6 +192,7 @@ impl Conditions {
             && self.max_risk.is_none()
             && self.only_programs.is_empty()
             && self.any_programs.is_empty()
+            && self.platform.is_none()
         {
             return true;
         }
@@ -199,7 +202,9 @@ impl Conditions {
         let listed = |names: &[String], program: &String| {
             names.iter().any(|name| name.eq_ignore_ascii_case(program))
         };
-        self.min_risk.is_none_or(|min| command.risk >= min)
+        self.platform
+            .is_none_or(|platform| facts.platform() == Some(platform))
+            && self.min_risk.is_none_or(|min| command.risk >= min)
             && self.max_risk.is_none_or(|max| command.risk <= max)
             && (self.only_programs.is_empty()
                 || (!command.programs.is_empty()

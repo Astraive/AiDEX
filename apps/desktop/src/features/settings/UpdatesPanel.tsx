@@ -2,7 +2,6 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { Dialog, KeyValueList, Notice, SectionHeader, SettingRow } from "@aidex/ui/components";
 import { RefreshIcon, ShieldCheckIcon } from "@aidex/ui/icons";
 import { Button, Card, Stack, StatusIndicator, Switch, Text, TextField } from "@aidex/ui/primitives";
-import { callUpdate } from "@aidex/client/desktop";
 import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
 import type {
@@ -82,7 +81,7 @@ function integrityRows(status: UpdateStatus) {
  * recorded previous version. Every source must be an absolute local path, unsigned packages are never
  * accepted, and apply and rollback re-check what was reviewed before they change anything. A switch
  * takes effect on the next launch. Check, apply, and rollback run on a bridge connection of their own
- * (`callUpdate`); when one stops waiting while AiDEX Core is still working, the page follows the update
+ * (`LONG_RPC_METHODS`); when one stops waiting while AiDEX Core is still working, the page follows the update
  * journal until it ends instead of reporting a failure.
  */
 export function UpdatesPanel() {
@@ -179,7 +178,7 @@ export function UpdatesPanel() {
           "Enter the absolute path of a package or release folder on this computer. URLs, relative paths, and network shares are not supported; copy a shared package to this computer first.",
         );
       }
-      const report = await callUpdate("update.check", {
+      const report = await call("update.check", {
         source: path,
         allow_downgrade: allowDowngrade,
         allow_unsigned: false,
@@ -194,14 +193,14 @@ export function UpdatesPanel() {
       const refusal = applySelectionReason(checked, status.data?.target, pending);
       if (refusal || !checked) throw new Error(refusal ?? "Check a signed package first.");
       const params = { source: checked.package, allow_downgrade: allowDowngrade, allow_unsigned: false };
-      const refreshed = await callUpdate("update.check", params);
+      const refreshed = await call("update.check", params);
       if (!current()) return;
       if (!sameCandidate(checked, refreshed)) {
         setChecked(refreshed);
         closeReview();
         throw new Error("The package changed since you reviewed it. Review the new check result before applying it.");
       }
-      const report = await runOperation("apply", () => callUpdate("update.apply", params));
+      const report = await runOperation("apply", () => call("update.apply", params));
       if (!current()) return;
       setResult(report);
       setChecked(undefined);
@@ -225,7 +224,7 @@ export function UpdatesPanel() {
         closeReview();
         throw new Error("The previous version or the update state changed. Review the rollback again.");
       }
-      const report = await runOperation("rollback", () => callUpdate("update.rollback", { allow_unsigned: false }));
+      const report = await runOperation("rollback", () => call("update.rollback", { allow_unsigned: false }));
       if (!current()) return;
       setResult(report);
       setChecked(undefined);

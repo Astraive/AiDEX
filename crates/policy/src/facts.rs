@@ -2,6 +2,7 @@
 
 use crate::{
     Action, Intent, ModelLocality, NetworkTarget, PathScope, SecretUse, ShellClassification,
+    ShellPlatform,
 };
 
 /// Destination knowledge for one unit.
@@ -31,6 +32,11 @@ impl<'a> Facts<'a> {
             .command
             .as_ref()
             .map(|command| command.classification())
+    }
+
+    pub fn platform(&self) -> Option<ShellPlatform> {
+        let command = self.intent.attributes.command.as_ref()?;
+        Some(command.platform())
     }
 
     pub fn secret(&self) -> Option<&'a SecretUse> {

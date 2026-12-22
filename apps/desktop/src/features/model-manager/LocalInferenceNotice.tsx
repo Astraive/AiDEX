@@ -2,9 +2,9 @@ import { useState } from "react";
 import { Notice } from "@aidex/ui/components";
 import { Button, Stack, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
-import { toAidexError } from "@aidex/client/errors";
 import type { InferenceStatus } from "@aidex/client/dto/inference";
 import { useNavigation } from "../../app/providers/navigation";
+import { inferenceFailure } from "./inferenceFailure";
 
 export function LocalInferenceNotice({
   status,
@@ -59,7 +59,7 @@ export function LocalInferenceNotice({
                     onRefresh();
                     await start;
                   })
-                  .catch((caught) => setError(toAidexError(caught).message))
+                  .catch((caught) => setError(inferenceFailure(caught).message))
                   .finally(() => {
                     setRetrying(false);
                     onRefresh();

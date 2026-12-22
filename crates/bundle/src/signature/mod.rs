@@ -123,6 +123,20 @@ pub fn sign_manifest(manifest_bytes: &[u8], key: &KeyPair) -> BundleSignature {
 /// Read `bundle.sig` from a bundle directory: `Ok(None)` when there is none. A link,
 /// a non-file, an oversized or malformed file is a [`SignatureError::Malformed`].
 pub fn read_signature(bundle_dir: &Path) -> Result<Option<BundleSignature>, BundleError> {
+    let Some(bytes) = read_signature_bytes(bundle_dir)? else {
+        return Ok(None);
+    };
+    BundleSignature::from_json(&bytes)
+        .map(Some)
+        .map_err(|error| BundleError::Signature {
+            bundle: bundle_dir.to_path_buf(),
+            error: SignatureError::Malformed(error),
+        })
+}
+
+/// The unparsed bytes of `bundle.sig` (never read through a link): `Ok(None)` when
+/// there is none.
+pub(crate) fn read_signature_bytes(bundle_dir: &Path) -> Result<Option<Vec<u8>>, BundleError> {
     let path = bundle_dir.join(SIGNATURE_FILE_NAME);
     let malformed = |reason: String| BundleError::Signature {
         bundle: bundle_dir.to_path_buf(),
@@ -150,12 +164,7 @@ pub fn read_signature(bundle_dir: &Path) -> Result<Option<BundleSignature>, Bund
     File::open(&path)
         .and_then(|file| file.take(MAX_SIGNATURE_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| BundleError::io(format!("cannot read `{}`", path.display()), error))?;
-    BundleSignature::from_json(&bytes)
-        .map(Some)
-        .map_err(|error| BundleError::Signature {
-            bundle: bundle_dir.to_path_buf(),
-            error: SignatureError::Malformed(error),
-        })
+    Ok(Some(bytes))
 }
 
 /// Atomically write `bundle.sig` into a bundle directory.

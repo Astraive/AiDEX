@@ -133,7 +133,7 @@ Both HTTP adapters keep the last successful listing for `HttpOptions::model_cach
 
 ## OpenAI-compatible wire behaviour
 
-`base_url` is the API root including its version segment; an empty path becomes `/v1`. Chat always requests streaming (`stream: true`, `stream_options.include_usage`) and also accepts a plain JSON completion. Tools map to `tools`/`tool_choice` (`function` type), JSON-schema output to `response_format: {type: "json_schema", json_schema: {name, schema, strict}}`, which llama-server enforces with grammar-constrained decoding. Discovery reads `/models` (`{"data": [...]}` or a top-level array, as Together returns) and the vendor metadata described under [Model discovery](#model-discovery); llama.cpp's `meta.n_ctx_train` can exceed the server's configured context, and such overflows surface as `ContextOverflow`. Error bodies are parsed only for `code`/`type`, `n_ctx`, and `n_prompt_tokens` (llama-server's `exceed_context_size_error`, OpenAI's `context_length_exceeded`).
+`base_url` is the API root including its version segment; an empty path becomes `/v1`. Chat always requests streaming (`stream: true`, `stream_options.include_usage`) and also accepts a plain JSON completion. Tools map to `tools`/`tool_choice` (`function` type), JSON-schema output to `response_format: {type: "json_schema", json_schema: {name, schema, strict}}`, which llama-server enforces with grammar-constrained decoding. Discovery reads `/models` (`{"data": [...]}` or a top-level array, as Together returns) and the vendor metadata described under [Model discovery](#model-discovery); llama.cpp's `meta.n_ctx_train` can exceed the server's configured context, and such overflows surface as `ContextOverflow`. Error bodies are parsed only for `code`/`type`, `n_ctx`, and `n_prompt_tokens` (llama-server's `exceed_context_size_error`, OpenAI's `context_length_exceeded`). An error reported inside an open stream (also by OpenAI Responses, as `response.failed` or a top-level `error` event) is classified by its `code`/`type` like the HTTP response it replaces: overflows are `ContextOverflow`, rate and quota limits `RateLimited`, rejected credentials `Unauthorized`, unknown models `ModelNotFound`, and `invalid_*` codes a non-retryable `Http` 400; only unrecognized failures stay a retryable `Http` 500.
 
 ## Image and PDF parts
 
@@ -219,8 +219,11 @@ Requests map text, assistant function calls, tool results, tool schemas/choices,
 token limits, temperature and supported structured output into each protocol.
 Responses and Anthropic assemble split function argument events; Gemini maps
 complete `functionCall` objects; Bedrock assembles tool-use input fragments.
-Noncompatible endpoints must actually return their streaming protocol. Malformed,
-CRC-corrupt, incomplete and invalid tool JSON responses fail explicitly.
+Noncompatible endpoints must actually return their streaming protocol. A refusal
+(Responses `response.refusal.delta`, Chat Completions `refusal`) is delivered as
+the reply's text with `ContentFilter`. A tool
+call that completes without any arguments yields `"{}"` on every protocol.
+Malformed, CRC-corrupt, incomplete and invalid tool JSON responses fail explicitly.
 
 OpenAI Responses also accepts the ChatGPT plan-token model catalog's
 `models`/`slug` envelope, displaying only entries with `visibility: "list"`

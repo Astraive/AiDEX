@@ -630,7 +630,12 @@ impl McpSupervisor {
                     state.notes = listing.notes;
                     slot.logs.push(LogStream::Client, "refreshed the tool list");
                 }
-                Err(error) => return Err(self.record_failure(&slot, client, error)),
+                Err(error) => {
+                    // The announced change is still unread: the next request
+                    // refreshes again instead of trusting the old list.
+                    client.mark_tools_changed();
+                    return Err(self.record_failure(&slot, client, error));
+                }
             }
         }
         let tools = lock(&slot.state).tools.clone();

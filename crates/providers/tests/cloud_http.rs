@@ -679,3 +679,173 @@ fn responses_discovery_retains_context_metadata_and_custom_overrides() {
     assert_eq!(found.context_window, 32768);
     assert_eq!(found.source, CapabilitySource::Discovered);
 }
+
+#[test]
+fn anthropic_tool_call_without_arguments_yields_an_empty_object() {
+    let start = r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call1","name":"list","input":{}}}"#;
+    let blank = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}"#;
+    let stop = r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":7}}"#;
+    let cut = r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":7}}"#;
+    let end = r#"{"type":"message_stop"}"#;
+    for events in [vec![start, blank, stop, end], vec![start, stop, end]] {
+        let server = FakeServer::start(vec![Reply::sse(&events)]);
+        let result = provider("anthropic", &server)
+            .chat(&request(), &mut |_| {}, &CancelToken::new())
+            .unwrap();
+        assert_eq!(result.message.tool_calls[0].arguments, "{}");
+        assert_eq!(result.finish_reason, FinishReason::ToolCalls);
+    }
+    // Cut off before its arguments: never a call the model did not finish.
+    let refused =
+        r#"{"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":7}}"#;
+    let open = r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call1","name":"list","arguments":""}}"#;
+    let filtered = r#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}}"#;
+    let declined = r#"{"type":"response.refusal.delta","delta":"no"}"#;
+    let completed = r#"{"type":"response.completed","response":{"status":"completed"}}"#;
+    for (kind, events) in [
+        ("anthropic", vec![start, cut, end]),
+        ("anthropic", vec![start, refused, end]),
+        ("openai-responses", vec![open, filtered]),
+        ("openai-responses", vec![open, declined, completed]),
+    ] {
+        let server = FakeServer::start(vec![Reply::sse(&events)]);
+        let error = provider(kind, &server)
+            .chat(&request(), &mut |_| {}, &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(error.kind(), ProviderErrorKind::Protocol, "{events:?}");
+    }
+}
+
+#[test]
+fn gemini_function_call_without_args_yields_an_empty_object_and_replays() {
+    for part in [
+        json!({"functionCall":{"id":"call1","name":"list"},"thoughtSignature":"c2ln"}),
+        json!({"functionCall":{"id":"call1","name":"list","args":null}}),
+    ] {
+        let first =
+            json!({"candidates":[{"content":{"parts":[part.clone()]},"finishReason":"STOP"}]})
+                .to_string();
+        let server = FakeServer::start(vec![
+            Reply::sse(&[&first]),
+            Reply::sse(&[
+                r#"{"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}]}"#,
+            ]),
+        ]);
+        let p = provider("gemini", &server);
+        let assistant = p
+            .chat(&request(), &mut |_| {}, &CancelToken::new())
+            .unwrap()
+            .message;
+        assert_eq!(assistant.tool_calls[0].arguments, "{}");
+        let continuation = ChatRequest::new(
+            ModelId::new("fixture-model").unwrap(),
+            vec![
+                ChatMessage::user("hello"),
+                assistant,
+                ChatMessage::tool_result("call1", "none"),
+            ],
+        );
+        p.chat(&continuation, &mut |_| {}, &CancelToken::new())
+            .unwrap();
+        assert_eq!(server.requests()[1].json()["contents"][1]["parts"][0], part);
+    }
+}
+
+#[test]
+fn in_stream_errors_keep_their_meaning() {
+    for (code, kind, retryable) in [
+        (
+            "context_length_exceeded",
+            ProviderErrorKind::ContextOverflow,
+            false,
+        ),
+        ("rate_limit_exceeded", ProviderErrorKind::RateLimited, true),
+        ("invalid_prompt", ProviderErrorKind::Http, false),
+        ("invalid_api_key", ProviderErrorKind::Unauthorized, false),
+        ("model_not_found", ProviderErrorKind::ModelNotFound, false),
+        ("server_error", ProviderErrorKind::Http, true),
+        ("private-prompt", ProviderErrorKind::Http, true),
+    ] {
+        let error = json!({"code":code,"message":"private-prompt"});
+        for event in [
+            json!({"type":"response.failed","response":{"status":"failed","error":error}}),
+            json!({"type":"error","code":code,"message":"private-prompt","param":null}),
+            json!({"type":"error","error":error}),
+        ] {
+            let server = FakeServer::start(vec![Reply::sse(&[&event.to_string()])]);
+            let failure = provider("openai-responses", &server)
+                .chat(&request(), &mut |_| {}, &CancelToken::new())
+                .unwrap_err();
+            assert_eq!(failure.kind(), kind, "{event}");
+            assert_eq!(failure.is_retryable(), retryable, "{event}");
+            assert!(!format!("{failure} {failure:?}").contains("private-prompt"));
+        }
+    }
+    // Without a code, the message still identifies an overflow.
+    let server = FakeServer::start(vec![Reply::sse(&[
+        r#"{"type":"error","code":null,"message":"Your input exceeds the context window of this model."}"#,
+    ])]);
+    let failure = provider("openai-responses", &server)
+        .chat(&request(), &mut |_| {}, &CancelToken::new())
+        .unwrap_err();
+    assert_eq!(failure.kind(), ProviderErrorKind::ContextOverflow);
+}
+
+#[test]
+fn responses_refusals_and_content_filtered_replies_are_reported() {
+    let usage = json!({"input_tokens":5,"output_tokens":7});
+    let incomplete = |reason: &str| json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":reason},"usage":usage}});
+    for (delta, end, finish) in [
+        (
+            json!({"type":"response.refusal.delta","delta":"I can't help with that."}),
+            json!({"type":"response.completed","response":{"status":"completed","usage":usage}}),
+            FinishReason::ContentFilter,
+        ),
+        (
+            json!({"type":"response.output_text.delta","delta":"I can't help with that."}),
+            incomplete("content_filter"),
+            FinishReason::ContentFilter,
+        ),
+        (
+            json!({"type":"response.output_text.delta","delta":"I can't help with that."}),
+            incomplete("max_output_tokens"),
+            FinishReason::Length,
+        ),
+    ] {
+        let server = FakeServer::start(vec![Reply::sse(&[&delta.to_string(), &end.to_string()])]);
+        let mut events = Vec::new();
+        let result = provider("openai-responses", &server)
+            .chat(
+                &request(),
+                &mut |e| events.push(e.clone()),
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(result.message.content, "I can't help with that.");
+        assert_eq!(result.finish_reason, finish, "{end}");
+        assert_eq!(result.usage.completion_tokens, Some(7), "{end}");
+        assert!(matches!(&events[0], StreamEvent::TextDelta { text } if !text.is_empty()));
+    }
+}
+
+#[test]
+fn chat_completions_refusals_are_reported() {
+    let events = [
+        r#"{"choices":[{"delta":{"content":null,"refusal":"I can't help with that."}}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        "[DONE]",
+    ];
+    let plain = r#"{"choices":[{"message":{"content":null,"refusal":"I can't help with that."},"finish_reason":"stop"}]}"#;
+    for (kind, reply) in [
+        ("openai-compatible", Reply::sse(&events)),
+        ("openai-compatible", Reply::Json(200, plain.into())),
+        ("azure-openai", Reply::sse(&events)),
+    ] {
+        let server = FakeServer::start(vec![reply]);
+        let result = provider(kind, &server)
+            .chat(&request(), &mut |_| {}, &CancelToken::new())
+            .unwrap();
+        assert_eq!(result.message.content, "I can't help with that.", "{kind}");
+        assert_eq!(result.finish_reason, FinishReason::ContentFilter, "{kind}");
+    }
+}

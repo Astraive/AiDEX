@@ -15,6 +15,7 @@ use crate::{
     digest::sha256_hex,
     fsutil::sync_dir,
     path::version_dir_name,
+    signature::read_signature_bytes,
     verify::{read_manifest_bytes, verify_files},
 };
 
@@ -74,9 +75,12 @@ impl CommitPlan {
 
 /// Choose the version directory for a verified bundle: `<version>-<target>` when free,
 /// a verified identical copy when one exists, otherwise a digest-suffixed name, so a
-/// committed directory is never modified.
+/// committed directory is never modified. A copy is identical only if its `bundle.sig`
+/// is too: file verification does not cover the signature, and reusing a copy whose
+/// signature is missing, damaged, or outdated would discard the staged one.
 pub fn plan_commit(versions: &Path, bundle: &VerifiedBundle) -> Result<CommitPlan, BundleError> {
     let manifest = &bundle.manifest;
+    let signature = read_signature_bytes(&bundle.dir)?;
     let base = version_dir_name(&manifest.version, manifest.target);
     let suffixed = format!("{base}-{}", &bundle.manifest_sha256[..12]);
     let candidates = std::iter::once(base)
@@ -96,11 +100,13 @@ pub fn plan_commit(versions: &Path, bundle: &VerifiedBundle) -> Result<CommitPla
             }
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
                 let identical = read_manifest_bytes(&destination)
-                    .is_ok_and(|bytes| sha256_hex(&bytes) == bundle.manifest_sha256);
+                    .is_ok_and(|bytes| sha256_hex(&bytes) == bundle.manifest_sha256)
+                    && read_signature_bytes(&destination)
+                        .is_ok_and(|installed| installed == signature);
                 if identical && verify_files(&destination, manifest, VerifyScope::All).is_ok() {
                     return Ok(CommitPlan::Reuse(name));
                 }
-                // A different build, or a damaged copy: leave it and try the next name.
+                // A different build or signature, or a damaged copy: leave it and try the next name.
             }
             Ok(_) => {}
         }
