@@ -11,8 +11,16 @@ export function approvalsHandlers(state: DesktopState): Handlers<ApprovalsMethod
         .flatMap((session) => session.approvals)
         .filter(({ status }) => !params?.status || status === params.status)
         .filter(({ run_id }) => !params?.run_id || run_id === params.run_id);
-      const { items, total, page } = pageOf(all, params);
-      return { approvals: items, total_approvals: total, ...page };
+      // Without an offset the last page, which holds the newest.
+      const limit = params?.limit ?? 100;
+      const offset = params?.offset ?? Math.max(0, all.length - limit);
+      const { items, total, page } = pageOf(all, { offset, limit });
+      return {
+        approvals: items,
+        total_approvals: total,
+        ...page,
+        truncated: page.truncated || offset > 0,
+      };
     },
     ...whileUnlocked<Handlers<ApprovalsMethods>>(state, {
       "approval.respond": ({ id, approved }) => {

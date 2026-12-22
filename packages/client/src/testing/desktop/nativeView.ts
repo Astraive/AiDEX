@@ -1,0 +1,197 @@
+// What the daemon sends of a conversation (crates/aidexd/src/methods/native_view.rs): records are
+// written whole and trimmed here to the same limits, so the page meets what a real drive returns.
+import type {
+  Approval,
+  Message,
+  Run,
+  SessionConfig,
+  SessionDetail,
+  ToolCall,
+} from "../../dto/sessions";
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+export const bytesOf = (text: string): number => encoder.encode(text).length;
+
+/** The longest start of `text` that fits `limit` bytes and ends on a whole character. */
+function prefix(text: string, limit: number): string {
+  const bytes = encoder.encode(text);
+  if (bytes.length <= limit) return text;
+  let end = limit;
+  while ((bytes[end] & 0xc0) === 0x80) end -= 1;
+  return decoder.decode(bytes.subarray(0, end));
+}
+
+/** `value` within the limits of one approval, and whether anything was left out. */
+function bounded(value: unknown): { value: unknown; cut: boolean } {
+  let nodes = 0;
+  let cut = false;
+  const text = (whole: string, limit: number) => {
+    const kept = prefix(whole, limit);
+    cut ||= kept !== whole;
+    return kept;
+  };
+  const first = <T>(items: T[], limit: number) => {
+    cut ||= items.length > limit;
+    return items.slice(0, limit);
+  };
+  const visit = (item: unknown, depth: number): unknown => {
+    nodes += 1;
+    if (depth >= 4 || nodes >= 64) {
+      cut = true;
+      return "[truncated]";
+    }
+    if (typeof item === "string") return text(item, 512);
+    if (Array.isArray(item)) return first(item, 8).map((entry) => visit(entry, depth + 1));
+    if (typeof item !== "object" || item === null) return item;
+    const entries = Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1));
+    return Object.fromEntries(
+      first(entries, 16).map(([key, entry]) => [text(key, 96), visit(entry, depth + 1)]),
+    );
+  };
+  return { value: visit(value, 0), cut };
+}
+
+export function message(
+  index: number,
+  role: Message["role"],
+  content: string,
+  { calls = [], answers = null }: { calls?: ToolCall[]; answers?: string | null } = {},
+): Message {
+  const kept = prefix(content, 4096);
+  return {
+    original_index: index,
+    role,
+    content: kept,
+    content_bytes: bytesOf(content),
+    content_truncated: kept !== content,
+    tool_calls: calls.slice(0, 4),
+    tool_calls_total: calls.length,
+    tool_calls_truncated: calls.length > 4,
+    tool_call_id: answers,
+  };
+}
+
+export function call(id: string, name: string, args: unknown): ToolCall {
+  const whole = JSON.stringify(args);
+  const kept = prefix(whole, 1024);
+  return {
+    id,
+    name,
+    arguments: kept,
+    arguments_bytes: bytesOf(whole),
+    arguments_truncated: kept !== whole,
+    provider_metadata_omitted: false,
+  };
+}
+
+/** A project tool's result as history stores it: `ToolOutput` of crates/tools. */
+export const toolOutput = (
+  summary: string,
+  content: unknown,
+  extra: Record<string, unknown> = {},
+): string => JSON.stringify({ summary, content, diff: null, changes: [], warnings: [], ...extra });
+
+/** A request waiting for an answer, whose `args` and `preview` are given whole. */
+export function approval(
+  id: string,
+  run_id: string,
+  tool_name: string,
+  args: unknown,
+  preview: unknown,
+): Approval {
+  const request = bounded(args);
+  const shown = bounded(preview);
+  return {
+    id,
+    run_id,
+    tool_name,
+    arguments: request.value,
+    arguments_bytes: bytesOf(JSON.stringify(args)),
+    arguments_truncated: request.cut,
+    fingerprint: `${id}-fingerprint`,
+    status: "pending",
+    preview: shown.value,
+    preview_truncated: shown.cut,
+    runtime_id: null,
+    runtime_request_id: null,
+    runtime_ref_omitted: false,
+  };
+}
+
+export function run(
+  id: string,
+  session: { id: string; mode: SessionConfig["mode"]; workspace_id: string | null },
+  status: Run["status"],
+  created_at: number,
+  extra: Partial<Run> = {},
+): Run {
+  return {
+    id,
+    session_id: session.id,
+    parent_run_id: null,
+    status,
+    steps: 4,
+    error: null,
+    error_truncated: false,
+    created_at,
+    updated_at: created_at,
+    effective_max_tokens: 4096,
+    estimated_input_tokens: 18_240,
+    model_used: "anthropic/claude-sonnet",
+    has_runtime_ref: false,
+    transcript_omitted: false,
+    pending_call_count: 0,
+    message_index: 0,
+    mode: session.mode,
+    permission_mode: "supervised",
+    ...(session.workspace_id === null ? {} : { workspace_id: session.workspace_id }),
+    inference_retries: 0,
+    context_trimmed_messages: 0,
+    ...extra,
+  };
+}
+
+export type Contents = Partial<
+  Pick<SessionDetail, "messages" | "runs" | "approvals" | "checkpoints" | "task_graphs">
+>;
+
+/** A conversation with its totals filled in. */
+export function conversation(
+  id: string,
+  config: SessionConfig,
+  created_at: number,
+  { messages = [], runs = [], approvals = [], checkpoints = [], task_graphs = [] }: Contents = {},
+): SessionDetail {
+  return {
+    runtime_id: null,
+    max_steps: 16,
+    max_tokens: 4096,
+    instructions: "",
+    fallback_model: null,
+    ...config,
+    id,
+    pinned: false,
+    created_at,
+    messages,
+    messages_offset: 0,
+    total_messages: messages.length,
+    messages_truncated: false,
+    next_message_offset: null,
+    runs,
+    total_runs: runs.length,
+    runs_truncated: false,
+    task_graphs,
+    total_task_graphs: task_graphs.length,
+    task_graphs_truncated: false,
+    approvals,
+    total_approvals: approvals.length,
+    approvals_truncated: false,
+    checkpoints,
+    total_checkpoints: checkpoints.length,
+    checkpoints_truncated: false,
+    runtime_ref_omitted: false,
+    commands_omitted: true,
+  };
+}

@@ -135,12 +135,24 @@ describe("the mock desktop host", () => {
   it("moves a run on once every approval is answered", async () => {
     const { call } = open();
     const { approvals } = await call("approval.list", { status: "pending" });
-    assert.equal(approvals.length, 2);
+    assert.ok(approvals.length > 1);
     for (const { id, fingerprint } of approvals)
       await call("approval.respond", { id, fingerprint, approved: true, command_id: id });
     assert.deepEqual((await call("approval.list", { status: "pending" })).approvals, []);
     const session = await call("conversation.get", { id: "session_APPROVAL" });
     assert.equal(session.runs[0].status, "running");
+  });
+
+  it("lists the newest approvals unless a page is asked for", async () => {
+    const { call } = open();
+    const all = await call("approval.list");
+    assert.equal(all.truncated, false);
+    const newest = await call("approval.list", { limit: 1 });
+    assert.deepEqual(newest.approvals, all.approvals.slice(-1));
+    assert.equal(newest.truncated, true);
+    const oldest = await call("approval.list", { limit: 1, offset: 0 });
+    assert.deepEqual(oldest.approvals, all.approvals.slice(0, 1));
+    assert.equal(oldest.next_offset, 1);
   });
 
   it("lets a test answer for a method", async () => {

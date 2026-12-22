@@ -49,7 +49,7 @@ The exports are served on `AIDEX_E2E_PORT` (default `3313`) as `desktop.localhos
 
 - **Scenarios** are listed in `src/testing/<app>/options.ts`: `await open({ scenario: "locked" })`.
 - **Handlers** live in one file per domain and are typed against `RpcMethods`, so a changed method or DTO fails `check`. A method without a handler logs an error and fails the test that called it: add the handler with the method.
-- **Records** opened by `routes.spec.ts` come from the `live` scenario. A new page is picked up from `pageTitles`; add its record ids there when it shows one.
+- **Records** opened by `routes.spec.ts` come from the `live` scenario. A new page is picked up from `pageTitles`; add its record ids there when it shows one. Write conversation records with the builders of `src/testing/desktop/nativeView.ts`: they cut long messages, arguments and previews to the daemon's limits and set the `truncated` flags.
 - **The running host** is `window.__AIDEX_MOCK_HOST__`. Use `emit(event, scope)` for any daemon event, `chat.stream(runId, text)` and `chat.finish(runId, …)` for a run, `endSubscriptions(reason)` for a dropped connection, `respond(method, result)` for a one-off answer, and `calls` to see what the page asked for.
 
 Specs check behaviour that survives a restyle: landmarks, roles, field states and what the host was asked to do.

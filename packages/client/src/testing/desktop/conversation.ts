@@ -6,7 +6,7 @@ import type {
 } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, pageOf, type Handlers } from "../handlers";
-import { conversation } from "./conversationRecords";
+import { conversation } from "./nativeView";
 import { sandbox } from "./drive";
 import { requireVault, whileUnlocked, type DesktopState } from "./state";
 

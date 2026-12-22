@@ -1,126 +1,17 @@
 // The conversations of the `live` drive, one per state a conversation can be in.
-import type {
-  Approval,
-  Checkpoint,
-  Message,
-  Run,
-  SessionConfig,
-  SessionDetail,
-  ToolCall,
-} from "../../dto/sessions";
 import type { ArtifactMeta } from "../../dto/artifacts";
+import type { Checkpoint, Message, Run, SessionConfig, SessionDetail } from "../../dto/sessions";
+import { pendingApprovals, requestedCalls } from "./approvalRecords";
+import {
+  bytesOf,
+  call,
+  conversation,
+  message,
+  run,
+  toolOutput as output,
+  type Contents,
+} from "./nativeView";
 import { msAgo, NOW } from "./state";
-
-const bytesOf = (text: string): number => new TextEncoder().encode(text).length;
-
-export function message(
-  index: number,
-  role: Message["role"],
-  content: string,
-  { calls = [], answers = null }: { calls?: ToolCall[]; answers?: string | null } = {},
-): Message {
-  return {
-    original_index: index,
-    role,
-    content,
-    content_bytes: bytesOf(content),
-    content_truncated: false,
-    tool_calls: calls,
-    tool_calls_total: calls.length,
-    tool_calls_truncated: false,
-    tool_call_id: answers,
-  };
-}
-
-const call = (id: string, name: string, args: unknown): ToolCall => {
-  const text = JSON.stringify(args);
-  return {
-    id,
-    name,
-    arguments: text,
-    arguments_bytes: bytesOf(text),
-    arguments_truncated: false,
-    provider_metadata_omitted: false,
-  };
-};
-
-/** A project tool's result as history stores it: `ToolOutput` of crates/tools. */
-const output = (summary: string, content: unknown, extra: Record<string, unknown> = {}): string =>
-  JSON.stringify({ summary, content, diff: null, changes: [], warnings: [], ...extra });
-
-export function run(
-  id: string,
-  session: { id: string; mode: SessionConfig["mode"]; workspace_id: string | null },
-  status: Run["status"],
-  created_at: number,
-  extra: Partial<Run> = {},
-): Run {
-  return {
-    id,
-    session_id: session.id,
-    parent_run_id: null,
-    status,
-    steps: 4,
-    error: null,
-    error_truncated: false,
-    created_at,
-    updated_at: created_at,
-    effective_max_tokens: 4096,
-    estimated_input_tokens: 18_240,
-    model_used: "anthropic/claude-sonnet",
-    has_runtime_ref: false,
-    transcript_omitted: false,
-    pending_call_count: 0,
-    message_index: 0,
-    mode: session.mode,
-    permission_mode: "supervised",
-    ...(session.workspace_id === null ? {} : { workspace_id: session.workspace_id }),
-    ...extra,
-  };
-}
-
-type Contents = Partial<
-  Pick<SessionDetail, "messages" | "runs" | "approvals" | "checkpoints" | "task_graphs">
->;
-
-/** A conversation with its totals filled in. */
-export function conversation(
-  id: string,
-  config: SessionConfig,
-  created_at: number,
-  { messages = [], runs = [], approvals = [], checkpoints = [], task_graphs = [] }: Contents = {},
-): SessionDetail {
-  return {
-    runtime_id: null,
-    max_steps: 16,
-    max_tokens: 4096,
-    instructions: "",
-    fallback_model: null,
-    ...config,
-    id,
-    pinned: false,
-    created_at,
-    messages,
-    messages_offset: 0,
-    total_messages: messages.length,
-    messages_truncated: false,
-    next_message_offset: null,
-    runs,
-    total_runs: runs.length,
-    runs_truncated: false,
-    task_graphs,
-    total_task_graphs: task_graphs.length,
-    task_graphs_truncated: false,
-    approvals,
-    total_approvals: approvals.length,
-    approvals_truncated: false,
-    checkpoints,
-    total_checkpoints: checkpoints.length,
-    checkpoints_truncated: false,
-    runtime_ref_omitted: false,
-    commands_omitted: true,
-  };
-}
 
 /** One conversation of the drive, with a single root run in `status`. */
 function record(
@@ -170,26 +61,6 @@ export async function withAuth(req, next) {
   return next(req);
 }
 `;
-const middlewareDiff = `--- a/src/middleware/auth.ts
-+++ b/src/middleware/auth.ts
-@@ -1,10 +1,10 @@
- import { refresh } from "../lib/token";
- 
--export async function withAuth(req, next) {
-+let inflight: Promise<Token> | null = null;
-+
-+export async function withAuth(req: Request, next: Handler) {
-   const token = await current();
--  if (expired(token)) {
--    const fresh = await refresh(token);
--    return next(withToken(req, fresh));
--  }
--  return next(req);
-+  if (!expired(token)) return next(req);
-+  inflight ??= refresh(token).finally(() => (inflight = null));
-+  return next(withToken(req, await inflight));
- }
-`;
 const BEFORE = "11".repeat(32);
 const AFTER = "7be1".repeat(16);
 const PATH = "src/middleware/auth.ts";
@@ -203,22 +74,6 @@ const checkpoint: Checkpoint = {
   after_digest: AFTER,
   content_omitted: true,
 };
-
-const approval = (id: string, tool_name: string, args: unknown, preview: unknown): Approval => ({
-  id,
-  run_id: "run_APPROVAL",
-  tool_name,
-  arguments: args,
-  arguments_bytes: bytesOf(JSON.stringify(args)),
-  arguments_truncated: false,
-  fingerprint: `${id}-fingerprint`,
-  status: "pending",
-  preview,
-  preview_truncated: false,
-  runtime_id: null,
-  runtime_request_id: null,
-  runtime_ref_omitted: false,
-});
 
 const planMarkdown = `## Goal
 
@@ -509,7 +364,6 @@ export function liveConversations(): SessionDetail[] {
     },
   );
 
-  const install = { program: "npm", args: ["install", "rate-limiter-flexible"] };
   return [
     { ...agent, pinned: true },
     record("session_CHAT", "Explain exFAT journaling trade-offs", "chat", 48, "completed", null, {
@@ -528,40 +382,12 @@ export function liveConversations(): SessionDetail[] {
           message(
             1,
             "assistant",
-            "I need `rate-limiter-flexible` for a sliding window. Installing it needs your approval.",
-            { calls: [call("p1", "shell_exec", install)] },
+            "I'll use `rate-limiter-flexible` and put it in front of every `/api` route.",
+            { calls: requestedCalls },
           ),
         ],
-        approvals: [
-          approval(
-            "approval_1",
-            "shell_exec",
-            { ...install, command: null, shell: false, cwd: null, timeout_ms: null, stdin: null },
-            null,
-          ),
-          approval(
-            "approval_2",
-            "fs_write",
-            { path: PATH, content: middleware },
-            {
-              files: [
-                {
-                  path: PATH,
-                  kind: "modified",
-                  additions: 6,
-                  deletions: 6,
-                  unified: middlewareDiff,
-                  binary: false,
-                  truncated: false,
-                  before_sha256: BEFORE,
-                  after_sha256: AFTER,
-                },
-              ],
-              files_omitted: 0,
-            },
-          ),
-        ],
-        run: { pending_call_count: 2 },
+        approvals: pendingApprovals("run_APPROVAL"),
+        run: { pending_call_count: requestedCalls.length },
       },
     ),
     record("session_PLAN", "Plan the graph sync feature", "plan", 300, "completed", "wsp_01LATTICE", {

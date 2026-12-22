@@ -4,7 +4,7 @@ import type { Run, RunStatus, SendParams } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, refuse, type Handlers } from "../handlers";
 import { scopeOf } from "./conversation";
-import { message, run } from "./conversationRecords";
+import { message, run } from "./nativeView";
 import { whileUnlocked, type DesktopState } from "./state";
 
 type ChatMethods = Pick<
