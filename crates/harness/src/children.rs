@@ -441,6 +441,16 @@ impl NativeEngine {
                     .filter(|node| node.status == TaskNodeStatus::Pending)
                     .count() as u32;
                 if graph.max_steps.saturating_sub(graph.steps_used) < pending_count {
+                    // A running task may be in the middle of a step it was
+                    // granted, so it ends by itself: its next step past the
+                    // budget is refused. Nothing new starts meanwhile.
+                    if graph
+                        .nodes
+                        .iter()
+                        .any(|node| node.status == TaskNodeStatus::Running)
+                    {
+                        continue;
+                    }
                     self.fail_graph(
                         session_id,
                         &graph.id,

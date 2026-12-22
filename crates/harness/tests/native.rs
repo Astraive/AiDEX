@@ -3390,6 +3390,57 @@ fn graph_and_node_budgets_stop_before_an_extra_workspace_effect() {
 }
 
 #[test]
+fn a_graph_out_of_budget_lets_a_granted_step_finish() {
+    // The worker's model turn and its write use both steps, which leaves none
+    // for the verifier while the write still waits for its approval.
+    let (_drive, ws, e, s, _p, _events) = fixture(
+        vec![
+            graph_call(
+                1,
+                2,
+                serde_json::json!([
+                    {"id":"worker","prompt":"Write a file","role":"worker","depends_on":[],"input_artifacts":[],"step_budget":2},
+                    {"id":"verify","prompt":"Verify the file","role":"verifier","depends_on":["worker"],"input_artifacts":[],"step_budget":1}
+                ]),
+            ),
+            FakeTurn::text("The orchestration request was accepted."),
+            FakeTurn::tool_calls(vec![fs_write_call("granted.txt", "granted effect")]),
+        ],
+        Mode::Agent,
+    );
+    let root = e.start(&s, "write a file", "granted-step", None).unwrap();
+    let running = wait_for_node_status(&e, &s, &root.id, "worker", TaskNodeStatus::Running);
+    let worker = running
+        .nodes
+        .iter()
+        .find_map(|node| node.run_id.clone())
+        .unwrap();
+    assert_eq!(wait(&e, &worker).status, RunStatus::WaitingApproval);
+    // Long enough for the graph to be looked at several times.
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        e.store().run(&worker).unwrap().status,
+        RunStatus::WaitingApproval
+    );
+
+    let approval = e.approvals(Some(&worker)).unwrap().remove(0);
+    e.respond(&approval.id, &approval.fingerprint, true, "granted-write")
+        .unwrap();
+
+    assert_eq!(wait(&e, &root.id).status, RunStatus::Failed);
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("granted.txt")).unwrap(),
+        "granted effect"
+    );
+    let graph = saved_graph(&e, &s, &root.id);
+    assert_eq!(graph.status, TaskGraphStatus::Failed);
+    assert_eq!(graph.steps_used, 2);
+    let verify = graph.nodes.iter().find(|node| node.id == "verify").unwrap();
+    assert_eq!(verify.status, TaskNodeStatus::Failed);
+    assert_eq!(verify.run_id, None);
+}
+
+#[test]
 fn parent_cancellation_cancels_active_graph_children_and_persists_states() {
     let (_drive, _ws, e, s, p, _events) = fixture(
         vec![
