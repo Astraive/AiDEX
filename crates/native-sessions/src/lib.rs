@@ -5,6 +5,7 @@ mod catalog;
 mod fork;
 mod live;
 mod memory;
+mod meta;
 mod runtime;
 mod sealed;
 pub use live::*;
@@ -29,5 +30,6 @@ pub use attachments::{
     UploadTicket, attachment_name, sniff_attachment,
 };
 pub use catalog::{Session, SessionCatalog, SessionError};
+pub use meta::{SessionMeta, SessionUsage, SessionWorktree, VerificationCommand};
 pub use model::*;
 pub use store::{NATIVE_RECORD_KEY_SECRET, SessionStore, StoreError, digest, id, now};

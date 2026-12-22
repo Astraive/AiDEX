@@ -28,12 +28,8 @@ impl BlobDir {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "native".into());
-        let suffix = match domain {
-            Domain::Artifact => "artifacts",
-            Domain::Attachment => "attachments",
-        };
         Self {
-            root: database.with_file_name(format!("{stem}-{suffix}")),
+            root: database.with_file_name(format!("{stem}-{}s", domain.label())),
             domain,
         }
     }
