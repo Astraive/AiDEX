@@ -17,6 +17,7 @@
     "noUnusedParameters": true
   },
   "include": [
+    "e2e",
     "scripts",
     "src"
   ]
