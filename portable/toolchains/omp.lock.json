@@ -72,7 +72,7 @@
     {
       "component": "bun",
       "version": "1.4.2",
-      "spdx": "MIT",
+      "spdx": "NOASSERTION",
       "source": "https://github.com/oven-sh/bun",
       "purl": "pkg:github/oven-sh/bun@bun-v1.4.2",
       "file": "BUN-LICENSE.md",
