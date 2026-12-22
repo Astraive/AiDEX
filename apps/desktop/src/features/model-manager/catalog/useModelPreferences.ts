@@ -4,6 +4,11 @@ import { ErrorKind, toAidexError } from "@aidex/client/errors";
 import type { ModelPreferences } from "@aidex/client/dto/preferences";
 import { useToast } from "../../../app/providers/toast";
 import { useRpc } from "../../../hooks/useRpc";
+import {
+  createModelPreferencesQueue,
+  type ModelPreferencesQueue,
+  type PreferenceEdit,
+} from "./modelPreferencesQueue";
 
 /** Bounds enforced by the daemon (`aidex-preferences::ModelPreferences`). */
 const MAX_FAVORITES = 64;
@@ -22,110 +27,85 @@ export type ModelPreferencesState = {
 };
 
 /**
- * Model picker favorites and hidden models (`model.preferences.*`). Changes apply at once and roll
- * back with a toast when the daemon refuses them; an older daemon without the methods reads as empty.
- * `model.preferences.set` replaces a whole list, so a change is only ever built from lists the daemon
- * returned: while the first read is pending or failed, a change reads them first.
+ * Model picker favorites and hidden models (`model.preferences.*`). Changes apply at once and are saved
+ * one after another (`modelPreferencesQueue.ts`); one the daemon refuses is taken back with a toast. An
+ * older daemon without the methods reads as empty.
  */
 export function useModelPreferences(): ModelPreferencesState {
   const notify = useToast();
   const query = useRpc("model.preferences.get");
+  // The saved lists with every unsaved change applied; null until the daemon's lists are known.
   const [local, setLocal] = useState<ModelPreferences | null>(null);
-  // A fresh answer from the daemon replaces optimistic state.
-  useEffect(() => setLocal(null), [query.data]);
   const current = local ?? query.data ?? EMPTY;
-  const currentRef = useRef(current);
-  currentRef.current = current;
-  // Whether `current` came from the daemon rather than the EMPTY placeholder.
-  const known = local !== null || query.data !== undefined;
-  const knownRef = useRef(known);
-  knownRef.current = known;
-  const baseRequest = useRef<Promise<void> | null>(null);
   const unsupported = query.error?.kind === ErrorKind.methodNotFound;
   const refetch = query.refetch;
 
-  /** Runs `apply` once `currentRef` holds the daemon's lists, reading them first when needed. */
-  const withBase = useCallback(
-    (apply: () => void) => {
+  const createQueue = useCallback(
+    () =>
+      createModelPreferencesQueue({
+        read: () => call("model.preferences.get"),
+        save: (patch) => call("model.preferences.set", patch),
+        onChange: setLocal,
+        onReadError: (caught) =>
+          notify(`Model preferences could not be read: ${toAidexError(caught).message}`, "danger"),
+        onSaveError: (caught) => {
+          notify(`Model preferences were not saved: ${toAidexError(caught).message}`, "danger");
+          refetch();
+        },
+      }),
+    [notify, refetch],
+  );
+  const queueRef = useRef<ModelPreferencesQueue | null>(null);
+  const data = query.data;
+  useEffect(() => {
+    if (data) {
+      queueRef.current ??= createQueue();
+      queueRef.current.refreshed(data);
+      return;
+    }
+    // Another drive, or lists that cannot be read any more: start over.
+    queueRef.current?.close();
+    queueRef.current = null;
+    setLocal(null);
+    // Only a new answer counts: the same one again would undo changes saved since.
+  }, [data]);
+
+  const change = useCallback(
+    (edit: PreferenceEdit) => {
       if (unsupported) {
         notify("Favorites and hidden models need a newer AiDEX Core.", "danger");
         return;
       }
-      if (knownRef.current) {
-        apply();
-        return;
-      }
-      // Concurrent changes share one read and then apply in order on top of each other.
-      baseRequest.current ??= call("model.preferences.get")
-        .then((fresh) => {
-          currentRef.current = fresh;
-          knownRef.current = true;
-          setLocal(fresh);
-          refetch();
-        })
-        .finally(() => {
-          baseRequest.current = null;
-        });
-      baseRequest.current.then(apply, (caught: unknown) =>
-        notify(`Model preferences could not be read: ${toAidexError(caught).message}`, "danger"),
-      );
+      queueRef.current ??= createQueue();
+      queueRef.current.change(edit);
     },
-    [notify, unsupported, refetch],
-  );
-
-  const save = useCallback(
-    (next: ModelPreferences, patch: Partial<ModelPreferences>) => {
-      const previous = currentRef.current;
-      currentRef.current = next;
-      setLocal(next);
-      call("model.preferences.set", patch).then(
-        (saved) => {
-          currentRef.current = saved;
-          setLocal(saved);
-        },
-        (caught: unknown) => {
-          currentRef.current = previous;
-          setLocal(previous);
-          notify(`Model preferences were not saved: ${toAidexError(caught).message}`, "danger");
-          refetch();
-        },
-      );
-    },
-    [notify, refetch],
+    [notify, unsupported, createQueue],
   );
 
   const toggleFavorite = useCallback(
     (key: string) =>
-      withBase(() => {
-        const before = currentRef.current;
-        const has = before.favorite_models.includes(key);
-        const favorite_models = has
-          ? before.favorite_models.filter((entry) => entry !== key)
-          : [...before.favorite_models, key];
-        if (favorite_models.length > MAX_FAVORITES) {
+      change(({ favorite_models }) => {
+        const on = !favorite_models.includes(key);
+        if (on && favorite_models.length >= MAX_FAVORITES) {
           notify(`You can keep up to ${MAX_FAVORITES} favorite models.`, "danger");
-          return;
+          return null;
         }
-        save({ ...before, favorite_models }, { favorite_models });
+        return { list: "favorite_models", key, on };
       }),
-    [notify, save, withBase],
+    [notify, change],
   );
 
   const setHidden = useCallback(
     (key: string, hide: boolean) =>
-      withBase(() => {
-        const before = currentRef.current;
-        if (before.hidden_models.includes(key) === hide) return;
-        const hidden_models = hide
-          ? [...before.hidden_models, key]
-          : before.hidden_models.filter((entry) => entry !== key);
-        if (hidden_models.length > MAX_HIDDEN) {
+      change(({ hidden_models }) => {
+        if (hidden_models.includes(key) === hide) return null;
+        if (hide && hidden_models.length >= MAX_HIDDEN) {
           notify(`You can hide up to ${MAX_HIDDEN} models.`, "danger");
-          return;
+          return null;
         }
-        save({ ...before, hidden_models }, { hidden_models });
+        return { list: "hidden_models", key, on: hide };
       }),
-    [notify, save, withBase],
+    [notify, change],
   );
 
   const favorites = useMemo(() => new Set(current.favorite_models), [current.favorite_models]);

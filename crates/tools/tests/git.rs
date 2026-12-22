@@ -230,3 +230,33 @@ fn push_uploads_one_branch_to_a_configured_remote() {
         );
     }
 }
+
+#[test]
+fn a_push_plan_binds_the_resolved_destination() {
+    let Some(fixture) = repo() else { return };
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let url = |dir: &tempfile::TempDir| dir.path().display().to_string().replace('\\', "/");
+    for dir in [&first, &second] {
+        git(dir.path(), &["init", "-q", "--bare"]);
+    }
+    git(fixture.path(), &["remote", "add", "origin", &url(&first)]);
+    let input = json!({"branch": "main"});
+    let (ctx, plan) = fixture.plan("git.push", input.clone()).unwrap();
+    let push = plan.facts().push.as_ref().unwrap();
+    assert!(push.is_exact());
+    assert_eq!(push.resolved.as_ref().unwrap().display, url(&first));
+    // The caller that holds only the plan (no second planning) is protected too.
+    git(
+        fixture.path(),
+        &["remote", "set-url", "origin", &url(&second)],
+    );
+    let error = fixture.execute(&ctx, &plan).unwrap_err();
+    assert_eq!(error.reason(), "plan_mismatch", "{error}");
+    assert_eq!(git(second.path(), &["for-each-ref"]), "");
+    // An unknown destination is stated, not omitted.
+    let (_, plan) = fixture
+        .plan("git.push", json!({"branch": "main", "remote": "nowhere"}))
+        .unwrap();
+    let push = plan.facts().push.as_ref().unwrap();
+    assert!(!push.is_exact() && push.resolved.is_none() && push.config_sha256.is_some());
+}

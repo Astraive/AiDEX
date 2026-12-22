@@ -310,8 +310,8 @@ fn helper_status(path: &Path) -> HelperStatus {
     }
 }
 
-/// `aidex-sandbox-exec` next to the current executable. When the executable lives in a
-/// Cargo `deps/` directory (tests), the parent directory is checked as well.
+/// `aidex-sandbox-exec` next to the current executable. When the executable lives where
+/// Cargo puts test binaries, the profile directory (`target/debug/`) is checked as well.
 pub fn default_helper_path() -> PathBuf {
     let name = format!("{HELPER_BINARY_NAME}{}", env::consts::EXE_SUFFIX);
     let Some(directory) = env::current_exe()
@@ -322,15 +322,27 @@ pub fn default_helper_path() -> PathBuf {
     };
     let beside = directory.join(&name);
     if !beside.is_file()
-        && directory.file_name().is_some_and(|dir| dir == "deps")
-        && let Some(parent) = directory.parent()
+        && let Some(profile) = cargo_profile_dir(&directory)
     {
-        let candidate = parent.join(&name);
+        let candidate = profile.join(&name);
         if candidate.is_file() {
             return candidate;
         }
     }
     beside
+}
+
+/// The profile directory of a Cargo test binary in `directory`: `<profile>/deps/`, or
+/// `<profile>/build/<package>/<hash>/out/` since Cargo 1.100.
+fn cargo_profile_dir(directory: &Path) -> Option<&Path> {
+    let named = |path: &Path, name: &str| path.file_name().is_some_and(|found| found == name);
+    if named(directory, "deps") {
+        return directory.parent();
+    }
+    let build = directory.ancestors().nth(3)?;
+    (named(directory, "out") && named(build, "build"))
+        .then(|| build.parent())
+        .flatten()
 }
 
 /// Probe this host with the default helper location (doctor / `aidex-host` hook).
@@ -341,4 +353,20 @@ pub fn probe() -> BackendCapabilities {
 /// Negotiate `request` with the default helper location.
 pub fn negotiate(request: &SandboxRequest) -> Result<EnforcementPlan, SandboxError> {
     negotiate_with(&probe(), request, sandbox_env::parent_environment())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_cargo_test_directories_have_a_profile_directory() {
+        let profile = |directory| cargo_profile_dir(Path::new(directory));
+        let debug = Some(Path::new("/t/debug"));
+        assert_eq!(profile("/t/debug/deps"), debug);
+        assert_eq!(profile("/t/debug/build/aidexd/0cd1f578/out"), debug);
+        for other in ["/t/debug", "/drive/app/bin", "/a/b/c/d/out", "/out", "/"] {
+            assert_eq!(profile(other), None, "{other}");
+        }
+    }
 }

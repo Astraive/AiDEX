@@ -152,7 +152,9 @@ impl Server {
     }
 
     /// Accept until shutdown is requested or `root` disappears, run `stopping`,
-    /// then close every connection with an `aidex.closing` notification.
+    /// then close every connection with an `aidex.closing` notification. The port
+    /// stays bound, without accepting, until all of that is done: a start that
+    /// probes it must not take a daemon that is still stopping for a dead one.
     pub(crate) fn run(
         self,
         root: &Path,
@@ -161,7 +163,6 @@ impl Server {
         stopping: impl FnOnce(&io::Result<StopReason>),
     ) -> io::Result<StopReason> {
         let outcome = self.accept_loop(root, poll, drive_present);
-        drop(self.listener);
         stopping(&outcome);
         let message = match &outcome {
             Ok(StopReason::DriveRemoved) => "the selected drive was removed; daemon is stopping",
@@ -177,6 +178,7 @@ impl Server {
             }
             self.shared.wait_idle(Duration::from_secs(1));
         }
+        drop(self.listener);
         outcome
     }
 
@@ -204,6 +206,8 @@ impl Server {
                             | io::ErrorKind::ConnectionAborted
                             | io::ErrorKind::ConnectionReset
                     ) => {}
+                // The client waits in the backlog until something is released.
+                Err(error) if is_exhaustion(&error) => thread::sleep(poll),
                 Err(error) => return Err(error),
             }
         }
@@ -224,6 +228,24 @@ impl Server {
     }
 }
 
+/// Whether an accept failed only because the process or the system ran out of
+/// descriptors or socket memory; the listener itself still works. The standard
+/// library has no stable error kind for most of these.
+fn is_exhaustion(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    // WSAEMFILE, WSAENOBUFS, WSA_NOT_ENOUGH_MEMORY
+    const CODES: &[i32] = &[10024, 10055, 8];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // ENFILE, EMFILE, ENOMEM, ENOBUFS
+    const CODES: &[i32] = &[23, 24, 12, 105];
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+    // The same names on macOS and the BSDs.
+    const CODES: &[i32] = &[23, 24, 12, 55];
+    error
+        .raw_os_error()
+        .is_some_and(|code| CODES.contains(&code))
+}
+
 fn reject_busy(mut stream: TcpStream) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
     let line = error_line(
@@ -233,4 +255,29 @@ fn reject_busy(mut stream: TcpStream) {
     );
     let _ = stream.write_all(line.as_bytes());
     let _ = stream.shutdown(Shutdown::Write);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptor_exhaustion_on_accept_is_transient() {
+        #[cfg(windows)]
+        let (exhausted, fatal) = ([10024, 10055], [10009, 10022]);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let (exhausted, fatal) = ([23, 24, 12, 105], [9, 22]);
+        #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+        let (exhausted, fatal) = ([23, 24, 12, 55], [9, 22]);
+        for code in exhausted {
+            let error = io::Error::from_raw_os_error(code);
+            assert!(is_exhaustion(&error), "{error}");
+        }
+        // EBADF and EINVAL: the listener is unusable.
+        for code in fatal {
+            let error = io::Error::from_raw_os_error(code);
+            assert!(!is_exhaustion(&error), "{error}");
+        }
+        assert!(!is_exhaustion(&io::ErrorKind::OutOfMemory.into()));
+    }
 }

@@ -2190,6 +2190,45 @@ fn an_approval_continuation_keeps_its_turn_in_one_message() {
 }
 
 #[test]
+fn text_streamed_right_before_an_approval_is_saved() {
+    let (_d, _ws, e, s) = fixture();
+    let runtime = Scripted::new(move |r, on, _| {
+        if r.operation == RuntimeOperation::Approval {
+            stream(on, " Removed it,");
+            stream(on, " and then");
+            return Err(refusal("process_closed"));
+        }
+        let reference = session_started(r, on);
+        // The first delta is saved at once, the second within the interval
+        // between saves.
+        stream(on, "I will now delete");
+        stream(on, " the build directory.");
+        ask(on, "0", json!({}), &reference)
+    });
+    e.register_runtime("fixture-runtime", runtime).unwrap();
+    let text = || {
+        let session = e.store().get(&s).unwrap();
+        session.messages.last().unwrap().content.clone()
+    };
+    let before = "I will now delete the build directory.";
+
+    let run = e.start(&s, "prompt", "cancelled", None).unwrap();
+    wait_for(&e, &run.id, RunStatus::WaitingApproval);
+    assert_eq!(text(), before);
+    e.cancel(&run.id).unwrap();
+    wait_for(&e, &run.id, RunStatus::Cancelled);
+    assert_eq!(text(), before);
+
+    // A turn that fails keeps the text after its last save too.
+    let run = e.start(&s, "prompt", "failed", None).unwrap();
+    wait_for(&e, &run.id, RunStatus::WaitingApproval);
+    let a = e.approvals(Some(&run.id)).unwrap().pop().unwrap();
+    e.respond(&a.id, &a.fingerprint, true, "approve").unwrap();
+    wait_for(&e, &run.id, RunStatus::Failed);
+    assert_eq!(text(), format!("{before} Removed it, and then"));
+}
+
+#[test]
 fn a_decision_the_ended_paused_process_cannot_take_expires_and_the_run_resumes() {
     // `noticed`: the paused process ended (its wall timeout, a crash) before
     // `respond` looked; otherwise after, so only its continuation finds it

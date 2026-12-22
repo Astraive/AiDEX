@@ -243,6 +243,51 @@ fn power_loss_at_every_rollback_step_recovers_one_of_the_two_versions() {
 }
 
 #[test]
+fn a_launcher_copy_torn_by_power_loss_is_removed_and_blocks_nothing() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let v2 = fixture.package("v2", &Spec::new("0.2.0"));
+    let launcher = layout::launcher_path(&fixture.paths(), host());
+    let mut old_leftover = launcher.clone().into_os_string();
+    old_leftover.push(".aidex-new");
+    let _ = fixture.updater().apply_with(
+        &UpdateSource::LocalFile(v2.clone()),
+        &ApplyOptions::default(),
+        &mut |cp| {
+            if cp == Checkpoint::PointerSwitched {
+                fs::write(
+                    fixture.root().join("app/staging/upd_torn.launcher"),
+                    b"trunc",
+                )
+                .unwrap();
+                fs::write(&old_leftover, b"").unwrap();
+                Err(Interrupted)
+            } else {
+                Ok(())
+            }
+        },
+    );
+    let report = fixture.updater().recover().unwrap();
+    assert_eq!(report.outcome, RecoveryOutcome::RolledForward);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_recovered(&fixture, "0.2.0", "torn launcher copy");
+    assert!(fs::read_to_string(&launcher).unwrap().contains("0.2.0"));
+
+    let report = fixture
+        .updater()
+        .rollback(&RollbackOptions::default())
+        .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(fs::read_to_string(&launcher).unwrap().contains("0.1.0"));
+    fixture
+        .updater()
+        .apply(&UpdateSource::LocalFile(v2), &ApplyOptions::default())
+        .unwrap();
+    assert!(fs::read_to_string(&launcher).unwrap().contains("0.2.0"));
+    assert!(fixture.staging_entries().is_empty());
+}
+
+#[test]
 fn a_pointer_torn_by_the_filesystem_is_restored_from_the_journal() {
     let fixture = Fixture::new();
     fixture.install("0.1.0");

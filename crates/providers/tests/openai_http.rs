@@ -147,6 +147,22 @@ fn streamed_tool_calls_are_assembled_and_json_schema_is_passed_through() {
 }
 
 #[test]
+fn a_streamed_tool_call_without_arguments_yields_an_empty_object() {
+    for (stop, expected) in [("tool_calls", "{}"), ("length", "")] {
+        let end = format!(r#"{{"choices":[{{"delta":{{}},"finish_reason":"{stop}"}}]}}"#);
+        let server = FakeServer::start(vec![Reply::sse(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"list","arguments":""}}]}}]}"#,
+            &end,
+            "[DONE]",
+        ])]);
+        let response = provider_for(&server, |_| {})
+            .chat(&request("x"), &mut |_| {}, &CancelToken::new())
+            .unwrap();
+        assert_eq!(response.message.tool_calls[0].arguments, expected);
+    }
+}
+
+#[test]
 fn a_json_answer_to_a_streaming_request_is_still_understood() {
     let server = FakeServer::start(vec![Reply::Json(
         200,
@@ -212,6 +228,58 @@ fn http_failures_become_typed_errors() {
         "truncated stream"
     );
     assert_eq!(server.connections(), 6);
+}
+
+#[test]
+fn in_stream_errors_keep_their_meaning() {
+    let overflow = ProviderError::ContextOverflow {
+        limit: None,
+        requested: None,
+    };
+    let http = |status, code: Option<&str>| ProviderError::Http {
+        status,
+        code: code.map(str::to_owned),
+    };
+    for (error, expected, retryable) in [
+        (
+            r#"{"code":"context_length_exceeded"}"#,
+            overflow.clone(),
+            false,
+        ),
+        (
+            r#"{"code":400,"type":"exceed_context_size_error"}"#,
+            overflow,
+            false,
+        ),
+        (
+            r#"{"type":"insufficient_quota","code":null}"#,
+            ProviderError::RateLimited { retry_after: None },
+            true,
+        ),
+        (
+            r#"{"type":"invalid_request_error","code":"image_too_large"}"#,
+            http(400, None),
+            false,
+        ),
+        (
+            r#"{"code":502,"message":"upstream"}"#,
+            http(502, None),
+            true,
+        ),
+        (
+            r#"{"type":"server_error"}"#,
+            http(500, Some("server_error")),
+            true,
+        ),
+    ] {
+        let frame = format!(r#"{{"error":{error}}}"#);
+        let server = FakeServer::start(vec![Reply::sse(&[&frame])]);
+        let failure = provider_for(&server, |_| {})
+            .chat(&request("x"), &mut |_| {}, &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(failure, expected, "{error}");
+        assert_eq!(failure.is_retryable(), retryable, "{error}");
+    }
 }
 
 #[test]

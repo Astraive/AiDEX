@@ -4,7 +4,7 @@ mod common;
 
 use aidex_policy::{
     Action, ModelLocality, NetworkTarget, PathClass, PathScope, PolicyDocument, PolicySet, Profile,
-    SandboxLevel, Verdict, classify_network,
+    SandboxLevel, ShellCommand, ShellPlatform, ShellRisk, Verdict, classify_network,
 };
 use common::*;
 
@@ -80,22 +80,21 @@ fn balanced_allows_workspace_writes_and_safe_shell_and_asks_for_remote_writes() 
         decide(&policies, &balanced, &delete).verdict,
         Verdict::Allow
     );
-    for line in [
-        "ls -la",
-        "git status",
-        "cat README.md | grep install",
-        "git diff HEAD~1",
-    ] {
+    for line in ["ls -la", "cat README.md | grep install"] {
         assert_eq!(
             decide(&policies, &balanced, &shell(line)).verdict,
             Verdict::Allow,
             "{line}"
         );
     }
-    assert_eq!(
-        decide(&policies, &balanced, &shell("cargo test")).verdict,
-        restricted()
-    );
+    // git runs programs the repository configures, even to read.
+    for line in ["cargo test", "git status", "git diff HEAD~1"] {
+        assert_eq!(
+            decide(&policies, &balanced, &shell(line)).verdict,
+            restricted(),
+            "{line}"
+        );
+    }
     // Approved high-risk commands and package installs still run restricted.
     for line in ["sudo systemctl restart nginx", "npm install left-pad"] {
         let decision = decide(&policies, &balanced, &shell(line));
@@ -120,6 +119,49 @@ fn balanced_allows_workspace_writes_and_safe_shell_and_asks_for_remote_writes() 
         decide(&policies, &balanced, &intent(Action::McpCall)).verdict,
         Verdict::Allow
     );
+}
+
+#[test]
+fn reads_that_run_project_configured_programs_are_contained() {
+    let policies = PolicySet::new();
+    let windows = |line: &str| {
+        intent(Action::ShellExec).with_command(ShellCommand::classify(line, ShellPlatform::Windows))
+    };
+    for line in [
+        "git status",
+        "git -C sub diff",
+        "/usr/bin/git log",
+        "ls && git show HEAD",
+        "sh -c 'git blame a'",
+        "find . -name '*.rs' -exec git log {} +",
+        "cargo tree",
+        "yarn why x",
+    ] {
+        let command = shell(line);
+        let risk = command.attributes.command.as_ref().unwrap();
+        assert_eq!(risk.classification().risk, ShellRisk::Low, "{line}");
+        for (profile, expected) in [
+            // As every medium-risk command there.
+            (Profile::Autonomous, Verdict::Allow),
+            (Profile::Balanced, restricted()),
+            // Contained by the baseline sandbox, so still no approval.
+            (Profile::Safe, restricted()),
+            (Profile::OfflineSecure, restricted()),
+        ] {
+            let decision = decide(&policies, &context(profile), &command);
+            assert_eq!(decision.verdict, expected, "{line} under {profile}");
+        }
+    }
+    // Windows cannot provide `restricted`: a person decides instead.
+    for line in ["git status", "git.exe diff", "cargo tree"] {
+        let decision = decide(&policies, &context(Profile::Balanced), &windows(line));
+        assert_eq!(decision.verdict, once_or_session(), "{line}");
+        assert_eq!(decision.sandbox, SandboxLevel::Brokered, "{line}");
+        let decision = decide(&policies, &context(Profile::Autonomous), &windows(line));
+        assert_eq!(decision.verdict, Verdict::Allow, "{line}");
+    }
+    let listing = decide(&policies, &context(Profile::Balanced), &windows("dir"));
+    assert_eq!(listing.verdict, Verdict::Allow);
 }
 
 #[test]
@@ -263,6 +305,9 @@ pub fn sample_intents() -> Vec<aidex_policy::Intent> {
         intent(Action::FsDelete).with_path(PathScope::inside("/w/a", "a")),
         intent(Action::FsDelete).with_path(PathScope::outside("/tmp/a")),
         shell("ls"),
+        shell("git status"),
+        intent(Action::ShellExec)
+            .with_command(ShellCommand::classify("git status", ShellPlatform::Windows)),
         shell("cargo test"),
         shell("sudo systemctl restart nginx"),
         shell("rm -rf build"),

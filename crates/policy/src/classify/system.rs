@@ -3,6 +3,7 @@
 
 use super::{
     programs::{Ctx, has_flag},
+    readers::{self, Effect},
     shell::ShellRisk,
 };
 use crate::error::truncate;
@@ -144,6 +145,7 @@ pub(super) fn classify(program: &str, args: &[String], ctx: &mut Ctx<'_>) -> boo
             ctx.acc.decoder = true;
             ctx.facts.decoder = true;
             ctx.raise(ShellRisk::Low, "decodes encoded data");
+            beyond_reading(program, args, ctx);
         }
         _ => return false,
     }
@@ -172,26 +174,26 @@ fn low_risk(program: &str, args: &[String], ctx: &mut Ctx<'_>) {
         );
         return;
     }
-    match program {
-        "echo" | "printf" | "write-output" | "write-host" | "echo." => {
-            ctx.facts.echo_text = Some(args.join(" "));
-        }
-        "sed"
-            if args
-                .iter()
-                .any(|arg| arg.starts_with("-i") || arg == "--in-place") =>
-        {
-            ctx.acc.writes();
-            ctx.raise(ShellRisk::Medium, "edits files in place");
-            return;
-        }
-        "awk" | "gawk" | "nawk" if args.iter().any(|arg| arg.contains("system(")) => {
-            ctx.raise(ShellRisk::Medium, "awk program runs commands");
-            return;
-        }
-        _ => {}
+    if matches!(
+        program,
+        "echo" | "printf" | "write-output" | "write-host" | "echo."
+    ) {
+        ctx.facts.echo_text = Some(args.join(" "));
     }
     ctx.raise(ShellRisk::Low, "read-only command");
+    beyond_reading(program, args, ctx);
+}
+
+/// Raise the risk of a read-only program told to run commands or write files.
+fn beyond_reading(program: &str, args: &[String], ctx: &mut Ctx<'_>) {
+    match readers::effect(program, args, ctx.dialect) {
+        Some(Effect::Runs(reason)) => ctx.raise(ShellRisk::Medium, reason),
+        Some(Effect::Writes(reason)) => {
+            ctx.acc.writes();
+            ctx.raise(ShellRisk::Medium, reason);
+        }
+        None => {}
+    }
 }
 
 /// Read-only inspection and output commands.

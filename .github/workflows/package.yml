@@ -3,13 +3,14 @@ name: Package
 on:
   push:
     branches: [main]
-  # Pull requests that change packaging inputs prove the bundles before they merge.
+  # Pull requests that change what a bundle contains prove it before they merge: every
+  # target for packaging inputs, linux-x64 (musl) for other crates (see `targets`).
   pull_request:
     paths:
-      - "crates/bundle/**"
-      - "crates/launcher/**"
-      - "crates/packager/**"
-      - "crates/updater/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "portable/packaging/**"
       - ".github/workflows/package.yml"
   workflow_dispatch:
@@ -26,26 +27,44 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  targets:
+    name: Select targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      # A pull request is checked out as its merge commit; the first parent is the base.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Select bundle targets
+        id: select
+        shell: bash
+        run: |
+          windows='{"os":"windows-latest","target":"windows-x64","triple":"x86_64-pc-windows-msvc","archive":"zip"}'
+          linux='{"os":"ubuntu-latest","target":"linux-x64","triple":"x86_64-unknown-linux-musl","archive":"tar.gz"}'
+          macos='{"os":"macos-latest","target":"macos-arm64","triple":"aarch64-apple-darwin","archive":"tar.gz"}'
+          include="$windows,$linux,$macos"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            packaging=$(git diff --name-only HEAD^1 HEAD -- \
+              crates/bundle crates/launcher crates/packager crates/updater \
+              portable/packaging .github/workflows/package.yml)
+            if [ -z "$packaging" ]; then
+              include="$linux"
+            fi
+          fi
+          echo "matrix={\"include\":[$include]}" | tee -a "$GITHUB_OUTPUT"
+
   bundle:
     name: Bundle (${{ matrix.target }})
+    needs: targets
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: windows-x64
-            triple: x86_64-pc-windows-msvc
-            archive: zip
-          - os: ubuntu-latest
-            target: linux-x64
-            triple: x86_64-unknown-linux-musl
-            archive: tar.gz
-          - os: macos-latest
-            target: macos-arm64
-            triple: aarch64-apple-darwin
-            archive: tar.gz
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
     defaults:
       run:
         shell: bash

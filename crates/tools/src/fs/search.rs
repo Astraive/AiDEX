@@ -200,6 +200,7 @@ impl Tool for FsSearch {
         let regex = compile(&input)?;
         let glob = file_glob(&input)?;
         let dir = parse_dir("path", input.path.as_deref())?;
+        super::list::verify_directory(ctx, plan, dir.as_ref())?;
         let max = input
             .max_results
             .map_or(ctx.limits.max_search_results, |max| max as usize)
@@ -210,6 +211,9 @@ impl Tool for FsSearch {
             max_depth: None,
             max_entries: ctx.limits.max_walk_entries,
         };
+        // A linked directory's files are also judged by their real names.
+        let dir_name = dir.as_ref().map_or("", |dir| dir.as_str());
+        let target = plan.facts().paths.get(1).map(|path| path.path.as_str());
         let mut matches = Vec::new();
         let mut skipped = Skipped::default();
         let mut files_searched = 0u64;
@@ -226,7 +230,13 @@ impl Tool for FsSearch {
             {
                 return Ok(Flow::Continue);
             }
-            if looks_sensitive(entry.path.as_str()) {
+            let real = target.map(|dir| {
+                let shown = dir_name.len().min(entry.path.as_str().len());
+                format!("{dir}{}", &entry.path.as_str()[shown..])
+            });
+            if looks_sensitive(entry.path.as_str())
+                || real.is_some_and(|real| looks_sensitive(&real))
+            {
                 skipped.sensitive += 1;
                 return Ok(Flow::Continue);
             }
