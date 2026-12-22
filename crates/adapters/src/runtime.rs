@@ -1144,8 +1144,8 @@ impl ExternalRuntime {
                     .send(json!({"jsonrpc":"2.0","id":pending.wire,"result":pending.deny}))?;
                 continue;
             }
-            if v.get("id").is_some() && v.get("method").is_some() {
-                live.transport.send(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"AiDEX does not implement this client method"}}))?;
+            if let Some(refusal) = live.protocol.refusal(&v) {
+                live.transport.send(refusal)?;
                 continue;
             }
             let events = live.protocol.events(&v);
