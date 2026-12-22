@@ -402,10 +402,12 @@ impl Protocol {
                 .or(item["tool"].as_str())
                 .unwrap_or("external_tool")
                 .into(),
-            status: if method == "item/completed" || item["status"] == "completed" {
-                RuntimeToolStatus::Completed
-            } else {
-                RuntimeToolStatus::Started
+            // A failed or declined item is `item/completed` too.
+            status: match item["status"].as_str() {
+                Some("failed" | "declined" | "cancelled" | "error") => RuntimeToolStatus::Failed,
+                Some("completed") => RuntimeToolStatus::Completed,
+                _ if method == "item/completed" => RuntimeToolStatus::Completed,
+                _ => RuntimeToolStatus::Started,
             },
             summary: aidex_events::redact_text(
                 item["title"].as_str().unwrap_or("Vendor-owned tool"),
@@ -791,6 +793,32 @@ mod tests {
         );
         assert!(text.contains("assistant: renamed two files"), "{text}");
         assert!(text.ends_with("user: continue"), "{text}");
+    }
+    #[test]
+    fn failed_and_declined_vendor_tools_are_reported_failed() {
+        let status = |driver, frame: Value| match Protocol::new(driver).events(&frame).as_slice() {
+            [RuntimeEvent::ToolProgress { status, .. }] => *status,
+            other => panic!("{frame}: {other:?}"),
+        };
+        for (wire, expected) in [
+            ("completed", RuntimeToolStatus::Completed),
+            ("failed", RuntimeToolStatus::Failed),
+            ("declined", RuntimeToolStatus::Failed),
+        ] {
+            let item = json!({"type":"commandExecution","id":"tool-1","status":wire});
+            let frame = json!({"method":"item/completed","params":{"item":item}});
+            assert_eq!(status(Driver::Codex, frame), expected, "{wire}");
+        }
+        for (wire, expected) in [
+            ("in_progress", RuntimeToolStatus::Started),
+            ("completed", RuntimeToolStatus::Completed),
+            ("failed", RuntimeToolStatus::Failed),
+        ] {
+            let update =
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":wire});
+            let frame = json!({"method":"session/update","params":{"update":update}});
+            assert_eq!(status(Driver::Acp, frame), expected, "{wire}");
+        }
     }
     #[test]
     fn only_the_loaded_session_history_is_replay() {
