@@ -263,8 +263,8 @@ impl Tool for ShellExec {
             destructive: classification.risk == ShellRisk::Destructive,
             remote_write: classification.implied_actions.contains(&Action::GitPush),
             network,
-            implied_actions: Vec::new(),
             command: Some(command.clone()),
+            ..PlanFacts::default()
         };
         let summary = format!("run {}", command.redacted_line());
         ToolPlan::new(

@@ -67,6 +67,18 @@ fn commands_implying_hard_actions_are_denied_even_when_shell_is_allowed() {
         ("mkfs.ext4 /dev/sdb1", "hard.disk-format"),
         ("dd if=/dev/zero of=/dev/sda bs=1M", "hard.drive-raw-write"),
         ("rm -rf /", "hard.directory-delete-arbitrary"),
+        ("! rm -rf /", "hard.directory-delete-arbitrary"),
+        (
+            "if true; then rm -rf /; fi",
+            "hard.directory-delete-arbitrary",
+        ),
+        (
+            "for i in 1; do rm -rf ~; done",
+            "hard.directory-delete-arbitrary",
+        ),
+        ("time -p rm -rf /", "hard.directory-delete-arbitrary"),
+        ("command -p rm -rf /", "hard.directory-delete-arbitrary"),
+        ("exec -c rm -rf /", "hard.directory-delete-arbitrary"),
         (
             "sudo rm -rf --no-preserve-root /",
             "hard.directory-delete-arbitrary",
@@ -121,6 +133,8 @@ fn destructive_commands_and_effects_need_approval_under_autonomous_with_allow_ru
     let policies = allow_everything();
     for line in [
         "rm -rf build",
+        "if true; then rm -rf build; fi",
+        "while true; do git clean -fdx; done",
         "git reset --hard HEAD~3",
         "git push --force origin main",
         "git clean -fdx",

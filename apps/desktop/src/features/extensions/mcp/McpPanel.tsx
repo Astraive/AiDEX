@@ -8,6 +8,7 @@ import { describeError, useAction, useExtensionsQuery, useWorkspaceScope } from 
 import { McpImportDialog } from "./McpImportDialog";
 import { McpServerDetail } from "./McpServerDetail";
 import { McpServerForm } from "./McpServerForm";
+import { STARTING_POLL_MS } from "./mcpLifecycle";
 import { serverBrand, sourceLabels, statusLabels, transportLabels } from "./mcpLabels";
 
 type Props = {
@@ -16,8 +17,7 @@ type Props = {
   onSelect: (id: string | undefined) => void;
 };
 
-/** Poll quickly while a server is starting, slowly otherwise, so status dots stay current. */
-const STARTING_POLL_MS = 1500;
+/** Polled quickly while a server is starting, slowly otherwise, so status dots stay current. */
 const IDLE_POLL_MS = 10_000;
 
 type FormState = { session: number; open: boolean; initial?: McpServer };

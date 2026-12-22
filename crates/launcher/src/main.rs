@@ -1,9 +1,9 @@
 //! `AiDEX.exe` / `aidex`: the portable drive-root launcher. It locates the drive from
 //! its own path, verifies the drive manifest and the active bundle's critical binaries,
-//! and only then runs the bundle's `aidex` CLI with the caller's arguments.
+//! and only then runs the bundle's `aidex` CLI with the caller's arguments, or opens its
+//! desktop when there are none.
 
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
-
+mod console;
 mod error;
 mod info;
 mod launch;
@@ -14,7 +14,12 @@ use std::process::ExitCode;
 use launch::Mode;
 
 fn main() -> ExitCode {
-    let result = Mode::parse(std::env::args_os().skip(1).collect()).and_then(|mode| match mode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let opened = args.is_empty();
+    if opened {
+        console::announce();
+    }
+    let result = Mode::parse(args).and_then(|mode| match mode {
         Mode::Run(args) => launch::run(args),
         Mode::Info(scope) => info::print(scope).map(|()| 0),
     });
@@ -23,6 +28,9 @@ fn main() -> ExitCode {
         Ok(code) => std::process::exit(code),
         Err(error) => {
             error.report();
+            if opened {
+                console::hold();
+            }
             ExitCode::from(u8::try_from(error.code).unwrap_or(1))
         }
     }

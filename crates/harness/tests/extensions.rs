@@ -1283,6 +1283,55 @@ fn approved_networked_workspace_tools_recheck_the_offline_switch_and_settings() 
     assert!(error.contains("policy changed"), "{error}");
 }
 
+#[cfg(unix)]
+#[test]
+fn full_access_commands_have_no_network_while_networking_is_off() {
+    use aidex_policy::{EvaluationContext, HostTrust, NetworkMode, PrivacyMode, Profile};
+    if !aidex_tools::sandbox_can_contain(&aidex_sandbox::Sandbox::locate()) {
+        eprintln!("note: `restricted` is unavailable here; skipping");
+        return;
+    }
+    let f = fixture(vec![], Mode::Agent, true, Fake::default());
+    f.engine
+        .store()
+        .update(&f.session, |s| {
+            s.configuration.permission_mode = aidex_native_sessions::PermissionMode::FullAccess;
+            Ok(())
+        })
+        .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Nothing in the line says that it connects.
+    std::fs::write(
+        f._ws.path().join("x.py"),
+        format!("import socket; socket.create_connection(('127.0.0.1', {port}), 5)\n"),
+    )
+    .unwrap();
+    let run = |command: &str| {
+        f.provider.push_turn(FakeTurn::tool_call(
+            "shell_exec",
+            r#"{"program":"python3","args":["x.py"]}"#,
+        ));
+        f.provider.push_turn(FakeTurn::text("done"));
+        let run = f.engine.start(&f.session, "run it", command, None).unwrap();
+        let done = wait(&f.engine, &run.id);
+        assert_eq!(done.status, RunStatus::Completed, "{:?}", done.error);
+        listener.accept().is_ok()
+    };
+    assert!(run("online"), "{:?}", tool_results(&f.engine, &f.session));
+    *f.fake.context.lock().unwrap() = Some(EvaluationContext::new(
+        Profile::Balanced,
+        PrivacyMode::AirGapped,
+        HostTrust::Known,
+        NetworkMode::Normal,
+    ));
+    assert!(!run("air-gapped"));
+    *f.fake.context.lock().unwrap() = None;
+    f.fake.offline.store(true, Ordering::SeqCst);
+    assert!(!run("offline"));
+}
+
 const CRASHED: &str = "Tool failed: the tool crashed before returning a result";
 
 fn web_options() -> RunOptions {

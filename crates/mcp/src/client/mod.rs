@@ -221,6 +221,11 @@ impl McpClient {
         self.shared.take_tools_changed()
     }
 
+    /// Set the flag again after a refresh that did not complete.
+    pub(crate) fn mark_tools_changed(&self) {
+        self.shared.mark_tools_changed();
+    }
+
     pub(crate) fn interrupter(&self) -> Interrupter {
         Interrupter {
             shared: Arc::clone(&self.shared),

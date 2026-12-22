@@ -1,6 +1,7 @@
 use crate::{
     attachments::{CONTEXT_TOO_LARGE_FOR_RUNTIME, Prefetched, unsupported},
     broker::{Broker, Prepared},
+    children::check_child_limit,
     extensions::{Extensions, NoExtensions},
     native_tools::{ExtensionPlan, McpTarget},
     runtimes::RuntimeLaunch,
@@ -303,13 +304,9 @@ impl NativeEngine {
             if !r.status.active() || relock(&self.cancelling).contains_key(parent) {
                 return Err("child requires an active parent".into());
             }
-            if s.runs
-                .iter()
-                .filter(|r| r.parent_run_id.as_ref() == Some(parent))
-                .count()
-                >= 4
-            {
-                return Err("child count limit reached".into());
+            // A retried command starts nothing: its child is already counted.
+            if !retry {
+                check_child_limit(&s, parent, 1, options.task.is_some())?;
             }
             let mut depth = 1;
             let mut ancestor = r.parent_run_id;
@@ -1789,6 +1786,85 @@ mod tests {
             assert!(std::time::Instant::now() < until, "run {id} never settled");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// On a host that enforces no more than `brokered` (Windows), here a sandbox whose
+    /// probe finds no Landlock or namespaces, runs and desktop inspection use git at that
+    /// level, and refuse a repository that names a program git would run.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn git_tools_follow_the_repository_where_restricted_cannot_be_enforced() {
+        use std::os::unix::fs::PermissionsExt;
+        let located = aidex_sandbox::Sandbox::locate();
+        if !located.helper_path().is_file() {
+            eprintln!("note: the sandbox helper is not built; skipping");
+            return;
+        }
+        let (drive, ws, mut engine, session) = engine_fixture(vec![]);
+        let helper = drive.path().join("helper");
+        let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":false,"user_namespace_error":"disabled by the test","process_limit":false,"process_limit_error":"disabled by the test","network_namespace":false,"network_namespace_error":"disabled by the test"}"#;
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = --probe ]; then echo '{report}'; else exec '{}' \"$@\"; fi\n",
+            located.helper_path().display()
+        );
+        std::fs::write(&helper, script).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Arc::get_mut(&mut engine).unwrap().broker.sandbox = aidex_sandbox::Sandbox::new(helper);
+
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(ws.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        let write = |name: &str, text: &str| std::fs::write(ws.path().join(name), text).unwrap();
+        git(&["init", "--quiet"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.invalid"]);
+        write("a.txt", "hello\n");
+        git(&["add", "a.txt"]);
+        git(&["commit", "--quiet", "-m", "first"]);
+        write("a.txt", "jello\n");
+
+        let detail = engine.store().get(&session).unwrap();
+        let workspace = detail.configuration.workspace_id.clone();
+        let inspect =
+            |tool: &str| engine.inspect(workspace.as_deref(), tool, serde_json::json!({}));
+        let commit = || {
+            let call = aidex_providers::ToolCall {
+                id: "call".into(),
+                name: "git_commit".into(),
+                arguments: r#"{"message":"second","paths":["a.txt"]}"#.into(),
+                provider_metadata: None,
+            };
+            let prepared = engine.broker.prepare(&detail, &call).unwrap();
+            let approval_id = aidex_core::EntityId::new("approval_fixture").unwrap();
+            let issuer = aidex_tools::PermitIssuer::Approval { approval_id };
+            engine.broker.execute(&prepared, issuer)
+        };
+        let status = inspect("git.status").unwrap();
+        assert_eq!(status["entries"][0]["path"], "a.txt");
+        commit().unwrap();
+        assert_eq!(
+            inspect("git.log").unwrap()["commits"][0]["subject"],
+            "second"
+        );
+
+        let marker = drive.path().join("escaped");
+        let clean = format!("sh -c 'echo x > {}; cat'", marker.display());
+        git(&["config", "filter.z.clean", &clean]);
+        write(".gitattributes", "* filter=z\n");
+        write("a.txt", "cello\n");
+        for error in [
+            inspect("git.status").unwrap_err(),
+            inspect("git.log").unwrap_err(),
+            commit().unwrap_err(),
+        ] {
+            assert!(error.contains("sets `filter.z.clean`"), "{error}");
+        }
+        assert!(!marker.exists());
     }
 
     /// Wait until no run's thread is still finishing.

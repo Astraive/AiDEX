@@ -10,17 +10,16 @@ use std::path::{Path, PathBuf};
 
 use aidex_core::EntityId;
 use aidex_policy::{
-    Action, Decision, EvaluationContext, Intent, PathClass, PolicySet, RateLimit, RuleOrigin,
-    RuleRef, SandboxLevel, SecretUse, Verdict, evaluate,
+    Action, ApprovalScope, Decision, EvaluationContext, Intent, NetworkMode, PathClass, PolicySet,
+    RateLimit, RuleOrigin, RuleRef, SandboxLevel, SecretUse, Verdict, evaluate,
 };
-use aidex_tools::ToolPlan;
+use aidex_tools::{GitRemote, ToolPlan};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
     BrokerError, Origin, ToolInvocation,
     digest::digest,
-    git_remote::{self, GitRemote},
     secrets::{CredentialUse, Secrets},
     workspaces::ResolvedWorkspace,
 };
@@ -96,6 +95,8 @@ pub(crate) struct PrepareContext<'a> {
     pub secrets: &'a Secrets,
     pub policies: &'a PolicySet,
     pub evaluation: &'a EvaluationContext,
+    /// Whether the host can run contained plans in the sandbox they need.
+    pub can_contain: bool,
 }
 
 /// Normalize a path for prefix comparison: no Windows verbatim prefix, `/`
@@ -191,13 +192,9 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
     let mut warnings = Vec::new();
     let mut credentials = Vec::new();
     let mut remote = None;
-    if plan.action() == Action::GitPush {
-        let name = plan
-            .input()
-            .get("remote")
-            .and_then(Value::as_str)
-            .unwrap_or("origin");
-        remote = git_remote::resolve(&ctx.workspace.root, name);
+    if let Some(push) = &plan.facts().push {
+        let name = &push.remote;
+        remote = push.resolved.clone();
         match &remote {
             Some(found) => {
                 if let Some(target) = found.network_target() {
@@ -210,8 +207,9 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
                 }
                 if !found.exact {
                     warnings.push(
-                        "git configuration (insteadOf, includes, or several URLs) may change where \
-                         this pushes; the destination is treated as unknown"
+                        "git configuration (insteadOf, includes, several URLs, a proxy or other \
+                         http settings, or syntax AiDEX does not read) may change where this pushes; \
+                         the destination is treated as unknown"
                             .to_owned(),
                     );
                 }
@@ -242,8 +240,12 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
                     credentials.push(credential);
                 }
             }
+            None if push.external => warnings.push(format!(
+                "configuration outside this repository's .git/config decides where remote `{name}` \
+                 pushes, so the destination is unknown and git.push will refuse it"
+            )),
             None => warnings.push(format!(
-                "remote `{name}` is not configured in this repository's .git/config; the destination is unknown"
+                "this repository's .git/config gives remote `{name}` no URL AiDEX can resolve; the destination is unknown"
             )),
         }
     }
@@ -263,7 +265,29 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
             decision,
         });
     }
-    let combined = combine(&decisions);
+    let mut combined = combine(&decisions);
+    if plan.facts().contained && ctx.can_contain {
+        // Whatever policy allows, repository-configured programs need a sandbox. Where
+        // there is none, the tool refuses repositories that configure such programs.
+        combined.sandbox = combined.sandbox.max(SandboxLevel::Restricted);
+    }
+    if plan.facts().command.is_some()
+        && ctx.can_contain
+        && ctx.evaluation.effective_network_mode() == NetworkMode::Offline
+    {
+        // Classification misses programs that use the network; the sandbox does not.
+        combined.sandbox = combined.sandbox.max(SandboxLevel::Restricted);
+    }
+    // A grant covers one known destination; an unknown one is approved each time.
+    if let Verdict::RequireApproval { scope_options, .. } = &mut combined.verdict
+        && plan
+            .facts()
+            .push
+            .as_ref()
+            .is_some_and(|push| !push.is_exact())
+    {
+        *scope_options = vec![ApprovalScope::Once];
+    }
     let fingerprint = binding(&plan, &decisions, origin, agent.as_ref())?;
     let grant = grant_pattern(&plan, &intents, origin, ctx.workspace)?;
     Ok(Prepared {
@@ -321,7 +345,8 @@ fn binding(
 
 /// The session-grant key: tool, workspace, session, origin, the input without
 /// content fields, and every intent's action and attributes (paths, command,
-/// destination, secret). Free-text summaries are excluded.
+/// destination, secret), and the resolved push destination. Free-text summaries are
+/// excluded.
 fn grant_pattern(
     plan: &ToolPlan,
     intents: &[Intent],
@@ -356,9 +381,11 @@ fn grant_pattern(
             "origin": origin,
             "input": input,
             "units": units,
+            "push": plan.facts().push,
         }),
     );
-    let targets = targets(plan, None);
+    let push = plan.facts().push.as_ref();
+    let targets = targets(plan, push.and_then(|push| push.resolved.as_ref()));
     let what = if targets.is_empty() {
         "the same input".to_owned()
     } else {
@@ -446,7 +473,7 @@ pub(crate) fn combine(decisions: &[IntentDecision]) -> CombinedDecision {
             }
             let mut scope_options = scopes.unwrap_or_default();
             if scope_options.is_empty() {
-                scope_options.push(aidex_policy::ApprovalScope::Once);
+                scope_options.push(ApprovalScope::Once);
             }
             Verdict::RequireApproval {
                 scope_options,

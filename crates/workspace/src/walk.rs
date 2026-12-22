@@ -129,7 +129,7 @@ fn git_common_dir(repository: &Path) -> Option<PathBuf> {
 
 /// Ignore matchers that apply to `root` from above it: the enclosing repository's
 /// `info/exclude` and every `.gitignore` between the repository root and `root`.
-pub(crate) fn inherited_matchers(root: &Path) -> Vec<Arc<Gitignore>> {
+fn inherited_matchers(root: &Path) -> Vec<Arc<Gitignore>> {
     let Some(repository) = enclosing_repository(root, true) else {
         return Vec::new();
     };
@@ -149,26 +149,34 @@ pub(crate) fn inherited_matchers(root: &Path) -> Vec<Arc<Gitignore>> {
     matchers
 }
 
-fn is_ignored(matchers: &[Arc<Gitignore>], path: &Path, is_dir: bool) -> bool {
+/// The verdict of the deepest matching rule; `None` when no rule matches.
+fn verdict(matchers: &[Arc<Gitignore>], path: &Path, is_dir: bool) -> Option<bool> {
     for matcher in matchers.iter().rev() {
         match matcher.matched(path, is_dir) {
             Match::None => continue,
-            Match::Ignore(_) => return true,
-            Match::Whitelist(_) => return false,
+            Match::Ignore(_) => return Some(true),
+            Match::Whitelist(_) => return Some(false),
         }
     }
-    false
+    None
 }
 
 /// Walk `root` depth-first in name order, calling `visit` for every directory,
 /// regular file, and skipped entry that is not ignored.
+///
+/// `origin` is the directory whose surroundings supply the rules from above the
+/// root: `root` itself, or the source that `root` is a copy of. Its rules are
+/// anchored there, so every entry is matched against them at the same relative
+/// path under `origin`.
 pub(crate) fn walk(
     root: &Path,
-    inherited: Vec<Arc<Gitignore>>,
+    origin: &Path,
     mut visit: impl FnMut(Item) -> Result<(), WorkspaceError>,
 ) -> Result<(), WorkspaceError> {
-    let mut root_matchers = inherited;
-    root_matchers.extend(matcher(root, &root.join(".gitignore")));
+    let inherited = inherited_matchers(origin);
+    let root_matchers = matcher(root, &root.join(".gitignore"))
+        .into_iter()
+        .collect();
     let mut stack: Vec<(PathBuf, Vec<String>, Vec<Arc<Gitignore>>)> =
         vec![(root.to_path_buf(), Vec::new(), root_matchers)];
     while let Some((dir, relative, matchers)) = stack.pop() {
@@ -226,11 +234,16 @@ pub(crate) fn walk(
                 continue;
             };
             let is_dir = file_type.is_dir() && !file_type.is_symlink();
-            if is_ignored(&matchers, &absolute, is_dir) {
-                continue;
-            }
             let mut child = relative.clone();
             child.push(name);
+            let ignored = verdict(&matchers, &absolute, is_dir).or_else(|| {
+                let mut original = origin.to_path_buf();
+                original.extend(&child);
+                verdict(&inherited, &original, is_dir)
+            });
+            if ignored == Some(true) {
+                continue;
+            }
             let joined = child.join("/");
             let Some(path) = WorkspacePath::new(joined.clone())
                 .ok()

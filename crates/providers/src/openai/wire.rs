@@ -208,6 +208,22 @@ pub(crate) fn finish_reason(reason: &str) -> FinishReason {
     }
 }
 
+/// Final arguments of one tool call. A model that calls a tool without
+/// arguments may stream none, which means the empty object. A reply cut off at
+/// its length limit or by a content filter keeps the blank, because its
+/// arguments may be missing.
+pub(crate) fn call_arguments(arguments: String, finish: Option<FinishReason>) -> String {
+    let cut_off = matches!(
+        finish,
+        Some(FinishReason::Length | FinishReason::ContentFilter)
+    );
+    if arguments.trim().is_empty() && !cut_off {
+        "{}".into()
+    } else {
+        arguments
+    }
+}
+
 #[derive(Deserialize)]
 struct Completion {
     #[serde(default)]
@@ -229,6 +245,8 @@ struct CompletionChoice {
 struct CompletionMessage {
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    refusal: Option<String>,
     #[serde(default)]
     tool_calls: Vec<CompletionToolCall>,
 }
@@ -259,10 +277,17 @@ pub(crate) fn parse_completion(
         .into_iter()
         .find(|choice| choice.index == 0)
         .ok_or_else(|| ProviderError::Protocol("the completion has no choices".into()))?;
-    let text = choice.message.content.unwrap_or_default();
+    let mut text = choice.message.content.unwrap_or_default();
+    let refusal = choice.message.refusal.unwrap_or_default();
+    text.push_str(&refusal);
     if !text.is_empty() {
         on_event(&StreamEvent::TextDelta { text: text.clone() });
     }
+    let finish = if refusal.is_empty() {
+        choice.finish_reason.as_deref().map(finish_reason)
+    } else {
+        Some(FinishReason::ContentFilter)
+    };
     let mut tool_calls = Vec::new();
     for (index, call) in choice.message.tool_calls.into_iter().enumerate() {
         if call.function.name.is_empty() {
@@ -282,7 +307,7 @@ pub(crate) fn parse_completion(
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(|| format!("call_{index}")),
             name: call.function.name,
-            arguments,
+            arguments: call_arguments(arguments, finish),
         };
         on_event(&StreamEvent::ToolCallDelta {
             index: u32::try_from(index).unwrap_or(u32::MAX),
@@ -294,7 +319,7 @@ pub(crate) fn parse_completion(
     }
     let usage: Usage = completion.usage.unwrap_or_default().into();
     on_event(&StreamEvent::Usage(usage));
-    let finish_reason = match choice.finish_reason.as_deref().map(finish_reason) {
+    let finish_reason = match finish {
         Some(FinishReason::Stop) | None if !tool_calls.is_empty() => FinishReason::ToolCalls,
         Some(reason) => reason,
         None => FinishReason::Stop,
@@ -604,7 +629,10 @@ pub(crate) fn http_error(
     classify(status, error, retry_after, model)
 }
 
-/// An `{"error": ...}` object received inside a stream.
+/// An `{"error": ...}` object received inside a stream, whose HTTP status was
+/// already 200: the machine code or type supplies the status the same failure
+/// has as an HTTP response, so it keeps its meaning (and is not retried when
+/// the request itself is at fault). Unrecognized failures count as 500.
 pub(crate) fn stream_error(error: &Value) -> ProviderError {
     let status = error
         .get("code")
@@ -617,8 +645,42 @@ pub(crate) fn stream_error(error: &Value) -> ProviderError {
                 .and_then(|code| u16::try_from(code).ok())
                 .filter(|code| (400..600).contains(code))
         })
+        .or_else(|| {
+            ["code", "type"]
+                .into_iter()
+                .filter_map(|name| error.get(name).and_then(Value::as_str))
+                .find_map(machine_code_status)
+        })
+        .or_else(|| is_context_overflow(error).then_some(400))
         .unwrap_or(500);
     classify(status, Some(error), None, None)
+}
+
+fn machine_code_status(code: &str) -> Option<u16> {
+    Some(match code {
+        "context_length_exceeded" | "exceed_context_size_error" => 400,
+        "rate_limit_exceeded" | "rate_limit_error" | "insufficient_quota" => 429,
+        "authentication_error" | "invalid_api_key" => 401,
+        "model_not_found" => 404,
+        code if code.starts_with("invalid_") => 400,
+        _ => return None,
+    })
+}
+
+fn is_context_overflow(error: &Value) -> bool {
+    let field = |name: &str| error.get(name).and_then(Value::as_str).unwrap_or_default();
+    let message = field("message").to_ascii_lowercase();
+    field("code") == "context_length_exceeded"
+        || field("type") == "context_length_exceeded"
+        || field("type") == "exceed_context_size_error"
+        || [
+            "context length",
+            "context size",
+            "context window",
+            "maximum context",
+        ]
+        .iter()
+        .any(|needle| message.contains(needle))
 }
 
 fn classify(
@@ -642,7 +704,6 @@ fn classify(
     {
         return ProviderError::Http { status, code };
     }
-    let kind = field("type").unwrap_or_default();
     let message = field("message").unwrap_or_default().to_ascii_lowercase();
     let number = |name: &str| {
         error
@@ -650,21 +711,11 @@ fn classify(
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
     };
-    let context_overflow = code.as_deref() == Some("context_length_exceeded")
-        || kind == "exceed_context_size_error"
-        || [
-            "context length",
-            "context size",
-            "context window",
-            "maximum context",
-        ]
-        .iter()
-        .any(|needle| message.contains(needle));
     match status {
         401 | 403 => ProviderError::Unauthorized,
         408 => ProviderError::Timeout,
         429 => ProviderError::RateLimited { retry_after },
-        400 | 413 if context_overflow => ProviderError::ContextOverflow {
+        400 | 413 if error.is_some_and(is_context_overflow) => ProviderError::ContextOverflow {
             limit: number("n_ctx"),
             requested: number("n_prompt_tokens"),
         },
@@ -693,6 +744,7 @@ fn sanitize_code(code: &str) -> Option<String> {
             | "exceed_context_size_error"
             | "invalid_request_error"
             | "invalid_request"
+            | "invalid_prompt"
             | "model_not_found"
             | "rate_limit_exceeded"
             | "rate_limit_error"
@@ -944,5 +996,19 @@ mod tests {
         assert_eq!(response.message.tool_calls[0].arguments, r#"{"a":1}"#);
         assert_eq!(response.finish_reason, FinishReason::ToolCalls);
         assert_eq!(events.len(), 3);
+    }
+
+    #[test]
+    fn completed_calls_without_arguments_carry_an_empty_object() {
+        for arguments in [r#","arguments":"""#, r#","arguments":null"#, ""] {
+            for (reason, expected) in [("tool_calls", "{}"), ("length", ""), ("content_filter", "")]
+            {
+                let body = format!(
+                    r#"{{"choices":[{{"message":{{"tool_calls":[{{"id":"x","function":{{"name":"f"{arguments}}}}}]}},"finish_reason":"{reason}"}}]}}"#
+                );
+                let response = parse_completion(&body, &mut |_| {}).unwrap();
+                assert_eq!(response.message.tool_calls[0].arguments, expected);
+            }
+        }
     }
 }
