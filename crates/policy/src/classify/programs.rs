@@ -1,7 +1,7 @@
 //! Per-command classification context and dispatch to the program-family modules.
 
 use super::{
-    files, git, interpreters,
+    files, git, interpreters, keywords,
     lexer::{Dialect, Segment},
     net, packages,
     shell::{Accumulator, ShellRisk, classify_text},
@@ -65,7 +65,8 @@ pub(crate) fn classify_segment(
         acc,
         facts,
     };
-    classify_words(&segment.words, &mut ctx);
+    let command = keywords::command(&segment.words, &mut ctx);
+    classify_words(command, &mut ctx);
 }
 
 /// Classify `words` as a program followed by its arguments.
@@ -73,6 +74,10 @@ pub(crate) fn classify_words(words: &[String], ctx: &mut Ctx<'_>) {
     let words = skip_assignments(words, ctx.dialect);
     let Some((first, args)) = words.split_first() else {
         return;
+    };
+    let first = match ctx.dialect {
+        Dialect::Cmd => keywords::undecorated(first),
+        Dialect::Posix | Dialect::PowerShell => first.as_str(),
     };
     if first.starts_with('$') || (first.starts_with('%') && first.len() > 1) {
         ctx.acc.program("<dynamic>");

@@ -3,6 +3,7 @@
 mod files;
 mod git;
 mod interpreters;
+mod keywords;
 mod lexer;
 mod net;
 mod network;

