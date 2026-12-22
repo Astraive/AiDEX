@@ -22,8 +22,8 @@ pub(crate) struct Broker {
     pub sandbox: Sandbox,
     pub workspaces: Arc<WorkspaceRegistry>,
     scratch: PathBuf,
-    /// The offline switch, emergency stop, and drive policy settings that
-    /// planned network access is evaluated under.
+    /// The offline switch, emergency stop, and the drive's policy settings
+    /// that every native action is evaluated under.
     extensions: Arc<dyn Extensions>,
 }
 /// Why a model's tool call could not be planned.
@@ -104,9 +104,12 @@ pub(crate) struct Prepared {
     pub needs_approval: bool,
     pub before: Vec<(String, Option<String>)>,
     policy_fingerprint: String,
-    /// The drive settings a plan that reaches the network was evaluated
-    /// under; `None` for other plans.
-    network: Option<EvaluationContext>,
+    /// The conversation's permission mode and the context it gave with the
+    /// drive's settings when the plan was evaluated.
+    mode: PermissionMode,
+    evaluation: EvaluationContext,
+    /// The plan reaches the network, so it also obeys the offline switch.
+    networked: bool,
     /// The isolation the plan's processes run at.
     level: SandboxLevel,
 }
@@ -169,12 +172,27 @@ impl Broker {
             .transpose()
             .map_err(|e| e.to_string())?;
         let (policies, _) = self.policy_state(root.as_deref(), workspace.as_ref())?;
-        let context = EvaluationContext::new(
-            profile_for(config.permission_mode),
-            PrivacyMode::Hybrid,
-            HostTrust::Trusted,
-            NetworkMode::Unrestricted,
-        );
+        // A native provider's client passes the egress gate, which evaluates
+        // the drive's settings against the host it dials. That host is not
+        // known here, so judging it again would refuse what the gate allows.
+        // External runtimes dial for themselves and are judged here.
+        let context = if action == aidex_policy::Action::ModelInvoke && config.runtime_id.is_none()
+        {
+            EvaluationContext::new(
+                profile_for(config.permission_mode),
+                PrivacyMode::Hybrid,
+                HostTrust::Trusted,
+                NetworkMode::Unrestricted,
+            )
+        } else {
+            let mut context = self.drive_context(config.permission_mode);
+            // No destination is named here, and the normal network mode
+            // asks about every unnamed one. The stricter modes still refuse.
+            if context.effective_network_mode() == NetworkMode::Normal {
+                context.network_mode = NetworkMode::Unrestricted;
+            }
+            context
+        };
         let mut intent = aidex_policy::Intent::new(
             action,
             EntityId::new(session).map_err(|e| e.to_string())?,
@@ -187,9 +205,10 @@ impl Broker {
             return Err(format!("policy denied: {}", decision.reason));
         }
         if decision.verdict.requires_approval() || decision.rate_limit.is_some() {
-            return Err(
-                "native model/child action requires a policy gate unavailable in v1".into(),
-            );
+            return Err(format!(
+                "this action needs an approval that cannot be asked for here: {}",
+                decision.reason
+            ));
         }
         Ok(())
     }
@@ -309,24 +328,15 @@ impl Broker {
             .map_err(|error| guard(planning_error(error)))?;
         let (policies, policy_fingerprint) =
             self.policy_state(Some(&handle.root().display_root()), Some(handle.id()))?;
-        let profile = profile_for(s.configuration.permission_mode);
         // A plan that reaches the network (a push, a networked command) is
-        // refused while offline or stopped, and its intents meet the drive's
-        // privacy, host-trust, and network-mode floors; other plans keep the
-        // permission-mode context.
-        let network = if plan.facts().network.is_some() {
-            Some(self.network_context(profile)?)
+        // also refused while offline or stopped.
+        let mode = s.configuration.permission_mode;
+        let networked = plan.facts().network.is_some();
+        let evaluation = if networked {
+            self.network_context(mode)?
         } else {
-            None
+            self.drive_context(mode)
         };
-        let evaluation = network.clone().unwrap_or_else(|| {
-            EvaluationContext::new(
-                profile,
-                PrivacyMode::Hybrid,
-                HostTrust::Trusted,
-                NetworkMode::Unrestricted,
-            )
-        });
         let mut needs_approval = tool.as_str() == "fs.delete";
         let mut level = SandboxLevel::Brokered;
         for intent in plan.intents() {
@@ -401,7 +411,9 @@ impl Broker {
             needs_approval,
             before,
             policy_fingerprint,
-            network,
+            mode,
+            evaluation,
+            networked,
             level,
         })
     }
@@ -451,12 +463,7 @@ impl Broker {
             .ok_or(PROTECTED)?;
         let (policies, _) =
             self.policy_state(Some(&handle.root().display_root()), Some(handle.id()))?;
-        let context = EvaluationContext::new(
-            profile_for(s.configuration.permission_mode),
-            PrivacyMode::Hybrid,
-            HostTrust::Trusted,
-            NetworkMode::Unrestricted,
-        );
+        let context = self.drive_context(s.configuration.permission_mode);
         let session = EntityId::new(&s.id).map_err(|e| e.to_string())?;
         let decide = |action| {
             let mut intent =
@@ -478,22 +485,23 @@ impl Broker {
         }
         Ok(())
     }
-    /// The context network-bearing plans are evaluated under: refused while
-    /// the offline switch or an emergency stop is on, otherwise the drive's
-    /// privacy, host-trust, and network-mode settings.
-    fn network_context(&self, profile: Profile) -> Result<EvaluationContext, String> {
-        let network = self.extensions.network();
-        if let Some(reason) = network.blocked {
+    /// The context a conversation's actions are evaluated under: the drive's
+    /// privacy, host-trust, and network-mode settings, with the stricter of
+    /// the drive's profile and the one the permission mode asks for.
+    fn drive_context(&self, mode: PermissionMode) -> EvaluationContext {
+        let mut context = self.extensions.network().context;
+        context.profile = Profile::stricter(profile_for(mode), context.profile);
+        context
+    }
+    /// [`drive_context`](Self::drive_context) for a plan that reaches the
+    /// network: refused while the offline switch or an emergency stop is on.
+    fn network_context(&self, mode: PermissionMode) -> Result<EvaluationContext, String> {
+        if let Some(reason) = self.extensions.network().blocked {
             return Err(format!(
                 "policy denied: network access is unavailable ({reason})"
             ));
         }
-        Ok(EvaluationContext::new(
-            profile,
-            network.context.privacy,
-            network.context.host_trust,
-            network.context.network_mode,
-        ))
+        Ok(self.drive_context(mode))
     }
     /// Run a prepared plan without publishing events (checkpoint restores,
     /// automatic prompt context).
@@ -532,13 +540,224 @@ impl Broker {
         }
         // The offline switch, an emergency stop, or the drive's settings may
         // have changed while the plan waited for approval.
-        if let Some(planned) = &p.network
-            && self.network_context(planned.profile)? != *planned
-        {
+        let current = if p.networked {
+            self.network_context(p.mode)?
+        } else {
+            self.drive_context(p.mode)
+        };
+        if current != p.evaluation {
             return Err("policy changed since tool planning; request a new plan".into());
         }
         self.tools
             .execute(context, &p.plan, ExecutionPermit::for_plan(&p.plan, issuer))
             .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{NetworkState, NoExtensions};
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+
+    struct Drive(Mutex<EvaluationContext>);
+    impl Extensions for Drive {
+        fn network(&self) -> NetworkState {
+            NetworkState {
+                blocked: None,
+                context: self.0.lock().unwrap().clone(),
+            }
+        }
+    }
+
+    struct Fixture {
+        _drive: tempfile::TempDir,
+        _workspace: tempfile::TempDir,
+        drive: Arc<Drive>,
+        broker: Broker,
+        workspace: String,
+    }
+
+    fn fixture() -> Fixture {
+        let drive_dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        aidex_drive::init_with(
+            drive_dir.path(),
+            aidex_drive::InitOptions {
+                require_removable: false,
+            },
+        )
+        .unwrap();
+        let paths = aidex_drive::DrivePaths::open(drive_dir.path()).unwrap();
+        let workspaces = Arc::new(WorkspaceRegistry::open(&paths).unwrap());
+        let added = workspaces
+            .add_host(workspace.path(), Some("fixture"))
+            .unwrap();
+        let drive = Arc::new(Drive(Mutex::new(NoExtensions.network().context)));
+        Fixture {
+            broker: Broker::new(workspaces, drive_dir.path().join("scratch"), drive.clone()),
+            workspace: added.id.as_str().to_owned(),
+            _drive: drive_dir,
+            _workspace: workspace,
+            drive,
+        }
+    }
+
+    impl Fixture {
+        fn set(&self, profile: Profile, host_trust: HostTrust) {
+            let mut context = self.drive.0.lock().unwrap();
+            context.profile = profile;
+            context.host_trust = host_trust;
+        }
+
+        fn session(&self, mode: PermissionMode) -> SessionDetail {
+            let mut session: SessionDetail = serde_json::from_value(json!({
+                "id": "ses_fixture",
+                "workspace_id": self.workspace,
+                "provider_id": "fixture",
+                "model_id": "small",
+                "pinned": false,
+                "created_at": 0,
+                "messages": [],
+                "runs": [],
+                "approvals": [],
+                "checkpoints": [],
+            }))
+            .unwrap();
+            session.configuration.permission_mode = mode;
+            session
+        }
+
+        fn prepare(&self, mode: PermissionMode, tool: &str, arguments: Value) -> Prepared {
+            let call = aidex_providers::ToolCall {
+                id: "call_model".into(),
+                name: tool.into(),
+                arguments: arguments.to_string(),
+                provider_metadata: None,
+            };
+            self.broker.prepare(&self.session(mode), &call).unwrap()
+        }
+
+        fn decision(&self, mode: PermissionMode, tool: &str, arguments: Value) -> (bool, bool) {
+            let prepared = self.prepare(mode, tool, arguments);
+            (
+                prepared.needs_approval,
+                prepared.level >= SandboxLevel::Restricted,
+            )
+        }
+    }
+
+    fn write() -> Value {
+        json!({"path": "file.txt", "content": "new"})
+    }
+
+    /// A command the balanced profile runs confined and the safe one asks about.
+    fn shell() -> Value {
+        json!({"shell": true, "command": "mkdir build"})
+    }
+
+    const TIGHTENED: [(Profile, HostTrust); 2] = [
+        (Profile::Safe, HostTrust::Known),
+        (Profile::Balanced, HostTrust::Untrusted),
+    ];
+
+    #[test]
+    fn the_safe_profile_and_an_untrusted_host_confine_file_writes() {
+        let f = fixture();
+        f.set(Profile::Autonomous, HostTrust::Known);
+        for mode in [PermissionMode::FullAccess, PermissionMode::AutoAcceptEdits] {
+            assert_eq!(f.decision(mode, "fs_write", write()), (false, false));
+        }
+        for (profile, trust) in TIGHTENED {
+            f.set(profile, trust);
+            for mode in [PermissionMode::FullAccess, PermissionMode::AutoAcceptEdits] {
+                assert_eq!(f.decision(mode, "fs_write", write()), (false, true));
+            }
+        }
+    }
+
+    #[test]
+    fn the_safe_profile_and_an_untrusted_host_ask_before_shell_commands() {
+        let f = fixture();
+        f.set(Profile::Autonomous, HostTrust::Known);
+        assert_eq!(
+            f.decision(PermissionMode::FullAccess, "shell_exec", shell()),
+            (false, false)
+        );
+        for (profile, trust) in TIGHTENED {
+            f.set(profile, trust);
+            assert_eq!(
+                f.decision(PermissionMode::FullAccess, "shell_exec", shell()),
+                (true, true)
+            );
+        }
+    }
+
+    #[test]
+    fn a_conversation_mode_cannot_loosen_the_drive_profile_or_the_reverse() {
+        let f = fixture();
+        // The drive's default balanced profile confines what full access alone would not.
+        assert_eq!(
+            f.decision(PermissionMode::FullAccess, "shell_exec", shell()),
+            (false, true)
+        );
+        // An autonomous drive does not remove a supervised conversation's approvals.
+        f.set(Profile::Autonomous, HostTrust::Known);
+        assert!(
+            f.decision(PermissionMode::Supervised, "shell_exec", shell())
+                .0
+        );
+    }
+
+    #[test]
+    fn a_plan_is_refused_once_the_drive_settings_tighten() {
+        let f = fixture();
+        let prepared = f.prepare(PermissionMode::Supervised, "fs_write", write());
+        f.set(Profile::Safe, HostTrust::Known);
+        let refused = f
+            .broker
+            .execute(&prepared, PermitIssuer::ReadOnly)
+            .unwrap_err();
+        assert!(refused.contains("policy changed"), "{refused}");
+    }
+
+    #[test]
+    fn external_runtimes_and_child_agents_follow_the_drive_settings() {
+        let f = fixture();
+        let native = f.session(PermissionMode::FullAccess).configuration;
+        let mut external = native.clone();
+        external.runtime_id = Some("omp".into());
+        let invoke = |config: &aidex_native_sessions::SessionConfig| {
+            f.broker.authorize_native(
+                "ses_fixture",
+                config,
+                aidex_policy::Action::ModelInvoke,
+                Some(aidex_policy::ModelLocality::Remote),
+            )
+        };
+        let spawn = || {
+            f.broker.authorize_native(
+                "ses_fixture",
+                &native,
+                aidex_policy::Action::AgentSpawn,
+                None,
+            )
+        };
+        assert_eq!(invoke(&external), Ok(()));
+        assert_eq!(spawn(), Ok(()));
+        for (profile, trust) in TIGHTENED {
+            f.set(profile, trust);
+            assert!(invoke(&external).is_err(), "{profile} {trust}");
+            assert!(spawn().is_err(), "{profile} {trust}");
+            // The egress gate judges a native provider with its host.
+            assert_eq!(invoke(&native), Ok(()));
+        }
+        f.set(Profile::Balanced, HostTrust::New);
+        let refused = invoke(&external).unwrap_err();
+        assert!(refused.contains("needs an approval"), "{refused}");
+        f.set(Profile::Balanced, HostTrust::Known);
+        f.drive.0.lock().unwrap().privacy = PrivacyMode::LocalOnly;
+        assert!(invoke(&external).unwrap_err().contains("policy denied"));
     }
 }
