@@ -26,7 +26,7 @@ One `ProviderCatalogProvider` (mounted in `app/Workspace.tsx`) merges `model.lis
 | `modelFacts.ts` | Chat eligibility (chat and streaming), capability words, source labels, picker rows. |
 | `providerAccounts.ts` | Account title, brand, preset matching, ChatGPT accounts, and full `provider.update` params. |
 | `runtimes.ts` | Runtime brands and names, status mapping, Default model and Claude Code alias rows. |
-| `useModelPreferences.ts` | Favorites and hidden models with optimistic saves. |
+| `useModelPreferences.ts`, `modelPreferencesQueue.ts` | Favorites and hidden models with optimistic saves, sent one at a time: each list is built from the last answer plus every unsaved change, and a refused save is dropped without undoing later changes. |
 | `useRuntimeState.ts` | Runtime list, health, and per-session model cache. |
 
 Picker status: a disabled account is `disabled`; a listing failure is `error`, or `setup` for missing or rejected credentials; `local-llama` is `ready` only while the local model runs; a ready account without chat models is `warning`. Runtimes map `runtime.health` through `runtimeHealthKind` (`ready`; `*_auth_unverified`, and for a managed account `authenticated_cached` and `auth_pending` → warning; `auth_required`, `signed_out`, and `binary_missing` → setup; an unknown code is a generic warning, never shown raw).
