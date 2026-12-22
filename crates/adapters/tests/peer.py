@@ -19,6 +19,12 @@ if driver in ('claude_code','cursor'):
     # A subagent has its own session and its own (here failed) result.
     send({'type':'assistant','parent_tool_use_id':'child','session_id':'child-session','message':{'content':[{'type':'text','text':'child'}]}})
     send({'type':'result','parent_tool_use_id':'child','session_id':'child-session','is_error':True,'subtype':'error_fixture_child'})
+    if scenario=='segments':
+        # Cursor sends one whole assistant frame per segment between tool calls.
+        for i,segment in enumerate(('I will read the file.','Now the fix. ')):
+            send({'type':'assistant','message':{'content':[{'type':'text','text':segment}]}})
+            send({'type':'tool_call','subtype':'started','call_id':'segment-%d'%i,'tool_call':{'readToolCall':{}}})
+            send({'type':'tool_call','subtype':'completed','call_id':'segment-%d'%i,'tool_call':{'readToolCall':{}}})
     if scenario=='session_change':
         send({'type':'assistant','session_id':'other-session','message':{'content':[{'type':'text','text':'moved'}]}})
     send({'type':'assistant','message':{'content':[{'type':'text','text':'hello'}]}})

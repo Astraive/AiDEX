@@ -794,6 +794,40 @@ fn claude_subagent_error_result_does_not_fail_root() {
 }
 
 #[test]
+fn cursor_keeps_every_assistant_segment() {
+    let (_dir, manager, mut request) = setup(Driver::Cursor, "segments");
+    let executor = manager.executors().unwrap().remove(0);
+    let mut deltas = vec![];
+    let done = executor
+        .execute(
+            &request,
+            &mut |event| {
+                if let RuntimeEvent::TextDelta { text } = event {
+                    deltas.push(text.clone());
+                }
+                RuntimeControl::Continue
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        deltas,
+        ["I will read the file.", "\n\nNow the fix. ", "hello"]
+    );
+    assert_eq!(done.message.unwrap().content, deltas.concat());
+    // Whole frames count toward the output budget as deltas do.
+    request.run_id = "run-2".into();
+    request.max_tokens = 1;
+    assert_eq!(
+        executor
+            .execute(&request, &mut continue_all, &CancelToken::new())
+            .unwrap_err()
+            .code,
+        "output_limit"
+    );
+}
+
+#[test]
 fn claude_root_session_id_change_is_refused() {
     let (_dir, manager, request) = setup(Driver::ClaudeCode, "session_change");
     assert_eq!(

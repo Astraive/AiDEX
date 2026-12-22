@@ -490,6 +490,36 @@ impl Protocol {
         }
         self.event(v).into_iter().collect()
     }
+    /// The text a whole root `assistant` frame adds to the turn's text
+    /// `streamed` so far. Cursor sends one such frame for each message
+    /// segment between tool calls, so every one counts, with a blank line
+    /// between segments that have no whitespace of their own. Claude Code's
+    /// repeat what its `stream_event` deltas already streamed, so they count
+    /// only while nothing was.
+    pub fn assistant_text(&self, v: &Value, streamed: &str) -> Option<String> {
+        if v["type"] != "assistant" || !v["parent_tool_use_id"].is_null() {
+            return None;
+        }
+        match self.driver {
+            Driver::Cursor => {}
+            Driver::ClaudeCode if streamed.is_empty() => {}
+            _ => return None,
+        }
+        let text: String = v
+            .pointer("/message/content")
+            .and_then(Value::as_array)?
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .map(aidex_events::redact_text)
+            .collect();
+        if text.is_empty() {
+            return None;
+        }
+        let joined = streamed.is_empty()
+            || streamed.ends_with(char::is_whitespace)
+            || text.starts_with(char::is_whitespace);
+        Some(if joined { text } else { format!("\n\n{text}") })
+    }
     pub fn owns(&self, p: &Value) -> bool {
         for field in ["threadId", "sessionId"] {
             if let Some(id) = p[field].as_str()
