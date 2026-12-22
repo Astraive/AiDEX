@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{MAX_HASH_BYTES, hex, parse_path, plan_path, require_file, resolve, stat};
+use super::{
+    MAX_HASH_BYTES, hex, parse_path, read_paths, require_file, resolve, stat, verify_resolved,
+};
 use crate::{
     ExecutionPermit, InputError, PathAccess, PlanFacts, PlanParts, RiskProfile, Tool, ToolContext,
     ToolDescriptor, ToolError, ToolOutput, ToolPlan,
@@ -107,13 +109,7 @@ impl Tool for FsRead {
         let target = stat(&absolute)?;
         require_file(&path, &target)?;
         let facts = PlanFacts {
-            paths: vec![plan_path(
-                Some(&path),
-                &absolute,
-                PathAccess::Read,
-                &target,
-                None,
-            )],
+            paths: read_paths(ctx, Some(&path), &absolute, PathAccess::Read, &target)?,
             ..PlanFacts::default()
         };
         let summary = format!("read {}", path.as_str());
@@ -133,6 +129,7 @@ impl Tool for FsRead {
         let input: ReadInput = parse_input(plan.input().clone())?;
         let path = parse_path("path", &input.path)?;
         let absolute = resolve(ctx, "path", &path, Access::Read)?;
+        verify_resolved(plan, Some(&path), &absolute)?;
         require_file(&path, &stat(&absolute)?)?;
         let max_bytes = input
             .max_bytes

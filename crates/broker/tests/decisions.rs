@@ -370,3 +370,44 @@ fn allowed_processes_run_inside_the_sandbox() {
         assert!(names.contains(&expected), "{names:?}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn links_do_not_bypass_path_rules() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(Options::default());
+    let rules = "schema_version = 1\n[agent]\nnever_modify = [\"migrations/**\"]\n";
+    fixture.git_repository();
+    fixture.write(".aidex/rules.toml", rules);
+    fixture.write("migrations/1.sql", "one\n");
+    fixture.write(".env", "SECRET=abc\n");
+    let config = std::fs::read_to_string(fixture.path(".git/config")).unwrap();
+    for (target, link) in [
+        (".aidex", "pol"),
+        (".git", "alias"),
+        ("migrations", "m"),
+        (".env", "notes.txt"),
+    ] {
+        symlink(target, fixture.path(link)).unwrap();
+    }
+    let edit = |path: &str, old: &str| json!({"path": path, "edits": [{"old": old, "new": "x"}]});
+    for (tool, input) in [
+        ("fs.patch", edit("pol/rules.toml", "never_modify")),
+        ("fs.patch", edit("alias/config", "[core]")),
+        ("fs.patch", edit("m/1.sql", "one")),
+        ("fs.delete", json!({"path": "m/1.sql"})),
+    ] {
+        let outcome = fixture.submit(tool, input.clone());
+        let BrokerOutcome::Failed { failure, .. } = &outcome else {
+            panic!("{tool} {input}: expected a refusal, got {outcome:?}");
+        };
+        assert_eq!(failure.reason, "forbidden_path", "{tool} {input}");
+    }
+    let read = |path: &str| std::fs::read_to_string(fixture.path(path)).unwrap();
+    assert_eq!(read(".aidex/rules.toml"), rules);
+    assert_eq!(read(".git/config"), config);
+    assert_eq!(read("migrations/1.sql"), "one\n");
+    // A link to a credential file asks exactly like the file itself.
+    pending(&fixture.submit("fs.read", json!({"path": ".env"})));
+    pending(&fixture.submit("fs.read", json!({"path": "notes.txt"})));
+}

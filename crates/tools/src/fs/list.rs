@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{parse_dir, plan_path, resolve, stat};
+use super::{parse_dir, read_paths, resolve, stat, verify_resolved};
 use crate::{
     EntryKind, ExecutionPermit, InputError, PathAccess, PlanFacts, PlanParts, RiskProfile, Tool,
     ToolContext, ToolDescriptor, ToolError, ToolOutput, ToolPlan,
@@ -133,9 +133,21 @@ pub(super) fn listing_facts(
         });
     }
     Ok(PlanFacts {
-        paths: vec![plan_path(dir, &absolute, PathAccess::List, &target, None)],
+        paths: read_paths(ctx, dir, &absolute, PathAccess::List, &target)?,
         ..PlanFacts::default()
     })
+}
+
+/// Refuse a listing whose directory no longer resolves to the planned one.
+pub(super) fn verify_directory(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    dir: Option<&WorkspacePath>,
+) -> Result<(), ToolError> {
+    match dir {
+        Some(path) => verify_resolved(plan, dir, &resolve(ctx, "path", path, Access::Read)?),
+        None => Ok(()),
+    }
 }
 
 fn shown(dir: Option<&WorkspacePath>) -> &str {
@@ -195,6 +207,7 @@ impl Tool for FsList {
     ) -> Result<ToolOutput, ToolError> {
         let input: ListInput = parse_input(plan.input().clone())?;
         let dir = parse_dir("path", input.path.as_deref())?;
+        verify_directory(ctx, plan, dir.as_ref())?;
         let limit = input
             .max_entries
             .map_or(ctx.limits.max_walk_entries, |max| max as usize)
@@ -306,6 +319,7 @@ impl Tool for FsGlob {
         let input: GlobInput = parse_input(plan.input().clone())?;
         let matcher = compile_glob_for("pattern", &input.pattern, input.case_insensitive)?;
         let dir = parse_dir("path", input.path.as_deref())?;
+        verify_directory(ctx, plan, dir.as_ref())?;
         let max = input
             .max_results
             .map_or(ctx.limits.max_search_results, |max| max as usize)

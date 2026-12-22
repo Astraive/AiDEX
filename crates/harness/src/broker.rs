@@ -443,7 +443,7 @@ impl Broker {
         path: &str,
     ) -> Result<(), String> {
         const PROTECTED: &str = "the call could not be planned for a protected path";
-        let scope = aidex_tools::path_scope(handle.root(), path).map_err(|_| PROTECTED)?;
+        let scopes = aidex_tools::path_scopes(handle.root(), path).map_err(|_| PROTECTED)?;
         let action = self
             .tools
             .descriptor(tool)
@@ -463,7 +463,7 @@ impl Broker {
                 aidex_policy::Intent::new(action, session.clone(), "check a planning error")
                     .with_workspace(handle.id().clone())
                     .with_tool(tool.entity_id().clone());
-            intent.attributes.paths = vec![scope.clone()];
+            intent.attributes.paths = scopes.clone();
             evaluate(&policies, &context, &intent)
         };
         let read = decide(aidex_policy::Action::FsRead);
