@@ -29,8 +29,8 @@
     "@xterm/xterm": "6.0.0",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
-    "lucide-react": "1.95.0",
-    "shiki": "4.8.0",
+    "lucide-react": "1.94.0",
+    "shiki": "4.6.1",
     "tailwindcss": "4.3.5",
     "tw-animate-css": "1.5.0"
   },
