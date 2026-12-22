@@ -14,7 +14,7 @@ Typed TypeScript access to AiDEX Core for the Tauri apps: wrappers for the deskt
 | `@aidex/client/rpc` | `call(method, params)` typed by `RpcMethods`, `callUntyped`, `subscribe(method, params, { onData, onEnd })` |
 | `@aidex/client/chat` | Reserved for the chat transport over daemon events; empty so far |
 | `@aidex/client/format` | `formatBytes`, `formatDuration`, `bytesToGb`, `UNKNOWN` |
-| `@aidex/client/dto/<name>` | One module per area: `daemon` (events, stream notifications and watermarks, live delta payloads), `vault` (status and value-free secret metadata), `updates` (`update.*` reports), `sessions` (conversations, runs, approvals, checkpoints and their paged lists), `runtime` (external runtimes and managed accounts), `auth` (browser sign-in flows), `models`, `execution`, `artifacts`, `attachments`, `skills`, `mcp`, `plugins`, `web`, `inference`, `preferences`, `workspace`, `host`, `drive`, `sandbox`, `status`, `installer` |
+| `@aidex/client/dto/<name>` | One module per area: `daemon` (events, stream notifications and watermarks, live delta payloads), `vault` (status and value-free secret metadata), `updates` (`update.*` reports), `sessions` (conversations, runs, approvals, checkpoints and their paged lists), `runtime` (external runtimes and managed accounts), `auth` (browser sign-in flows), `models`, `execution`, `artifacts`, `attachments`, `skills`, `mcp`, `plugins`, `web`, `inference`, `preferences`, `workspace`, `files`, `git`, `memory`, `host`, `drive`, `sandbox`, `status`, `installer` |
 
 `subscribe` attaches its `aidex://notification` and `aidex://subscription-ended` listeners before calling `rpc_subscribe`, so notifications sent before the call returns are delivered in order. It resolves to `{ id, initial, unsubscribe }`.
 

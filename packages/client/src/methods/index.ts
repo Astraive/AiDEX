@@ -10,6 +10,7 @@ import type { DaemonMethods } from "./daemon";
 import type { EventsMethods } from "./events";
 import type { InferenceMethods } from "./inference";
 import type { McpMethods } from "./mcp";
+import type { MemoryMethods } from "./memory";
 import type { ModelsMethods } from "./models";
 import type { PluginsMethods } from "./plugins";
 import type { RemoteMethods } from "./remote";
@@ -44,6 +45,7 @@ export type RpcMethods = ApprovalsMethods &
   EventsMethods &
   InferenceMethods &
   McpMethods &
+  MemoryMethods &
   ModelsMethods &
   PluginsMethods &
   RemoteMethods &
