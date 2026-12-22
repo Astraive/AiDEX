@@ -10,7 +10,7 @@ use aidex_policy::{
 use aidex_sandbox::{Sandbox, SandboxLevel};
 use aidex_tools::{
     ExecutionPermit, PermitIssuer, PlanFingerprint, ToolContext, ToolError, ToolId, ToolOutput,
-    ToolPlan, ToolRegistry,
+    ToolPlan, ToolRegistry, sandbox_can_contain,
 };
 use aidex_workspace::{WorkspaceHandle, WorkspaceRegistry};
 use std::{
@@ -363,6 +363,16 @@ impl Broker {
         // request filesystem confinement and fail closed on unsupported hosts.
         if tool.as_str() == "shell.exec"
             && s.configuration.permission_mode != PermissionMode::FullAccess
+        {
+            level = level.max(SandboxLevel::Restricted);
+        }
+        // Classification misses programs that use the network, so with networking off
+        // every command runs where the sandbox denies it, if this host has one.
+        if plan.facts().command.is_some()
+            && self.network_context(profile).map_or(true, |context| {
+                context.effective_network_mode() == NetworkMode::Offline
+            })
+            && sandbox_can_contain(&self.sandbox)
         {
             level = level.max(SandboxLevel::Restricted);
         }
