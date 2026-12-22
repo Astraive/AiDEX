@@ -190,8 +190,8 @@ impl Drop for StagedLauncher {
     }
 }
 
-/// Install `contents` at `destination`: write and verify it in `staging`, move an
-/// existing AiDEX launcher to `<name>.previous`, then rename the new file into place.
+/// Install `contents` at `destination`: write and verify it in `staging`, keep a copy of
+/// an existing AiDEX launcher as `<name>.previous`, then rename the new file into place.
 fn place(
     staging: &Path,
     destination: &Path,
@@ -200,7 +200,12 @@ fn place(
     require_replaceable(destination)?;
     let digest = contents.digest()?;
     let occupied = exists(destination)?;
-    if occupied && current_digest(destination)? == digest {
+    let current = if occupied {
+        Some(current_digest(destination)?)
+    } else {
+        None
+    };
+    if current.as_deref() == Some(digest.as_str()) {
         set_executable(destination, true).map_err(|error| {
             BundleError::io(
                 format!("cannot set permissions on `{}`", destination.display()),
@@ -214,34 +219,23 @@ fn place(
         });
     }
     let staged = StagedLauncher::write(staging, contents, &digest)?;
-    let previous = if occupied {
-        let previous = with_suffix(destination, PREVIOUS_SUFFIX);
-        require_replaceable(&previous)?;
-        fs::rename(destination, &previous).map_err(|error| {
-            BundleError::io(
-                format!(
-                    "cannot keep the previous launcher as `{}`",
-                    previous.display()
-                ),
-                error,
-            )
-        })?;
-        Some(previous)
-    } else {
-        None
-    };
-    if let Err(error) = fs::rename(&staged.0, destination) {
-        if let Some(previous) = &previous {
-            let _ = fs::rename(previous, destination);
+    let kept = match current {
+        Some(current) => {
+            let previous = with_suffix(destination, PREVIOUS_SUFFIX);
+            require_replaceable(&previous)?;
+            let copy = Contents::File(destination.to_path_buf());
+            Some((StagedLauncher::write(staging, &copy, &current)?, previous))
         }
-        return Err(BundleError::io(
-            format!(
-                "cannot move the new launcher to `{}`",
-                destination.display()
-            ),
-            error,
-        ));
-    }
+        None => None,
+    };
+    switch(
+        &staged.0,
+        destination,
+        kept.as_ref()
+            .map(|(copy, previous)| (&*copy.0, &**previous)),
+        cfg!(windows),
+        &mut |from, to| fs::rename(from, to),
+    )?;
     if let Some(parent) = destination.parent() {
         sync_dir(parent);
     }
@@ -252,7 +246,51 @@ fn place(
         } else {
             PlacementAction::Created
         },
-        previous,
+        previous: kept.map(|(_, previous)| previous),
+    })
+}
+
+/// Rename `staged` over `destination`, after renaming the copy of the current launcher
+/// (`kept` = copy, `<name>.previous`) into place, so there is always a launcher at
+/// `destination`. With `move_aside` (Windows), a launcher that cannot be replaced because
+/// it is running is moved to `<name>.previous` first; only between those two renames is
+/// `destination` empty.
+fn switch(
+    staged: &Path,
+    destination: &Path,
+    kept: Option<(&Path, &Path)>,
+    move_aside: bool,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), BundleError> {
+    if let Some((copy, previous)) = kept {
+        rename(copy, previous).map_err(|error| {
+            BundleError::io(
+                format!(
+                    "cannot keep the previous launcher as `{}`",
+                    previous.display()
+                ),
+                error,
+            )
+        })?;
+    }
+    let result = match (rename(staged, destination), kept) {
+        (Err(_), Some((_, previous))) if move_aside => {
+            rename(destination, previous).and_then(|()| {
+                rename(staged, destination).inspect_err(|_| {
+                    let _ = rename(previous, destination);
+                })
+            })
+        }
+        (result, _) => result,
+    };
+    result.map_err(|error| {
+        BundleError::io(
+            format!(
+                "cannot move the new launcher to `{}`",
+                destination.display()
+            ),
+            error,
+        )
     })
 }
 
@@ -292,15 +330,122 @@ fn current_digest(path: &Path) -> Result<String, BundleError> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
+    use crate::LAUNCHER_MARKER;
+
+    struct Files {
+        _dir: tempfile::TempDir,
+        staging: PathBuf,
+        destination: PathBuf,
+    }
+
+    impl Files {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let staging = dir.path().join("staging");
+            fs::create_dir(&staging).unwrap();
+            let destination = dir.path().join("AiDEX.exe");
+            fs::write(&destination, launcher("old")).unwrap();
+            Self {
+                staging,
+                destination,
+                _dir: dir,
+            }
+        }
+
+        fn previous(&self) -> PathBuf {
+            with_suffix(&self.destination, PREVIOUS_SUFFIX)
+        }
+
+        /// Run [`switch`] with a fresh `new` launcher and an `old` copy.
+        fn switch(
+            &self,
+            move_aside: bool,
+            rename: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
+        ) -> Result<(), BundleError> {
+            let (staged, copy) = (self.staging.join("new"), self.staging.join("copy"));
+            fs::write(&staged, launcher("new")).unwrap();
+            fs::write(&copy, launcher("old")).unwrap();
+            let previous = self.previous();
+            switch(
+                &staged,
+                &self.destination,
+                Some((&copy, &previous)),
+                move_aside,
+                rename,
+            )
+        }
+
+        fn read(path: &Path) -> String {
+            fs::read_to_string(path).unwrap()
+        }
+    }
+
+    fn launcher(tag: &str) -> String {
+        format!("launcher {tag}\n{LAUNCHER_MARKER}\n")
+    }
+
+    #[test]
+    fn replacing_a_launcher_never_leaves_its_path_empty() {
+        for move_aside in [false, true] {
+            let files = Files::new();
+            let mut renames = 0;
+            files
+                .switch(move_aside, &mut |from, to| {
+                    assert!(is_aidex_launcher(&files.destination).unwrap());
+                    fs::rename(from, to)?;
+                    assert!(is_aidex_launcher(&files.destination).unwrap());
+                    renames += 1;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(renames, 2);
+            assert_eq!(Files::read(&files.destination), launcher("new"));
+            assert_eq!(Files::read(&files.previous()), launcher("old"));
+        }
+    }
+
+    #[test]
+    fn a_running_windows_launcher_is_moved_aside_and_restored_on_failure() {
+        // `failures` renames onto the launcher path fail while the old one is running.
+        for (failures, installed) in [(1, "new"), (2, "old")] {
+            let files = Files::new();
+            let mut left = failures;
+            let result = files.switch(true, &mut |from, to| {
+                if to == files.destination && left > 0 {
+                    left -= 1;
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                fs::rename(from, to)
+            });
+            assert_eq!(result.is_ok(), installed == "new");
+            assert_eq!(Files::read(&files.destination), launcher(installed));
+        }
+        // Elsewhere a failed replacement leaves the launcher alone.
+        let files = Files::new();
+        let mut calls = 0;
+        files
+            .switch(false, &mut |from, to| {
+                calls += 1;
+                if to == files.destination {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                fs::rename(from, to)
+            })
+            .unwrap_err();
+        assert_eq!(calls, 2);
+        assert_eq!(Files::read(&files.destination), launcher("old"));
+    }
 
     #[test]
     fn a_failed_copy_leaves_no_staged_launcher() {
-        let staging = tempfile::tempdir().unwrap();
-        let contents = Contents::Bytes(b"launcher".to_vec());
-        assert!(StagedLauncher::write(staging.path(), &contents, "not its digest").is_err());
-        let missing = Contents::File(staging.path().join("missing"));
-        assert!(StagedLauncher::write(staging.path(), &missing, "").is_err());
-        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+        let files = Files::new();
+        let contents = Contents::Bytes(launcher("new").into_bytes());
+        assert!(StagedLauncher::write(&files.staging, &contents, "not its digest").is_err());
+        let missing = Contents::File(files.staging.join("missing"));
+        assert!(StagedLauncher::write(&files.staging, &missing, "").is_err());
+        assert_eq!(fs::read_dir(&files.staging).unwrap().count(), 0);
     }
 }

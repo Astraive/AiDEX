@@ -58,13 +58,13 @@ Install steps (each is reported to `install_with`'s observer, which can stop the
 | `stage` | Copy `bundle.json` and exactly the files it lists (directory source) or extract the archive (bounded, links refused) into `app/staging/<id>/` on the drive itself, so the commit is a same-volume rename. |
 | `verify` | Parse and validate `bundle.json`; check that the launcher carries the AiDEX launcher marker and that every launcher destination is absent or an AiDEX launcher; apply executable modes; hash every listed file and refuse unlisted files; refuse bundles that need a newer drive schema or host extraction. |
 | `commit` | Rename the staged bundle to `app/versions/<version>-<target>/`. If that directory holds a verified copy of the same `bundle.json` with an identical `bundle.sig` (or neither has one), reuse it. If it holds a different build, a damaged copy, or a copy whose `bundle.sig` is missing, damaged, or different, use `<version>-<target>-<first 12 hex of the bundle.json sha256>` instead. Committed directories are never modified. |
-| `place_launcher` | Windows targets: copy `bin/aidex-launcher.exe` to `<drive>/AiDEX.exe`. Unix targets: copy `bin/aidex-launcher` to `app/launcher/<target>/aidex-launcher` and write the `<drive>/aidex` entry script. Each file is written to `app/staging/upd_<id>.launcher`, read back, and renamed into place, so a copy cut short by a full or unplugged drive never blocks a later install; a replaced launcher is kept as `<name>.previous`. Identical files are left alone. |
+| `place_launcher` | Windows targets: copy `bin/aidex-launcher.exe` to `<drive>/AiDEX.exe`. Unix targets: copy `bin/aidex-launcher` to `app/launcher/<target>/aidex-launcher` and write the `<drive>/aidex` entry script. Each file is written to `app/staging/upd_<id>.launcher`, read back, and renamed into place, so a copy cut short by a full or unplugged drive never blocks a later install. A replaced launcher is first copied to `<name>.previous` the same way, then the new one is renamed over it, so there is always a launcher at that path. On Windows, a launcher that is running cannot be replaced and is renamed to `<name>.previous` instead. Identical files are left alone. |
 | `switch_pointer` | Rewrite `app/current.json` with temporary file + fsync + rename. The target's old entry becomes `previous`. |
 | `cleanup` | Remove `app/staging/<id>/`. |
 
 Guarantees:
 
-- Until `switch_pointer` completes, the previous `app/current.json` is byte-for-byte unchanged and the previously active bundle still verifies and runs; an interruption after `place_launcher` leaves a newer launcher in front of the old bundle, which it runs. Retrying the install completes it.
+- Until `switch_pointer` completes, the previous `app/current.json` is byte-for-byte unchanged and the previously active bundle still verifies and runs; an interruption after `place_launcher` leaves a newer launcher in front of the old bundle, which it runs. Retrying the install completes it. One window remains on Windows: replacing an `AiDEX.exe` that is running takes two renames, and losing power or the drive between them leaves only `AiDEX.exe.previous`; rename it back to `AiDEX.exe`, or repeat the install.
 - A drive-root file is replaced only if it is a regular file containing the AiDEX launcher marker. Any other `AiDEX.exe`, `aidex`, or `*.previous` file makes the install fail before anything is committed. (Older AiDEX versions staged launchers as `<name>.aidex-new`; such a leftover is ignored and can be deleted.)
 - A tampered or incomplete source never reaches `app/versions/`; an unreadable `app/current.json` is reported and left untouched.
 - Bundles for other targets can be installed from any host (for example, the Linux bundle from Windows); each target has its own pointer entry and launcher.
@@ -76,7 +76,7 @@ Guarantees:
 <drive>/
 ├── aidex-drive.json                  drive manifest (aidex-drive; schema v2)
 ├── AiDEX.exe                         Windows launcher (copy of bin/aidex-launcher.exe)
-├── AiDEX.exe.previous                launcher replaced by the last install, if any
+├── AiDEX.exe.previous                launcher replaced by the last install, if any (rename it back if AiDEX.exe is missing)
 ├── aidex                             POSIX sh entry for Linux and macOS
 ├── app/
 │   ├── current.json                  active bundle per target (atomic pointer)
