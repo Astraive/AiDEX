@@ -221,6 +221,53 @@ fn a_second_daemon_cannot_replace_a_live_endpoint() {
 }
 
 #[test]
+fn start_during_shutdown_is_refused_and_never_orphans_the_new_daemon() {
+    let root = common::temp_drive();
+    let mut options = options();
+    options.transport.shutdown_grace = Duration::from_secs(1);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let gate = Mutex::new((entered_tx, release_rx));
+    let daemon = start(root.path(), options, move |daemon| {
+        daemon
+            .router_mut()
+            .register("test.slow", move |_, _| {
+                let gate = gate.lock().unwrap();
+                gate.0.send(()).unwrap();
+                let _ = gate.1.recv_timeout(PATIENCE);
+                Ok(Value::Null)
+            })
+            .unwrap();
+    });
+    let mut slow = Raw::authenticated(daemon.endpoint());
+    slow.send(&common::request(1, "test.slow", Value::Null));
+    entered_rx.recv_timeout(PATIENCE).unwrap();
+
+    // The request in flight keeps the daemon stopping for the whole grace.
+    daemon.stop();
+    assert_eq!(slow.recv()["method"], "aidex.closing");
+    assert!(!daemon.is_finished());
+    let error = lifecycle::recover_stale_endpoint(root.path()).unwrap_err();
+    assert!(matches!(error, DaemonError::EndpointBusy(_)), "{error}");
+    assert!(error.to_string().contains("still stopping"), "{error}");
+    assert_eq!(daemon.wait().unwrap(), StopReason::Requested);
+    release_tx.send(()).unwrap();
+
+    // Once it is gone, a new daemon keeps its own endpoint.
+    assert_eq!(
+        lifecycle::recover_stale_endpoint(root.path()).unwrap(),
+        Recovery::NoEndpoint
+    );
+    let restarted = start(root.path(), common::options(), |_| {});
+    Client::connect(root.path(), "test")
+        .unwrap()
+        .call("daemon.ping", Value::Null)
+        .unwrap();
+    restarted.stop();
+    restarted.wait().unwrap();
+}
+
+#[test]
 fn stale_endpoint_recovery_removes_only_unreachable_daemon_metadata() {
     let root = common::temp_drive();
     let sentinel = root.path().join("user-data.txt");

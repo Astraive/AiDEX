@@ -23,12 +23,15 @@ cannot prove dead: an endpoint that completes an authenticated handshake is
 `AlreadyRunning`; one whose port still accepts TCP (including an incompatible
 contract-v1 daemon) or that cannot be parsed is refused with `EndpointBusy`;
 only a parseable endpoint whose loopback port refuses connections is removed.
-Other drive data is never touched.
+Other drive data is never touched. A daemon that is still stopping keeps its port
+bound but answers nobody, so recovery reports `EndpointBusy` once that port
+closes; `launch` waits up to 15 s for such a daemon instead of failing.
 
 `aidexd stop` / `aidex daemon stop` call `daemon.stop` and wait (up to 15 s)
 for the endpoint file to disappear. Shutdown stops accepting, sends
 `aidex.closing` to every connection, drains in-flight responses, ends
-subscriptions, and removes the endpoint. If the drive disappears (checked on
+subscriptions, closes the listening port, and removes the endpoint, but only if
+the file is still the one this daemon published. If the drive disappears (checked on
 every listener poll, 50 ms), the daemon performs the same shutdown and exits;
 an endpoint it could not delete is recovered as stale when the drive returns.
 

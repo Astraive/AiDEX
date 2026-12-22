@@ -81,7 +81,9 @@ handlers without sockets.
   first message, compared in constant time, protected at rest (DPAPI on
   Windows, 0600 on Unix), never logged, and redacted from `Debug`.
 - One daemon per drive (`create_new` endpoint); stale endpoints are removed
-  only when provably unreachable; other drive data is never touched.
+  only when provably unreachable; other drive data is never touched. A stopping
+  daemon keeps its port bound until its shutdown is done, so it is never taken
+  for a dead one, and removes the endpoint file only while it is still its own.
   On Windows, clients check loopback reachability before unlocking the temporary
   DPAPI credential. Moving the drive to another computer therefore lets startup
   replace an unreachable endpoint with that computer's credential, preserving the

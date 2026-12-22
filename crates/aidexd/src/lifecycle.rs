@@ -36,7 +36,8 @@ use std::{
 /// generous, for a slow drive or a loaded host. A daemon that exits during
 /// startup is reported at once.
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long `stop` waits for the daemon to remove its endpoint.
+/// How long `stop` waits for the daemon to remove its endpoint, and `launch` for a
+/// previous daemon that is still stopping.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -255,7 +256,7 @@ impl Daemon {
             port,
             token,
         };
-        endpoint::publish(&self.root, &endpoint).map_err(DaemonError::Endpoint)?;
+        let published = endpoint::publish(&self.root, &endpoint).map_err(DaemonError::Endpoint)?;
         // This daemon now owns the drive: finish or roll back an interrupted update
         // before serving (outcome and failures are events and `update.status`).
         self.services.recover_updates();
@@ -265,7 +266,7 @@ impl Daemon {
             version: env!("CARGO_PKG_VERSION").into(),
         };
         if let Err(error) = events.append(EventScope::global(), started) {
-            let _ = endpoint::remove(&self.root);
+            let _ = published.remove();
             return Err(DaemonError::Services(ServicesError::new(
                 "events",
                 error.code(),
@@ -279,6 +280,7 @@ impl Daemon {
         drop(self.services);
         let root = self.root.clone();
         let options = self.options;
+        let own = published.clone();
         let thread = thread::Builder::new()
             .name("aidexd-accept".into())
             .spawn(move || {
@@ -303,7 +305,7 @@ impl Daemon {
                     },
                 );
                 let _ = inference.shutdown();
-                let cleanup = endpoint::remove(&root);
+                let cleanup = own.remove();
                 match (outcome, cleanup) {
                     (Ok(reason), Ok(())) => Ok(reason),
                     // A removed drive cannot be cleaned; recovery handles the leftover file.
@@ -323,7 +325,7 @@ impl Daemon {
                 thread: Some(thread),
             }),
             Err(source) => {
-                let _ = endpoint::remove(&self.root);
+                let _ = published.remove();
                 Err(DaemonError::Io {
                     context: "cannot start daemon listener thread",
                     source,
@@ -411,8 +413,30 @@ pub fn serve(root: &Path) -> Result<StopReason, DaemonError> {
     handle.wait()
 }
 
-/// Refuse a live or unverifiable endpoint; remove only one proven unreachable.
+/// Refuse a live, stopping, or unverifiable endpoint; remove only one proven
+/// unreachable. An endpoint whose daemon is stopping is reported once that daemon
+/// closes its port.
 pub fn recover_stale_endpoint(root: &Path) -> Result<Recovery, DaemonError> {
+    recover(root).map_err(|refusal| refusal.error)
+}
+
+/// Why an endpoint was not recovered.
+struct Refusal {
+    error: DaemonError,
+    /// Its daemon is stopping, so trying again soon may succeed.
+    transient: bool,
+}
+
+impl From<DaemonError> for Refusal {
+    fn from(error: DaemonError) -> Self {
+        Self {
+            error,
+            transient: false,
+        }
+    }
+}
+
+fn recover(root: &Path) -> Result<Recovery, Refusal> {
     let Some(summary) = endpoint::summarize(root).map_err(|error| {
         DaemonError::EndpointBusy(format!(
             "cannot safely recover daemon endpoint {}: {error}; delete it only if no daemon is running",
@@ -425,11 +449,26 @@ pub fn recover_stale_endpoint(root: &Path) -> Result<Recovery, DaemonError> {
     if let Some(port) = summary.port.filter(|port| *port != 0) {
         let address = SocketAddr::from(([127, 0, 0, 1], port));
         if TcpStream::connect_timeout(&address, PROBE_TIMEOUT).is_ok() {
-            if summary.version == CONTRACT_VERSION
-                && let Ok(endpoint) = endpoint::read(root)
-                && Client::connect_endpoint(&endpoint, lifecycle_client()).is_ok()
-            {
-                return Err(DaemonError::AlreadyRunning { pid: endpoint.pid });
+            if summary.version == CONTRACT_VERSION {
+                let peer = endpoint::read(root)
+                    .ok()
+                    .map(|endpoint| (endpoint.pid, handshake(&endpoint)));
+                match peer {
+                    Some((pid, Handshake::Accepted)) => {
+                        return Err(DaemonError::AlreadyRunning { pid }.into());
+                    }
+                    Some((pid, Handshake::Unanswered)) => {
+                        return Err(Refusal {
+                            error: DaemonError::EndpointBusy(format!(
+                                "daemon endpoint {} is in use: its daemon (pid {pid}) is still \
+                                 stopping or does not answer; retry in a few seconds",
+                                endpoint::state_path(root).display()
+                            )),
+                            transient: true,
+                        });
+                    }
+                    Some((_, Handshake::Refused)) | None => {}
+                }
             }
             let detail = if summary.version == CONTRACT_VERSION {
                 "it is responding but did not accept this user's capability".to_owned()
@@ -442,20 +481,57 @@ pub fn recover_stale_endpoint(root: &Path) -> Result<Recovery, DaemonError> {
             return Err(DaemonError::EndpointBusy(format!(
                 "daemon endpoint {} is in use: {detail}",
                 endpoint::state_path(root).display()
-            )));
+            ))
+            .into());
         }
     }
     endpoint::remove(root).map_err(DaemonError::Endpoint)?;
     Ok(Recovery::RemovedStale)
 }
 
-/// Recover a stale endpoint, spawn `<executable> run --drive <root>` detached,
-/// and wait until it answers `daemon.status`.
+/// How a reachable endpoint answered the handshake.
+enum Handshake {
+    Accepted,
+    Refused,
+    /// The connection closed or timed out without an answer: a stopping daemon
+    /// keeps its port bound but accepts nobody.
+    Unanswered,
+}
+
+fn handshake(endpoint: &Endpoint) -> Handshake {
+    match Client::connect_endpoint(endpoint, lifecycle_client()) {
+        Ok(_) => Handshake::Accepted,
+        Err(ClientError::Unavailable(_)) => Handshake::Unanswered,
+        Err(ClientError::Io(error)) if error.kind() == io::ErrorKind::TimedOut => {
+            Handshake::Unanswered
+        }
+        Err(_) => Handshake::Refused,
+    }
+}
+
+/// Recover a stale endpoint, first giving a previous daemon that is still
+/// stopping up to [`STOP_TIMEOUT`] to finish.
+fn wait_for_drive(root: &Path) -> Result<(), DaemonError> {
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    loop {
+        match recover(root) {
+            Ok(_) => return Ok(()),
+            Err(refusal) if refusal.transient && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(refusal) => return Err(refusal.error),
+        }
+    }
+}
+
+/// Recover a stale endpoint (waiting for a daemon that is still stopping), spawn
+/// `<executable> run --drive <root>` detached, and wait until it answers
+/// `daemon.status`.
 pub fn launch(root: &Path, executable: &Path) -> Result<DaemonStatus, DaemonError> {
     if !root.is_dir() {
         return Err(DaemonError::DriveUnavailable(root.to_path_buf()));
     }
-    recover_stale_endpoint(root)?;
+    wait_for_drive(root)?;
     let mut spawned = detach::spawn(executable, root).map_err(|error| {
         DaemonError::Launch(format!("cannot launch `{}`: {error}", executable.display()))
     })?;

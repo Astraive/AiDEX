@@ -275,8 +275,33 @@ fn encode(endpoint: &Endpoint) -> Result<Vec<u8>, EndpointError> {
     serde_json::to_vec(&stored).map_err(|error| EndpointError::Invalid(error.to_string()))
 }
 
+/// The endpoint file one daemon published. Not `Debug`: it holds the stored
+/// credential.
+#[derive(Clone)]
+pub(crate) struct Published {
+    root: PathBuf,
+    contents: Vec<u8>,
+}
+
+impl Published {
+    /// Remove the endpoint file only while it is still the one this daemon
+    /// published; a missing file or another daemon's file is not an error.
+    /// Comparing the stored bytes needs no DPAPI call.
+    pub(crate) fn remove(&self) -> Result<(), EndpointError> {
+        match fs::read(state_path(&self.root)) {
+            Ok(bytes) if bytes == self.contents => remove(&self.root),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(EndpointError::Io {
+                action: "read daemon endpoint",
+                source,
+            }),
+        }
+    }
+}
+
 /// Atomically claim the endpoint path (`create_new`) and persist the endpoint.
-pub(crate) fn publish(root: &Path, endpoint: &Endpoint) -> Result<(), EndpointError> {
+pub(crate) fn publish(root: &Path, endpoint: &Endpoint) -> Result<Published, EndpointError> {
     ensure_state_dir(root)?;
     let encoded = encode(endpoint)?;
     let path = state_path(root);
@@ -308,10 +333,14 @@ pub(crate) fn publish(root: &Path, endpoint: &Endpoint) -> Result<(), EndpointEr
     if written.is_err() {
         let _ = fs::remove_file(&path);
     }
-    written
+    written.map(|()| Published {
+        root: root.to_path_buf(),
+        contents: encoded,
+    })
 }
 
-/// Remove the endpoint file; a missing file is not an error.
+/// Remove the endpoint file, whoever published it (stale-endpoint recovery);
+/// a missing file is not an error. A daemon removes its own with [`Published`].
 pub(crate) fn remove(root: &Path) -> Result<(), EndpointError> {
     match fs::remove_file(state_path(root)) {
         Ok(()) => Ok(()),
@@ -448,6 +477,21 @@ mod tests {
         remove(root.path()).unwrap();
         remove(root.path()).unwrap();
         assert!(matches!(read(root.path()), Err(EndpointError::Missing(_))));
+    }
+
+    #[test]
+    fn a_daemon_removes_only_the_endpoint_it_published() {
+        let root = tempfile::tempdir().unwrap();
+        let old = publish(root.path(), &endpoint(&"a".repeat(64))).unwrap();
+        // Recovery replaced the endpoint while the old daemon was still closing.
+        remove(root.path()).unwrap();
+        old.remove().unwrap();
+        let successor = endpoint(&"b".repeat(64));
+        let new = publish(root.path(), &successor).unwrap();
+        old.remove().unwrap();
+        assert_eq!(read(root.path()).unwrap(), successor);
+        new.remove().unwrap();
+        assert!(!state_path(root.path()).exists());
     }
 
     #[test]

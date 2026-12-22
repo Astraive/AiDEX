@@ -152,7 +152,9 @@ impl Server {
     }
 
     /// Accept until shutdown is requested or `root` disappears, run `stopping`,
-    /// then close every connection with an `aidex.closing` notification.
+    /// then close every connection with an `aidex.closing` notification. The port
+    /// stays bound, without accepting, until all of that is done: a start that
+    /// probes it must not take a daemon that is still stopping for a dead one.
     pub(crate) fn run(
         self,
         root: &Path,
@@ -161,7 +163,6 @@ impl Server {
         stopping: impl FnOnce(&io::Result<StopReason>),
     ) -> io::Result<StopReason> {
         let outcome = self.accept_loop(root, poll, drive_present);
-        drop(self.listener);
         stopping(&outcome);
         let message = match &outcome {
             Ok(StopReason::DriveRemoved) => "the selected drive was removed; daemon is stopping",
@@ -177,6 +178,7 @@ impl Server {
             }
             self.shared.wait_idle(Duration::from_secs(1));
         }
+        drop(self.listener);
         outcome
     }
 

@@ -57,6 +57,8 @@ On `daemon.stop`, `DaemonHandle::stop`, or drive removal the listener stops
 accepting, every connection gets `aidex.closing` (`shutting_down`, -32014) and
 drains its in-flight response, connections still open after
 `shutdown_grace` (5 s) are force-closed, and the endpoint file is removed.
+The port stays bound without accepting until then, so a client that connects
+meanwhile gets no answer and is disconnected when the daemon is done.
 
 ## Limits of this design
 
