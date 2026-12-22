@@ -32,6 +32,9 @@ const LEASE_WAIT: Duration = Duration::from_secs(30);
 /// How often a running launch's watcher looks for a credential the vendor
 /// refreshed.
 const CREDENTIAL_POLL: Duration = Duration::from_millis(250);
+/// How long a model-list probe may take, start included. A CLI that starts
+/// from a slow drive or on a busy computer needs well over ten seconds.
+const PROBE_LIMIT: Duration = Duration::from_secs(45);
 struct Pending {
     wire: Value,
     request_id: String,
@@ -1225,7 +1228,7 @@ impl ExternalRuntime {
         r: &RuntimeRequest,
     ) -> Result<Vec<crate::RuntimeModel>, RuntimeError> {
         // Start no turn: protocol initialization and model/list cannot invoke model tools.
-        let cancel = CancelToken::new().with_timeout(Duration::from_secs(15));
+        let cancel = CancelToken::new().with_timeout(PROBE_LIMIT);
         let mut probe = r.clone();
         probe.messages.clear();
         let mut live = self.launch_probe(&probe, &cancel)?;
