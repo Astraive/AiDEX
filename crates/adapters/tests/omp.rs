@@ -144,16 +144,38 @@ impl Fixture {
 fn a_recorded_start_and_a_turn_get_only_omp_commands() {
     let omp = peer("normal");
     assert_eq!(omp.turn().unwrap(), "hello world");
-    for line in omp.received() {
+    let received = omp.received();
+    assert_eq!(received[0]["type"], "negotiate_protocol");
+    assert_eq!(received[0]["protocolVersion"], 2);
+    assert_eq!(received[1]["type"], "set_event_filter");
+    assert_eq!(received[1]["messageUpdates"], "delta");
+    for line in received {
         assert!(line.get("jsonrpc").is_none(), "{line}");
         assert!(
             matches!(
                 line["type"].as_str(),
-                Some("get_state" | "set_model" | "prompt")
+                Some("negotiate_protocol" | "set_event_filter" | "get_state" | "prompt")
             ),
             "{line}"
         );
     }
+}
+#[test]
+fn an_omp_without_protocol_version_2_completes_turns_too() {
+    assert_eq!(peer("version_1").turn().unwrap(), "hello world");
+}
+#[test]
+fn chunked_frames_are_read_whole() {
+    let omp = peer("chunks");
+    assert_eq!(omp.turn().unwrap(), "hello world");
+    assert_eq!(
+        omp.manager.models("omp").unwrap()[0].id,
+        "fixture-provider/fixture"
+    );
+    assert_eq!(
+        peer("cut_chunks").turn().unwrap_err().code,
+        "protocol_error"
+    );
 }
 #[test]
 fn dialogs_before_and_during_a_turn_are_dismissed() {
@@ -203,6 +225,6 @@ fn a_model_omp_does_not_know_is_named_as_the_problem() {
     assert_eq!(omp.run(&request).unwrap().0, "hello world");
     assert_eq!(
         omp.received().last().unwrap(),
-        &json!({"type":"prompt","id":"aidex-4","message":"\nuser: hello"})
+        &json!({"type":"prompt","id":"aidex-6","message":"\nuser: hello"})
     );
 }

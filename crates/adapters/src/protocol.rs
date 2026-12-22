@@ -349,6 +349,9 @@ impl Protocol {
             .collect())
     }
     pub fn next(&mut self, t: &mut Transport, cancel: &CancelToken) -> Result<Value, RuntimeError> {
+        if self.driver == Driver::Omp {
+            return self.omp.next(t, cancel);
+        }
         match self.events.pop_front() {
             Some(v) => Ok(v),
             None => t.next(cancel),

@@ -151,6 +151,11 @@ impl Transport {
     pub fn scrub_text(&self, text: String) -> String {
         scrub_text(text, &self.secrets)
     }
+    /// Scrub a frame put together from encoded parts, which hid its text from
+    /// the scrubbing each line gets.
+    pub fn scrub_frame(&self, frame: Value) -> Value {
+        scrub(frame, &self.secrets)
+    }
     /// Also scrub these values from later frames: a credential the vendor
     /// refreshed after launch. Values already scrubbed are kept.
     pub fn add_secrets(&mut self, secrets: Vec<zeroize::Zeroizing<String>>) {

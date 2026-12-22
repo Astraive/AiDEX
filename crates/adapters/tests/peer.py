@@ -1,5 +1,5 @@
 """Protocol peers: stdin assertions plus real side effects only after exact approval."""
-import hashlib, json, os, sys, time, uuid
+import base64, hashlib, json, os, sys, time, uuid
 driver, scenario = sys.argv[1:3]
 # Every process start is recorded, so a refusal can prove none happened.
 with open('launches.txt','a',newline='') as f: f.write('launch\n')
@@ -42,6 +42,11 @@ if driver=='omp':
     def update(event): send({'type':'message_update','assistantMessageEvent':{'contentIndex':0,**event},'message':{'role':'assistant'},'messageId':'msg-2'})
     def text(delta): update({'type':'text_delta','delta':delta})
     def result(r,status='completed',settled=True,**fields): send({'type':'prompt_result','id':r['id'],'agentInvoked':True,'status':status,'sessionSettled':settled,**fields})
+    def chunks(v):
+        # Real chunks hold 256 KiB each; two halves show the same.
+        whole=json.dumps(v).encode(); half=len(whole)//2
+        for index,part in enumerate((whole[:half],whole[half:])):
+            send({'type':'rpc_chunk','chunkId':'chunk-1','index':index,'count':2,'byteLength':len(whole),'data':base64.b64encode(part).decode()})
     def dialog(id):
         send({'type':'extension_ui_request','id':id,'method':'confirm','title':'Continue?','message':'An extension asks'})
         assert command()=={'type':'extension_ui_response','id':id,'cancelled':True}
@@ -54,7 +59,11 @@ if driver=='omp':
             if scenario=='dialog': dialog('before-turn')
             answer(r)
         elif kind=='get_available_models':
-            answer(r,data={'models':[{'id':'fixture','provider':'fixture-provider','name':'Fixture'}]})
+            models={'models':[{'id':'fixture','provider':'fixture-provider','name':'Fixture'}]}
+            if scenario=='chunks': chunks({**answers[kind],'id':r['id'],'data':models})
+            else: answer(r,data=models)
+        elif scenario=='version_1' and kind in('negotiate_protocol','set_event_filter'):
+            answer({'id':r['id']},command=kind,error='Unknown command: '+kind)
         elif kind=='set_model' and r['provider']!='fixture-provider':
             answer(r,success=False,error='Model not found: %s/%s'%(r['provider'],r['modelId']))
         elif kind!='prompt': answer(r)
@@ -75,7 +84,11 @@ if driver=='omp':
             send({'type':'tool_execution_update','toolCallId':'tool-1','toolName':'read','args':{'path':'fixture.txt'},'partialResult':{'content':[]}})
             send({'type':'tool_execution_end','toolCallId':'tool-1','toolName':'read','result':{'content':[]},'isError':False})
             if scenario=='dialog': dialog('during-turn')
-            text('hello')
+            if scenario=='chunks':
+                chunks({'type':'message_update','assistantMessageEvent':{'type':'text_delta','contentIndex':0,'delta':'hello'},'message':{'role':'assistant'},'messageId':'msg-2'})
+            else: text('hello')
+            if scenario=='cut_chunks':
+                send({'type':'rpc_chunk','chunkId':'chunk-1','index':0,'count':2,'byteLength':2097152,'data':'e30='})
             # Neither a failed extension nor another widget ends the turn.
             send({'type':'extension_error','extensionPath':'fixture.ts','event':'turn_end','error':'Extension failed'})
             send({**recorded[1],'id':'widget-2'})

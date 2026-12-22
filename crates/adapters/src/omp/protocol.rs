@@ -2,10 +2,20 @@
 //! carries its `type` and an `id` its `response` repeats, OMP reports what
 //! happens in frames of its own types, and it asks for input with
 //! `extension_ui_request`, which only an `extension_ui_response` answers.
+use super::chunks::Chunks;
 use crate::{state::error, transport::Transport};
 use aidex_core::CancelToken;
 use aidex_native_sessions::{RuntimeError, RuntimeEvent, RuntimeToolStatus};
 use serde_json::{Value, json};
+/// The events of a turn AiDEX reads. The others repeat whole messages, and
+/// `agent_end` the whole transcript. A tool's progress is not shown, but it
+/// tells a tool that works from one that hangs.
+const EVENTS: [&str; 4] = [
+    "message_update",
+    "tool_execution_start",
+    "tool_execution_update",
+    "tool_execution_end",
+];
 /// The state of one OMP process and of the one prompt AiDEX sends it.
 #[derive(Default)]
 pub(crate) struct Rpc {
@@ -14,6 +24,7 @@ pub(crate) struct Rpc {
     prompt: String,
     /// OMP answered the prompt command, so what settles now is this prompt.
     accepted: bool,
+    chunks: Chunks,
 }
 enum Reply {
     Data(Value),
@@ -25,13 +36,39 @@ impl Rpc {
         self.seq += 1;
         format!("aidex-{}", self.seq)
     }
-    /// Read the state once: the process speaks the protocol.
+    /// Agree on protocol version 2, which splits frames above 1 MiB instead of
+    /// dropping them, and on text as it grows instead of the whole message
+    /// each time. An OMP without either refuses the command, and the turn
+    /// works the same way with what it does send. Reading the state then
+    /// proves the process speaks the protocol.
     pub fn start(
         &mut self,
         t: &mut Transport,
         cancel: &CancelToken,
     ) -> Result<Value, RuntimeError> {
+        for (command, params) in [
+            ("negotiate_protocol", json!({"protocolVersion":2})),
+            (
+                "set_event_filter",
+                json!({"events":EVENTS,"messageUpdates":"delta"}),
+            ),
+        ] {
+            self.request(t, command, params, cancel)?;
+        }
         self.call(t, "get_state", json!({}), cancel)
+    }
+    /// The next whole frame.
+    pub fn next(&mut self, t: &mut Transport, cancel: &CancelToken) -> Result<Value, RuntimeError> {
+        loop {
+            let frame = t.next(cancel)?;
+            if frame["type"] != "rpc_chunk" {
+                self.chunks.idle()?;
+                return Ok(frame);
+            }
+            if let Some(frame) = self.chunks.push(&frame)? {
+                return Ok(t.scrub_frame(frame));
+            }
+        }
     }
     /// Select the model, if one was chosen, and return the native session id.
     pub fn open(
@@ -88,7 +125,7 @@ impl Rpc {
         params["id"] = json!(id);
         t.send(params)?;
         loop {
-            let frame = t.next(cancel)?;
+            let frame = self.next(t, cancel)?;
             if frame["type"] == "response" && frame["id"] == id {
                 return Ok(if frame["success"] == true {
                     Reply::Data(frame.get("data").cloned().unwrap_or_else(|| json!({})))
