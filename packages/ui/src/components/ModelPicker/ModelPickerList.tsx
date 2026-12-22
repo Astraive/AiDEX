@@ -7,7 +7,7 @@ import { Badge, type BadgeTone } from "../../primitives/Badge";
 import { Kbd } from "../../primitives/Kbd";
 import { Tooltip } from "../../primitives/Tooltip";
 import { cx } from "../../utils/cx";
-import { useTextCut } from "../CommandMenu/useTextCut";
+import { useTextCut } from "../overlay/CommandMenu/useTextCut";
 import type { ModelPickerModel } from "./types";
 import {
   jumpLabel,

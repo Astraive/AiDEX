@@ -30,6 +30,7 @@
 
 .monospace {
   font-family: var(--aidex-font-mono);
+  font-variant-ligatures: none;
   font-size: var(--aidex-text-label);
   line-height: 1.54;
 }

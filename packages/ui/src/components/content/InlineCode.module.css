@@ -8,6 +8,7 @@
   background: var(--aidex-color-surface-strong);
   color: var(--aidex-color-text);
   font-family: var(--aidex-font-mono);
+  font-variant-ligatures: none;
   font-size: max(var(--aidex-text-2xs), 0.857em);
   overflow-wrap: anywhere;
   box-decoration-break: clone;

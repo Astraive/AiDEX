@@ -112,7 +112,7 @@
   border: 0;
   border-radius: var(--aidex-radius-xs);
   background: transparent;
-  color: var(--aidex-color-accent);
+  color: var(--aidex-color-accent-text);
   font-size: var(--aidex-text-xs);
   font-weight: 500;
   text-decoration: underline;
@@ -121,7 +121,7 @@
 }
 
 .inlineButton:hover {
-  color: var(--aidex-color-focus);
+  color: var(--aidex-color-text);
 }
 
 .bar {

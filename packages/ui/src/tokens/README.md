@@ -4,9 +4,11 @@
 
 The accent family derives from `--aidex-color-accent` with `color-mix()`, so changing that one token re-themes focus rings, tints, and borders.
 
-`--aidex-color-link` is the accent mixed 75/25 with `--aidex-color-text`, so link text stays readable on both themes (lighter on dark, darker on light) and still follows a runtime accent change.
+`--aidex-color-accent` is for fills and borders. For text and icons on a surface use `--aidex-color-accent-text` (or `--aidex-color-link`, the same color): it keeps the accent's hue but limits its lightness (`oklch(from … max(l, 0.74) c h)` on dark, `min(l, 0.45)` on light), so any accent, custom ones included, reaches 4.5:1. Accent-filled controls hover with `--aidex-color-accent-hover`, which keeps the dark `on-accent` text readable.
 
-Theme-dependent values are tokens too, overridden for `html[data-theme="light"]` in `../styles.css`: `--aidex-color-shadow` (floating-surface shadow, derived from text in the light theme so it stays visible) and `--aidex-brand-color-strength` (how much brand color `BrandIcon` keeps before mixing with black; 78% in the light theme).
+`contrast.test.ts` computes every text pair in both themes with every accent preset and fails below 4.5:1 (3:1 for chart colors). It covers the syntax colors too, on code blocks and on diff rows. A status text may sit on at most 15% of its own color. `surface-stronger` takes only `text` and `text-secondary`. When a component needs a new pair, use a checked token or add the pair to the test. A custom accent darker than the presets can still make `on-accent` text on a filled control hard to read; the accent picker does not check that yet.
+
+Theme-dependent values are tokens too, overridden for `html[data-theme="light"]` in `../styles.css`: `--aidex-color-shadow` (floating-surface shadow, derived from text in the light theme so it stays visible), the two diff row fills (a lighter shade of the status color, since the light theme's own ones are dark), and `--aidex-brand-color-strength` (how much brand color `BrandIcon` keeps before mixing with black; 78% in the light theme).
 
 `tokens.test.ts` checks that every `var(--aidex-*)` in `packages/ui/src` is defined here, in `../styles.css`, or by the runtime setters in `../themes`, and freezes the color, chart, font, and brand declarations. Run it with `bun test src` from `packages/ui`.
 

@@ -91,7 +91,7 @@
 }
 
 .checked .icon {
-  color: var(--aidex-color-accent);
+  color: var(--aidex-color-accent-text);
 }
 
 .icon svg {

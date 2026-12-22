@@ -75,7 +75,7 @@
 
 .check {
   flex: none;
-  color: var(--aidex-color-accent);
+  color: var(--aidex-color-accent-text);
 }
 
 .badges {

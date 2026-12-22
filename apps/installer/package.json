@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "scripts": {
     "dev": "next dev --turbopack --hostname 127.0.0.1 --port 3312",
-    "build": "next build && tsc --noEmit",
+    "build": "next build && tsc --noEmit && bun ../../packages/ui/scripts/finish-export.ts out",
     "tauri": "tauri"
   },
   "dependencies": {

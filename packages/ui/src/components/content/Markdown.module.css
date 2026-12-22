@@ -58,8 +58,10 @@
 
 /* Lists */
 
+/* The base styles take list markers away; prose keeps the browser's own (numbers, disc, circle). */
 .list {
   padding-left: var(--aidex-space-5);
+  list-style: revert;
 }
 
 .item::marker {
@@ -108,12 +110,12 @@
   border: 1px solid var(--aidex-color-border-strong);
   border-radius: var(--aidex-radius-xs);
   background: var(--aidex-color-surface);
-  color: var(--aidex-color-on-accent);
 }
 
 .checked {
   border-color: var(--aidex-color-accent);
   background: var(--aidex-color-accent);
+  color: var(--aidex-color-on-accent);
 }
 
 /* Quotes and rules */

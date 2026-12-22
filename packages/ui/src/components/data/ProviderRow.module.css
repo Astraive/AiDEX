@@ -97,6 +97,7 @@
   overflow: hidden;
   color: var(--aidex-color-text-muted);
   font-family: var(--aidex-font-mono);
+  font-variant-ligatures: none;
   font-size: var(--aidex-text-2xs);
   text-overflow: ellipsis;
   white-space: nowrap;
