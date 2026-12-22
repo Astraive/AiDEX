@@ -272,6 +272,7 @@ fn rejects_duplicate_and_reserved_layout_paths() {
         "aidex-drive.json",
         "AIDEX-DRIVE.V1.JSON",
         "aidex-drive.json.v2-tmp",
+        "aidex-drive.json.init-tmp",
     ] {
         assert!(
             matches!(

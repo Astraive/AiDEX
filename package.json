@@ -14,12 +14,15 @@
     "check:cli": "tsc --noEmit -p apps/cli/tsconfig.json",
     "login:omp": "omp login",
     "dev:desktop": "bun run --cwd apps/desktop tauri dev",
-    "dev:installer": "bun run --cwd apps/installer tauri dev"
+    "dev:installer": "bun run --cwd apps/installer tauri dev",
+    "test:e2e": "playwright test --config playwright.config.ts"
   },
   "dependencies": {
     "@oh-my-pi/pi-coding-agent": "18.8.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.63.0",
     "@types/node": "^22.0.0",
     "typescript": "~5.8.3"
   }

@@ -191,11 +191,9 @@ fn unavailable_drive_is_not_recreated() {
 fn a_second_daemon_cannot_replace_a_live_endpoint() {
     let root = common::temp_drive();
     let first = start(root.path(), options(), |_| {});
-    let second = Daemon::with_options(root.path(), options())
-        .unwrap()
-        .start();
+    // Refused when composed: opening the services already changes the drive.
     assert!(matches!(
-        second,
+        Daemon::with_options(root.path(), options()),
         Err(DaemonError::Endpoint(EndpointError::Exists(_)))
     ));
     assert!(matches!(
@@ -218,6 +216,165 @@ fn a_second_daemon_cannot_replace_a_live_endpoint() {
     assert_eq!(status["contract_version"], 2);
     restarted.stop();
     restarted.wait().unwrap();
+}
+
+/// A daemon told to stop whose request in flight keeps it stopping for the whole
+/// shutdown grace. The sender releases that request.
+fn stopping_daemon(root: &std::path::Path) -> (aidexd::DaemonHandle, mpsc::Sender<()>) {
+    let mut options = options();
+    options.transport.shutdown_grace = Duration::from_secs(1);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let gate = Mutex::new((entered_tx, release_rx));
+    let daemon = start(root, options, move |daemon| {
+        daemon
+            .router_mut()
+            .register("test.slow", move |_, _| {
+                let gate = gate.lock().unwrap();
+                gate.0.send(()).unwrap();
+                let _ = gate.1.recv_timeout(PATIENCE);
+                Ok(Value::Null)
+            })
+            .unwrap();
+    });
+    let mut slow = Raw::authenticated(daemon.endpoint());
+    slow.send(&common::request(1, "test.slow", Value::Null));
+    entered_rx.recv_timeout(PATIENCE).unwrap();
+    daemon.stop();
+    assert_eq!(slow.recv()["method"], "aidex.closing");
+    assert!(!daemon.is_finished());
+    (daemon, release_tx)
+}
+
+#[test]
+fn start_during_shutdown_is_refused_and_never_orphans_the_new_daemon() {
+    let root = common::temp_drive();
+    let (daemon, release) = stopping_daemon(root.path());
+    let error = lifecycle::recover_stale_endpoint(root.path()).unwrap_err();
+    assert!(matches!(error, DaemonError::EndpointBusy(_)), "{error}");
+    assert!(error.to_string().contains("still stopping"), "{error}");
+    assert_eq!(daemon.wait().unwrap(), StopReason::Requested);
+    release.send(()).unwrap();
+
+    // Once it is gone, a new daemon keeps its own endpoint.
+    assert_eq!(
+        lifecycle::recover_stale_endpoint(root.path()).unwrap(),
+        Recovery::NoEndpoint
+    );
+    let restarted = start(root.path(), options(), |_| {});
+    Client::connect(root.path(), "test")
+        .unwrap()
+        .call("daemon.ping", Value::Null)
+        .unwrap();
+    restarted.stop();
+    restarted.wait().unwrap();
+}
+
+#[test]
+fn launch_waits_for_the_previous_daemon_to_finish_stopping() {
+    let root = common::temp_drive();
+    let (daemon, _release) = stopping_daemon(root.path());
+    let finished = Arc::new(AtomicBool::new(false));
+    let waiter = thread::spawn({
+        let finished = Arc::clone(&finished);
+        move || {
+            // The old daemon still holds the drive for a while after closing its port.
+            while !daemon.is_finished() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            thread::sleep(Duration::from_millis(300));
+            finished.store(true, Ordering::SeqCst);
+            daemon.wait().unwrap()
+        }
+    });
+    let executable = std::path::Path::new(env!("CARGO_BIN_EXE_aidexd"));
+    let status = lifecycle::launch(root.path(), executable).unwrap();
+    assert!(finished.load(Ordering::SeqCst), "two daemons on one drive");
+    assert_ne!(status.pid, std::process::id());
+    assert_eq!(waiter.join().unwrap(), StopReason::Requested);
+    // The old daemon left the new one's endpoint alone.
+    lifecycle::stop(root.path(), PATIENCE).unwrap();
+}
+
+/// Opening the services interrupts runs and cancels approvals, as after a crash.
+#[test]
+fn a_second_daemon_is_refused_before_it_opens_any_store() {
+    let root = common::temp_drive();
+    // Composed but not started: only the instance lock says the drive is taken.
+    let first = Daemon::with_options(root.path(), options()).unwrap();
+    let refused =
+        |expected: fn(&DaemonError) -> bool| match Daemon::with_options(root.path(), options()) {
+            Err(error) => assert!(expected(&error), "{error}"),
+            Ok(_) => panic!("a second daemon was composed on a live drive"),
+        };
+    refused(|error| matches!(error, DaemonError::EndpointBusy(_)));
+    assert!(matches!(
+        lifecycle::recover_stale_endpoint(root.path()),
+        Err(DaemonError::EndpointBusy(_))
+    ));
+
+    let first = first.start().unwrap();
+    let mut client = client(first.endpoint());
+    let workspace = client
+        .call("workspace.create_drive", json!({"name": "project"}))
+        .unwrap();
+    let session = client
+        .call(
+            "session.create",
+            json!({"workspace_id": workspace["id"], "agent_id": "aidex", "title": "live"}),
+        )
+        .unwrap();
+    client
+        .call("policy.profile.set", json!({"profile": "safe"}))
+        .unwrap();
+    let file = std::path::Path::new(workspace["path"].as_str().unwrap()).join("a.txt");
+    fs::write(file, "x").unwrap();
+    let outcome = client
+        .call(
+            "tool.invoke",
+            json!({"session": session["id"], "tool": "fs.delete", "input": {"path": "a.txt"}}),
+        )
+        .unwrap();
+    assert_eq!(outcome["outcome"], "pending_approval", "{outcome}");
+    let database = aidex_drive::DrivePaths::open(root.path())
+        .unwrap()
+        .sessions()
+        .join("native.sqlite3");
+    let native = rusqlite::Connection::open(database).unwrap();
+    native
+        .execute("INSERT INTO runs VALUES('run_1','session_1','running')", [])
+        .unwrap();
+
+    refused(|error| matches!(error, DaemonError::Endpoint(EndpointError::Exists(_))));
+    let status: String = native
+        .query_row("SELECT status FROM runs WHERE id='run_1'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "running");
+    let pending = client
+        .call("broker.approval.list", json!({"state": "pending"}))
+        .unwrap();
+    assert_eq!(pending["approvals"].as_array().unwrap().len(), 1);
+    first.stop();
+    first.wait().unwrap();
+}
+
+#[test]
+fn a_lock_file_left_by_a_dead_daemon_does_not_block_a_start() {
+    let root = common::temp_drive();
+    fs::create_dir_all(endpoint::state_dir(root.path())).unwrap();
+    fs::write(endpoint::state_dir(root.path()).join("daemon.lock"), b"").unwrap();
+    assert_eq!(
+        lifecycle::recover_stale_endpoint(root.path()).unwrap(),
+        Recovery::NoEndpoint
+    );
+    let daemon = start(root.path(), options(), |_| {});
+    client(daemon.endpoint())
+        .call("daemon.ping", Value::Null)
+        .unwrap();
+    daemon.stop();
+    daemon.wait().unwrap();
 }
 
 #[test]

@@ -16,9 +16,6 @@ pub(crate) fn check_cancel(cancel: &CancelToken) -> Result<(), InferenceError> {
 }
 
 pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -26,7 +23,7 @@ pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
             return true;
         }
     }
-    false
+    meta.file_type().is_symlink()
 }
 
 /// Refuse links/reparse points in every existing component, including source parents.

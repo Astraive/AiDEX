@@ -259,6 +259,9 @@ impl fmt::Display for ProviderError {
                 None => write!(f, "provider returned HTTP {status}"),
             },
             Self::InvalidRequest(message) => write!(f, "invalid chat request: {message}"),
+            Self::ModelNotFound { model } if model.is_empty() => {
+                f.write_str("provider does not serve this model")
+            }
             Self::ModelNotFound { model } => {
                 write!(f, "provider does not serve model `{model}`")
             }

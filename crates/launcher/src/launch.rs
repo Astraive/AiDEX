@@ -117,8 +117,9 @@ fn pending_update(paths: &DrivePaths) -> Option<String> {
     }
 }
 
-/// Verify the critical files, then run the CLI. On Unix the launcher process is
-/// replaced (`exec`); on Windows the CLI's exit code is returned.
+/// Verify the critical files, then run the CLI, or the desktop when there are no
+/// arguments and the bundle has one. On Unix the launcher process is replaced (`exec`);
+/// on Windows the CLI's exit code is returned, and the desktop is not waited for.
 pub fn run(args: Vec<OsString>) -> Result<i32, LaunchError> {
     // Desktop libraries outside bin/ must also be checked before opening the app.
     let resolved = resolve(if args.is_empty() {
@@ -143,14 +144,11 @@ pub fn run(args: Vec<OsString>) -> Result<i32, LaunchError> {
                 .file_name()
                 .is_some_and(|name| name == desktop_name.as_str())
     });
-    let program = if args.is_empty() {
-        desktop
-            .map(|entry| display_path(&resolved.active.file_path(&entry.path)))
-            .unwrap_or_else(|| cli.clone())
-    } else {
-        cli.clone()
-    };
-    let mut command = Command::new(&program);
+    let desktop = desktop
+        .filter(|_| args.is_empty())
+        .map(|entry| display_path(&resolved.active.file_path(&entry.path)));
+    let program = desktop.as_ref().unwrap_or(&cli);
+    let mut command = Command::new(program);
     command
         .args(args)
         .env("AIDEX_DRIVE_ROOT", resolved.drive_root())
@@ -159,7 +157,11 @@ pub fn run(args: Vec<OsString>) -> Result<i32, LaunchError> {
         .env("AIDEX_BUNDLE_TARGET", manifest.target.as_str())
         .env("AIDEX_LAUNCHER_VERSION", env!("CARGO_PKG_VERSION"))
         .env("PATH", prepend_path(&bin)?);
-    exec(command, &program)
+    if desktop.is_some() {
+        open(command, program)
+    } else {
+        exec(command, program)
+    }
 }
 
 /// `bin` followed by the inherited `PATH` entries.
@@ -172,6 +174,34 @@ fn prepend_path(bin: &Path) -> Result<OsString, LaunchError> {
             std::io::Error::other(error.to_string()),
         )
     })
+}
+
+#[cfg(unix)]
+fn open(command: Command, program: &Path) -> Result<i32, LaunchError> {
+    exec(command, program)
+}
+
+/// Start the desktop and return, so that the console window of a launcher opened from
+/// Explorer closes. Console handles are not passed on, because they could keep it open.
+#[cfg(not(unix))]
+fn open(mut command: Command, program: &Path) -> Result<i32, LaunchError> {
+    use std::{
+        io::{IsTerminal, stderr, stdin, stdout},
+        process::Stdio,
+    };
+    if stdin().is_terminal() {
+        command.stdin(Stdio::null());
+    }
+    if stdout().is_terminal() {
+        command.stdout(Stdio::null());
+    }
+    if stderr().is_terminal() {
+        command.stderr(Stdio::null());
+    }
+    command
+        .spawn()
+        .map(|_| 0)
+        .map_err(|error| LaunchError::spawn(program, error))
 }
 
 #[cfg(unix)]

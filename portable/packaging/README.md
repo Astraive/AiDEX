@@ -57,15 +57,15 @@ Install steps (each is reported to `install_with`'s observer, which can stop the
 | --- | --- |
 | `stage` | Copy `bundle.json` and exactly the files it lists (directory source) or extract the archive (bounded, links refused) into `app/staging/<id>/` on the drive itself, so the commit is a same-volume rename. |
 | `verify` | Parse and validate `bundle.json`; check that the launcher carries the AiDEX launcher marker and that every launcher destination is absent or an AiDEX launcher; apply executable modes; hash every listed file and refuse unlisted files; refuse bundles that need a newer drive schema or host extraction. |
-| `commit` | Rename the staged bundle to `app/versions/<version>-<target>/`. If that directory holds a verified copy of the same `bundle.json`, reuse it. If it holds a different build (or a damaged copy), use `<version>-<target>-<first 12 hex of the bundle.json sha256>` instead. Committed directories are never modified. |
-| `place_launcher` | Windows targets: copy `bin/aidex-launcher.exe` to `<drive>/AiDEX.exe`. Unix targets: copy `bin/aidex-launcher` to `app/launcher/<target>/aidex-launcher` and write the `<drive>/aidex` entry script. Each file is written as `<name>.aidex-new`, read back, and renamed into place; a replaced launcher is kept as `<name>.previous`. Identical files are left alone. |
+| `commit` | Rename the staged bundle to `app/versions/<version>-<target>/`. If that directory holds a verified copy of the same `bundle.json` with an identical `bundle.sig` (or neither has one), reuse it. If it holds a different build, a damaged copy, or a copy whose `bundle.sig` is missing, damaged, or different, use `<version>-<target>-<first 12 hex of the bundle.json sha256>` instead. Committed directories are never modified. |
+| `place_launcher` | Windows targets: copy `bin/aidex-launcher.exe` to `<drive>/AiDEX.exe`. Unix targets: copy `bin/aidex-launcher` to `app/launcher/<target>/aidex-launcher` and write the `<drive>/aidex` entry script. Each file is written to `app/staging/upd_<id>.launcher`, read back, and renamed into place, so a copy cut short by a full or unplugged drive never blocks a later install. A replaced launcher is first copied to `<name>.previous` the same way, then the new one is renamed over it, so there is always a launcher at that path. On Windows, a launcher that is running cannot be replaced and is renamed to `<name>.previous` instead. Identical files are left alone. |
 | `switch_pointer` | Rewrite `app/current.json` with temporary file + fsync + rename. The target's old entry becomes `previous`. |
 | `cleanup` | Remove `app/staging/<id>/`. |
 
 Guarantees:
 
-- Until `switch_pointer` completes, the previous `app/current.json` is byte-for-byte unchanged and the previously active bundle still verifies and runs; an interruption after `place_launcher` leaves a newer launcher in front of the old bundle, which it runs. Retrying the install completes it.
-- A drive-root file is replaced only if it is a regular file containing the AiDEX launcher marker. Any other `AiDEX.exe`, `aidex`, or `*.previous` / `*.aidex-new` file makes the install fail before anything is committed.
+- Until `switch_pointer` completes, the previous `app/current.json` is byte-for-byte unchanged and the previously active bundle still verifies and runs; an interruption after `place_launcher` leaves a newer launcher in front of the old bundle, which it runs. Retrying the install completes it. One window remains on Windows: replacing an `AiDEX.exe` that is running takes two renames, and losing power or the drive between them leaves only `AiDEX.exe.previous`; rename it back to `AiDEX.exe`, or repeat the install.
+- A drive-root file is replaced only if it is a regular file containing the AiDEX launcher marker. Any other `AiDEX.exe`, `aidex`, or `*.previous` file makes the install fail before anything is committed. (Older AiDEX versions staged launchers as `<name>.aidex-new`; such a leftover is ignored and can be deleted.)
 - A tampered or incomplete source never reaches `app/versions/`; an unreadable `app/current.json` is reported and left untouched.
 - Bundles for other targets can be installed from any host (for example, the Linux bundle from Windows); each target has its own pointer entry and launcher.
 - The installer does not prune old version directories, and does not take a lock: run one install per drive at a time (staging directories are unique, and the pointer write is atomic last-writer-wins).
@@ -76,7 +76,7 @@ Guarantees:
 <drive>/
 ├── aidex-drive.json                  drive manifest (aidex-drive; schema v2)
 ├── AiDEX.exe                         Windows launcher (copy of bin/aidex-launcher.exe)
-├── AiDEX.exe.previous                launcher replaced by the last install, if any
+├── AiDEX.exe.previous                launcher replaced by the last install, if any (rename it back if AiDEX.exe is missing)
 ├── aidex                             POSIX sh entry for Linux and macOS
 ├── app/
 │   ├── current.json                  active bundle per target (atomic pointer)
@@ -95,7 +95,7 @@ Guarantees:
 │   ├── launcher/<target>/aidex-launcher        Unix launchers (selected by ./aidex)
 │   ├── update-journal.json           last or in-progress update/rollback (see Updates)
 │   ├── update.lock                   held while an update or rollback runs
-│   └── staging/<id>/                 installs and updates in progress (removed when done)
+│   └── staging/                      installs, updates, and launcher copies in progress (removed when done)
 └── manifests/
     ├── revoked-keys.json             drive revocation list (optional, additive)
     └── <version>-<target>/           bundle.json, bundle.sig, sbom.cdx.json of every installed update
@@ -189,12 +189,14 @@ Rules enforced by `BundleManifest::validate`:
 5. Validate the manifest; require `target` = host target, `version` = pointer version, `min_drive_schema` ≤ the drive schema, and `host_extraction` = false.
 6. Verify `bundle.sig` (see [Signing](#signing-and-verification)) against the keys compiled into this launcher and the drive's `manifests/revoked-keys.json`. A missing signature is refused unless the host environment sets `AIDEX_ALLOW_UNSIGNED=1` (development only; a warning is printed on every launch); a present but invalid, unknown, revoked, or out-of-window signature is always refused.
 7. Verify the critical files — `bin/` launcher, CLI, daemon, helper, and runtime files: every path component is a real directory or regular file (no symbolic links or junctions), and size and SHA-256 match. `bin/` must contain nothing that is not listed, so a planted library next to the binaries is refused.
-8. Run `bin/aidex` with the caller's arguments unchanged (no arguments: `aidex`'s default), the caller's working directory and standard streams, and:
+8. Run `bin/aidex` with the caller's arguments unchanged (no arguments: open the bundle's desktop app after verifying **every** listed file, or `aidex`'s default when the bundle has none), the caller's working directory and standard streams, and:
    - `AIDEX_DRIVE_ROOT` = the drive root (without the Windows `\\?\` prefix),
    - `AIDEX_BUNDLE_DIR`, `AIDEX_BUNDLE_VERSION`, `AIDEX_BUNDLE_TARGET`, `AIDEX_LAUNCHER_VERSION`,
    - `PATH` = the bundle's `bin/` followed by the inherited `PATH`.
 
-   On Linux and macOS the launcher `exec`s the CLI (same process); on Windows it waits and exits with the CLI's exit code, ignoring Ctrl+C itself so the CLI handles it.
+   On Linux and macOS the launcher `exec`s the CLI (same process); on Windows it waits and exits with the CLI's exit code, ignoring Ctrl+C itself so the CLI handles it. It does not wait for the desktop app.
+
+   `AiDEX.exe` is a console program, so shells wait for it and see its output and exit code. Opened from Explorer it shows a console window during verification, which closes when the desktop starts. When a launch without arguments fails, the window stays open with the error until Enter is pressed (a terminal shows the same prompt).
 
 Reserved options (first argument only; anything else, including other `--launcher-*` spellings being rejected, goes to `aidex`): `--launcher-info` verifies as above and prints a one-line JSON report (launcher version, marker, drive root, target, bundle version/dir/path/digest/commit, scope, number of verified files, previous) without running the CLI; `--launcher-verify` does the same while verifying **every** listed file and refusing any unlisted file in the bundle.
 
@@ -308,6 +310,8 @@ cargo run -p aidex-packager -- --json smoke --archive dist/aidex-0.1.0-windows-x
 | `macos-arm64` | yes | CI (`macos-latest`) | CI-tested only; no `AiDEX.app` (use `./aidex` from Terminal). |
 | `linux-arm64` | no | no | Not supported: the target name exists, but no bundle is built or tested. |
 | `macos-x64` | no | no | Not supported: the target name exists, but no bundle is built or tested. |
+
+CI builds and smoke-tests all three targets on `main` and for pull requests that change the bundle, launcher, packager, or updater crates, this directory, or the workflow. Pull requests that change only other crates, `Cargo.toml`, `Cargo.lock`, or `rust-toolchain.toml` build and smoke-test `linux-x64`.
 
 A macOS `AiDEX.app` entry (a signed and notarized app bundle that opens Terminal on `./aidex`) is future work; it needs signing infrastructure that does not exist yet.
 

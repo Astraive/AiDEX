@@ -5,6 +5,8 @@
 //! parentheses and braces, command substitution), so commands hidden inside groups,
 //! subshells, script blocks, or substitutions are classified on their own.
 
+use super::keywords;
+
 /// Shell syntax used to interpret a command line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Dialect {
@@ -18,6 +20,8 @@ pub(crate) enum Dialect {
 pub(crate) struct Segment {
     pub words: Vec<String>,
     pub redirects: Vec<String>,
+    /// Input redirection sources.
+    pub inputs: Vec<String>,
     /// Standard input comes from the previous segment through a pipe.
     pub piped: bool,
 }
@@ -31,6 +35,8 @@ pub(crate) struct Lexed {
     pub unbalanced: bool,
     /// The line uses command substitution (`$(...)`, backticks).
     pub substitution: bool,
+    /// The line defines a POSIX function (`name() ...`).
+    pub function: bool,
 }
 
 pub(crate) fn lex(input: &str, dialect: Dialect) -> Lexed {
@@ -99,6 +105,8 @@ impl Lexer {
                     if self.word.ends_with('$') {
                         self.word.pop();
                         self.out.substitution = true;
+                    } else if self.defines_function() {
+                        self.out.function = true;
                     }
                     self.end_segment(false);
                     self.pos += 1;
@@ -134,6 +142,35 @@ impl Lexer {
     fn push(&mut self, ch: char) {
         self.word.push(ch);
         self.in_word = true;
+    }
+
+    /// At `(`: whether it starts the `()` of a POSIX function definition, which needs
+    /// a name before it and a compound command after it.
+    fn defines_function(&self) -> bool {
+        let words = &self.current.words;
+        let named = match words.split_last() {
+            _ if self.in_word => {
+                !self.word.ends_with('=') && words.iter().all(|word| keywords::is_reserved(word))
+            }
+            Some((_, before)) => before.iter().all(|word| keywords::is_reserved(word)),
+            None => false,
+        };
+        if self.dialect != Dialect::Posix || !named {
+            return false;
+        }
+        let mut rest = self.chars[self.pos + 1..]
+            .iter()
+            .copied()
+            .skip_while(|ch| ch.is_whitespace());
+        if rest.next() != Some(')') {
+            return false;
+        }
+        let body: String = rest
+            .skip_while(|ch| ch.is_whitespace())
+            .take_while(|ch| !ch.is_whitespace())
+            .take(8)
+            .collect();
+        body.starts_with(['{', '(']) || body == "[[" || keywords::is_opener(&body)
     }
 
     fn ampersand(&mut self) {
@@ -315,7 +352,7 @@ impl Lexer {
         match std::mem::replace(&mut self.target, Target::Argument) {
             Target::Argument => self.current.words.push(word),
             Target::OutputRedirect => self.current.redirects.push(word),
-            Target::InputRedirect => {}
+            Target::InputRedirect => self.current.inputs.push(word),
         }
     }
 
@@ -324,7 +361,7 @@ impl Lexer {
     fn end_segment(&mut self, piped_next: bool) {
         self.end_word();
         self.target = Target::Argument;
-        if self.current.words.is_empty() && self.current.redirects.is_empty() {
+        if self.current == Segment::default() {
             self.next_piped |= piped_next;
             return;
         }

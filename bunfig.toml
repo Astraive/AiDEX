@@ -1,0 +1,3 @@
+[install]
+# Wait three days before accepting a new release, so a compromised one can be caught first.
+minimumReleaseAge = 259200

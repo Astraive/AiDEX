@@ -106,14 +106,7 @@ fn setup_with_gate(
     (dir, manager, request, vault)
 }
 fn helper() -> PathBuf {
-    let mut helper = std::env::current_exe().unwrap();
-    helper.pop();
-    helper.pop();
-    helper.push(format!(
-        "aidex-sandbox-exec{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    helper
+    aidex_sandbox::default_helper_path()
 }
 fn python() -> String {
     std::env::var("AIDEX_TEST_PYTHON").unwrap_or_else(|_| {
@@ -791,6 +784,66 @@ fn claude_subagent_error_result_does_not_fail_root() {
         assert_eq!(reference["native_session_id"], "native-session");
         assert_redaction_stable(&reference, &format!("{driver:?} completion"));
     }
+}
+
+#[test]
+fn a_claude_api_retry_notice_does_not_end_the_turn() {
+    let (_dir, manager, request) = setup(Driver::ClaudeCode, "api_retry");
+    let done = manager.executors().unwrap()[0]
+        .execute(&request, &mut continue_all, &CancelToken::new())
+        .unwrap();
+    assert_eq!(done.status, RuntimeStatus::Completed);
+    assert_eq!(done.message.unwrap().content, "hello");
+    // An error that answers a request still ends the turn.
+    for driver in [Driver::Acp, Driver::Codex] {
+        let (_dir, manager, request) = setup(driver, "rpc_error");
+        assert_eq!(
+            manager.executors().unwrap()[0]
+                .execute(
+                    &request,
+                    &mut continue_all,
+                    &CancelToken::new().with_timeout(Duration::from_secs(10)),
+                )
+                .unwrap_err()
+                .code,
+            "protocol_error",
+            "{driver:?}"
+        );
+    }
+}
+
+#[test]
+fn cursor_keeps_every_assistant_segment() {
+    let (_dir, manager, mut request) = setup(Driver::Cursor, "segments");
+    let executor = manager.executors().unwrap().remove(0);
+    let mut deltas = vec![];
+    let done = executor
+        .execute(
+            &request,
+            &mut |event| {
+                if let RuntimeEvent::TextDelta { text } = event {
+                    deltas.push(text.clone());
+                }
+                RuntimeControl::Continue
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        deltas,
+        ["I will read the file.", "\n\nNow the fix. ", "hello"]
+    );
+    assert_eq!(done.message.unwrap().content, deltas.concat());
+    // Whole frames count toward the output budget as deltas do.
+    request.run_id = "run-2".into();
+    request.max_tokens = 1;
+    assert_eq!(
+        executor
+            .execute(&request, &mut continue_all, &CancelToken::new())
+            .unwrap_err()
+            .code,
+        "output_limit"
+    );
 }
 
 #[test]
@@ -2222,6 +2275,32 @@ fn acp_follow_up_continues_from_a_spec_shaped_load_without_its_history_replay() 
             std::fs::read_to_string(dir.path().join("loads.txt")).unwrap(),
             "native-session\n"
         );
+    }
+}
+#[test]
+fn acp_turn_ends_on_every_stop_reason() {
+    for (reason, failure) in [
+        ("max_tokens", None),
+        ("max_turn_requests", None),
+        ("refusal", Some("runtime_refused")),
+        ("cancelled", Some("cancelled")),
+        ("invented", Some("protocol_error")),
+        ("", Some("protocol_error")),
+    ] {
+        let (_dir, manager, request) = setup(Driver::Acp, &format!("stop:{reason}"));
+        let cancel = CancelToken::new().with_timeout(Duration::from_secs(10));
+        let result = manager.executors().unwrap()[0].execute(&request, &mut continue_all, &cancel);
+        assert!(!cancel.is_stopped(), "{reason}: the turn never ended");
+        match failure {
+            None => {
+                let done = result.unwrap_or_else(|e| panic!("{reason}: {e}"));
+                assert_eq!(done.status, RuntimeStatus::Completed);
+                assert_eq!(done.message.unwrap().content, "hello");
+                assert!(is_resumable_reference(&done.runtime_ref.unwrap()));
+            }
+            Some(code) => assert_eq!(result.unwrap_err().code, code, "{reason}"),
+        }
+        assert!(manager.process_registry().is_empty());
     }
 }
 #[test]

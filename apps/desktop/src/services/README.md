@@ -9,7 +9,7 @@ Outside the Tauri window (for example `next dev` in a browser) every command rej
 
 ## Wiring a daemon-backed screen
 
-1. Backend: register the method in `crates/aidexd/src/methods/<domain>.rs` (see `crates/aidexd/README.md`). No Tauri change is needed; `rpc_call` proxies any `<domain>.<verb>`.
+1. Backend: register the method in `crates/aidexd/src/methods/<domain>.rs` (see `crates/aidexd/README.md`). No Tauri change is needed; `rpc_call` proxies any `<domain>.<verb>`. A method that can run for minutes also goes in `LONG_RPC_METHODS` (`packages/client/src/rpc.ts`) and `LONG_CALLS` (`src-tauri/src/bridge/connection.rs`); `longCalls.test.ts` checks that they agree.
 2. DTO: mirror the params and result in `packages/client/src/dto/<domain>.ts` (name the canonical Rust type) and add the method to `RpcMethods` in `packages/client/src/rpc.ts`.
 3. Screen: `const query = useRpc("<domain>.<verb>", params)` gives `{ data, error, loading, settled, refetch }`. Render `<CoreStatusNotice requires="daemon" />` (`../features/system`) for the no-drive, daemon-stopped, and incompatible states, and branch on `query.error?.kind` (for example `method_not_found` while a backend is not installed). Streams use `useSubscription("<domain>.subscribe", params, onData)`.
 4. Remove the screen's `sample.ts` data and its page from `samplePages` in `../lib/routes.ts`.

@@ -66,6 +66,11 @@ impl Shared {
     pub fn take_tools_changed(&self) -> bool {
         self.tools_changed.swap(false, Ordering::SeqCst)
     }
+
+    /// Note that the server's tool list differs from the one last read.
+    pub fn mark_tools_changed(&self) {
+        self.tools_changed.store(true, Ordering::SeqCst);
+    }
 }
 
 /// What to do with one inbound message.
@@ -100,7 +105,7 @@ pub(crate) fn route(shared: &Shared, frame: Value) -> Result<Routed, McpError> {
         Incoming::Notification { method, params } => {
             match method.as_str() {
                 "notifications/tools/list_changed" => {
-                    shared.tools_changed.store(true, Ordering::SeqCst);
+                    shared.mark_tools_changed();
                 }
                 "notifications/message" => {
                     let level = params

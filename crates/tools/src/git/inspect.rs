@@ -5,10 +5,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{GitRun, pathspec_args, pathspecs, require_repository, run, stdout};
+use super::{GitRun, contained, pathspec_args, pathspecs, require_repository, run, stdout};
 use crate::{
-    ExecutionPermit, PathAccess, PlanFacts, PlanParts, RiskProfile, Tool, ToolContext,
-    ToolDescriptor, ToolError, ToolOutput, ToolPlan,
+    ExecutionPermit, PathAccess, PlanParts, RiskProfile, Tool, ToolContext, ToolDescriptor,
+    ToolError, ToolOutput, ToolPlan,
     builtin::descriptor,
     schema::{normalized, parse_input},
 };
@@ -183,10 +183,7 @@ impl Tool for GitStatus {
         let root = require_repository(ctx)?;
         let (_, mut paths) = pathspecs(ctx, &input.paths, PathAccess::Read)?;
         paths.insert(0, root);
-        let facts = PlanFacts {
-            paths,
-            ..PlanFacts::default()
-        };
+        let facts = contained(paths);
         ToolPlan::new(
             ctx,
             &self.descriptor,
@@ -341,10 +338,7 @@ impl Tool for GitBranch {
 
     fn plan(&self, ctx: &ToolContext, input: Value) -> Result<ToolPlan, ToolError> {
         let input: BranchInput = parse_input(input)?;
-        let facts = PlanFacts {
-            paths: vec![require_repository(ctx)?],
-            ..PlanFacts::default()
-        };
+        let facts = contained(vec![require_repository(ctx)?]);
         ToolPlan::new(
             ctx,
             &self.descriptor,
