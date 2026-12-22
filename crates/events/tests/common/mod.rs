@@ -4,8 +4,9 @@
 use aidex_core::{EntityId, Timestamp, WorkspacePath};
 use aidex_events::{
     ApprovalScope, DaemonStopReason, EventKind, EventLog, EventScope, ExtensionKind, FileChange,
-    LegacyRecord, MessageRole, Outcome, ProcessStream, RetentionPolicy, RiskLevel, SandboxLevel,
-    Verdict, WorkspaceKind,
+    LegacyRecord, MessageRole, NoticeLevel, Outcome, ProcessStream, Question, QuestionOption,
+    QuestionStatus, RetentionPolicy, RiskLevel, SandboxLevel, SubagentStatus, TodoItem, TodoPhase,
+    TodoStatus, TokenUsage, ToolDetailPart, Verdict, WorkspaceKind,
 };
 use std::path::{Path, PathBuf};
 
@@ -92,6 +93,10 @@ pub fn samples(text: &str) -> Vec<EventKind> {
             passed: false,
             summary: t(),
         },
+        EventKind::RunInterrupted {
+            run_id: id("run_1"),
+            reason: t(),
+        },
         EventKind::AgentStarted {
             agent_id: id("aidex"),
             model: Some(id("qwen2.5-coder")),
@@ -104,6 +109,64 @@ pub fn samples(text: &str) -> Vec<EventKind> {
         EventKind::AgentRunDelta {
             agent_id: id("run_child"),
             text: t(),
+        },
+        EventKind::AgentThinkingDelta {
+            agent_id: id("run_1"),
+            text: t(),
+        },
+        EventKind::AgentUsage {
+            agent_id: id("run_1"),
+            usage: TokenUsage {
+                input_tokens: Some(1200),
+                output_tokens: Some(0),
+                cost_micro_usd: Some(4100),
+                ..TokenUsage::default()
+            },
+        },
+        EventKind::AgentTodos {
+            agent_id: id("run_1"),
+            phases: vec![TodoPhase {
+                name: t(),
+                items: vec![TodoItem {
+                    text: t(),
+                    status: TodoStatus::InProgress,
+                }],
+            }],
+        },
+        EventKind::AgentSubagent {
+            agent_id: id("run_1"),
+            subagent_id: id("sub_1"),
+            name: t(),
+            status: SubagentStatus::Running,
+            description: Some(t()),
+            current_tool: Some(t()),
+            tool_calls: Some(3),
+            tokens: Some(900),
+        },
+        EventKind::AgentQueue {
+            agent_id: id("run_1"),
+            steering: vec![t()],
+            queued: vec![t(), t()],
+        },
+        EventKind::AgentQuestion {
+            agent_id: id("run_1"),
+            request_id: t(),
+            status: QuestionStatus::Asked,
+            questions: vec![Question {
+                id: t(),
+                text: t(),
+                options: vec![QuestionOption {
+                    label: t(),
+                    description: Some(t()),
+                }],
+                multiple: true,
+            }],
+        },
+        EventKind::AgentNotice {
+            agent_id: id("run_1"),
+            level: NoticeLevel::Warning,
+            message: t(),
+            source: Some(t()),
         },
         EventKind::AgentSubagentCreated {
             child_session_id: id("ses_child"),
@@ -126,23 +189,35 @@ pub fn samples(text: &str) -> Vec<EventKind> {
             tool_id: id("shell.exec"),
             summary: t(),
             risk: RiskLevel::High,
+            stored_call_id: Some(t()),
         },
         EventKind::ToolStarted {
             call_id: id("call_1"),
+            stored_call_id: Some(t()),
         },
         EventKind::ToolCompleted {
             call_id: id("call_1"),
             duration_ms: 12,
             summary: t(),
+            stored_call_id: Some(t()),
         },
         EventKind::ToolFailed {
             call_id: id("call_1"),
             code: t(),
             message: t(),
+            stored_call_id: Some(t()),
         },
         EventKind::ToolDenied {
             call_id: id("call_1"),
             reason: t(),
+            stored_call_id: Some(t()),
+        },
+        EventKind::ToolDetail {
+            call_id: id("call_1"),
+            stored_call_id: Some(t()),
+            part: ToolDetailPart::Output,
+            text: t(),
+            truncated: false,
         },
         EventKind::ApprovalCreated {
             approval_id: id("apr_1"),
@@ -150,24 +225,30 @@ pub fn samples(text: &str) -> Vec<EventKind> {
             summary: t(),
             scope: ApprovalScope::Once,
             expires_at: Some(Timestamp::new("2026-10-10T12:00:00Z").unwrap()),
+            stored_call_id: Some(t()),
         },
         EventKind::ApprovalApproved {
             approval_id: id("apr_1"),
             scope: ApprovalScope::Session,
+            stored_call_id: Some(t()),
         },
         EventKind::ApprovalDenied {
             approval_id: id("apr_1"),
             reason: Some(t()),
+            stored_call_id: Some(t()),
         },
         EventKind::ApprovalExpired {
             approval_id: id("apr_1"),
+            stored_call_id: Some(t()),
         },
         EventKind::ApprovalRevoked {
             approval_id: id("apr_1"),
             reason: Some(t()),
+            stored_call_id: Some(t()),
         },
         EventKind::ApprovalCancelled {
             approval_id: id("apr_1"),
+            stored_call_id: Some(t()),
         },
         EventKind::PolicyDecision {
             intent_id: id("int_1"),

@@ -48,6 +48,7 @@ impl Broker {
                 EventKind::ToolDenied {
                     call_id,
                     reason: "an emergency stop is in effect".into(),
+                    stored_call_id: None,
                 },
             );
             return Err(stopped);
@@ -76,6 +77,7 @@ impl Broker {
                 tool_id: invocation.tool_id.entity_id().clone(),
                 summary: prepared.plan.summary().to_owned(),
                 risk: prepared.plan.risk(),
+                stored_call_id: None,
             },
         )?;
         self.record_decisions(&scope, &prepared)?;
@@ -203,6 +205,7 @@ impl Broker {
                 EventKind::ToolDenied {
                     call_id,
                     reason: format!("the intent changed after approval {approval_id}"),
+                    stored_call_id: None,
                 },
             );
             return Err(BrokerError::approval(
@@ -301,6 +304,7 @@ impl Broker {
                 summary,
                 scope: events_scope(widest),
                 expires_at: Some(expires_at),
+                stored_call_id: None,
             },
         ) {
             // An unrecorded approval must not be actionable.

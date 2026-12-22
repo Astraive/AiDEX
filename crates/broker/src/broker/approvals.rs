@@ -88,6 +88,7 @@ impl Broker {
                         let event = EventKind::ApprovalApproved {
                             approval_id: approval_id.clone(),
                             scope: events_scope(scope),
+                            stored_call_id: None,
                         };
                         (record, event)
                     })
@@ -97,6 +98,7 @@ impl Broker {
                 let event = EventKind::ApprovalDenied {
                     approval_id: approval_id.clone(),
                     reason: Some(format!("denied by {by}")),
+                    stored_call_id: None,
                 };
                 (record, event)
             }),
@@ -139,6 +141,7 @@ impl Broker {
                     EventKind::ApprovalRevoked {
                         approval_id: approval_id.clone(),
                         reason: Some(reason),
+                        stored_call_id: None,
                     },
                 )?;
                 Ok(record)
@@ -176,6 +179,7 @@ impl Broker {
                     &scope_of(&record),
                     EventKind::ApprovalCancelled {
                         approval_id: approval_id.clone(),
+                        stored_call_id: None,
                     },
                 )?;
                 Ok(record)
@@ -201,6 +205,7 @@ impl Broker {
                 &scope_of(record),
                 EventKind::ApprovalExpired {
                     approval_id: record.approval_id.clone(),
+                    stored_call_id: None,
                 },
             )?;
         }

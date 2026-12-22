@@ -11,6 +11,9 @@
 //! events consumed by filtering without overtaking matching events. Ephemeral
 //! events dropped while lagging are lost; they were never persisted. Live delivery
 //! covers appends made through this process's `EventLog` handles.
+//!
+//! Live details of a run ([`EventKind::is_live_detail`](crate::EventKind::is_live_detail))
+//! are withheld unless [`Subscription::with_live_details`] says when they may be read.
 
 use std::{
     collections::VecDeque,
@@ -177,6 +180,8 @@ pub struct Subscription {
     live_from: Cursor,
     pending: VecDeque<EventEnvelope>,
     live: bool,
+    /// Whether live details may be delivered now; `None` withholds them all.
+    details: Option<Box<dyn Fn() -> bool + Send>>,
 }
 
 impl Subscription {
@@ -196,7 +201,24 @@ impl Subscription {
             live_from,
             pending: VecDeque::new(),
             live: false,
+            details: None,
         }
+    }
+
+    /// Deliver live details of runs while `readable` holds. It is asked for each
+    /// of them when it would be delivered, outside the log's locks, so one that was
+    /// queued before `readable` turned false is dropped too.
+    #[must_use]
+    pub fn with_live_details(mut self, readable: impl Fn() -> bool + Send + 'static) -> Self {
+        self.details = Some(Box::new(readable));
+        self
+    }
+
+    fn withholds(&self, item: &SubscriptionItem) -> bool {
+        item.event
+            .as_ref()
+            .is_some_and(|envelope| envelope.event.is_live_detail())
+            && !self.details.as_ref().is_some_and(|readable| readable())
     }
 
     pub fn filter(&self) -> &EventFilter {
@@ -237,6 +259,7 @@ impl Subscription {
                 continue;
             }
             match self.next_live(deadline) {
+                Ok(Some(item)) if self.withholds(&item) => {}
                 Ok(next) => return Ok(next),
                 Err(Lagged) => {
                     self.live_from = self.log.resume_live(&self.slot);

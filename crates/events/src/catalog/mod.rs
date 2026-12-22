@@ -6,14 +6,17 @@
 //! that is redacted and bounded on append. Never put secret values in any field:
 //! secrets are referenced by handle and name only.
 
+mod detail;
 mod legacy;
 mod values;
 
+pub use detail::{Question, QuestionOption, TodoItem, TodoPhase, TokenUsage};
 pub(crate) use legacy::import_v1_body;
 pub use legacy::{LegacyApprovalDecision, LegacyRecord};
 pub use values::{
-    ApprovalScope, DaemonStopReason, ExtensionKind, FileChange, MessageRole, Outcome,
-    ProcessStream, RiskLevel, SandboxLevel, Verdict, WorkspaceKind,
+    ApprovalScope, DaemonStopReason, ExtensionKind, FileChange, MessageRole, NoticeLevel, Outcome,
+    ProcessStream, QuestionStatus, RiskLevel, SandboxLevel, SubagentStatus, TodoStatus,
+    ToolDetailPart, Verdict, WorkspaceKind,
 };
 
 use std::fmt;
@@ -73,6 +76,12 @@ pub enum EventKind {
         summary: String,
     },
 
+    // --- run.* ---
+    /// A run stopped without completing, failing or being cancelled, for example
+    /// because the daemon ended while it was active. It can be resumed.
+    #[serde(rename = "run.interrupted")]
+    RunInterrupted { run_id: EntityId, reason: String },
+
     // --- agent.* ---
     #[serde(rename = "agent.started")]
     AgentStarted {
@@ -89,6 +98,62 @@ pub enum EventKind {
     /// for every run, root and child; never stored or replayed.
     #[serde(rename = "agent.run_delta")]
     AgentRunDelta { agent_id: EntityId, text: String },
+    /// Live detail: incremental reasoning text of one run (`agent_id` is the run
+    /// id, here and in the details below).
+    #[serde(rename = "agent.thinking_delta")]
+    AgentThinkingDelta { agent_id: EntityId, text: String },
+    /// Live detail: what the run used so far, replacing the previous report.
+    #[serde(rename = "agent.usage")]
+    AgentUsage {
+        agent_id: EntityId,
+        usage: TokenUsage,
+    },
+    /// Live detail: the whole todo list, replacing the previous one.
+    #[serde(rename = "agent.todos")]
+    AgentTodos {
+        agent_id: EntityId,
+        phases: Vec<TodoPhase>,
+    },
+    /// Live detail: the latest state of an agent the runtime started inside the
+    /// run. It has no conversation of its own; `agent.subagent.created` is for one
+    /// that does.
+    #[serde(rename = "agent.subagent")]
+    AgentSubagent {
+        agent_id: EntityId,
+        subagent_id: EntityId,
+        name: String,
+        status: SubagentStatus,
+        description: Option<String>,
+        current_tool: Option<String>,
+        tool_calls: Option<u64>,
+        tokens: Option<u64>,
+    },
+    /// Live detail: the messages waiting for the run, replacing the previous
+    /// queue. `steering` messages join the running turn; `queued` ones follow it.
+    #[serde(rename = "agent.queue")]
+    AgentQueue {
+        agent_id: EntityId,
+        steering: Vec<String>,
+        queued: Vec<String>,
+    },
+    /// Live detail: questions the run asks the user. `request_id` names them in
+    /// the answer; `questions` is empty once `status` is no longer `asked`.
+    #[serde(rename = "agent.question")]
+    AgentQuestion {
+        agent_id: EntityId,
+        request_id: String,
+        status: QuestionStatus,
+        questions: Vec<Question>,
+    },
+    /// Live detail: a message from the runtime about the run, not from the model.
+    /// `source` names the part of the runtime it came from.
+    #[serde(rename = "agent.notice")]
+    AgentNotice {
+        agent_id: EntityId,
+        level: NoticeLevel,
+        message: String,
+        source: Option<String>,
+    },
     #[serde(rename = "agent.subagent.created")]
     AgentSubagentCreated {
         child_session_id: EntityId,
@@ -105,29 +170,57 @@ pub enum EventKind {
     },
 
     // --- tool.* ---
+    // `call_id` joins the events of one call. `stored_call_id`, here and in
+    // approval.*, is the id the call has in the conversation's stored messages.
     #[serde(rename = "tool.requested")]
     ToolRequested {
         call_id: EntityId,
         tool_id: EntityId,
         summary: String,
         risk: RiskLevel,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
     },
     #[serde(rename = "tool.started")]
-    ToolStarted { call_id: EntityId },
+    ToolStarted {
+        call_id: EntityId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
+    },
     #[serde(rename = "tool.completed")]
     ToolCompleted {
         call_id: EntityId,
         duration_ms: u64,
         summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
     },
     #[serde(rename = "tool.failed")]
     ToolFailed {
         call_id: EntityId,
         code: String,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
     },
     #[serde(rename = "tool.denied")]
-    ToolDenied { call_id: EntityId, reason: String },
+    ToolDenied {
+        call_id: EntityId,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
+    },
+    /// Live detail: text of one tool call. Each event replaces the text of the
+    /// same `part`; `truncated` tells that the emitter left some of it out.
+    #[serde(rename = "tool.detail")]
+    ToolDetail {
+        call_id: EntityId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
+        part: ToolDetailPart,
+        text: String,
+        truncated: bool,
+    },
 
     // --- approval.* ---
     #[serde(rename = "approval.created")]
@@ -137,26 +230,42 @@ pub enum EventKind {
         summary: String,
         scope: ApprovalScope,
         expires_at: Option<Timestamp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
     },
     #[serde(rename = "approval.approved")]
     ApprovalApproved {
         approval_id: EntityId,
         scope: ApprovalScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
     },
     #[serde(rename = "approval.denied")]
     ApprovalDenied {
         approval_id: EntityId,
         reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
     },
     #[serde(rename = "approval.expired")]
-    ApprovalExpired { approval_id: EntityId },
+    ApprovalExpired {
+        approval_id: EntityId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
+    },
     #[serde(rename = "approval.revoked")]
     ApprovalRevoked {
         approval_id: EntityId,
         reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
     },
     #[serde(rename = "approval.cancelled")]
-    ApprovalCancelled { approval_id: EntityId },
+    ApprovalCancelled {
+        approval_id: EntityId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stored_call_id: Option<String>,
+    },
 
     // --- policy.* ---
     #[serde(rename = "policy.decision")]
@@ -422,10 +531,18 @@ pub const EVENT_NAMES: &[&str] = &[
     "task.failed",
     "task.cancelled",
     "task.verification",
+    "run.interrupted",
     "agent.started",
     "agent.message",
     "agent.delta",
     "agent.run_delta",
+    "agent.thinking_delta",
+    "agent.usage",
+    "agent.todos",
+    "agent.subagent",
+    "agent.queue",
+    "agent.question",
+    "agent.notice",
     "agent.subagent.created",
     "agent.error",
     "agent.retry",
@@ -435,6 +552,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "tool.completed",
     "tool.failed",
     "tool.denied",
+    "tool.detail",
     "approval.created",
     "approval.approved",
     "approval.denied",
@@ -506,10 +624,18 @@ impl EventKind {
             Self::TaskFailed { .. } => "task.failed",
             Self::TaskCancelled { .. } => "task.cancelled",
             Self::TaskVerification { .. } => "task.verification",
+            Self::RunInterrupted { .. } => "run.interrupted",
             Self::AgentStarted { .. } => "agent.started",
             Self::AgentMessage { .. } => "agent.message",
             Self::AgentDelta { .. } => "agent.delta",
             Self::AgentRunDelta { .. } => "agent.run_delta",
+            Self::AgentThinkingDelta { .. } => "agent.thinking_delta",
+            Self::AgentUsage { .. } => "agent.usage",
+            Self::AgentTodos { .. } => "agent.todos",
+            Self::AgentSubagent { .. } => "agent.subagent",
+            Self::AgentQueue { .. } => "agent.queue",
+            Self::AgentQuestion { .. } => "agent.question",
+            Self::AgentNotice { .. } => "agent.notice",
             Self::AgentSubagentCreated { .. } => "agent.subagent.created",
             Self::AgentError { .. } => "agent.error",
             Self::AgentRetry { .. } => "agent.retry",
@@ -519,6 +645,7 @@ impl EventKind {
             Self::ToolCompleted { .. } => "tool.completed",
             Self::ToolFailed { .. } => "tool.failed",
             Self::ToolDenied { .. } => "tool.denied",
+            Self::ToolDetail { .. } => "tool.detail",
             Self::ApprovalCreated { .. } => "approval.created",
             Self::ApprovalApproved { .. } => "approval.approved",
             Self::ApprovalDenied { .. } => "approval.denied",
@@ -579,12 +706,31 @@ impl EventKind {
     }
 
     /// Durable events are stored, get a cursor, and replay. Ephemeral events
-    /// (`agent.delta`, `agent.run_delta`, `process.output`) are delivered to live
-    /// subscribers only.
+    /// (`agent.delta`, `agent.run_delta`, `process.output`, and every
+    /// [live detail](Self::is_live_detail)) are delivered to live subscribers only.
     pub fn is_durable(&self) -> bool {
-        !matches!(
+        !(self.is_live_detail()
+            || matches!(
+                self,
+                Self::AgentDelta { .. } | Self::AgentRunDelta { .. } | Self::ProcessOutput { .. }
+            ))
+    }
+
+    /// Details of a run (its reasoning, tool texts, usage, todos, subagents,
+    /// queue, questions and notices) that otherwise exist only in encrypted
+    /// history: never stored here, and delivered only to a subscription that
+    /// [says it may have them](crate::Subscription::with_live_details).
+    pub fn is_live_detail(&self) -> bool {
+        matches!(
             self,
-            Self::AgentDelta { .. } | Self::AgentRunDelta { .. } | Self::ProcessOutput { .. }
+            Self::AgentThinkingDelta { .. }
+                | Self::AgentUsage { .. }
+                | Self::AgentTodos { .. }
+                | Self::AgentSubagent { .. }
+                | Self::AgentQueue { .. }
+                | Self::AgentQuestion { .. }
+                | Self::AgentNotice { .. }
+                | Self::ToolDetail { .. }
         )
     }
 }

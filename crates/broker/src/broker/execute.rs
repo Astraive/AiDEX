@@ -47,6 +47,7 @@ impl Broker {
                     tool_id: invocation.tool_id.entity_id().clone(),
                     summary: format!("{} (rejected before planning)", invocation.tool_id),
                     risk,
+                    stored_call_id: None,
                 },
             )?;
         }
@@ -56,6 +57,7 @@ impl Broker {
                 call_id: call_id.clone(),
                 code: failure.reason.clone(),
                 message: failure.message.clone(),
+                stored_call_id: None,
             },
         )?;
         Ok(BrokerOutcome::Failed { call_id, failure })
@@ -74,6 +76,7 @@ impl Broker {
             EventKind::ToolDenied {
                 call_id: call_id.clone(),
                 reason: format!("{reason} [{rule}]"),
+                stored_call_id: None,
             },
         )?;
         Ok(BrokerOutcome::Denied {
@@ -186,6 +189,7 @@ impl Broker {
                         call_id: call_id.clone(),
                         code: failure.reason.clone(),
                         message: failure.message.clone(),
+                        stored_call_id: None,
                     },
                 )?;
                 return Ok(BrokerOutcome::Failed { call_id, failure });

@@ -282,11 +282,13 @@ impl NativeEngine {
                 EventKind::ApprovalApproved {
                     approval_id,
                     scope: aidex_events::ApprovalScope::Once,
+                    stored_call_id: None,
                 }
             } else {
                 EventKind::ApprovalDenied {
                     approval_id,
                     reason: None,
+                    stored_call_id: None,
                 }
             },
         );
@@ -775,18 +777,24 @@ impl NativeEngine {
                         tool_id: event_id("tool", tool_name)?,
                         summary: "external runtime tool requested".into(),
                         risk: RiskLevel::Medium,
+                        stored_call_id: None,
                     },
-                    RuntimeToolStatus::Started => EventKind::ToolStarted { call_id },
+                    RuntimeToolStatus::Started => EventKind::ToolStarted {
+                        call_id,
+                        stored_call_id: None,
+                    },
                     RuntimeToolStatus::Completed => EventKind::ToolCompleted {
                         call_id,
                         duration_ms: 0,
                         summary: "external runtime tool completed".into(),
+                        stored_call_id: None,
                     },
                     RuntimeToolStatus::Failed => EventKind::ToolFailed {
                         call_id,
                         code: "external_tool_failed".into(),
                         message: "external runtime tool failed; details in encrypted run history"
                             .into(),
+                        stored_call_id: None,
                     },
                 };
                 self.emit(session, kind);
@@ -918,6 +926,7 @@ impl NativeEngine {
                     summary: "review external runtime tool arguments".into(),
                     scope: aidex_events::ApprovalScope::Once,
                     expires_at: None,
+                    stored_call_id: None,
                 });
                 turn.paused = true;
                 Ok(RuntimeControl::Pause)
@@ -1002,6 +1011,7 @@ impl NativeEngine {
                 &run.session_id,
                 EventKind::ApprovalExpired {
                     approval_id: EntityId::new(&id).map_err(|e| e.to_string())?,
+                    stored_call_id: None,
                 },
             );
         }

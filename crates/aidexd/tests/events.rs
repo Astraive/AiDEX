@@ -459,3 +459,53 @@ fn the_superseded_pr40_log_is_imported_once_and_left_untouched() {
     let latest: LatestCursor = client.call_as(LATEST, Value::Null).unwrap();
     assert_eq!(latest.latest_cursor, Cursor::new(5));
 }
+
+#[test]
+fn live_details_are_sent_only_while_the_vault_is_unlocked() {
+    let root = common::temp_drive();
+    let mut services = None;
+    let daemon = start(root.path(), options(), |daemon| {
+        let vault = std::sync::Arc::clone(daemon.services().vault());
+        vault.set_kdf_params(aidex_vault::KdfParams::new(8, 1, 1).unwrap());
+        services = Some((daemon.services().events().clone(), vault));
+    });
+    let (log, vault) = services.unwrap();
+    let passphrase = aidex_vault::SecretString::from("correct horse battery staple".to_owned());
+    let mut client = common::client(daemon.endpoint());
+    let mut subscription = client
+        .subscribe(SUBSCRIBE, json!({"filter": {"session_id": "ses_one"}}))
+        .unwrap();
+    // A detail, then a durable event that shows whether the detail came first.
+    let publish = |marker: &str| {
+        log.append(
+            scope(),
+            EventKind::AgentThinkingDelta {
+                agent_id: id("run_1"),
+                text: format!("reasoning before {marker}"),
+            },
+        )
+        .unwrap();
+        log.append(scope(), task(marker)).unwrap();
+    };
+
+    publish("without_a_vault");
+    assert_eq!(next_event(&mut subscription).event, task("without_a_vault"));
+    vault.init(&passphrase, false).unwrap();
+    publish("unlocked");
+    let detail = next_event(&mut subscription);
+    assert_eq!(detail.name(), "agent.thinking_delta");
+    assert_eq!(next_event(&mut subscription).event, task("unlocked"));
+    vault.lock();
+    publish("locked");
+    assert_eq!(next_event(&mut subscription).event, task("locked"));
+    vault.unlock(&passphrase).unwrap();
+    publish("unlocked_again");
+    let detail = next_event(&mut subscription);
+    assert_eq!(detail.name(), "agent.thinking_delta");
+    assert_eq!(next_event(&mut subscription).event, task("unlocked_again"));
+    drop(subscription);
+
+    // Replay never has them, whatever the vault's state.
+    let page = replay(&mut client, json!({}));
+    assert!(page.events.iter().all(|event| event.is_durable()));
+}
