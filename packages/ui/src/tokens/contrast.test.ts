@@ -5,6 +5,22 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { accentPresets } from "../themes/accents";
 import { composite, contrastRatio, resolveColor, type Rgba } from "./contrast";
+import {
+  STATUS_TINT,
+  SURFACES,
+  TEXT,
+  charts,
+  onAccentFill,
+  onAccentTint,
+  onDiffRows,
+  onOwnTint,
+  onSurfaces,
+  tint,
+  token,
+  tooClose,
+  type Base,
+  type Pairs,
+} from "./pairs";
 import { block, blocks, declared, read, sourceFiles } from "./stylesheets";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
@@ -16,57 +32,23 @@ const PRESETS: readonly string[] = accentPresets.map(({ value }) => value);
 /** The accent picker takes any color, so the extremes have to work as text too. */
 const CUSTOM = ["#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff", "#808080", "#301010"];
 
-const PREFIX = "--aidex-";
+const THEMES: readonly Base[] = ["dark", "light"];
 
-/** Text sits directly on these. */
-const SURFACES = ["bg", "surface", "surface-raised", "surface-hover", "surface-strong"];
-/** Hover fill of icon buttons and the key hints. Only body text goes on it. */
-const LIFTED = "surface-stronger";
-const TEXT = [
-  "text",
-  "text-secondary",
-  "text-muted",
-  "accent-text",
-  "link",
-  "success",
-  "warning",
-  "danger",
-  "diff-addition",
-  "diff-deletion",
-  "diff-modified",
-];
-const STATUS = ["success", "warning", "danger", "diff-addition", "diff-deletion"];
-/** The strongest share of its own color a status text may have behind it. */
-const STATUS_TINT = 15;
-
-type Theme = "dark" | "light";
-const THEMES: readonly Theme[] = ["dark", "light"];
-
-function variables(theme: Theme, accent: string = PRESETS[0]): Map<string, string> {
+function variables(theme: Base, accent: string = PRESETS[0]): Map<string, string> {
   const root = block(read(join(SRC, "tokens", "tokens.css")), ":root").declarations;
   const light = block(read(join(SRC, "styles.css")), 'html[data-theme="light"]').declarations;
   return new Map([...root, ...(theme === "light" ? light : []), ["--aidex-color-accent", accent]]);
 }
 
-const token = (name: string) => `var(${PREFIX}color-${name})`;
-const tint = (color: string, percent: number) => `color-mix(in srgb, ${color} ${percent}%, transparent)`;
-
 /** Fails with every pair that is too close, so one run shows the whole damage. */
-function check(minimum: number, pairs: (measure: (text: string, ...layers: string[]) => void, theme: Theme) => void, accents: readonly string[] = PRESETS) {
+function check(minimum: number, pairs: Pairs, accents: readonly string[] = PRESETS) {
   const failures: string[] = [];
   for (const theme of THEMES) {
     for (const accent of accents) {
-      const names = variables(theme, accent);
-      // `layers` go from the opaque surface up; a see-through text color is painted on the result.
-      const measure = (text: string, ...layers: string[]) => {
-        const ground = layers.map((layer) => resolveColor(layer, names)).reduce((below, layer) => composite(layer, below));
-        const ratio = contrastRatio(composite(resolveColor(text, names), ground), ground);
-        if (ratio < minimum) failures.push(`${theme} ${accent}: ${text} on ${layers.join(" + ")} is ${ratio.toFixed(2)}`);
-      };
-      pairs(measure, theme);
+      for (const pair of tooClose(variables(theme, accent), theme, pairs, minimum)) failures.push(`${theme} ${accent}: ${pair}`);
     }
   }
-  assert.deepEqual([...new Set(failures)], []);
+  assert.deepEqual(failures, []);
 }
 
 const modules = sourceFiles(SRC).filter((path) => path.endsWith(".module.css"));
@@ -86,44 +68,16 @@ describe("text contrast", () => {
   });
 
   test("every text color reads on every surface, with any accent", () => {
-    check(
-      TEXT_MINIMUM,
-      (measure) => {
-        for (const surface of SURFACES) for (const text of TEXT) measure(token(text), token(surface));
-        for (const text of ["text", "text-secondary"]) measure(token(text), token(LIFTED));
-      },
-      [...PRESETS, ...CUSTOM],
-    );
+    check(TEXT_MINIMUM, onSurfaces, [...PRESETS, ...CUSTOM]);
   });
 
-  test("every text color reads on the accent tint", () => {
-    check(TEXT_MINIMUM, (measure) => {
-      for (const text of TEXT) measure(token(text), token("accent-soft"));
-    });
-  });
+  test("every text color reads on the accent tint", () => check(TEXT_MINIMUM, onAccentTint));
 
-  test("status text reads on a tint of its own color", () => {
-    check(TEXT_MINIMUM, (measure) => {
-      for (const surface of SURFACES) for (const status of STATUS) measure(token(status), token(surface), tint(token(status), STATUS_TINT));
-    });
-  });
+  test("status text reads on a tint of its own color", () => check(TEXT_MINIMUM, onOwnTint));
 
-  test("text on an accent fill reads, also on hover", () => {
-    check(TEXT_MINIMUM, (measure) => {
-      for (const fill of ["accent", "accent-hover"]) measure(token("on-accent"), token(fill));
-    });
-  });
+  test("text on an accent fill reads, also on hover", () => check(TEXT_MINIMUM, onAccentFill));
 
-  test("text reads on diff rows and on changed words inside them", () => {
-    check(TEXT_MINIMUM, (measure) => {
-      for (const text of ["text", "text-secondary", "text-muted"]) measure(token(text), token("diff-bg"));
-      for (const side of ["addition", "deletion"]) {
-        const row = token(`diff-${side}-bg`);
-        for (const text of ["text", "text-secondary", `diff-${side}`]) measure(token(text), row);
-        measure(token("text"), row, token(`diff-${side}-emphasis`));
-      }
-    });
-  });
+  test("text reads on diff rows and on changed words inside them", () => check(TEXT_MINIMUM, onDiffRows));
 
   test("every rule that sets both a color and a background is readable", () => {
     // These take their color from a variable the component sets; the tone tests above cover the values.
@@ -251,7 +205,7 @@ describe("utility contrast", () => {
     const resolve = createRequire(import.meta.url).resolve;
     for (const specifier of themes) {
       const { default: data } = (await import(resolve(specifier))) as {
-        default: { type: Theme; tokenColors: { settings: { foreground?: string; background?: string } }[] };
+        default: { type: Base; tokenColors: { settings: { foreground?: string; background?: string } }[] };
       };
       const names = variables(data.type);
       const at = (name: string) => resolveColor(token(name), names);
@@ -273,10 +227,6 @@ describe("utility contrast", () => {
 
 describe("chart contrast", () => {
   test("every series color stands out from the surfaces charts sit on", () => {
-    check(GRAPHIC_MINIMUM, (measure) => {
-      for (const series of [1, 2, 3, 4, 5, 6]) {
-        for (const surface of ["bg", "surface", "surface-raised", "surface-hover"]) measure(`var(${PREFIX}chart-${series})`, token(surface));
-      }
-    });
+    check(GRAPHIC_MINIMUM, charts);
   });
 });
