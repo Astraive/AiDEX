@@ -233,9 +233,9 @@ const ROUTE_KEYS: &str = r"^(http\..*|remote\..*\.proxy.*|ssh\.variant)$";
 /// itself, so that they see the same configuration.
 fn push_checks(push: &PushDestination) -> GitRun {
     GitRun {
-        writes: false,
         network: true,
         protocols: Some(allowed_protocols(push, false)),
+        ..GitRun::default()
     }
 }
 
@@ -478,6 +478,7 @@ impl Tool for GitPush {
                 writes: true,
                 network: true,
                 protocols: Some(allowed_protocols(&push, confirmed)),
+                ..GitRun::default()
             },
             None,
         )?;

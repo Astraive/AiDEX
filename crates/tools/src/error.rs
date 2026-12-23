@@ -7,6 +7,8 @@ use aidex_events::EventError;
 use aidex_sandbox::SandboxError;
 use aidex_workspace::WorkspaceError;
 
+use crate::git::scm::ScmProblem;
+
 /// Why an input argument was rejected. The wire form (`as_str`) is stable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum InputError {
@@ -160,6 +162,11 @@ pub enum ToolError {
     SandboxRequired(String),
     /// The repository is set up in a way the git tools refuse, with why.
     GitRefused(String),
+    /// A source control action the user asked for was refused or failed.
+    SourceControl {
+        problem: ScmProblem,
+        message: String,
+    },
     /// A workspace failure not covered above (root unavailable, metadata errors).
     Workspace(WorkspaceError),
     /// The `tool.started` event could not be recorded, so nothing was executed.
@@ -193,6 +200,7 @@ impl ToolError {
             | Self::LauncherUnavailable
             | Self::SandboxRequired(_)
             | Self::TimedOut { .. } => ServiceErrorCode::Unavailable,
+            Self::SourceControl { problem, .. } => problem.code(),
             Self::Launch(error) => error.code(),
             Self::Workspace(error) => error.code(),
             Self::Events(error) => error.code(),
@@ -229,6 +237,7 @@ impl ToolError {
             Self::NotARepository => "not_a_repository",
             Self::SandboxRequired(_) => "sandbox_required",
             Self::GitRefused(_) => "git_refused",
+            Self::SourceControl { problem, .. } => problem.reason(),
             Self::Workspace(error) => error.reason(),
             Self::Events(_) => "events",
             Self::InvalidOutput(_) => "invalid_output",
@@ -357,6 +366,7 @@ impl fmt::Display for ToolError {
                  cannot enforce: {reason}"
             ),
             Self::GitRefused(reason) => write!(f, "git refused: {reason}"),
+            Self::SourceControl { message, .. } => f.write_str(message),
             Self::Workspace(error) => error.fmt(f),
             Self::Events(error) => write!(f, "the tool event could not be recorded: {error}"),
             Self::InvalidOutput(reason) => write!(f, "the tool produced invalid output: {reason}"),

@@ -1,0 +1,316 @@
+//! Source control the user runs from a client (`scm.*`): what changed, and the branches.
+//!
+//! These are not built-in tools, so no agent is offered them. Every git runs with the
+//! options and containment of the other git tools.
+
+mod branches;
+mod diff;
+mod identity;
+mod patch;
+mod problem;
+mod repository;
+mod snapshot;
+
+use std::{marker::PhantomData, path::PathBuf};
+
+use aidex_core::WorkspacePath;
+use aidex_policy::Action;
+use aidex_workspace::{Access, WorkspaceError};
+use schemars::JsonSchema;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+pub use diff::{ChangeKind, DiffTarget, FileChange, FileDiff};
+pub use patch::{MAX_PATCH_BYTES, TextFile, text_change, text_diff};
+pub use problem::ScmProblem;
+pub use snapshot::RepositoryState;
+
+use super::{GitRun, contained, require_repository, run};
+use crate::{
+    ExecutionPermit, InputError, PathAccess, PlanFacts, PlanParts, PlanPath, RiskProfile, Tool,
+    ToolContext, ToolDescriptor, ToolError, ToolOutput, ToolPlan, ToolRegistry,
+    builtin::descriptor,
+    fs::{parse_path, plan_path, resolve, stat},
+    schema::{normalized, parse_input},
+};
+
+/// Most bytes read of one git output (lists of changes, a file's patch).
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// The read-only source control tools.
+pub fn read_tools() -> Result<ToolRegistry, ToolError> {
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(snapshot::status_tool()?))?;
+    registry.register(Box::new(diff::list_tool()?))?;
+    registry.register(Box::new(diff::file_tool()?))?;
+    registry.register(Box::new(branches::list_tool()?))?;
+    Ok(registry)
+}
+
+/// What a tool's plan reports.
+struct Planned {
+    facts: PlanFacts,
+    summary: String,
+}
+
+/// Facts of a call that needs nothing but the repository.
+fn repository_only(ctx: &ToolContext, summary: impl Into<String>) -> Result<Planned, ToolError> {
+    Ok(Planned {
+        facts: contained(vec![require_repository(ctx)?]),
+        summary: summary.into(),
+    })
+}
+
+/// Most paths one call names.
+const MAX_PATHS: usize = 2_000;
+
+/// Where the path `raw` is, as git sees it: a link is the link itself, wherever it leads.
+/// The folder that holds it must be inside the workspace.
+fn entry_path(
+    ctx: &ToolContext,
+    field: &str,
+    raw: &str,
+) -> Result<(WorkspacePath, PathBuf), ToolError> {
+    let path = parse_path(field, raw)?;
+    let absolute = match ctx.root.resolve(&path, Access::Create) {
+        Err(WorkspaceError::SymlinkLeaf(_) | WorkspaceError::EscapesRoot(_)) => {
+            match path.as_str().rsplit_once('/') {
+                None => ctx.root.root().join(path.as_str()),
+                Some((folder, name)) => {
+                    let folder = parse_path(field, folder)?;
+                    resolve(ctx, field, &folder, Access::Create)?.join(name)
+                }
+            }
+        }
+        resolved => resolved.map_err(|error| ToolError::from_workspace(field, error))?,
+    };
+    Ok((path, absolute))
+}
+
+/// [`entry_path`] of every path a call names, with the facts of the call.
+fn entry_paths(
+    ctx: &ToolContext,
+    raw: &[String],
+) -> Result<(Vec<WorkspacePath>, Vec<PlanPath>), ToolError> {
+    if raw.len() > MAX_PATHS {
+        return Err(ToolError::invalid(
+            "paths",
+            InputError::OutOfRange,
+            "at most 2000 paths; name folders instead",
+        ));
+    }
+    let mut facts = vec![require_repository(ctx)?];
+    let mut paths = Vec::with_capacity(raw.len());
+    for (index, value) in raw.iter().enumerate() {
+        let (path, absolute) = entry_path(ctx, &format!("paths[{index}]"), value)?;
+        let stat = stat(&absolute)?;
+        facts.push(plan_path(
+            Some(&path),
+            &absolute,
+            PathAccess::Read,
+            &stat,
+            None,
+        ));
+        paths.push(path);
+    }
+    Ok((paths, facts))
+}
+
+/// One `scm.*` tool: typed input and output around a planner and what runs.
+struct ScmTool<I, O> {
+    descriptor: ToolDescriptor,
+    lock: Option<&'static str>,
+    plan: fn(&ToolContext, &I) -> Result<Planned, ToolError>,
+    run: fn(&Call<'_>, I) -> Result<O, ToolError>,
+    types: PhantomData<fn(I) -> O>,
+}
+
+/// What the constructors of [`ScmTool`] differ in.
+struct Effect {
+    risk: RiskProfile,
+    capabilities: &'static [&'static str],
+    lock: Option<&'static str>,
+}
+
+impl Effect {
+    fn read() -> Self {
+        Self {
+            risk: RiskProfile {
+                spawns_process: true,
+                ..RiskProfile::read_only(Action::GitRead)
+            },
+            capabilities: &["workspace:read", "process:git"],
+            lock: None,
+        }
+    }
+}
+
+impl<I: JsonSchema, O: JsonSchema> ScmTool<I, O> {
+    fn new(
+        id: &str,
+        description: &str,
+        effect: Effect,
+        plan: fn(&ToolContext, &I) -> Result<Planned, ToolError>,
+        run: fn(&Call<'_>, I) -> Result<O, ToolError>,
+    ) -> Result<Self, ToolError> {
+        Ok(Self {
+            descriptor: descriptor::<I, O>(id, 1, description, effect.risk, effect.capabilities)?,
+            lock: effect.lock,
+            plan,
+            run,
+            types: PhantomData,
+        })
+    }
+}
+
+impl<I, O> Tool for ScmTool<I, O>
+where
+    I: DeserializeOwned + Serialize,
+    O: DeserializeOwned + Serialize,
+{
+    fn descriptor(&self) -> &ToolDescriptor {
+        &self.descriptor
+    }
+
+    fn plan(&self, ctx: &ToolContext, input: Value) -> Result<ToolPlan, ToolError> {
+        let input: I = parse_input(input)?;
+        let planned = (self.plan)(ctx, &input)?;
+        ToolPlan::new(
+            ctx,
+            &self.descriptor,
+            PlanParts::new(normalized(&input)?, planned.summary).with_facts(planned.facts),
+        )
+    }
+
+    fn execute(
+        &self,
+        ctx: &ToolContext,
+        plan: &ToolPlan,
+        permit: &ExecutionPermit,
+    ) -> Result<ToolOutput, ToolError> {
+        let input: I = parse_input(plan.input().clone())?;
+        let output = (self.run)(&Call { ctx, plan, permit }, input)?;
+        ToolOutput::typed(plan.summary(), &output)
+    }
+
+    fn write_locks(&self, _plan: &ToolPlan) -> Vec<String> {
+        self.lock.map(str::to_owned).into_iter().collect()
+    }
+}
+
+/// One permitted call and the git processes it may run.
+struct Call<'a> {
+    ctx: &'a ToolContext,
+    plan: &'a ToolPlan,
+    permit: &'a ExecutionPermit,
+}
+
+/// Standard output of a git that succeeded.
+struct Output {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl Output {
+    /// The output as one trimmed line (an object id, a ref name).
+    fn line(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).trim().to_owned()
+    }
+}
+
+fn owned(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+impl Call<'_> {
+    fn options(writes: bool) -> GitRun {
+        GitRun {
+            writes,
+            private: true,
+            max_output: Some(MAX_OUTPUT_BYTES),
+            ..GitRun::default()
+        }
+    }
+
+    fn git(&self, args: Vec<String>, options: GitRun) -> Result<Output, ToolError> {
+        let outcome = run(self.ctx, self.plan, self.permit, args, options, None)?;
+        Ok(Output {
+            bytes: outcome.output.stdout.bytes,
+            truncated: outcome.output.stdout.truncated,
+        })
+    }
+
+    /// Run a git that only reads.
+    fn read(&self, args: Vec<String>) -> Result<Output, ToolError> {
+        self.git(args, Self::options(false))
+    }
+
+    /// [`read`](Self::read) for a git that answers "nothing" with exit status 1.
+    fn read_optional(&self, args: Vec<String>) -> Result<Option<Output>, ToolError> {
+        match self.read(args) {
+            Ok(output) => Ok(Some(output)),
+            Err(ToolError::ProcessFailed {
+                exit_code: Some(1), ..
+            }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The commit `rev` names, or `None` when nothing does. `rev` is a full ref name, an
+    /// object id, or a revision that passed `validate_rev`.
+    fn commit_id(&self, rev: &str) -> Result<Option<String>, ToolError> {
+        let commit = format!("{rev}^{{commit}}");
+        let args = owned(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &commit,
+        ]);
+        Ok(self
+            .read_optional(args)?
+            .map(|output| output.line())
+            .filter(|oid| !oid.is_empty()))
+    }
+}
+
+/// A page of a list: at most `limit` items and [`PAGE_BYTES`] of JSON.
+struct Page<T> {
+    items: Vec<T>,
+    offset: u32,
+    total: u32,
+    next_offset: Option<u32>,
+}
+
+/// Most bytes of JSON in one page, so a result fits one message with room to spare.
+const PAGE_BYTES: usize = 640 * 1024;
+const DEFAULT_PAGE: u32 = 500;
+const MAX_PAGE: u32 = 2_000;
+
+fn page<S, T: Serialize>(
+    all: &[S],
+    offset: u32,
+    limit: Option<u32>,
+    mut item: impl FnMut(&S) -> T,
+) -> Page<T> {
+    let limit = limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE) as usize;
+    let start = (offset as usize).min(all.len());
+    let mut items = Vec::new();
+    let mut bytes = 0;
+    for source in all[start..].iter().take(limit) {
+        let next = item(source);
+        bytes += serde_json::to_vec(&next).map_or(PAGE_BYTES, |json| json.len());
+        if bytes > PAGE_BYTES && !items.is_empty() {
+            break;
+        }
+        items.push(next);
+    }
+    let end = start + items.len();
+    let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+    Page {
+        items,
+        offset: count(start),
+        total: count(all.len()),
+        next_offset: (end < all.len()).then(|| count(end)),
+    }
+}
