@@ -202,7 +202,7 @@ Every component accepts its root element's props (including `ref` and `className
 | `TraceOutput` | `label`, `text`, `live` (keeps the newest line in view), `tone` default · danger, `note` |
 | `Reasoning` | `source` (markdown), `streaming`, `durationMs`, `onOpenLink`, and the expanded props |
 | `ApprovalCard` | `requestId`, `action`, `requester`, `effect`, `workspace`, `scope`, `expiresAt`, `sections: { title, text, prose? }[]`, `files: { path, patch, note? }[]`, `details`, `warnings`, `raw: { text, open? }`, `complete`, `status`, `unavailable`, `busy`, `error`, `autoFocus`, `onApprove`, `onDeny` |
-| `QuestionCard` | `requestId`, `questions`, `status` asked · answered · cancelled, `answers`, `unavailable`, `busy`, `error`, `onAnswer`, `onCancel` |
+| `QuestionCard` | `requestId`, `questions: { text, description?, options?, multiple?, allowOther? }[]`, `status` asked · answered · cancelled, `answers` (a list of texts for each question, in the order of `questions`), `unavailable`, `busy`, `error`, `onAnswer(answers)`, `onCancel` |
 | `TodoList`, `SubagentList` | `phases` or `agents` with `onOpen(id)`, and the expanded props |
 | `QueueList` | `messages: { id, text, kind: steer · queue }[]`, `onSendNow`, `onEdit`, `onRemove`, `disabled` |
 | `ContextMeter`, `UsageLine` | `used`, `limit`, `showPercent`; token counts, `costMicroUsd`, `durationMs`, `model`. A number that is not known is left out, never shown as zero |

@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "cn";
-import type { FormEvent } from "react";
+import type { ChangeEvent, FormEvent } from "react";
 import { Button } from "#components/ui/button";
 import {
   Questionnaire,
@@ -18,11 +18,10 @@ import {
   QuestionnaireSubmit,
   QuestionnaireTitle,
 } from "#components/ui/questionnaire";
-import { MessageSquareIcon } from "../icons";
+import { LoaderIcon, MessageSquareIcon } from "../icons";
 import { ToolTrace } from "./ToolTrace";
 
 export type Question = {
-  id: string;
   text: string;
   /** More about what the answer changes. */
   description?: string;
@@ -34,17 +33,21 @@ export type Question = {
   allowOther?: boolean;
 };
 
-/** Question id to the picked labels or the typed text. */
-export type QuestionAnswers = Record<string, string[]>;
+/**
+ * The picked labels and the typed text for each question, in the order of `questions`. By position, because
+ * an id from a tool may repeat or be empty.
+ */
+export type QuestionAnswers = string[][];
 
 export type QuestionCardProps = {
   requestId: string;
   questions: readonly Question[];
   status?: "asked" | "answered" | "cancelled";
   /** What was answered, shown once `status` is `answered`. */
-  answers?: Readonly<Record<string, readonly string[]>>;
+  answers?: readonly (readonly string[])[];
   /** Why nobody can answer any more. */
   unavailable?: string;
+  /** An answer is on its way. The questions can still be read, but not answered again. */
   busy?: boolean;
   /** Why the last answer was not accepted. */
   error?: string;
@@ -53,12 +56,10 @@ export type QuestionCardProps = {
   onCancel?: () => void;
 };
 
-/** Field names by position: an id from a tool may repeat or be empty. */
 const fieldName = (index: number) => `question-${index}`;
 
 function readAnswers(form: HTMLFormElement, questions: readonly Question[]): QuestionAnswers {
-  const answers: QuestionAnswers = {};
-  questions.forEach((question, index) => {
+  return questions.map((question, index) => {
     const picked: string[] = [];
     for (const field of form.elements) {
       if (!(field instanceof HTMLInputElement) || field.name !== fieldName(index)) continue;
@@ -69,9 +70,8 @@ function readAnswers(form: HTMLFormElement, questions: readonly Question[]): Que
         picked.push(field.value.trim());
       }
     }
-    answers[question.id] = picked;
+    return picked;
   });
-  return answers;
 }
 
 /**
@@ -82,7 +82,7 @@ export function QuestionCard({
   requestId,
   questions,
   status = "asked",
-  answers = {},
+  answers = [],
   unavailable,
   busy = false,
   error,
@@ -97,7 +97,7 @@ export function QuestionCard({
           {questions.map((question, index) => (
             <div key={index}>
               <dt className="text-muted-foreground">{question.text}</dt>
-              <dd className="wrap-anywhere text-foreground">{answers[question.id]?.join(", ") || "No answer"}</dd>
+              <dd className="wrap-anywhere text-foreground">{answers[index]?.join(", ") || "No answer"}</dd>
             </div>
           ))}
         </dl>
@@ -108,6 +108,11 @@ export function QuestionCard({
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!busy) onAnswer(readAnswers(event.currentTarget, questions));
+  };
+  // Nothing is disabled while an answer is sent: the questionnaire hides a disabled question, and a disabled
+  // field or button loses the focus, which the reader needs again when the answer does not arrive.
+  const keepPicked = (event: ChangeEvent) => {
+    if (busy) event.preventDefault();
   };
 
   return (
@@ -144,13 +149,18 @@ export function QuestionCard({
             <QuestionnaireProgress />
           </div>
           {questions.map((question, index) => (
-            <QuestionnaireItem key={index} name={fieldName(index)} multiple={question.multiple} required disabled={busy}>
+            <QuestionnaireItem key={index} name={fieldName(index)} multiple={question.multiple} required aria-disabled={busy || undefined}>
               <QuestionnaireTitle className="text-sm font-semibold wrap-anywhere">{question.text}</QuestionnaireTitle>
               {question.description ? <QuestionnaireDescription>{question.description}</QuestionnaireDescription> : null}
               {question.options?.length ? (
                 <QuestionnaireChoices>
                   {question.options.map((option, position) => (
-                    <QuestionnaireChoice key={position} value={String(position)} className="min-h-(--aidex-control-xl)">
+                    <QuestionnaireChoice
+                      key={position}
+                      value={String(position)}
+                      onChange={keepPicked}
+                      className={cn("min-h-(--aidex-control-xl)", busy && "pointer-events-none")}
+                    >
                       <span className="wrap-anywhere">{option.label}</span>
                       {option.description ? (
                         <QuestionnaireChoiceDescription className="wrap-anywhere">{option.description}</QuestionnaireChoiceDescription>
@@ -164,6 +174,7 @@ export function QuestionCard({
                   aria-label={question.options?.length ? "Another answer" : question.text}
                   placeholder={question.options?.length ? "Another answer" : "Type your answer"}
                   autoComplete="off"
+                  readOnly={busy}
                 />
               ) : null}
               <QuestionnaireError>Choose or type an answer first.</QuestionnaireError>
@@ -175,14 +186,15 @@ export function QuestionCard({
             </p>
           ) : null}
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <QuestionnairePrevious variant="ghost" className="mr-auto min-h-0" disabled={busy} />
+            <QuestionnairePrevious variant="ghost" className="mr-auto min-h-0" />
             {onCancel ? (
-              <Button variant="ghost" disabled={busy} onClick={onCancel}>
+              <Button variant="ghost" disabled={busy} focusableWhenDisabled className="aria-disabled:opacity-50" onClick={onCancel}>
                 Go on without an answer
               </Button>
             ) : null}
-            <QuestionnaireNext className="min-h-0" disabled={busy} />
-            <QuestionnaireSubmit className="min-h-0" disabled={busy}>
+            <QuestionnaireNext className="min-h-0" />
+            <QuestionnaireSubmit className="min-h-0 aria-disabled:opacity-50" aria-disabled={busy || undefined}>
+              {busy ? <LoaderIcon className="animate-spin motion-reduce:animate-none" /> : null}
               {questions.length === 1 ? "Send answer" : "Send answers"}
             </QuestionnaireSubmit>
           </div>

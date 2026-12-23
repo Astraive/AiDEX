@@ -101,9 +101,8 @@ function LiveRequest() {
 
 function Questions() {
   const [answers, setAnswers] = useState<QuestionAnswers>();
-  const questions = [
+  const questions: Question[] = [
     {
-      id: "store",
       text: "Where should the limit live?",
       options: [
         { label: "In settings", description: "People can change it." },
@@ -111,15 +110,46 @@ function Questions() {
       ],
       allowOther: true,
     },
-    { id: "checks", text: "Which checks should run?", multiple: true, options: [{ label: "Types" }, { label: "Tests" }, { label: "Build" }] },
-    { id: "name", text: "What should the setting be called?" },
+    { text: "Which checks should run?", multiple: true, options: [{ label: "Types" }, { label: "Tests" }, { label: "Build" }] },
+    { text: "What should the setting be called?" },
   ];
   return (
     <Section title="Questions">
       <QuestionCard requestId="live" questions={questions} status={answers ? "answered" : "asked"} answers={answers} onAnswer={setAnswers} onCancel={nothing} />
-      <QuestionCard requestId="one" questions={[{ id: "one", text: "Which name should the branch have?" }]} error="The answer could not be sent. Try again." onAnswer={nothing} />
+      <QuestionCard requestId="one" questions={[{ text: "Which name should the branch have?" }]} error="The answer could not be sent. Try again." onAnswer={nothing} />
       <QuestionCard requestId="old" questions={[questions[0]]} unavailable="The agent stopped, so this question needs no answer any more." onAnswer={nothing} />
       <QuestionCard requestId="skipped" questions={[questions[0]]} status="cancelled" onAnswer={nothing} />
+    </Section>
+  );
+}
+
+const CHECKS: Question = { text: "Which checks should run?", multiple: true, options: [{ label: "Types" }, { label: "Tests" }], allowOther: true };
+
+/** An answer that is on its way until a button press says that it got lost, and what was sent. */
+function SentQuestion() {
+  const [sent, setSent] = useState<QuestionAnswers[]>([]);
+  const [state, setState] = useState<"asked" | "sending" | "lost">("asked");
+  return (
+    <Section title="Sent questions">
+      <Stack direction="row" gap={2} align="center">
+        <Button onClick={() => setState("lost")}>Lose the answer</Button>
+        <Text tone="muted">
+          Sent: <span data-testid="sent">{JSON.stringify(sent)}</span>
+        </Text>
+      </Stack>
+      <QuestionCard
+        requestId="sent"
+        // The same question twice: each keeps its own answer.
+        questions={[CHECKS, CHECKS]}
+        busy={state === "sending"}
+        error={state === "lost" ? "The answer could not be sent. Try again." : undefined}
+        onAnswer={(answers) => {
+          setSent((current) => [...current, answers]);
+          setState("sending");
+        }}
+        onCancel={nothing}
+      />
+      <QuestionCard requestId="busy" questions={[CHECKS]} busy onAnswer={nothing} onCancel={nothing} />
     </Section>
   );
 }
@@ -173,6 +203,7 @@ export function Requests() {
         </Stack>
       </Section>
       <Questions />
+      <SentQuestion />
       <Section title="Plans">
         <PlanCard
           markdown={PLAN}

@@ -336,6 +336,56 @@ test("questions are answered one at a time, with the keyboard alone", async ({ g
   await expect(section(page, "Questions").locator("dd").nth(2)).toHaveText("limit");
 });
 
+test("a question and its answer stay on the card while the answer is sent", async ({ gallery: page }) => {
+  const question = section(page, "Sent questions").locator('[data-slot="question-card"]').first();
+  const sent = page.getByTestId("sent");
+  await question.getByRole("textbox", { name: "Another answer" }).fill("Links");
+  await page.keyboard.press("Enter");
+  await expect(question).toContainText("Question 2 of 2");
+  await question.getByRole("checkbox", { name: "Types" }).focus();
+  await page.keyboard.press("Space");
+  await question.getByRole("textbox", { name: "Another answer" }).fill("Spelling");
+  const height = await question.evaluate((element) => element.getBoundingClientRect().height);
+  await page.keyboard.press("Enter");
+
+  const answers = '[[["Links"],["Types","Spelling"]]]';
+  await expect(sent).toHaveText(answers);
+  await expect(question.getByRole("button", { name: "Send answers" })).toHaveAttribute("aria-disabled", "true");
+  const field = question.getByRole("textbox", { name: "Another answer" });
+  /** What the reader said is there, and nothing else is. */
+  const stays = async () => {
+    await expect(question.getByRole("group", { name: "Which checks should run?" })).toBeVisible();
+    await expect(question.getByRole("checkbox", { name: "Types" })).toBeChecked();
+    await expect(question.getByRole("checkbox", { name: "Tests" })).not.toBeChecked();
+    await expect(field).toHaveValue("Spelling");
+    expect(await question.evaluate((element) => element.getBoundingClientRect().height)).toBe(height);
+  };
+  await stays();
+  await expect(field).toBeFocused();
+
+  // Nothing changes the answer or sends it again.
+  await page.keyboard.type("x");
+  await page.keyboard.press("Enter");
+  for (const name of ["Types", "Tests"]) {
+    await question.getByRole("checkbox", { name }).focus();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("1");
+    await page.keyboard.press("2");
+    await question.getByRole("checkbox", { name }).click({ force: true });
+  }
+  await question.getByRole("button", { name: "Send answers" }).click({ force: true });
+  await question.getByRole("button", { name: "Go on without an answer" }).click({ force: true });
+  await stays();
+  await expect(sent).toHaveText(answers);
+
+  // The answer got lost: it is still there to be sent again.
+  await section(page, "Sent questions").getByRole("button", { name: "Lose the answer" }).click();
+  await expect(question.getByRole("alert")).toHaveText("The answer could not be sent. Try again.");
+  await question.getByRole("checkbox", { name: "Tests" }).click({ force: true });
+  await question.getByRole("button", { name: "Send answers" }).click();
+  await expect(sent).toHaveText('[[["Links"],["Types","Spelling"]],[["Links"],["Types","Tests","Spelling"]]]');
+});
+
 test("a question is not sent without an answer", async ({ gallery: page }) => {
   const question = section(page, "Questions").locator('[data-slot="question-card"]').nth(1);
   await question.getByRole("button", { name: "Send answer" }).click();
@@ -370,6 +420,18 @@ test("long code gets its colors a part at a time, and all of its text stays", as
   expect(await code.evaluate((element) => element.getBoundingClientRect().height)).toBe(height);
 });
 
+test("code with a very long line stays plain", async ({ gallery: page }) => {
+  const calls = section(page, "Tool calls");
+  const code = (name: string) => calls.getByRole("figure", { name }).locator("code");
+  await calls.getByRole("button", { name: /dist\/items\.js/ }).click();
+  await code("dist/items.js").scrollIntoViewIfNeeded();
+  await calls.getByRole("button", { name: /README\.md/ }).click();
+  await expect(code("README.md").locator("span[style]").first()).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await code("dist/items.js").locator("span").count()).toBe(0);
+  expect(await code("dist/items.js").textContent()).toBe(LONG_LINE);
+});
+
 test("a tool call opens to its detail and find-in-page can reach it", async ({ gallery: page }) => {
   const calls = section(page, "Tool calls");
   const row = calls.getByRole("button", { name: /^Ran bun run dev/ });
@@ -398,15 +460,3 @@ for (const theme of THEMES) {
     await page.screenshot({ path: path.join(__dirname, "..", "dist", "e2e", "shots", `chat-${theme}.png`), fullPage: true });
   });
 }
-test("code with a very long line stays plain", async ({ gallery: page }) => {
-  const calls = section(page, "Tool calls");
-  const code = (name: string) => calls.getByRole("figure", { name }).locator("code");
-  await calls.getByRole("button", { name: /dist\/items\.js/ }).click();
-  await code("dist/items.js").scrollIntoViewIfNeeded();
-  await calls.getByRole("button", { name: /README\.md/ }).click();
-  await expect(code("README.md").locator("span[style]").first()).toBeVisible();
-  await page.waitForTimeout(500);
-  expect(await code("dist/items.js").locator("span").count()).toBe(0);
-  expect(await code("dist/items.js").textContent()).toBe(LONG_LINE);
-});
-
