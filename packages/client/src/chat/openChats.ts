@@ -11,6 +11,7 @@ import type {
   SubscriptionEnded,
 } from "../rpc";
 import { toAidexError } from "../errors";
+import { commandCall } from "../testing/desktop/approvalRecords";
 import { createDesktopHost } from "../testing/desktop/host";
 import type { DesktopScenario } from "../testing/desktop/options";
 import type { ChatDaemon } from "./daemon";
@@ -117,6 +118,12 @@ export function interposed(
   };
   return { ...opened, registry: createChatRegistry(daemon) };
 }
+
+/** A command that needs approval. The drive has another request with the id `commandCall` gives. */
+export const newCommand = (run: string) => {
+  const { approval, ...asked } = commandCall(run);
+  return { ...asked, approval: { ...approval, id: "approval_NEW" } };
+};
 
 export const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 

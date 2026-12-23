@@ -2,11 +2,20 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { EventEnvelope } from "../dto/daemon";
 import type { Approval, SessionDetail } from "../dto/sessions";
-import { commandCall } from "../testing/desktop/approvalRecords";
 import { call } from "../testing/desktop/nativeView";
 import { toMessages } from "./history";
 import { approvalOf, toolDetails } from "./messages";
-import { assertEmpty, openChats, outline, settle, textOf, toolsOf, until, wait } from "./openChats";
+import {
+  assertEmpty,
+  newCommand,
+  openChats,
+  outline,
+  settle,
+  textOf,
+  toolsOf,
+  until,
+  wait,
+} from "./openChats";
 import type { ChatSession } from "./session";
 
 const free = (id: string, name: string, args: unknown = {}) => ({ call: call(id, name, args) });
@@ -33,12 +42,6 @@ async function sent(id = "session_CHAT") {
   await until(() => runOf(session), "the run is known");
   return { ...chats, answered, run: runOf(session) as string };
 }
-
-/** The drive has another request with the id `commandCall` gives. */
-const newCommand = (run: string) => {
-  const { approval, ...asked } = commandCall(run);
-  return { ...asked, approval: { ...approval, id: "approval_NEW" } };
-};
 
 const progressOf = (message: Parameters<typeof toolsOf>[0]) =>
   toolsOf(message).map((part) => toolDetails(part).progress);

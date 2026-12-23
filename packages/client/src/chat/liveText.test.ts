@@ -140,6 +140,14 @@ describe("the text of an answer", () => {
     stopped.append("Done.");
     stopped.end(false);
     assert.equal(stopped.whole, "Done. Now the tests.Done.");
+
+    const saved = new LiveText(false);
+    saved.save("Done. Now the tests.", true);
+    saved.append("Done.");
+    saved.save("Done. Now the tests.Done.", false);
+    saved.settle();
+    saved.append("All pass.");
+    assert.equal(saved.whole, "Done. Now the tests.Done.All pass.");
   });
 
   it("goes on after a line the run said again", () => {
@@ -171,7 +179,10 @@ describe("the text of an answer", () => {
   it("keeps the place of what comes after output that was held back", () => {
     const text = new LiveText(false);
     text.save("Done. Now the tests.", true);
+    const before = text.here();
+    assert.ok(text.isHere(before));
     text.append("Done.");
+    assert.ok(!text.isHere(before));
     const place = text.here();
     assert.ok(text.isHere(place));
     text.append("Now");

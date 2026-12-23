@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { EventEnvelope } from "../dto/daemon";
+import type { Approval } from "../dto/sessions";
 import { commandCall } from "../testing/desktop/approvalRecords";
+import { approvalOf } from "./messages";
 import {
   assertEmpty,
   interposed,
+  newCommand,
   openChats,
   openDaemon,
   outline,
@@ -476,7 +479,8 @@ describe("following", () => {
     const params = { session_id: "session_CHAT", command_id: "other", content: "Go on" };
     const { id: run } = await daemon.call("message.send", params);
     for (const text of ["I'll run ", "the ", "tests."]) script.stream(run, text);
-    script.callTools(run, [commandCall(run)], "I'll run the tests.");
+    const command = { ...newCommand(run), outcome: { result: "3 pass" } };
+    script.callTools(run, [command], "I'll run the tests.");
     arrive("task.started");
     const answer = () => outline(session.chat.lastMessage);
     const asked = ["text: I'll run the tests.", "shell_exec: approval-requested"];
@@ -485,11 +489,20 @@ describe("following", () => {
     await settle();
     assert.deepEqual(answer(), asked);
 
+    await session.respond(approvalOf(toolsOf(session.chat.lastMessage)[0]) as Approval, true);
+    script.proceed(run);
+    script.stream(run, "They ");
+    script.stream(run, "pass.");
+    arrive();
+    const done = ["text: I'll run the tests.", "shell_exec: output-available", "text: They pass."];
+    await until(() => answer().at(-1) === done.at(-1));
+    assert.deepEqual(answer(), done);
+
     // Nothing more of it is saved, so what is shown now stays.
     script.finish(run, { status: "cancelled" });
     arrive();
     await until(() => session.chat.status === "ready");
-    assert.deepEqual(answer(), ["text: I'll run the tests.", "shell_exec: output-error"]);
+    assert.deepEqual(answer(), done);
   });
 
   it("keeps what was heard just before the connection was lost", async () => {
