@@ -41,9 +41,9 @@ const changing = (read: ReadPage, number: number, change: (page: ContentChunk) =
 
 const write = fileWrite(20 * 1024);
 const cases = [
-  { name: "a 20 KB file write", request: write, question: "create en.ts", additions: write.lines, deletions: 0, files: 1 },
-  { name: "a 40/40-line edit", request: fileEdit(40), question: "edit orders.ts", additions: 40, deletions: 40, files: 1 },
-  { name: "a 40-file delete", request: folderDelete(40), question: "delete src/legacy", additions: 0, deletions: 0, files: 40 },
+  { name: "a 20 KB file write", request: write, question: "create en.ts", additions: write.lines, deletions: 0 },
+  { name: "a 40/40-line edit", request: fileEdit(40), question: "edit orders.ts", additions: 40, deletions: 40 },
+  { name: "a 40-file delete", request: folderDelete(40), question: "delete src/legacy", files: 40 },
 ];
 
 for (const { name, request: asked, question, additions, deletions, files } of cases)
@@ -67,12 +67,16 @@ for (const { name, request: asked, question, additions, deletions, files } of ca
 
     const shown = describeApproval(whole);
     assert.ok(shown.question.includes(question), shown.question);
-    assert.equal(shown.diffs.length, files);
-    assert.equal(shown.diffs.reduce((sum, diff) => sum + diff.additions, 0), additions);
-    assert.equal(shown.diffs.reduce((sum, diff) => sum + diff.deletions, 0), deletions);
-    assert.deepEqual(shown.diffs.filter((diff) => diff.cut), []);
-    if (files > 1) assert.deepEqual(shown.notes, [`${files} files`]);
-    // The diffs show all of it, so the raw request starts closed.
+    if (files) {
+      assert.equal(shown.sections[0].text.split("\n").length, files);
+      assert.ok(shown.notes.includes(`${files} files`));
+    } else {
+      const [diff, ...others] = shown.diffs;
+      assert.deepEqual(others, []);
+      assert.deepEqual({ additions: diff.additions, deletions: diff.deletions }, { additions, deletions });
+      assert.equal(diff.cut, false);
+    }
+    // The summary shows all of it, so the raw request starts closed.
     assert.equal(shown.rawOpen, false);
   });
 

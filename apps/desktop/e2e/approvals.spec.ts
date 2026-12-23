@@ -6,6 +6,9 @@ import { enterWorkspace, expect, openRoute, settled, test, type HostWindow } fro
 /** The run that has two approvals to ask for, the second cut by the daemon. */
 const waiting = { conversation: "session_APPROVAL", run: "run_APPROVAL" };
 
+/** The lines of the diffs that are drawn; the library keeps them in a shadow root, which CSS here pierces. */
+const drawnLines = (page: Page) => page.getByRole("main").locator("[data-line]");
+
 const requests = (page: Page) => {
   const button = (name: RegExp) => page.getByRole("main").getByRole("button", { name });
   return { approve: button(/^approve/i), deny: button(/^deny/i) };
@@ -104,12 +107,17 @@ test("the approvals of every waiting run are listed, and one answer leaves the o
 
 const write = fileWrite(20 * 1024);
 const large = [
-  { name: "a 20 KB file write", request: write, counts: `${write.lines} additions, 0 deletions` },
-  { name: "a 40/40-line edit", request: fileEdit(40), counts: "40 additions, 40 deletions" },
-  { name: "a 40-file delete", request: folderDelete(40), counts: "40 files" },
+  {
+    name: "a 20 KB file write",
+    request: write,
+    counts: `${write.lines} additions, 0 deletions`,
+    lines: write.lines,
+  },
+  { name: "a 40/40-line edit", request: fileEdit(40), counts: "40 additions, 40 deletions", lines: 80 },
+  { name: "a 40-file delete", request: folderDelete(40), counts: "40 files", lines: 0 },
 ];
 
-for (const { name, request, counts } of large)
+for (const { name, request, counts, lines } of large)
   test(`${name} is loaded whole, shown with its true counts and approved`, async ({ page }) => {
     const run = await askFor(page, request);
     const [listed] = await approvalsOf(page, run);
@@ -118,6 +126,8 @@ for (const { name, request, counts } of large)
     await openRoute(page, { page: "chat", id: "session_CHAT" });
     const { approve } = requests(page);
     await expect(approve).toBeEnabled();
+    // Whatever the diff's own drawing takes, it was done before the button could be pressed.
+    expect(await drawnLines(page).count()).toBe(lines);
     await expect(page.getByRole("main").getByText(counts, { exact: true })).toHaveCount(1);
     await expect(page.getByText("cut short")).toHaveCount(0);
 
@@ -200,4 +210,27 @@ test("a request over the size limit can only be denied", async ({ page }) => {
   await deny.click();
   await expect(deny).toHaveCount(0);
   expect((await approvalsOf(page, run))[0].status).toBe("denied");
+});
+
+test("a request is approved only after its diff is drawn", async ({ page }) => {
+  await askFor(page, write);
+  // Every state the button was in, with the lines that were on screen in that frame.
+  await page.evaluate(() => {
+    const log: string[] = [];
+    Object.assign(window, { log });
+    const look = () => {
+      const labels = [...document.querySelectorAll<HTMLButtonElement>("main button")];
+      const approve = labels.find(({ textContent }) => textContent === "Approve once");
+      const host = [...document.querySelectorAll("main section *")].find(({ shadowRoot }) => shadowRoot);
+      const lines = host?.shadowRoot?.querySelectorAll("[data-line]").length ?? 0;
+      if (approve) log.push(`${approve.disabled ? "off" : "on"} ${lines}`);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await openRoute(page, { page: "chat", id: "session_CHAT" });
+  await expect(requests(page).approve).toBeEnabled();
+  const log = await page.evaluate(() => (window as unknown as { log: string[] }).log);
+  expect(log).toContain("off 0");
+  expect(log.filter((entry) => entry.startsWith("on") && entry !== `on ${write.lines}`)).toEqual([]);
 });

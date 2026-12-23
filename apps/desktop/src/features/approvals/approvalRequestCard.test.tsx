@@ -61,17 +61,26 @@ test("a request that arrived cut can only be denied while the rest of it loads, 
     assert.match(approve, / disabled=""/);
     const reason = /aria-describedby="([^"]+)"/.exec(approve)?.[1];
     assert.ok(html.includes(`id="${reason}" role="status"`), "the button names its reason");
-    assert.ok(html.includes("Loading the whole request."));
+    assert.ok(html.includes("Loading the whole request…"));
     // The cut request is not shown as if it were the one to decide on.
     assert.ok(!html.includes("+new"));
   }
 });
 
-test("a whole request can be approved and gives no reason not to", () => {
-  const approve = button(render(approval), "Approve once: change auth.ts");
+test("a whole request without a diff can be approved at once and gives no reason not to", () => {
+  const html = render({ ...approval, tool_name: "shell_exec", arguments: { program: "ls" }, preview: null });
+  const approve = button(html, "Approve once: run a command");
   assert.ok(approve);
   assert.ok(!approve.includes("disabled"));
   assert.ok(!approve.includes("aria-describedby"));
+});
+
+test("a diff that is not drawn yet, as when prerendered, holds back Approve once and only that", () => {
+  const html = render(approval);
+  assert.ok(html.includes("Loading diff…"));
+  assert.match(button(html, "Approve once: change auth.ts"), / disabled=""/);
+  assert.ok(html.includes("Loading the whole request…"));
+  assert.ok(!button(html, "Deny: ").includes("disabled"));
 });
 
 test("a decided request that arrived cut says so, and shows a cut patch as plain text without line counts", () => {

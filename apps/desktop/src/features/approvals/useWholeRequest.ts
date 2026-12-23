@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Approval } from "@aidex/client/dto/sessions";
 import { call } from "@aidex/client/rpc";
 import { useBridgeQuery } from "../../hooks/useBridgeQuery";
 import { loadWholeRequest, needsLoad } from "./wholeRequest";
 
 export type WholeRequest = {
-  /** The request to show and decide on: whole while `load` is null, otherwise as the daemon sent it. */
+  /**
+   * The request to show and decide on: whole while `load` is null, otherwise as the daemon sent it. The
+   * same object until the request changes, however often its list is read again.
+   */
   approval: Approval;
   /** Why a waiting request is not whole; null when it is, and for a decided one. */
   load:
@@ -18,15 +21,16 @@ export type WholeRequest = {
 };
 
 /**
- * Loads the rest of a waiting request that arrived cut (`loadWholeRequest`), once per request however
- * often the list is read again. The result belongs to this id and fingerprint only: a load that ends
- * after the request changed, was decided, or left the screen is dropped, and what was loaded goes with
- * the card, or as soon as the vault locks (`useBridgeQuery`).
+ * Loads the rest of a waiting request that arrived cut (`loadWholeRequest`), once per request. The
+ * result belongs to exactly this request: a load that ends after the request changed, was decided, or
+ * left the screen is dropped, and what was loaded goes with the card, or as soon as the vault locks
+ * (`useBridgeQuery`).
  */
-export function useWholeRequest(approval: Approval): WholeRequest {
+export function useWholeRequest(latest: Approval): WholeRequest {
+  // The list sends a small, equal copy at every read.
+  const key = JSON.stringify(latest);
+  const approval = useMemo(() => JSON.parse(key) as Approval, [key]);
   const cut = needsLoad(approval);
-  const { id, fingerprint, arguments_bytes, arguments_truncated, preview_truncated } = approval;
-  const key = JSON.stringify([id, fingerprint, arguments_bytes, arguments_truncated, preview_truncated]);
 
   // Set before the query's own effect runs, so its first page already finds the request wanted.
   const wanted = useRef<string | null>(null);
