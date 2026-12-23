@@ -2,7 +2,7 @@
 // daemon's request (tool name, arguments, preview); anything it cannot show this way is marked so the
 // card opens the raw request.
 import type { Approval } from "@aidex/client/dto/sessions";
-import { visibleHost, visibleName, visiblePatch, visibleText } from "@aidex/ui/visible-text";
+import { countedLines, visibleHost, visibleName, visiblePatch, visibleText } from "@aidex/ui/visible-text";
 import { commandLine, count, lineStats, type ToolSection } from "./toolDescriptions";
 
 export type ApprovalDiff = {
@@ -134,7 +134,7 @@ function readAddress(text: string, host: string | null, trimmed: boolean): { sec
 
 /** Where a push without a server goes: a path, which on Windows can name a computer on the network. */
 function localPlace(address: string): string {
-  const server = address.match(/^(?:file:)?[\\/]{2}(?:\?[\\/]UNC[\\/])?([^\\/?.][^\\/]*)/i)?.[1];
+  const server = address.match(/^(?:file:(?:[\\/]{2})?)?[\\/]{2}(?:[?.][\\/]UNC[\\/])?([^\\/?.][^\\/]*)/i)?.[1];
   return server ? `a shared folder on ${visibleHost(server)}` : "a folder";
 }
 
@@ -219,7 +219,7 @@ function planNative(
         sections: [
           { title: title("Command"), text: visibleName(line) },
           ...(folder ? [{ title: title("Folder"), text: visibleName(folder) }] : []),
-          ...(stdin ? [{ title: title("Input sent to the command"), text: stdin }] : []),
+          ...(stdin ? [{ title: title("Input sent to the command"), text: visibleName(stdin) }] : []),
         ],
       };
     }
@@ -299,7 +299,7 @@ export function describeApproval(
     action,
     sections: (plan.sections ?? []).map((section) => ({
       ...section,
-      text: visibleText(section.text),
+      text: countedLines(visibleText(section.text)),
     })),
     diffs,
     notes: notes.map(visibleText),

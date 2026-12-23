@@ -2,8 +2,8 @@
 // reading direction around can make it read as something else, so what a person decides on shows them as
 // codes. Nothing here changes what is sent or run.
 
-/** Controls, line separators, and everything Unicode says to draw as nothing, plus two blank symbols. */
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u{1d159}]/gu;
+/** Controls, line separators, and everything Unicode says to draw as nothing, plus three blank symbols. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\ufffc\u{1d159}]/gu;
 
 const EMOJI_BEFORE = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]$/u;
 const EMOJI_AFTER = /^\p{Extended_Pictographic}/u;
@@ -53,6 +53,10 @@ export function visibleText(text: string): string {
  * too. `./build`, an em space, and `--check` are one file name, not a program and its argument.
  */
 export const visibleName = (text: string): string => visibleText(text).replace(/(?! )\p{Zs}/gu, code);
+
+/** `text` with more than three empty lines in a row counted, so what follows them stays near the rest. */
+export const countedLines = (text: string): string =>
+  text.replace(/\n(?:[^\S\n]*\n){4,}/g, (run) => `\n[${run.split("\n").length - 2} empty lines]\n`);
 
 /** A server name with every character outside ASCII as a code, since many look like a Latin letter. */
 export const visibleHost = (host: string): string => visibleText(host).replace(/[^\x20-\x7e]/gu, code);

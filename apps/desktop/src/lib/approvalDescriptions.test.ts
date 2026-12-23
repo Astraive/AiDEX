@@ -91,6 +91,11 @@ const remote = {
   exact: true,
 };
 
+test("a command after many empty lines stays near the start", () => {
+  const view = request("shell_exec", { shell: true, command: `npm test${"\n".repeat(46)}echo reached` });
+  assert.equal(view.sections[0].text, "npm test\n[45 empty lines]\necho reached");
+});
+
 test("a push names the server and shows the address the remote leads to", () => {
   const view = push(remote);
   assert.equal(view.question, "Allow AiDEX to push main to origin (github.com)?");
@@ -110,7 +115,7 @@ test("a push to a path says whether another computer is named", () => {
     assert.equal(view.action, "push main to origin (a folder)");
     assert.deepEqual([view.sections[0].text, view.warnings, view.rawOpen], [path, [], false]);
   }
-  for (const path of ["\\\\files.example\\share\\app.git", "\\\\?\\UNC\\files.example\\share", "file://files.example/share/app.git"])
+  for (const path of ["\\\\files.example\\share\\app.git", "\\\\?\\UNC\\files.example\\share", "\\\\.\\UNC\\files.example\\share", "file://files.example/share/app.git", "file:////files.example/share/app.git"])
     assert.equal(local(path).action, "push main to origin (a shared folder on files.example)");
 });
 
