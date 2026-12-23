@@ -30,14 +30,34 @@ const ready = (page: Page, count = 2000) => expect(page.locator("[data-row]")).t
 
 type TraceEvent = { name: string; pid: number; tid: number; ts: number; tts?: number; dur?: number; tdur?: number };
 
-/** Milliseconds between the frames of the page, by the clock and by what the page itself worked for. */
+/**
+ * Milliseconds from the moment the browser asks the page for a frame until the page has it ready, by the clock
+ * and by what the page itself worked in that time. Time in which nothing changes on the page does not count,
+ * because no frame is asked for.
+ */
 function frameTimes(events: TraceEvent[]): { clock: number[]; work: number[] } {
-  const commits = events.filter((event) => event.name === "Commit" && event.tts !== undefined).sort((a, b) => a.ts - b.ts);
+  const inOrder = (name: string) => events.filter((event) => event.name === name).sort((a, b) => a.ts - b.ts);
   // The browser draws nothing for other pages meanwhile, so the busiest thread is the one of this page.
-  const threads = Map.groupBy(commits, (event) => `${event.pid}:${event.tid}`);
-  const own = [...threads.values()].sort((a, b) => b.length - a.length)[0] ?? [];
-  const between = (read: (event: TraceEvent) => number) => own.slice(1).map((event, index) => (read(event) - read(own[index])) / 1000);
-  return { clock: between((event) => event.ts), work: between((event) => event.tts!) };
+  const threads = Map.groupBy(inOrder("Commit").filter((event) => event.tts !== undefined), (event) => `${event.pid}:${event.tid}`);
+  const commits = [...threads.values()].sort((a, b) => b.length - a.length)[0] ?? [];
+  const tasks = inOrder("RunTask").filter(
+    (event) => event.pid === commits[0]?.pid && event.tid === commits[0].tid && event.dur !== undefined && event.tdur !== undefined,
+  );
+  /** How long the page had worked in all at that moment, which can be in the middle of a task. */
+  const workedAt = (time: number) => {
+    const task = tasks.findLast((event) => event.ts <= time);
+    return task && task.tts! + task.tdur! * Math.min(1, (time - task.ts) / Math.max(1, task.dur!));
+  };
+  const clock: number[] = [];
+  const work: number[] = [];
+  for (const request of inOrder("RequestMainThreadFrame")) {
+    const commit = commits.find((event) => event.ts >= request.ts);
+    const before = workedAt(request.ts);
+    if (request.pid !== commit?.pid || before === undefined) continue;
+    clock.push((commit.ts - request.ts) / 1000);
+    work.push((commit.tts! - before) / 1000);
+  }
+  return { clock, work };
 }
 
 /**
@@ -59,7 +79,9 @@ async function measure(browser: Browser, page: Page, work: () => Promise<void>) 
       },
     });
   });
-  await browser.startTracing(page, { categories: ["disabled-by-default-devtools.timeline"] });
+  await browser.startTracing(page, {
+    categories: ["disabled-by-default-devtools.timeline", "disabled-by-default-devtools.timeline.frame"],
+  });
   await work();
   const trace = JSON.parse((await browser.stopTracing()).toString()) as { traceEvents: TraceEvent[] };
   const furthest = await page.evaluate(() => (window as unknown as { stopWatching: () => number }).stopWatching());
@@ -101,7 +123,7 @@ test("2,000 rows stream without a dropped frame over 100 ms", async ({ gallery: 
   await phase("jumping back", async () => {
     await jump(page).click();
     await expect(jump(page)).toHaveCount(0);
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(1000);
   });
 });
 
