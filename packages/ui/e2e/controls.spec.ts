@@ -80,6 +80,12 @@ test("a segmented control and the swatches are one tab stop with arrow keys", as
   await expect(range.getByRole("radio", { name: "Month" })).toBeChecked();
   await gallery.keyboard.press("ArrowRight");
   await expect(range.getByRole("radio", { name: "Day" })).toBeChecked();
+  await gallery.keyboard.press("End");
+  await expect(range.getByRole("radio", { name: "Month" })).toBeChecked();
+  await expect(range.getByRole("radio", { name: "Month" })).toBeFocused();
+  await gallery.keyboard.press("Home");
+  await expect(range.getByRole("radio", { name: "Day" })).toBeChecked();
+  await expect(range.getByRole("radio", { name: "Day" })).toBeFocused();
   await gallery.keyboard.press("Tab");
   // The disabled group is skipped.
   await expect(gallery.getByRole("switch", { name: "Follow" })).toBeFocused();
@@ -122,12 +128,6 @@ test("a field is named by its label and described by its hint and error", async 
   await expect(gallery.getByRole("textbox", { name: "Filter" })).toHaveAccessibleName("Filter");
 });
 
-test("a secret is hidden, never filled in or logged, and hides again on submit", async ({ gallery }) => {
-  const logged: string[] = [];
-  gallery.on("console", (message) => logged.push(message.text()));
-  const field = gallery.getByLabel("Passphrase", { exact: true });
-  await expect(field).toHaveAttribute("type", "password");
-  await expect(field).toHaveAttribute("autocomplete", "off");
 test("a field in a narrow row stays wide enough to type in", async ({ gallery }) => {
   const rows = gallery.getByRole("group", { name: "Narrow rows" });
   const width = async (name: string) => (await rows.getByRole("textbox", { name }).or(rows.getByRole("searchbox", { name })).locator("..").boundingBox())!.width;
@@ -142,6 +142,12 @@ test("a field in a narrow row stays wide enough to type in", async ({ gallery })
   expect(await rows.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
+test("a secret is hidden, never filled in or logged, and hides again on submit", async ({ gallery }) => {
+  const logged: string[] = [];
+  gallery.on("console", (message) => logged.push(message.text()));
+  const field = gallery.getByLabel("Passphrase", { exact: true });
+  await expect(field).toHaveAttribute("type", "password");
+  await expect(field).toHaveAttribute("autocomplete", "off");
   await expect(field).toHaveAttribute("spellcheck", "false");
   await field.fill("correct horse battery");
   await field.press("Home");

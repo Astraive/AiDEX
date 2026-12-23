@@ -2,6 +2,7 @@
 
 import { SegmentedControl as BaseSegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import { cn } from "cn";
+import type { KeyboardEvent } from "react";
 
 export type SegmentedOption<Value extends string> = { value: Value; label: string };
 
@@ -19,7 +20,17 @@ export type SegmentedControlProps<Value extends string> = {
   className?: string;
 };
 
-/** Single-choice switch with radio-group semantics; arrow keys move the choice. */
+/** Home and End choose the first and the last option. UI SDK moves the choice with the arrow keys alone. */
+function chooseEnd(event: KeyboardEvent<HTMLElement>) {
+  if ((event.key !== "Home" && event.key !== "End") || event.altKey || event.ctrlKey || event.metaKey) return;
+  const options = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  const option = options[event.key === "Home" ? 0 : options.length - 1];
+  event.preventDefault();
+  option.focus();
+  option.click();
+}
+
+/** Single-choice switch with radio-group semantics; arrow keys, Home and End move the choice. */
 export function SegmentedControl<Value extends string>({
   label,
   options,
@@ -37,6 +48,7 @@ export function SegmentedControl<Value extends string>({
       onValueChange={(next) => {
         if (next !== null) onValueChange(next as Value);
       }}
+      onKeyDown={chooseEnd}
       className={cn(
         "inline-flex max-w-full items-stretch gap-0.5 rounded-lg bg-muted p-0.5 text-sm select-none data-disabled:opacity-50",
         size === "sm" ? "h-(--aidex-control-sm) text-(length:--aidex-text-xs)" : "h-(--aidex-control-md)",
