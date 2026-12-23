@@ -1,7 +1,7 @@
 use aidex_events::{EventKind, MemoryEventSink};
 use aidex_harness::{
-    ExtensionError, Extensions, McpOutput, McpTool, McpToolset, NativeEngine, NetworkState,
-    NoExtensions, WebStatus,
+    ExtensionError, Extensions, McpOutput, McpTool, McpToolset, NativeEngine, NoExtensions,
+    WebStatus,
 };
 use aidex_native_sessions::{
     Mode, PermissionMode, RunOptions, RunStatus, SessionStore, TaskGraph, TaskGraphStatus,
@@ -95,39 +95,6 @@ fn fixture_wrapped(
         source,
         wrap,
         Arc::new(NoExtensions),
-    )
-}
-/// A drive on the autonomous profile. Under the default balanced profile a
-/// full-access conversation's shell commands are still confined, which not
-/// every host can do.
-struct AutonomousDrive;
-impl Extensions for AutonomousDrive {
-    fn network(&self) -> NetworkState {
-        let mut state = NetworkState::default();
-        state.context.profile = aidex_policy::Profile::Autonomous;
-        state
-    }
-}
-/// [`fixture`] on an [`AutonomousDrive`].
-fn fixture_autonomous(
-    turns: Vec<FakeTurn>,
-    mode: Mode,
-) -> (
-    tempfile::TempDir,
-    tempfile::TempDir,
-    Arc<NativeEngine>,
-    String,
-    Arc<FakeProvider>,
-    Arc<MemoryEventSink>,
-) {
-    fixture_extended(
-        turns,
-        mode,
-        65536,
-        None,
-        CapabilitySource::Configured,
-        |provider| provider,
-        Arc::new(AutonomousDrive),
     )
 }
 /// [`fixture_wrapped`] with the daemon services `extensions`.
@@ -748,7 +715,7 @@ fn approved_shell_returns_promptly_and_cancel_terminates_the_real_process() {
     // Delay the first marker so approval must return before a workspace effect.
     // Use .NET methods: a fresh sandbox profile has no PowerShell module cache,
     // and cmdlet discovery can scan the runner's large installed-module catalog.
-    let (drive, ws, e, s, _p, _events) = fixture_autonomous(
+    let (drive, ws, e, s, _p, _events) = fixture(
         vec![
             FakeTurn::tool_call(
                 "shell_exec",
@@ -2137,7 +2104,7 @@ fn effect_free_planning_error_reaches_model_for_repair() {
 
 #[test]
 fn shell_runs_publish_session_process_events_without_the_command_line() {
-    let (_drive, _ws, e, s, _p, events) = fixture_autonomous(
+    let (_drive, _ws, e, s, _p, events) = fixture(
         vec![
             FakeTurn::tool_call(
                 "shell_exec",
@@ -2199,7 +2166,7 @@ fn wait_long(e: &NativeEngine, id: &str) -> aidex_native_sessions::Run {
 
 #[test]
 fn public_events_never_contain_tool_arguments_or_results() {
-    let (_drive, ws, e, s, _p, events) = fixture_autonomous(
+    let (_drive, ws, e, s, _p, events) = fixture(
         vec![
             FakeTurn::tool_call(
                 "fs_write",

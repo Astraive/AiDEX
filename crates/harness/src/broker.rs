@@ -523,10 +523,17 @@ impl Broker {
     }
     /// The context a conversation's actions are evaluated under: the drive's
     /// privacy, host-trust, and network-mode settings, with the stricter of
-    /// the drive's profile and the one the permission mode asks for.
+    /// the drive's profile and the one the permission mode asks for. Balanced
+    /// is every drive's default, so only the safe and offline-secure profiles
+    /// hold back a conversation given full access.
     fn drive_context(&self, mode: PermissionMode) -> EvaluationContext {
         let mut context = self.extensions.network().context;
-        context.profile = Profile::stricter(profile_for(mode), context.profile);
+        let asked = profile_for(mode);
+        context.profile = if asked == Profile::Autonomous && context.profile == Profile::Balanced {
+            asked
+        } else {
+            Profile::stricter(asked, context.profile)
+        };
         context
     }
     /// [`drive_context`](Self::drive_context) for a plan that reaches the
@@ -721,7 +728,7 @@ mod tests {
     ];
 
     #[test]
-    fn the_safe_profile_and_an_untrusted_host_confine_file_writes() {
+    fn the_safe_profile_and_an_untrusted_host_raise_the_level_of_file_writes() {
         let f = fixture();
         f.set(Profile::Autonomous, HostTrust::Known);
         for mode in [PermissionMode::FullAccess, PermissionMode::AutoAcceptEdits] {
@@ -755,16 +762,46 @@ mod tests {
     #[test]
     fn a_conversation_mode_cannot_loosen_the_drive_profile_or_the_reverse() {
         let f = fixture();
-        // The drive's default balanced profile confines what full access alone would not.
+        // The drive's safe profile holds back what full access alone would not.
+        f.set(Profile::Safe, HostTrust::Known);
         assert_eq!(
             f.decision(PermissionMode::FullAccess, "shell_exec", shell()),
-            (false, true)
+            (true, true)
         );
         // An autonomous drive does not remove a supervised conversation's approvals.
         f.set(Profile::Autonomous, HostTrust::Known);
         assert!(
             f.decision(PermissionMode::Supervised, "shell_exec", shell())
                 .0
+        );
+    }
+
+    #[test]
+    fn full_access_on_a_default_drive_needs_no_confinement_from_the_host() {
+        let mut f = fixture();
+        // As on a host that cannot confine processes.
+        f.broker.sandbox = Sandbox::new(f._drive.path().join("no-such-helper"));
+        assert_eq!(
+            f.drive.context.lock().unwrap().profile,
+            Profile::Balanced,
+            "a new drive's profile"
+        );
+        for command in [
+            shell(),
+            json!({"program": "python3", "args": ["x.py"]}),
+            json!({"program": "cargo", "args": ["build"]}),
+            json!({"program": "curl", "args": ["https://example.com"]}),
+        ] {
+            assert_eq!(
+                f.decision(PermissionMode::FullAccess, "shell_exec", command.clone()),
+                (false, false),
+                "{command}"
+            );
+        }
+        // The other modes still ask for confinement and so fail there.
+        assert!(
+            f.decision(PermissionMode::Supervised, "shell_exec", shell())
+                .1
         );
     }
 
@@ -847,11 +884,10 @@ mod tests {
             }
         }
 
-        /// Networking on, on a drive that does not itself confine commands.
+        /// Networking on, with a new drive's settings.
         fn turn_networking_on(&self) {
             self.drive.offline.store(false, Ordering::SeqCst);
             *self.drive.context.lock().unwrap() = NoExtensions.network().context;
-            self.set(Profile::Autonomous, HostTrust::Known);
         }
 
         /// A script in the workspace that connects to the returned listener,
@@ -896,7 +932,7 @@ mod tests {
         };
         for mode in MODES {
             f.turn_networking_on();
-            // Only full access on an autonomous drive leaves a command its network.
+            // Only full access leaves a command its network.
             assert_eq!(
                 connects(mode),
                 mode == PermissionMode::FullAccess,

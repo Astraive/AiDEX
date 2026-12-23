@@ -1319,21 +1319,15 @@ fn full_access_commands_have_no_network_while_networking_is_off() {
         assert_eq!(done.status, RunStatus::Completed, "{:?}", done.error);
         listener.accept().is_ok()
     };
-    // The default balanced profile confines this command whatever the network
-    // state, so only an autonomous drive shows what the network state adds.
-    let drive = |privacy| {
-        *f.fake.context.lock().unwrap() = Some(EvaluationContext::new(
-            Profile::Autonomous,
-            privacy,
-            HostTrust::Known,
-            NetworkMode::Normal,
-        ));
-    };
-    drive(PrivacyMode::Hybrid);
     assert!(run("online"), "{:?}", tool_results(&f.engine, &f.session));
-    drive(PrivacyMode::AirGapped);
+    *f.fake.context.lock().unwrap() = Some(EvaluationContext::new(
+        Profile::Balanced,
+        PrivacyMode::AirGapped,
+        HostTrust::Known,
+        NetworkMode::Normal,
+    ));
     assert!(!run("air-gapped"));
-    drive(PrivacyMode::Hybrid);
+    *f.fake.context.lock().unwrap() = None;
     f.fake.offline.store(true, Ordering::SeqCst);
     assert!(!run("offline"));
 }
