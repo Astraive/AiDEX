@@ -301,6 +301,12 @@ fn a_run_lasts_as_long_as_it_shows_activity() {
 }
 #[test]
 fn a_silent_run_ends_with_its_own_error() {
+fn a_settings_file_omp_cannot_read_is_named_as_the_problem() {
+    let e = peer("settings").turn().unwrap_err();
+    assert_eq!(e.code, "launch_failed");
+    assert!(e.message.contains(".omp/config.yml"), "{e}");
+}
+#[test]
     let omp = peer("silent").idle_after(Duration::from_secs(5));
     let started = Instant::now();
     assert_eq!(omp.turn().unwrap_err().code, "idle_timeout");

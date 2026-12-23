@@ -853,7 +853,9 @@ impl ExternalRuntime {
         let idle = Idle::new(self.idle_limit);
         let mut transport = Transport::new(process, secrets, idle.clone());
         if self.config.driver == Driver::Omp {
-            transport = transport.without_total_limit();
+            transport = transport
+                .without_total_limit()
+                .with_text(omp::outside_workspace);
         }
         let mut live = Live {
             transport,

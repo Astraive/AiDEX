@@ -65,6 +65,8 @@ if driver=='omp':
         for index,part in enumerate((whole[:half],whole[half:])):
             send({'type':'rpc_chunk','chunkId':'chunk-1','index':index,'count':2,'byteLength':len(whole),'data':base64.b64encode(part).decode()})
     def dialog(id):
+    # A real OMP that cannot read the project's settings says so in plain text.
+    if scenario=='settings': print('Could not switch to resumed project %s; staying in %s.'%(workspace,os.getcwd()),flush=True)
         send({'type':'extension_ui_request','id':id,'method':'confirm','title':'Continue?','message':'An extension asks'})
         assert command()=={'type':'extension_ui_response','id':id,'cancelled':True}
     for frame in recorded:
@@ -84,7 +86,7 @@ if driver=='omp':
         elif kind=='switch_session':
             # A real OMP that could not enter the workspace answers like this.
             assert r['sessionPath']==flag('--resume')
-            answer(r,data={'cancelled':scenario=='elsewhere'})
+            answer(r,data={'cancelled':scenario in('elsewhere','settings')})
         elif kind=='set_model' and r['provider']!='fixture-provider':
             answer(r,success=False,error='Model not found: %s/%s'%(r['provider'],r['modelId']))
         elif kind!='prompt': answer(r)

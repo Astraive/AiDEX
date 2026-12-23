@@ -213,12 +213,21 @@ fn real_omp_completes_two_turns() {
 fn real_omp_outside_the_workspace_gets_no_prompt() {
     let server = serve(vec![]);
     let omp = real(&server);
-    std::fs::create_dir(omp.workspace.join(".omp")).unwrap();
-    std::fs::write(omp.workspace.join(".omp/config.yml"), "a: [1\nb: }{\n").unwrap();
+    let settings = omp.workspace.join(".omp/config.yml");
     let mut request = omp.request("hello");
     request.model = Some("local/local-1".into());
-    println!("{}", omp.run(&request).unwrap_err());
-    assert!(server.requests.lock().unwrap().is_empty());
+    let refused = || {
+        let e = omp.run(&request).unwrap_err();
+        println!("{e}");
+        assert_eq!(e.code, "launch_failed");
+        assert!(e.message.contains(".omp/config.yml"));
+        assert!(server.requests.lock().unwrap().is_empty());
+    };
+    std::fs::create_dir_all(&settings).unwrap();
+    refused();
+    std::fs::remove_dir(&settings).unwrap();
+    std::fs::write(&settings, "a: [1\nb: }{\n").unwrap();
+    refused();
     // OMP has renamed the broken file, so the next turn works.
     assert_eq!(omp.run(&request).unwrap().0, "Answer 1.");
 }

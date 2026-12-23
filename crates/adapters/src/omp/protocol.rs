@@ -253,6 +253,18 @@ pub(crate) fn dismissal(frame: &Value) -> Option<Value> {
     }
     Some(json!({"type":"extension_ui_response","id":frame["id"],"cancelled":true}))
 }
+/// The error behind the one thing OMP says in plain text: it stays out of the
+/// workspace, because it could not take over the project's settings.
+pub(crate) fn outside_workspace(line: &[u8]) -> Option<RuntimeError> {
+    String::from_utf8_lossy(line)
+        .contains("Could not switch to resumed project")
+        .then(|| {
+            error(
+                "launch_failed",
+                "OMP could not open the project. Its settings file (.omp/config.yml) may be damaged",
+            )
+        })
+}
 /// A closed error for a failure OMP reported: a plain string, or an object
 /// with `message` and, for a model provider's failure, `httpStatus`. The text
 /// itself is never passed on, since a provider can reflect a credential in it.

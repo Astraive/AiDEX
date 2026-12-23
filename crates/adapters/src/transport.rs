@@ -58,6 +58,9 @@ pub(crate) struct Transport {
     idle: Arc<Idle>,
     /// Bytes of output the launch may produce in total.
     limit: u64,
+    /// What a line that is no frame means, for a vendor that says some things
+    /// in plain text.
+    text: fn(&[u8]) -> Option<RuntimeError>,
     pending: Vec<u8>,
     frames: VecDeque<Value>,
     total: u64,
@@ -79,6 +82,7 @@ impl Transport {
             process: Arc::new(process),
             idle,
             limit: MAX_OUTPUT as u64,
+            text: |_| None,
             pending: vec![],
             frames: VecDeque::new(),
             total: 0,
@@ -93,6 +97,11 @@ impl Transport {
     /// it grows, so that a long run may well pass any total.
     pub fn without_total_limit(mut self) -> Self {
         self.limit = u64::MAX;
+        self
+    }
+    /// Fail with what `meaning` finds in a line that is no frame.
+    pub fn with_text(mut self, meaning: fn(&[u8]) -> Option<RuntimeError>) -> Self {
+        self.text = meaning;
         self
     }
     pub fn send(&self, value: Value) -> Result<(), RuntimeError> {
@@ -170,7 +179,8 @@ impl Transport {
             }
             let frame: Value = serde_json::from_slice(line).map_err(|_| {
                 self.stop();
-                error("protocol_error", "Malformed runtime protocol frame")
+                (self.text)(line)
+                    .unwrap_or_else(|| error("protocol_error", "Malformed runtime protocol frame"))
             })?;
             if !frame.is_object() {
                 self.stop();
