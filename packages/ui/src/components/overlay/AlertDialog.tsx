@@ -11,7 +11,7 @@ import {
 } from "#components/ui/alert-dialog";
 import { Button } from "../../primitives/Button";
 import { containFileDrag } from "../attachments/fileDropGuard";
-import { modalProps } from "./modalFocus";
+import { useModalProps } from "./modalFocus";
 
 export type AlertDialogProps = {
   open: boolean;
@@ -61,6 +61,7 @@ export function AlertDialog({
   const shownRef = useRef({ title, description, confirmLabel, error, children });
   if (open) shownRef.current = { title, description, confirmLabel, error, children };
   const shown = shownRef.current;
+  const modalProps = useModalProps(open, returnFocus);
 
   return (
     <BaseAlertDialog
@@ -72,9 +73,8 @@ export function AlertDialog({
       }}
     >
       <AlertDialogContent
-        {...modalProps(open)}
+        {...modalProps}
         initialFocus={() => cancelRef.current}
-        finalFocus={() => returnFocus?.()}
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto data-[size=default]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-md"
         onDragEnter={containFileDrag}
         onDragOver={containFileDrag}

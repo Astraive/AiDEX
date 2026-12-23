@@ -15,7 +15,7 @@ import { IconButton } from "../../primitives/IconButton";
 import { ScrollArea } from "../../primitives/ScrollArea";
 import { FileDropZoneContext } from "../attachments/FileDropZone";
 import { containFileDrag } from "../attachments/fileDropGuard";
-import { initialModalFocus, modalProps } from "./modalFocus";
+import { initialModalFocus, useModalProps } from "./modalFocus";
 
 export type DialogProps = {
   open: boolean;
@@ -37,7 +37,7 @@ export type DialogProps = {
   /**
    * Where focus goes as the dialog closes, in place of the element that opened it, e.g. so a confirmed
    * delete that removed its opener can focus the row that took its place. Returning nothing (or an
-   * element that cannot take focus) keeps the default.
+   * element that is gone) keeps the default. A disabled one gets focus once it is enabled.
    */
   returnFocus?: () => HTMLElement | null | undefined;
   /** Whether Escape and a press on the backdrop close the dialog (default true). Close always does. */
@@ -87,6 +87,7 @@ export function Dialog({
   const shownRef = useRef({ title, description, footer, children });
   if (open) shownRef.current = { title, description, footer, children };
   const shown = shownRef.current;
+  const modalProps = useModalProps(open, returnFocus);
 
   return (
     <BaseDialog
@@ -98,7 +99,7 @@ export function Dialog({
     >
       <DialogContent
         ref={contentRef}
-        {...modalProps(open)}
+        {...modalProps}
         keepMounted={keepMounted}
         showCloseButton={false}
         initialFocus={() =>
@@ -113,7 +114,6 @@ export function Dialog({
             initialFocusRef?.current,
           )
         }
-        finalFocus={() => returnFocus?.()}
         className={cn("flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0", WIDTHS[size])}
         onDragEnter={containFileDrag}
         onDragOver={containFileDrag}

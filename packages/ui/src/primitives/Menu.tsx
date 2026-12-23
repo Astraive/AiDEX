@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "#components/ui/dropdown-menu";
 import { Kbd } from "./Kbd";
+import { openerOf, returnFocusTo } from "./returnFocus";
 
 export type MenuProps = ComponentProps<typeof DropdownMenu>;
 
@@ -55,11 +56,11 @@ const isRef = (anchor: MenuPopupProps["anchor"]): anchor is RefObject<Element | 
   typeof anchor === "object" && anchor !== null && "current" in anchor;
 
 function focusTarget(finalFocus: MenuPopupProps["finalFocus"]): ContentProps["finalFocus"] {
-  if (typeof finalFocus !== "function") return finalFocus;
+  if (finalFocus !== undefined && typeof finalFocus !== "function") return finalFocus;
   return () => {
-    const target = finalFocus();
-    if (target !== false) return target;
-    return document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const target = finalFocus?.();
+    if (target === false) return document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return returnFocusTo(target ?? openerOf(document.activeElement));
   };
 }
 

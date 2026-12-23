@@ -277,6 +277,109 @@ function Composing() {
   );
 }
 
+/**
+ * Controls that are all off while a choice is saved, under a reply that names its source: focus
+ * waits for the control that was used and never goes to the source instead. A `saved` event ends the saving.
+ */
+function Saving() {
+  const [saving, setSaving] = useState(false);
+  const [followed, setFollowed] = useState(0);
+  const [open, setOpen] = useState<"model" | "rename" | "ask" | null>(null);
+  const [folders, setFolders] = useState(false);
+  const [value, setValue] = useState("cloud/swift");
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const foldersRef = useRef<HTMLButtonElement>(null);
+  const model = PICKABLE.find(({ key }) => key === value);
+  const save = () => {
+    setSaving(true);
+    setOpen(null);
+  };
+  useEffect(() => {
+    const onSaved = () => setSaving(false);
+    window.addEventListener("saved", onSaved);
+    return () => window.removeEventListener("saved", onSaved);
+  }, []);
+  return (
+    <Section title="Saved choices">
+      <Stack direction="row">
+        <Button onClick={() => setFollowed(followed + 1)}>Source of the reply</Button>
+      </Stack>
+      <Stack direction="row" gap={3} align="center" wrap>
+        <ModelPickerTrigger
+          ref={anchorRef}
+          provider={PROVIDERS.find(({ id }) => id === model?.providerId)}
+          model={model}
+          open={open === "model"}
+          onToggle={() => setOpen(open === "model" ? null : "model")}
+          disabled={saving}
+        />
+        <ModelPicker
+          open={open === "model"}
+          onOpenChange={(next) => setOpen(next ? "model" : null)}
+          anchorRef={anchorRef}
+          providers={PROVIDERS}
+          models={PICKABLE}
+          value={value}
+          onValueChange={(next) => {
+            setValue(next);
+            save();
+          }}
+          favorites={new Set()}
+          onToggleFavorite={() => {}}
+        />
+        <Menu>
+          <MenuTrigger render={<Button disabled={saving}>Saved actions</Button>} />
+          <MenuPopup>
+            <MenuItem onClick={save}>Save now</MenuItem>
+          </MenuPopup>
+        </Menu>
+        <Button disabled={saving} onClick={() => setOpen("rename")}>
+          Rename saved
+        </Button>
+        <Button disabled={saving} onClick={() => setOpen("ask")}>
+          Reset saved
+        </Button>
+      </Stack>
+      <Dialog open={open === "rename"} title="Rename the saved file" onClose={() => setOpen(null)}>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            save();
+          }}
+        >
+          <TextField label="Saved name" />
+        </form>
+        <Stack direction="row">
+          <Button ref={foldersRef} aria-expanded={folders} disabled={saving} onClick={() => setFolders(!folders)}>
+            Saved folder
+          </Button>
+        </Stack>
+        <Popover open={folders} onOpenChange={setFolders} anchorRef={foldersRef} label="Folders">
+          <Button
+            onClick={() => {
+              setSaving(true);
+              setFolders(false);
+            }}
+          >
+            Drafts folder
+          </Button>
+        </Popover>
+      </Dialog>
+      <AlertDialog
+        open={open === "ask"}
+        title="Reset the saved file?"
+        description="Its choices go back to the start."
+        confirmLabel="Reset"
+        onConfirm={save}
+        onClose={() => setOpen(null)}
+      />
+      <Text tone="muted">
+        Followed: {followed}, {saving ? "saving" : "saved"}
+      </Text>
+    </Section>
+  );
+}
+
 /** A popover whose button scrolls away under it. */
 function InScroller() {
   const [open, setOpen] = useState(false);
@@ -591,6 +694,7 @@ export function Overlays() {
         <Searching />
         <Composing />
         <Notifying />
+        <Saving />
       </Grid>
     </ToastProvider>
   );

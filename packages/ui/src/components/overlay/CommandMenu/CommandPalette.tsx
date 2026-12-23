@@ -6,7 +6,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Dialog, DialogContent, DialogTitle } from "#components/ui/dialog";
 import { LoaderIcon } from "../../../icons/interface";
 import { Kbd } from "../../../primitives/Kbd";
-import { modalProps } from "../modalFocus";
+import { useModalProps } from "../modalFocus";
 import {
   CommandMenuRow,
   type CommandMenuItem,
@@ -79,6 +79,7 @@ export function CommandPalette({
   }, [open, query, items, activeId]);
 
   const highlight = query.trim();
+  const modalProps = useModalProps(open);
 
   return (
     <Dialog
@@ -88,7 +89,7 @@ export function CommandPalette({
       }}
     >
       <DialogContent
-        {...modalProps(open)}
+        {...modalProps}
         showCloseButton={false}
         className="top-[max(1rem,10vh)] flex max-h-[min(420px,calc(100dvh-max(1rem,10vh)-1rem))] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(576px,calc(100%-2rem))]"
       >

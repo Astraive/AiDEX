@@ -4,6 +4,7 @@ import { cn } from "cn";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Popover as BasePopover, PopoverContent } from "#components/ui/popover";
 import { inNotifications, LAYER_ATTRIBUTE } from "./openLayers";
+import { returnFocusTo } from "./returnFocus";
 import { tabbableAfter, tabbablesIn } from "./tabbable";
 
 export type PopoverPlacement = "bottom-start" | "bottom-end" | "top-start" | "top-end";
@@ -12,7 +13,7 @@ export type PopoverProps = {
   open: boolean;
   /** Called with `false` on Escape, an outside pointer press, or focus leaving the popover. */
   onOpenChange: (open: boolean) => void;
-  /** Element the popover is positioned against; focus returns to it when the popover closes from inside. */
+  /** Element the popover is positioned against; focus returns to it when the popover closes from inside, once it is enabled. */
   anchorRef: RefObject<HTMLElement | null>;
   /** Preferred side and alignment; the popover flips vertically when it would overflow the viewport. */
   placement?: PopoverPlacement;
@@ -164,7 +165,7 @@ export function Popover({
         anchor={anchorRef.current}
         container={container ?? (autoFocus ? document.body : undefined)}
         initialFocus={autoFocus ? (initialFocusRef ? () => initialFocusRef.current : "auto") : "none"}
-        finalFocus={autoFocus ? () => anchorRef.current : "none"}
+        finalFocus={autoFocus ? () => returnFocusTo(anchorRef.current) : "none"}
         style={SIZES}
         className={cn(
           "block w-auto max-w-(--available-width) min-w-(--aidex-popover-min-width) gap-0 overflow-auto p-0 max-h-(--available-height)",

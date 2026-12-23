@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { contrastRatio } from "../src/tokens/contrast";
 import { accessibilityProblems, expect, painted, pick, test, token, type Theme } from "./gallery";
 
@@ -275,7 +275,7 @@ test.describe("popover", () => {
 
 test.describe("model picker in a message form", () => {
   const search = (page: Page) => page.getByRole("combobox", { name: "Search models" });
-  const trigger = (page: Page) => page.getByRole("button", { name: /^Model: / });
+  const trigger = (page: Page) => page.getByRole("button", { name: /^Model: / }).first();
 
   /**
    * Presses Enter as a real key does: it carries a carriage return whatever is held with it, which is
@@ -345,6 +345,122 @@ test.describe("model picker in a message form", () => {
     await expect(search(gallery)).toHaveCount(0);
     await expect(button(gallery, "Notify")).toBeFocused();
   });
+});
+
+test.describe("while the choice is saved, with every control off", () => {
+  const source = (page: Page) => button(page, "Source of the reply");
+  const model = (page: Page) => page.getByRole("button", { name: /^Model: / }).last();
+  const saved = (page: Page) => page.evaluate(() => void window.dispatchEvent(new Event("saved")));
+  const openPopups = (page: Page) => page.locator(':is([role="dialog"], [role="alertdialog"], [role="menu"])');
+
+  /** Opens each popup from its control and gets focus to what Enter then picks. */
+  const popups: Record<string, { control: (page: Page) => Locator; open: (page: Page) => Promise<void> }> = {
+    "model picker": {
+      control: model,
+      open: async (page) => {
+        await model(page).click();
+        await expect(page.getByRole("combobox", { name: "Search models" })).toBeFocused();
+        await page.keyboard.press("ArrowDown");
+      },
+    },
+    menu: {
+      control: (page) => button(page, "Saved actions"),
+      open: async (page) => {
+        await button(page, "Saved actions").press("ArrowDown");
+        await expect(page.getByRole("menuitem", { name: "Save now" })).toBeFocused();
+      },
+    },
+    dialog: {
+      control: (page) => button(page, "Rename saved"),
+      open: async (page) => {
+        await button(page, "Rename saved").click();
+        await expect(page.getByLabel("Saved name")).toBeFocused();
+      },
+    },
+    "alert dialog": {
+      control: (page) => button(page, "Reset saved"),
+      open: async (page) => {
+        await button(page, "Reset saved").click();
+        await expect(button(page, "Cancel")).toBeFocused();
+        await page.keyboard.press("Tab");
+      },
+    },
+  };
+
+  for (const [name, { control, open }] of Object.entries(popups)) {
+    test(`focus waits for the button of the ${name}, and Enter held from the pick does nothing more`, async ({ gallery }) => {
+      const hold = async () => {
+        for (let repeat = 0; repeat < 3; repeat += 1) await gallery.keyboard.down("Enter");
+      };
+      await open(gallery);
+      await gallery.keyboard.down("Enter");
+      await expect(openPopups(gallery)).toHaveCount(0);
+      await expect(control(gallery)).toBeDisabled();
+      await hold();
+      await expect(source(gallery)).not.toBeFocused();
+      await expect(gallery.getByText("Followed: 0, saving")).toBeVisible();
+
+      await saved(gallery);
+      await expect(control(gallery)).toBeFocused();
+      await hold();
+      await gallery.keyboard.up("Enter");
+      await expect(openPopups(gallery)).toHaveCount(0);
+      await expect(gallery.getByText("Followed: 0, saved")).toBeVisible();
+
+      await gallery.keyboard.press("Enter");
+      await expect(openPopups(gallery)).toHaveCount(1);
+    });
+  }
+
+  test("a model picked with the mouse leaves focus to its button too", async ({ gallery }) => {
+    await model(gallery).click();
+    await gallery.getByRole("option", { name: /^Steady/ }).click();
+    await expect(model(gallery)).toBeDisabled();
+    await gallery.keyboard.press("Enter");
+    await expect(gallery.getByText("Followed: 0, saving")).toBeVisible();
+    await saved(gallery);
+    await expect(model(gallery)).toBeFocused();
+  });
+
+  test("focus that has moved on meanwhile stays where it is", async ({ gallery }) => {
+    await popups["model picker"].open(gallery);
+    await gallery.keyboard.press("Enter");
+    await expect(model(gallery)).toBeDisabled();
+    await gallery.getByLabel("Prompt").click();
+    await saved(gallery);
+    await expect(model(gallery)).toBeEnabled();
+    await expect(gallery.getByLabel("Prompt")).toBeFocused();
+  });
+
+  test("inside a dialog, focus waits in the dialog", async ({ gallery }) => {
+    await popups.dialog.open(gallery);
+    const dialog = gallery.getByRole("dialog", { name: "Rename the saved file" });
+    await button(gallery, "Saved folder").press("Enter");
+    await expect(button(gallery, "Drafts folder")).toBeFocused();
+    await gallery.keyboard.press("Enter");
+    await expect(button(gallery, "Saved folder")).toBeDisabled();
+    await expect(dialog).toBeFocused();
+    await saved(gallery);
+    await expect(button(gallery, "Saved folder")).toBeFocused();
+  });
+});
+
+test("Enter held from a pick does not open the list again", async ({ gallery }) => {
+  const list = gallery.locator(':is([role="dialog"], [role="listbox"])[data-open]');
+  for (const control of [
+    gallery.getByRole("button", { name: /^Model: / }).first(),
+    gallery.getByRole("combobox", { name: "Model", exact: true }),
+  ]) {
+    await control.click();
+    await expect(list).toBeVisible();
+    await expect(control).not.toBeFocused();
+    for (let press = 0; press < 4; press += 1) {
+      await gallery.keyboard.down("Enter");
+      await expect(list).toHaveCount(0);
+      await expect(control).toBeFocused();
+    }
+    await gallery.keyboard.up("Enter");
+  }
 });
 
 test.describe("dialog", () => {

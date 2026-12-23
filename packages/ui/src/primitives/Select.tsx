@@ -19,6 +19,7 @@ import {
 } from "#components/ui/select";
 import { createSelectChangeEvent } from "./changeEvent";
 import { FieldShell, useFieldIds } from "./FieldShell";
+import { returnFocusTo } from "./returnFocus";
 
 export type SelectOption = { value: string; label: string; disabled?: boolean };
 
@@ -171,6 +172,7 @@ export function Select({
         </SelectTrigger>
         <SelectContent
           {...named}
+          finalFocus={() => returnFocusTo(triggerRef.current)}
           className="max-h-[min(var(--available-height),20rem)] w-auto max-w-[calc(100vw-2rem)] min-w-(--anchor-width) overscroll-contain p-1"
         >
           {options.map((option) => (

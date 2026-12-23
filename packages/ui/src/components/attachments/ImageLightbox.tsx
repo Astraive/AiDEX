@@ -21,7 +21,7 @@ import {
   ZoomOutIcon,
 } from "../../icons/interface";
 import { IconButton } from "../../primitives/IconButton";
-import { modalProps } from "../overlay/modalFocus";
+import { useModalProps } from "../overlay/modalFocus";
 import { containFileDrag } from "./fileDropGuard";
 import { safeImageDataUrl } from "./model";
 import styles from "./ImageLightbox.module.css";
@@ -108,6 +108,7 @@ export function ImageLightbox({ open, images, index, onIndexChange, onClose, lab
   const activeZoom = zoom && zoom.key === imageKey && zoom.scale > 1 ? zoom : null;
   const showImage = src !== undefined && failedSrc !== src;
   const several = count > 1;
+  const modalProps = useModalProps(visible);
 
   // Closing (or showing another image) starts the next one at fit.
   useEffect(() => {
@@ -265,7 +266,7 @@ export function ImageLightbox({ open, images, index, onIndexChange, onClose, lab
     >
       <DialogBackdrop className={styles.backdrop} />
       <DialogContent
-        {...modalProps(visible)}
+        {...modalProps}
         className={styles.dialog}
         aria-label={label}
         initialFocus={() => closeRef.current}

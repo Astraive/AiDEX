@@ -1,3 +1,5 @@
+import { useRef } from "react";
+import { openerOf, returnFocusTo } from "../../primitives/returnFocus";
 import { tabbablesIn } from "../../primitives/tabbable";
 
 /** The parts of a dialog where focus may start, in the order they are tried. */
@@ -31,9 +33,19 @@ export function initialModalFocus(
  * What the content of every dialog gets. It renders at the end of the page, so its fields never belong to
  * a form around the button that opens it (null while prerendering, when no dialog is open). It is inert
  * from the moment it closes, so when a dialog and the one opened from it close together, focus goes past
- * the closing one to the button that opened it, not into it.
+ * the closing one to the button that opened it, not into it. Focus returns to what `returnFocus` names,
+ * else to what had it as the dialog opened.
  */
-export const modalProps = (open: boolean) => ({
-  container: typeof document === "undefined" ? null : document.body,
-  inert: !open,
-});
+export function useModalProps(open: boolean, returnFocus?: () => HTMLElement | null | undefined) {
+  const openerRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const page = typeof document === "undefined" ? null : document;
+  // Read as the dialog renders: once it is in the page, a field in it may have taken focus.
+  if (open && !wasOpenRef.current) openerRef.current = page && openerOf(page.activeElement);
+  wasOpenRef.current = open;
+  return {
+    container: page && page.body,
+    inert: !open,
+    finalFocus: () => returnFocusTo(returnFocus?.() ?? openerRef.current),
+  };
+}
