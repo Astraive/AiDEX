@@ -1,7 +1,9 @@
+import type { Approval, ApprovalList } from "@aidex/client/dto/sessions";
+import { fileEdit, fileWrite, folderDelete } from "@aidex/client/testing";
 import type { Page } from "@playwright/test";
-import { enterWorkspace, expect, openRoute, test, type HostWindow } from "./fixtures";
+import { enterWorkspace, expect, openRoute, settled, test, type HostWindow } from "./fixtures";
 
-/** The run that has two approvals to ask for, the second trimmed by the daemon. */
+/** The run that has two approvals to ask for, the second cut by the daemon. */
 const waiting = { conversation: "session_APPROVAL", run: "run_APPROVAL" };
 
 const requests = (page: Page) => {
@@ -24,12 +26,47 @@ async function proceed(page: Page): Promise<void> {
   );
 }
 
+type Asked = { tool_name: string; arguments: unknown; preview: unknown };
+
+/** Starts a run in a conversation that has none and has it ask for `request`; returns the run's id. */
+const askFor = (page: Page, request: Asked): Promise<string> =>
+  page.evaluate(async (asked) => {
+    const host = (window as HostWindow).__AIDEX_MOCK_HOST__;
+    if (!host) throw new Error("no mock host");
+    const run = await host.invoke("rpc_call", {
+      method: "message.send",
+      params: { session_id: "session_CHAT", content: "Go on.", command_id: crypto.randomUUID() },
+    });
+    const { id } = run as { id: string };
+    host.chat.ask(id, asked);
+    return id;
+  }, request);
+
+/** The approvals of a run, as the daemon holds them now. */
+const approvalsOf = (page: Page, run_id: string): Promise<Approval[]> =>
+  page.evaluate(async (id) => {
+    const host = (window as HostWindow).__AIDEX_MOCK_HOST__;
+    const list = await host?.invoke("rpc_call", { method: "approval.list", params: { run_id: id } });
+    return (list as ApprovalList).approvals;
+  }, run_id);
+
+/** Fails calls of a method that loads a request. */
+const fail = (
+  page: Page,
+  method: "approval.arguments" | "approval.preview",
+  options?: { times?: number; answered?: number },
+) =>
+  page.evaluate(
+    ([name, how]) => (window as HostWindow).__AIDEX_MOCK_HOST__?.fail(name, how),
+    [method, options] as const,
+  );
+
 test.beforeEach(async ({ page, open }) => {
   await open();
   await enterWorkspace(page);
 });
 
-test("a run asks for one approval after the other, and a trimmed one can only be denied", async ({
+test("a run asks for one approval after the other, and loads the rest of a cut one", async ({
   page,
 }) => {
   await openRoute(page, { page: "agent", id: waiting.conversation });
@@ -40,8 +77,8 @@ test("a run asks for one approval after the other, and a trimmed one can only be
   await expect(approve).toHaveCount(0);
 
   await proceed(page);
+  await expect(approve).toBeEnabled();
   await expect(deny).toBeEnabled();
-  await expect(approve).toBeDisabled();
   await deny.click();
   await expect(deny).toHaveCount(0);
 
@@ -63,4 +100,104 @@ test("the approvals of every waiting run are listed, and one answer leaves the o
   await deny.first().click();
   await expect(approve).toHaveCount(1);
   await expect(approve).toBeEnabled();
+});
+
+const write = fileWrite(20 * 1024);
+const large = [
+  { name: "a 20 KB file write", request: write, counts: `${write.lines} additions, 0 deletions` },
+  { name: "a 40/40-line edit", request: fileEdit(40), counts: "40 additions, 40 deletions" },
+  { name: "a 40-file delete", request: folderDelete(40), counts: "40 files" },
+];
+
+for (const { name, request, counts } of large)
+  test(`${name} is loaded whole, shown with its true counts and approved`, async ({ page }) => {
+    const run = await askFor(page, request);
+    const [listed] = await approvalsOf(page, run);
+    expect(listed.preview_truncated).toBe(true);
+
+    await openRoute(page, { page: "chat", id: "session_CHAT" });
+    const { approve } = requests(page);
+    await expect(approve).toBeEnabled();
+    await expect(page.getByRole("main").getByText(counts, { exact: true })).toHaveCount(1);
+    await expect(page.getByText("cut short")).toHaveCount(0);
+
+    await approve.click();
+    await expect(approve).toHaveCount(0);
+    const [decided] = await approvalsOf(page, run);
+    expect(decided).toMatchObject({ id: listed.id, fingerprint: listed.fingerprint, status: "approved" });
+  });
+
+test("a request is loaded once, however often its conversation is read again", async ({ page }) => {
+  await askFor(page, write);
+  await openRoute(page, { page: "chat", id: "session_CHAT" });
+  await expect(requests(page).approve).toBeEnabled();
+  const read = (method: string) =>
+    page.evaluate(
+      (name) => (window as HostWindow).__AIDEX_MOCK_HOST__?.calls.filter((call) => call === name).length ?? 0,
+      method,
+    );
+  const before = await read("conversation.get");
+  await expect.poll(() => read("conversation.get")).toBeGreaterThan(before + 3);
+  expect(await read("approval.preview")).toBe(1);
+  expect(await read("approval.arguments")).toBe(1);
+});
+
+test("a request that did not load can be denied, or loaded again and approved", async ({ page }) => {
+  // The second page of a preview fails, then the first of the arguments.
+  const long = fileWrite(90 * 1024);
+  await fail(page, "approval.preview", { answered: 1 });
+  await fail(page, "approval.arguments");
+  const run = await askFor(page, long);
+  await openRoute(page, { page: "chat", id: "session_CHAT" });
+  const { approve, deny } = requests(page);
+  const problem = page.getByRole("main").getByRole("alert");
+  const again = problem.getByRole("button", { name: "Try again" });
+
+  await expect(problem).toContainText("did not load");
+  await expect(approve).toBeDisabled();
+  await expect(approve).toHaveAccessibleDescription(/did not load/);
+  await expect(deny).toBeEnabled();
+
+  await again.focus();
+  await page.keyboard.press("Enter");
+  await expect(problem).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await expect(again).toBeEnabled();
+  await expect(again).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(problem).toHaveCount(0);
+  await expect(approve).toBeEnabled();
+  // The button that had focus is gone: focus is on the safe answer, not lost.
+  await expect(deny).toBeFocused();
+  await approve.click();
+  await expect(approve).toHaveCount(0);
+  expect((await approvalsOf(page, run))[0].status).toBe("approved");
+});
+
+test("a request that did not load can be denied", async ({ page }) => {
+  await fail(page, "approval.preview", { times: 100 });
+  const run = await askFor(page, write);
+  await openRoute(page, { page: "chat", id: "session_CHAT" });
+  const { approve, deny } = requests(page);
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("did not load");
+  await expect(approve).toBeDisabled();
+  await deny.click();
+  await expect(deny).toHaveCount(0);
+  expect((await approvalsOf(page, run))[0].status).toBe("denied");
+});
+
+test("a request over the size limit can only be denied", async ({ page }) => {
+  const run = await askFor(page, fileWrite(1100 * 1024));
+  await openRoute(page, { page: "chat", id: "session_CHAT" });
+  const { approve, deny } = requests(page);
+  await expect(page.getByText("too large to show completely")).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await expect(approve).toHaveAccessibleDescription(/too large/);
+  await settled(page);
+  const asked = await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__?.calls ?? []);
+  expect(asked).not.toContain("approval.arguments");
+  await deny.click();
+  await expect(deny).toHaveCount(0);
+  expect((await approvalsOf(page, run))[0].status).toBe("denied");
 });

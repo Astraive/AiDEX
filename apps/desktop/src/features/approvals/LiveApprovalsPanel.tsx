@@ -140,7 +140,7 @@ export function LiveApprovalsPanel({ version, onChanged }: Props) {
               approval={approval}
               showOrigin
               busy={deciding !== undefined}
-              onDecide={(approved) => void decide(approval, approved)}
+              onDecide={(approved, shown) => void decide(shown, approved)}
             />
           ))}
           {/* Polls re-read this page in place and a new range starts empty, so paging never waits on a read. */}

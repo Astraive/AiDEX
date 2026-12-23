@@ -50,23 +50,45 @@ test("without a diff the raw request starts open", () => {
   assert.ok(html.includes('aria-expanded="true"'));
 });
 
-test("a truncated request can be denied but not approved", () => {
-  const html = render({ ...approval, preview_truncated: true });
-  assert.match(html, /<button[^>]*disabled[^>]*aria-label="Approve once: change auth.ts"|<button[^>]*aria-label="Approve once: change auth.ts"[^>]*disabled/);
+const button = (html: string, label: string): string =>
+  (html.match(/<button[^>]*>/g) ?? []).find((tag) => tag.includes(`aria-label="${label}`)) ?? "";
+
+test("a request that arrived cut can only be denied while the rest of it loads, and says why", () => {
+  for (const cut of [{ arguments_truncated: true }, { preview_truncated: true }]) {
+    const html = render({ ...approval, ...cut });
+    assert.ok(!button(html, "Deny: ").includes("disabled"));
+    const approve = button(html, "Approve once: change auth.ts");
+    assert.match(approve, / disabled=""/);
+    const reason = /aria-describedby="([^"]+)"/.exec(approve)?.[1];
+    assert.ok(html.includes(`id="${reason}" role="status"`), "the button names its reason");
+    assert.ok(html.includes("Loading the whole request."));
+    // The cut request is not shown as if it were the one to decide on.
+    assert.ok(!html.includes("+new"));
+  }
 });
 
-test("a cut patch is shown as plain text, with no line counts of its own", () => {
+test("a whole request can be approved and gives no reason not to", () => {
+  const approve = button(render(approval), "Approve once: change auth.ts");
+  assert.ok(approve);
+  assert.ok(!approve.includes("disabled"));
+  assert.ok(!approve.includes("aria-describedby"));
+});
+
+test("a decided request that arrived cut says so, and shows a cut patch as plain text without line counts", () => {
   const html = render({
     ...approval,
+    status: "denied",
     preview_truncated: true,
     preview: {
       files: [{ path: "src/auth.ts", kind: "modified", additions: 40, deletions: 40, unified: "@@ -1 +1 @@\n-old\n+con" }],
       files_omitted: 0,
     },
   });
+  assert.ok(html.includes("Only part of this request is shown."));
   assert.ok(html.includes("This diff is cut short."));
   assert.ok(html.includes("+con"));
   assert.ok(!html.includes('aria-label="Changes to src/auth.ts"'));
   assert.ok(!html.includes("1 addition"));
   assert.ok(html.includes('aria-expanded="true"'));
+  assert.ok(!html.includes("Approve once"));
 });
