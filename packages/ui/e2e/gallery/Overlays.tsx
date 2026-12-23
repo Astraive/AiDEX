@@ -203,7 +203,26 @@ function Details() {
         <Button>After details</Button>
       </Stack>
       <Layers />
+      <InScroller />
     </Section>
+  );
+}
+
+/** A popover whose button scrolls away under it. */
+function InScroller() {
+  const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  return (
+    <div role="region" aria-label="Scrolled files" tabIndex={0} style={{ height: 96, overflow: "auto" }}>
+      <div style={{ height: 400, paddingTop: 48 }}>
+        <Button ref={anchorRef} aria-expanded={open} onClick={() => setOpen(!open)}>
+          Row actions
+        </Button>
+        <Popover open={open} onOpenChange={setOpen} anchorRef={anchorRef} label="Actions for the row" role="group">
+          <Button>Rename row</Button>
+        </Popover>
+      </div>
+    </div>
   );
 }
 

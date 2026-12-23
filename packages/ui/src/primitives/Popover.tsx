@@ -49,11 +49,27 @@ const SIZES = {
   "--aidex-popover-anchor-width": "var(--anchor-width)",
 } as CSSProperties;
 
+/** Whether the anchor of an open popover is scrolled or clipped out of view. */
+function useAnchorHidden(open: boolean, anchorRef: RefObject<HTMLElement | null>): boolean {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    const anchor = anchorRef.current;
+    if (!open || !anchor) return;
+    const observer = new IntersectionObserver((entries) => setHidden(!entries[entries.length - 1]!.isIntersecting));
+    observer.observe(anchor);
+    return () => {
+      observer.disconnect();
+      setHidden(false);
+    };
+  }, [open, anchorRef]);
+  return hidden;
+}
+
 /**
  * Non-modal floating surface anchored to an element. It shows above everything, flips to stay on
- * screen, follows the anchor as it moves, moves focus inside on open, and closes on Escape (returning
- * focus to the anchor), on a pointer press outside, or when focus leaves it. The popups opened inside
- * it answer Escape and outside presses first.
+ * screen, follows the anchor as it moves and hides while the anchor is out of view. It moves focus
+ * inside on open, and closes on Escape (returning focus to the anchor), on a pointer press outside, or
+ * when focus leaves it. The popups opened inside it answer Escape and outside presses first.
  */
 export function Popover({
   open,
@@ -75,6 +91,7 @@ export function Popover({
   // The anchor may come later in the page than the popover, so its ref is read once both are there.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
+  const anchorHidden = useAnchorHidden(open && mounted, anchorRef);
   if (!mounted) return null;
   const [side, align] = placement.split("-") as ["top" | "bottom", "start" | "end"];
   return (
@@ -112,9 +129,10 @@ export function Popover({
         className={cn(
           "block w-auto max-w-(--available-width) min-w-(--aidex-popover-min-width) gap-0 overflow-auto p-0 max-h-(--available-height)",
           matchAnchorWidth && "w-(--anchor-width)",
+          anchorHidden && "invisible",
           className,
         )}
-        {...{ [LAYER_ATTRIBUTE]: "" }}
+        {...{ [LAYER_ATTRIBUTE]: "", "data-anchor-hidden": anchorHidden ? "" : undefined }}
       >
         {children}
       </PopoverContent>

@@ -177,6 +177,26 @@ test.describe("popover", () => {
     await expect(details).toHaveCount(0);
   });
 
+  test("follows its button as a list scrolls, and hides while the button is out of view", async ({ gallery }) => {
+    const anchor = button(gallery, "Row actions");
+    const popover = gallery.getByRole("group", { name: "Actions for the row" });
+    const scroller = gallery.getByRole("region", { name: "Scrolled files" });
+    const gap = async () => (await popover.boundingBox())!.y - (await anchor.boundingBox())!.y;
+    await anchor.click();
+    await expect(popover).toBeVisible();
+    const [start, before] = [(await anchor.boundingBox())!.y, await gap()];
+    await scroller.evaluate((element) => element.scrollBy(0, 30));
+    await expect.poll(async () => (await anchor.boundingBox())!.y).toBeCloseTo(start - 30, 0);
+    await expect.poll(gap).toBeCloseTo(before, 0);
+    await scroller.evaluate((element) => element.scrollBy(0, 200));
+    await expect(popover).toBeHidden();
+    await scroller.evaluate((element) => element.scrollTo(0, 0));
+    await expect(popover).toBeVisible();
+    await gallery.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await expect(anchor).toBeFocused();
+  });
+
   test("what opens inside closes first, one per Escape", async ({ gallery }) => {
     await button(gallery, "Details").press("Enter");
     const details = gallery.getByRole("dialog", { name: "Details of the file" });
