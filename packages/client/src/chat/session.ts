@@ -1,0 +1,368 @@
+// One open conversation: its chat, what is saved of it, and what a person can do with it.
+import { Chat } from "@ai-sdk/react";
+import { ATTACHMENT_ONLY_CONTENT } from "../dto/attachments";
+import type { EventEnvelope } from "../dto/daemon";
+import type { Approval, SessionDetail } from "../dto/sessions";
+import { ErrorKind, toAidexError, type AidexError } from "../errors";
+import { readNewest, readOlder, withTexts, type ChatDaemon } from "./daemon";
+import type { Follower } from "./eventHub";
+import { toMessages } from "./history";
+import type { AidexMessage, SentWith } from "./messages";
+import { vaultLocked } from "./runFollower";
+import { isActive, isRoot } from "./runModel";
+import { sendParams, type AidexChatTransport } from "./transport";
+
+/** The conversation without its messages, which are in the chat. */
+export type Conversation = Omit<SessionDetail, "messages" | "messages_offset">;
+
+export type ChatSessionState = {
+  /** `locked` is final: open the conversation again once the vault is unlocked. */
+  phase: "loading" | "ready" | "failed" | "locked";
+  /** Why the conversation could not be read. */
+  error?: AidexError;
+  conversation?: Conversation;
+  /** A message the daemon refused, or did not answer. `chat.error` says why. */
+  unsent?: AidexMessage;
+  /** Whether there are messages before the first one shown. */
+  older: "none" | "available" | "loading";
+  /** What happens in the conversation is followed. */
+  isFollowing: boolean;
+};
+
+const INITIAL: ChatSessionState = { phase: "loading", older: "none", isFollowing: false };
+
+/**
+ * Lives outside React, so leaving a screen stops nothing: pass `chat` to `useChat` and `subscribe`
+ * with `state` to `useSyncExternalStore`. Each action does what its name says once, when it is
+ * called. An answered approval shows once the daemon says so, not before.
+ */
+export class ChatSession {
+  readonly id: string;
+  readonly chat: Chat<AidexMessage>;
+  readonly #daemon: ChatDaemon;
+  readonly #transport: AidexChatTransport;
+  readonly #listeners = new Set<() => void>();
+  #state = INITIAL;
+  #release?: () => void;
+  #loading?: Promise<void>;
+  /** Locked or let go of: nothing is read or followed any more. */
+  #isOver = false;
+  /** The active run was read, and its answer is about to be followed. */
+  #isResuming = false;
+  /** Counts what makes a read in progress out of date. */
+  #reads = 0;
+  /** Messages from older pages, and where the newest page starts. */
+  #older: AidexMessage[] = [];
+  #olderFrom = 0;
+  #newestFrom = Infinity;
+  /** The id a message was sent with, by its place in the conversation. */
+  readonly #sentIds = new Map<number, string>();
+  /** How many messages there were when the unsent one was sent. */
+  #unsentAfter = 0;
+  /** Runs that started and were not read since. */
+  readonly #started = new Set<string>();
+
+  constructor(id: string, daemon: ChatDaemon, transport: AidexChatTransport) {
+    this.id = id;
+    this.#daemon = daemon;
+    this.#transport = transport;
+    this.chat = new Chat<AidexMessage>({
+      id,
+      transport,
+      generateId: () => crypto.randomUUID(),
+      onFinish: ({ isDisconnect }) => {
+        this.#isResuming = false;
+        // A lost connection stays lost until `reconnect`.
+        if (!isDisconnect && this.#hasOtherRun()) void this.load();
+      },
+    });
+  }
+
+  get state(): ChatSessionState {
+    return this.#state;
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => void this.#listeners.delete(listener);
+  };
+
+  #set(state: Partial<ChatSessionState>): void {
+    if (this.#state.phase === "locked") return;
+    this.#state = { ...this.#state, ...state };
+    for (const listener of this.#listeners) listener();
+  }
+
+  get #isBusy(): boolean {
+    const { status } = this.chat;
+    return this.#isResuming || status === "submitted" || status === "streaming";
+  }
+
+  /** Read the newest messages, and follow the run that is working on them, if any. */
+  load(): Promise<void> {
+    this.#loading ??= this.#load().finally(() => {
+      this.#loading = undefined;
+      if (this.#started.size && !this.#isBusy && !this.#isOver) void this.load();
+    });
+    return this.#loading;
+  }
+
+  async #load(): Promise<void> {
+    if (this.#isBusy || this.#isOver) return;
+    this.#reads += 1;
+    const read = this.#reads;
+    await this.#listen();
+    const heard = [...this.#started];
+    const forgetHeard = () => heard.forEach((run) => this.#started.delete(run));
+    try {
+      const session = await readNewest(this.#daemon, this.id, this.#newestFrom);
+      const messages = await withTexts(this.#daemon, this.id, session.messages);
+      // Something newer happened meanwhile: a message was sent, or a lost run is followed again.
+      if (read !== this.#reads || this.#isBusy) return;
+      forgetHeard();
+      this.#take(session, messages);
+      if (!this.#state.unsent) this.chat.clearError();
+      if (session.runs.some((run) => isRoot(run) && isActive(run))) void this.#resume();
+    } catch (caught) {
+      if (read !== this.#reads) return;
+      forgetHeard();
+      const error = this.#errorOf(caught);
+      this.#set({ phase: "failed", error });
+    }
+  }
+
+  /** Follow the run that works on the conversation. Resolves when its answer ended. */
+  async #resume(): Promise<void> {
+    this.#isResuming = true;
+    await this.#listen();
+    if (!this.#isOver) await this.chat.resumeStream();
+    if (!this.#isResuming) return;
+    // There was nothing to follow any more: the run ended just before.
+    this.#isResuming = false;
+    if (this.chat.status === "ready") await this.load();
+  }
+
+  /** What a call was refused with. A vault that turns out to be locked takes everything with it. */
+  #errorOf(caught: unknown): AidexError {
+    const error = toAidexError(caught);
+    if (error.is(ErrorKind.vaultLocked)) this.lock();
+    return error;
+  }
+
+  /** Take what a read says about the conversation besides its messages. */
+  update({ messages: _, messages_offset: __, ...conversation }: SessionDetail): void {
+    this.#set({ conversation });
+  }
+
+  #take(session: SessionDetail, messages: SessionDetail["messages"]): void {
+    const { messages_offset } = session;
+    this.update(session);
+    this.#findUnsent(messages);
+    const shown = new Map(this.chat.messages.map((message) => [message.id, message]));
+    const saved = toMessages({ ...session, messages }, (index) => this.#sentIds.get(index));
+    // An answer that was followed to its end shows more than what is saved, such as its reasoning.
+    const newest = saved.map((message) => {
+      const known = shown.get(message.id);
+      return known && isAsSaved(known, message) ? known : message;
+    });
+    if (this.#newestFrom === Infinity) this.#olderFrom = messages_offset;
+    this.#newestFrom = messages_offset;
+    this.chat.messages = [...this.#older, ...newest];
+    this.#set({
+      phase: "ready",
+      error: undefined,
+      ...(this.#state.older === "loading"
+        ? {}
+        : { older: this.#olderFrom > 0 ? "available" : "none" }),
+    });
+  }
+
+  /** The daemon can have a message although its answer to it was lost: then it is not unsent. */
+  #findUnsent(messages: SessionDetail["messages"]): void {
+    const { unsent } = this.#state;
+    if (!unsent) return;
+    const text = sendParams(this.id, unsent).content || ATTACHMENT_ONLY_CONTENT;
+    const found = messages.find(
+      ({ role, content, original_index: index }) =>
+        role === "user" &&
+        content === text &&
+        index >= this.#unsentAfter &&
+        !this.#sentIds.has(index),
+    );
+    if (!found) return;
+    this.#sentIds.set(found.original_index, unsent.id);
+    this.#set({ unsent: undefined });
+  }
+
+  /** Put the page before the first message shown in front of it. */
+  async loadOlder(): Promise<void> {
+    const { conversation, older } = this.#state;
+    if (older !== "available" || !conversation) return;
+    this.#set({ older: "loading" });
+    try {
+      const page = await readOlder(this.#daemon, this.id, this.#olderFrom);
+      const messages = await withTexts(this.#daemon, this.id, page.messages);
+      if (this.#isOver) return;
+      const found = toMessages({ ...conversation, messages }, (index) => this.#sentIds.get(index));
+      this.#older = [...found, ...this.#older];
+      this.#olderFrom = page.offset;
+      this.chat.messages = [...found, ...this.chat.messages];
+      this.#set({ older: page.offset > 0 ? "available" : "none" });
+    } catch (caught) {
+      this.#set({ older: "available" });
+      throw this.#errorOf(caught);
+    }
+  }
+
+  /** Send a new message. Resolves when its answer ended; `chat.status` and `chat.error` tell how. */
+  async send(text: string, sent: SentWith = {}): Promise<void> {
+    if (this.#loading) await this.#loading;
+    this.#requireIdle();
+    await this.#sending({
+      id: crypto.randomUUID(),
+      role: "user",
+      parts: text ? [{ type: "text", text }] : [],
+      metadata: { sent },
+    });
+  }
+
+  /** Send the unsent message once more. The daemon answers one message once. */
+  async resend(): Promise<void> {
+    if (this.#loading) await this.#loading;
+    this.#requireIdle();
+    const message = this.takeBack();
+    if (message) await this.#sending(message);
+  }
+
+  /** Take the unsent message to write it again, or to leave it. */
+  takeBack(): AidexMessage | undefined {
+    const { unsent } = this.#state;
+    if (!unsent) return undefined;
+    this.#set({ unsent: undefined });
+    this.chat.clearError();
+    return unsent;
+  }
+
+  #requireIdle(): void {
+    if (this.#state.phase === "locked") throw vaultLocked();
+    if (this.#isOver) throw new Error("This conversation was closed.");
+    if (this.#isBusy) throw new Error("This conversation is still working on the last message.");
+  }
+
+  async #sending(message: AidexMessage): Promise<void> {
+    // A read that began earlier does not know this message.
+    this.#reads += 1;
+    this.#unsentAfter = this.#state.conversation?.total_messages ?? 0;
+    const answered = this.chat.sendMessage(message);
+    void this.#transport.runOf(this.id).then((run) => {
+      if (run?.message_index !== undefined) this.#sentIds.set(run.message_index, message.id);
+    });
+    await answered;
+    // The list holds what the daemon has. What it does not have is kept next to it.
+    if (this.chat.status !== "error" || this.chat.lastMessage?.id !== message.id) return;
+    if (this.#transport.isCutOff(this.id)) return;
+    this.chat.messages = this.chat.messages.slice(0, -1);
+    this.#set({ unsent: message });
+  }
+
+  /** Stop the run. Its answer ends when the daemon says that it was cancelled. */
+  async stop(): Promise<void> {
+    if (this.#loading) await this.#loading;
+    const run =
+      (await this.#transport.runOf(this.id)) ??
+      this.#state.conversation?.runs.findLast((saved) => isRoot(saved) && isActive(saved));
+    if (run) await this.#daemon.call("run.cancel", { id: run.id });
+  }
+
+  /**
+   * Follow the conversation again after a lost connection, or after `chat.stop()`, which only stops
+   * following: the run goes on, and this shows what it did.
+   */
+  async reconnect(): Promise<void> {
+    if (this.#isBusy || this.#isOver) return;
+    if (!this.#transport.isCutOff(this.id)) return this.load();
+    void this.#resume();
+  }
+
+  /** Answer the request a run waits for, as it was shown. */
+  async respond({ id, fingerprint }: Approval, approved: boolean): Promise<void> {
+    const command_id = crypto.randomUUID();
+    await this.#daemon.call("approval.respond", { id, fingerprint, approved, command_id });
+  }
+
+  /** Take back everything that was decrypted. */
+  lock(): void {
+    this.#leave();
+    this.#older = [];
+    const nothing = { conversation: undefined, unsent: undefined, error: undefined };
+    this.#set({ ...INITIAL, ...nothing, phase: "locked" });
+    // Stopped first: a chunk that is on its way must not bring the answer back.
+    const stopped = this.chat.stop();
+    this.chat.messages = [];
+    void stopped.then(() => {
+      this.chat.messages = [];
+    });
+  }
+
+  /** Let go of the conversation. */
+  close(): void {
+    this.#leave();
+    void this.chat.stop();
+  }
+
+  #leave(): void {
+    this.#isOver = true;
+    this.#reads += 1;
+    this.#started.clear();
+    this.#unlisten();
+    this.#transport.forget(this.id);
+  }
+
+  /** Hear of runs that others start. A conversation is shown without it, too: `isFollowing` tells. */
+  async #listen(): Promise<void> {
+    if (this.#release || this.#isOver) return;
+    let isLost = false;
+    const follower: Follower = {
+      event: (envelope) => this.#hear(envelope),
+      dropped: () => {
+        isLost = true;
+        this.#unlisten();
+      },
+      locked: () => this.lock(),
+    };
+    const release = await this.#transport.hub.attach(this.id, follower).catch(() => undefined);
+    if (!release || isLost || this.#release || this.#isOver) return release?.();
+    this.#release = release;
+    this.#set({ isFollowing: true });
+  }
+
+  #unlisten(): void {
+    this.#release?.();
+    this.#release = undefined;
+    if (this.#state.isFollowing) this.#set({ isFollowing: false });
+  }
+
+  /** A run this chat did not start, by another program or a resume: show what it is about. */
+  #hear({ event }: EventEnvelope): void {
+    if (event.type !== "task.started") return;
+    this.#started.add(String(event.data?.task_id));
+    if (!this.#isBusy && !this.#loading) void this.load();
+  }
+
+  /** Whether another run than the one shown last began meanwhile. A run's own children do not count. */
+  #hasOtherRun(): boolean {
+    const answered = this.chat.lastMessage?.metadata?.run?.id;
+    const children = this.#state.conversation?.runs.filter((run) => !isRoot(run)) ?? [];
+    return [...this.#started].some(
+      (started) => started !== answered && !children.some(({ id }) => id === started),
+    );
+  }
+}
+
+/** Whether an answer on the screen ended the way it is saved. A run that was resumed went on since. */
+function isAsSaved({ metadata }: AidexMessage, saved: AidexMessage): boolean {
+  const run = metadata?.run;
+  const now = saved.metadata?.run;
+  if (!run || !now || isActive(run)) return false;
+  return run.status === now.status && run.updated_at === now.updated_at;
+}

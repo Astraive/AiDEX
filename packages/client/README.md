@@ -1,6 +1,6 @@
 # `@aidex/client`
 
-Typed TypeScript access to AiDEX Core for the Tauri apps: wrappers for the desktop and installer Tauri commands, the daemon's JSON-RPC methods proxied through the desktop bridge, stream subscriptions over Tauri events, the error class every command rejects with, and DTO types. TypeScript only; no UI and no React.
+Typed TypeScript access to AiDEX Core for the Tauri apps: wrappers for the desktop and installer Tauri commands, the daemon's JSON-RPC methods proxied through the desktop bridge, stream subscriptions over Tauri events, the error class every command rejects with, and DTO types. TypeScript only; no UI and no React components.
 
 ## Entry points
 
@@ -12,7 +12,7 @@ Typed TypeScript access to AiDEX Core for the Tauri apps: wrappers for the deskt
 | `@aidex/client/installer` | `listDrives`, `inspectDrive(root)`, `initDrive(root)` |
 | `@aidex/client/host` | `hostProfile()` (both apps) |
 | `@aidex/client/rpc` | `call(method, params)` typed by `RpcMethods` (methods in `LONG_RPC_METHODS`, which can run for minutes, go through `rpc_call_long` on a connection of their own), `callUntyped`, `subscribe(method, params, { onData, onEnd })` |
-| `@aidex/client/chat` | Reserved for the chat transport over daemon events; empty so far |
+| `@aidex/client/chat` | Conversations as AI SDK chats: `createChatRegistry`, `ChatSession`, `AidexChatTransport`, `toMessages` and the message types (see [Chats](#chats)) |
 | `@aidex/client/testing` | Mock hosts for browser tests (see [Browser tests](#browser-tests)); runs in Node and is never imported by an app |
 | `@aidex/client/format` | `formatBytes`, `formatDuration`, `bytesToGb`, `UNKNOWN` |
 | `@aidex/client/dto/<name>` | One module per area: `daemon` (event envelopes, stream notifications and watermarks), `events` (payloads of a run's events by type, and which types are never stored), `vault` (status and value-free secret metadata), `updates` (`update.*` reports), `sessions` (conversations, runs, approvals, checkpoints and their paged lists), `runtime` (external runtimes and managed accounts), `auth` (browser sign-in flows), `models`, `execution`, `artifacts`, `attachments`, `skills`, `mcp`, `plugins`, `web`, `inference`, `preferences`, `workspace`, `files`, `git`, `memory`, `host`, `drive`, `sandbox`, `status`, `installer` |
@@ -35,6 +35,27 @@ Methods are typed per domain in `src/methods/<domain>.ts`, and `RpcMethods` is t
 
 A new Tauri command gets an entry in `src/methods/desktop.ts` or `src/methods/installer.ts` and a wrapper in `src/desktop.ts` or `src/installer.ts`.
 
+## Chats
+
+`src/chat` turns a conversation into the messages of an AI SDK `Chat` and follows its runs over daemon events. The daemon owns a run; a chat reads it.
+
+```ts
+const chats = createChatRegistry(); // once, outside React
+const session = chats.open(conversationId);
+const { messages, status, error } = useChat({ chat: session.chat, throttle: CHAT_THROTTLE_MS });
+const state = useSyncExternalStore(session.subscribe, () => session.state);
+```
+
+- **Acting** goes through `ChatSession`, once per call: `send`, `resend`, `respond` (an approval, with its fingerprint) and `stop`. Do not use `regenerate`, `addToolApprovalResponse` or `sendAutomaticallyWhen` of the SDK: the transport refuses what they ask for, because the daemon goes on by itself. `chat.stop()` only stops following; the run goes on.
+- **A message** is a user message, or the one answer of a root run, with the run's id. `metadata.run.status` says how an answer ended. Tool calls are `dynamic-tool` parts: `approvalOf(part)` is the request to answer, and `toolDetails(part)` says where the whole arguments and result are saved (`history.read`) and what the run said about the call.
+- **What is saved wins.** Events bring text early, and tell when to read the conversation. Live details (reasoning, usage, todos, questions, output of other programs) are shown while the app is open and are gone afterwards.
+- **An answer ends** only when the daemon says that the run completed, failed, was cancelled or was interrupted. A lost connection is an error with `isFollowing: false`; `reconnect()` goes on from there. Nothing reconnects by itself.
+- **A refused message** is `state.unsent`: `resend()` sends it again under the same command id, and `takeBack()` returns it to the composer.
+- **A locked vault** takes every message with it. Call `chats.lock()` as well when the app learns of it another way, and open the conversation again after unlocking.
+- Every chat shares one subscription (the app can hold 16), and `loadOlder()` puts one more page in front.
+
+Unit tests run chats against the mock desktop host (`src/chat/openChats.ts`).
+
 ## Browser tests
 
 `src/testing` holds a mock host for each app: it answers the Tauri commands and daemon methods from an in-memory drive, so the static export runs in a plain browser. The Playwright specs in `apps/<app>/e2e` bundle it with `bun build` and inject it with `addInitScript`; no app file imports it, and `release.spec.ts` fails if its marker shows up in an export.
@@ -51,7 +72,7 @@ The exports are served on `AIDEX_E2E_PORT` (default `3313`) as `desktop.localhos
 - **Handlers** live in one file per domain and are typed against `RpcMethods`, so a changed method or DTO fails `check`. A method without a handler logs an error and fails the test that called it: add the handler with the method.
 - **Records** opened by `routes.spec.ts` come from the `live` scenario. A new page is picked up from `pageTitles`; add its record ids there when it shows one. Write conversation records with the builders of `src/testing/desktop/nativeView.ts`: they cut long messages, arguments and previews to the daemon's limits and set the `truncated` flags.
 - **Runs** follow the rules of the native engine (`src/testing/desktop/runs.ts`): one active root run per conversation, one open approval per run, and the daemon's refusal for anything else. A run waits for the test: after an approval is answered it only runs, and `chat.proceed(runId)` takes it to its next approval. The calls it still has to ask for are its `pendingCalls`.
-- **The running host** is `window.__AIDEX_MOCK_HOST__`. Use `emit(event, scope)` for any daemon event, `chat.stream(runId, text)`, `chat.proceed(runId)` and `chat.finish(runId, …)` for a run, `endSubscriptions(reason)` for a dropped connection, `respond(method, result)` for a one-off answer, and `calls` to see what the page asked for.
+- **The running host** is `window.__AIDEX_MOCK_HOST__`. Use `emit(event, scope)` for any daemon event, `chat.stream(runId, text)`, `chat.save`, `chat.ask`, `chat.begin`, `chat.answer`, `chat.proceed(runId)` and `chat.finish(runId, …)` for a run, `endSubscriptions(reason)` for a dropped connection, `respond(method, result)` for a one-off answer, and `calls` to see what the page asked for.
 
 Specs check behaviour that survives a restyle: landmarks, roles, field states and what the host was asked to do.
 
