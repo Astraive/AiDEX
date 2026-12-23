@@ -6,12 +6,14 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentPropsWithRef,
   type ReactNode,
   type RefObject,
 } from "react";
+import { canColor } from "./codeLimits";
 
 export type CodeBlockProps = Omit<ComponentPropsWithRef<"figure">, "children"> & {
   code: string;
@@ -24,8 +26,6 @@ export type CodeBlockProps = Omit<ComponentPropsWithRef<"figure">, "children"> &
   wrap?: boolean;
 };
 
-/** Longer code stays plain: its many colored parts would slow the page down. */
-const HIGHLIGHT_LIMIT = 60_000;
 /** Code is colored when it is this close to the visible part of the page. */
 const HIGHLIGHT_AHEAD = "400px";
 
@@ -69,7 +69,7 @@ function useSeen(ref: RefObject<Element | null>, enabled: boolean): boolean {
  */
 export function CodeBlock({ code, title, language, actions, wrap = false, className, ...props }: CodeBlockProps) {
   const preRef = useRef<HTMLPreElement>(null);
-  const colored = Boolean(language) && code.length <= HIGHLIGHT_LIMIT;
+  const colored = useMemo(() => Boolean(language) && canColor(code), [code, language]);
   const seen = useSeen(preRef, colored);
   return (
     <figure

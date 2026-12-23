@@ -2,7 +2,7 @@ import { CodeBlock, Markdown, Message, Reasoning, ToolTrace, TraceGroup, TraceOu
 import { TranscriptDivider } from "../../../src/components";
 import { ArrowRightLeftIcon, CopyIcon, FileIcon, GlobeIcon, PencilIcon, RefreshIcon, TerminalIcon } from "../../../src/icons";
 import { IconButton, Stack } from "../../../src/primitives";
-import { LONG_CODE } from "./script";
+import { LONG_CODE, LONG_LINE } from "./script";
 import { Section } from "./Section";
 
 const REPLY = `The check compares with \`!=\`, so a list that is **already past the limit** counts as not full.
@@ -51,6 +51,9 @@ export function Messages() {
           <Reasoning source="" streaming />
           <ToolTrace icon={<FileIcon />} label="Read" secondary="src/items.ts">
             <CodeBlock title="src/items.ts" language="ts" code={LONG_CODE} />
+          </ToolTrace>
+          <ToolTrace icon={<FileIcon />} label="Read" secondary="dist/items.js">
+            <CodeBlock title="dist/items.js" language="js" code={LONG_LINE} />
           </ToolTrace>
           <ToolTrace icon={<GlobeIcon />} label="Searching the web" secondary="bun test filter" status="running" trailing="3s" />
           <ToolTrace icon={<TerminalIcon />} label="Run bun run build" status="pending" />

@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { accentPresets } from "../src/themes/accents";
-import { LONG_CODE } from "./gallery/chat/script";
+import { LONG_CODE, LONG_LINE } from "./gallery/chat/script";
 import { accessibilityProblems, expect, pick, test, type Theme } from "./gallery";
 
 test.use({ section: "chat" });
@@ -315,3 +315,15 @@ for (const theme of THEMES) {
     await page.screenshot({ path: path.join(__dirname, "..", "dist", "e2e", "shots", `chat-${theme}.png`), fullPage: true });
   });
 }
+test("code with a very long line stays plain", async ({ gallery: page }) => {
+  const calls = section(page, "Tool calls");
+  const code = (name: string) => calls.getByRole("figure", { name }).locator("code");
+  await calls.getByRole("button", { name: /dist\/items\.js/ }).click();
+  await code("dist/items.js").scrollIntoViewIfNeeded();
+  await calls.getByRole("button", { name: /README\.md/ }).click();
+  await expect(code("README.md").locator("span[style]").first()).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await code("dist/items.js").locator("span").count()).toBe(0);
+  expect(await code("dist/items.js").textContent()).toBe(LONG_LINE);
+});
+

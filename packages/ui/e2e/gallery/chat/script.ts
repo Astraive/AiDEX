@@ -64,3 +64,6 @@ export function arriving(row: Row): Row[] {
 
 /** A file that is long enough to be colored in several steps, with empty lines at its end. */
 export const LONG_CODE = `${Array.from({ length: 300 }, (_, index) => `export const item${index} = isFull(${index}) ? "full" : \`item ${index}\`;`).join("\n")}\n\n`;
+
+/** Code whose second line is too long to be colored without blocking the page. */
+export const LONG_LINE = `// Built, not written by hand.\n${"const items=[1,2,3].map((item)=>item*2);".repeat(300)}\n`;
