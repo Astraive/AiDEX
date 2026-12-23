@@ -195,3 +195,101 @@ describe("a chat that is left before there is an answer", () => {
     assert.deepEqual(chats.acts(), []);
   });
 });
+
+describe("a message after a read that failed", () => {
+  /** The connection was lost, the run ended meanwhile, and the drive refuses to say so. */
+  async function unread() {
+    const drive = { isBusy: false };
+    const chats = interposed((method) => {
+      if (method === "conversation.get" && drive.isBusy) throw new Error("the drive was busy");
+    });
+    const session = await opened(chats);
+    const { answered, run } = await sendTo(session, "Go on");
+    chats.host.endSubscriptions("closed");
+    await answered;
+    chats.script.finish(run, { reply: "All of it." });
+    drive.isBusy = true;
+    const shown = () =>
+      session.chat.messages.slice(-4).map(({ metadata, ...message }) => {
+        const status = metadata?.run?.status;
+        return status ? `${status}: ${textOf(message as never)}` : textOf(message as never);
+      });
+    return { ...chats, session, run, drive, shown };
+  }
+
+  it("is not sent, and shows everything once it is", async () => {
+    const { session, run, drive, shown, acts } = await unread();
+    // The second time the last read is known to have failed.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await assert.rejects(session.send("And now?"), /busy/);
+      assert.equal(session.state.phase, "failed");
+      assert.equal(session.state.unsent, undefined);
+      assert.equal(session.chat.lastMessage?.id, run);
+    }
+    assert.equal(acts().length, 1);
+
+    drive.isBusy = false;
+    void session.send("And now?").catch(() => {});
+    await until(() => session.chat.status === "submitted");
+    assert.equal(session.state.phase, "ready");
+    assert.equal(session.state.error, undefined);
+    await until(() => session.chat.lastMessage?.role === "assistant");
+    assert.deepEqual(shown(), ["Go on", "completed: All of it.", "And now?", "running: "]);
+    assert.equal(acts().length, 2);
+  });
+
+  it("reads again when it is followed again", async () => {
+    const { session, drive, shown } = await unread();
+    await session.load();
+    assert.equal(session.state.phase, "failed");
+    await session.reconnect();
+    assert.equal(session.state.phase, "failed");
+    drive.isBusy = false;
+    await session.reconnect();
+    assert.equal(session.state.phase, "ready");
+    assert.equal(session.state.error, undefined);
+    assert.equal(shown().at(-1), "completed: All of it.");
+  });
+
+  it("stays unsent until the conversation can be read", async () => {
+    let refuses = "message.send";
+    const chats = interposed((method) => {
+      if (method === refuses) throw new Error("the drive was busy");
+    });
+    const session = await opened(chats);
+    await session.send("Go on");
+    refuses = "conversation.get";
+    await session.load();
+    await assert.rejects(session.resend(), /busy/);
+    assert.equal(textOf(session.state.unsent), "Go on");
+    assert.deepEqual(chats.acts(), []);
+    refuses = "";
+    const last = session.chat.lastMessage?.id;
+    void session.resend();
+    await until(() => session.chat.lastMessage?.id !== last);
+    await until(() => session.chat.lastMessage?.role === "assistant");
+    assert.equal(session.state.phase, "ready");
+    assert.equal(chats.acts().length, 1);
+  });
+});
+
+describe("a message that was refused", () => {
+  it("is never replaced by the next one", async () => {
+    let isBusy = true;
+    const chats = interposed((method) => {
+      if (method === "message.send" && isBusy) throw new Error("the drive was busy");
+    });
+    const session = await opened(chats);
+    await session.send("First");
+    const { unsent } = session.state;
+    await assert.rejects(session.send("Second"), /was not sent/);
+    assert.equal(session.state.unsent, unsent);
+    assert.equal(session.chat.error?.message, "the drive was busy");
+    assert.deepEqual(chats.acts(), []);
+
+    isBusy = false;
+    assert.equal(textOf(session.takeBack()), "First");
+    await sendTo(session, "Second");
+    assert.equal(session.state.unsent, undefined);
+  });
+});

@@ -103,12 +103,16 @@ export class ChatSession {
     return this.#isResuming || status === "submitted" || status === "streaming";
   }
 
-  /** More can have happened than is shown: the last answer, or the conversation, is not followed. */
+  /**
+   * More can have happened than is shown: the last read failed, or the last answer or the
+   * conversation is not followed.
+   */
   get #isBehind(): boolean {
+    if (this.#isBusy) return false;
     const { phase, isFollowing } = this.#state;
     const { role, metadata } = this.chat.lastMessage ?? {};
     const isOpen = metadata?.run ? isActive(metadata.run) : role === "user";
-    return phase === "ready" && !this.#isBusy && (isOpen || !isFollowing);
+    return phase === "failed" || isOpen || !isFollowing;
   }
 
   /** Read the newest messages, and follow the run that is working on them, if any. */
@@ -237,12 +241,18 @@ export class ChatSession {
     }
   }
 
-  /** Send a new message. Resolves when its answer ended; `chat.status` and `chat.error` tell how. */
+  /**
+   * Send a new message. Resolves when its answer ended; `chat.status` and `chat.error` tell how.
+   * Throws, and sends nothing, while the last message is unsent or still being answered, or when
+   * what happened meanwhile cannot be read.
+   */
   async send(text: string, sent: SentWith = {}): Promise<void> {
     // Whatever happened meanwhile comes before a new message.
     if (this.#isBehind) await this.load();
     else if (this.#loading) await this.#loading;
     this.#requireIdle();
+    if (this.#state.unsent)
+      throw new Error("The last message was not sent. Send it again or take it back first.");
     await this.#sending({
       id: crypto.randomUUID(),
       role: "user",
@@ -253,7 +263,10 @@ export class ChatSession {
 
   /** Send the unsent message once more. The daemon answers one message once. */
   async resend(): Promise<void> {
-    if (this.#loading) await this.#loading;
+    if (this.#state.phase === "failed") await this.load();
+    else if (this.#loading) await this.#loading;
+    // The daemon had it all along, and its answer is shown already.
+    if (this.#state.phase === "ready" && !this.#state.unsent) return;
     this.#requireIdle();
     const message = this.takeBack();
     if (message) await this.#sending(message);
@@ -268,9 +281,12 @@ export class ChatSession {
     return unsent;
   }
 
+  /** A new message goes on from what is known: nothing is, once a read failed. */
   #requireIdle(): void {
-    if (this.#state.phase === "locked") throw vaultLocked();
+    const { phase, error } = this.#state;
+    if (phase === "locked") throw vaultLocked();
     if (this.#isOver) throw new Error("This conversation was closed.");
+    if (phase === "failed") throw error;
     if (this.#isBusy) throw new Error("This conversation is still working on the last message.");
   }
 
@@ -316,7 +332,8 @@ export class ChatSession {
    */
   async reconnect(): Promise<void> {
     if (this.#isBusy || this.#isOver) return;
-    if (!this.#transport.isCutOff(this.id)) return this.load();
+    const isKnown = this.#state.phase === "ready" && this.#transport.isCutOff(this.id);
+    if (!isKnown) return this.load();
     void this.#resume();
   }
 
