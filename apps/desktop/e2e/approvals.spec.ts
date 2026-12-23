@@ -298,3 +298,42 @@ test("a loaded request leaves the screen when the vault locks", async ({ page })
   await expect(drawnLines(page)).toHaveCount(0);
   await expect(page.getByText("en.ts")).toHaveCount(0);
 });
+
+test("a diff that cannot be drawn is written out before it can be approved", async ({ page }) => {
+  // The hunk does not say which lines it is about, so there is nothing to draw it against.
+  const unified = "@@\n+one more line\n";
+  const file = { path: "notes.txt", kind: "created", additions: 1, deletions: 0, unified };
+  await askFor(page, {
+    tool_name: "fs_write",
+    arguments: { path: file.path, content: "one more line\n" },
+    preview: { files: [file], files_omitted: 0 },
+  });
+  await openRoute(page, { page: "chat", id: "session_CHAT" });
+  const { approve, deny } = requests(page);
+  const written = page.getByRole("main").getByText("+one more line");
+  await expect(approve).toBeDisabled();
+  await expect(deny).toBeEnabled();
+  await expect(written).toHaveCount(0);
+  await expect(approve).toBeEnabled({ timeout: 10_000 });
+  await expect(written).toBeVisible();
+});
+
+test("a request whose size changes while it loads is not approved", async ({ page }) => {
+  await page.evaluate(() => {
+    const internals = (window as unknown as HeldWindow).__TAURI_INTERNALS__;
+    const { invoke } = internals;
+    internals.invoke = async (command, args) => {
+      const answer = await invoke(command, args);
+      if (args?.method !== "approval.preview") return answer;
+      const chunk = answer as { offset: number; total_bytes: number };
+      return chunk.offset ? { ...chunk, total_bytes: chunk.total_bytes + 1 } : chunk;
+    };
+  });
+  await askFor(page, paged);
+  await openRoute(page, { page: "chat", id: "session_CHAT" });
+  const { approve, deny } = requests(page);
+  await expect(page.getByText(/did not load: it changed while loading/)).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await expect(approve).toHaveAccessibleDescription(/approve it once all of it is shown/);
+  await expect(deny).toBeEnabled();
+});

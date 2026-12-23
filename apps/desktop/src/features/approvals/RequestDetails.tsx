@@ -8,13 +8,18 @@ import { RawDisclosure } from "../system/RawDisclosure";
 const DRAW_TIMEOUT_MS = 5000;
 
 /** Whether the diff goes through `CodeDiff`, which draws it a moment later; the rest is text. */
-const isDrawn = (diff: ApprovalDiff): boolean => diff.patch !== null && !diff.cut;
+const isDrawn = (diff: ApprovalDiff): boolean => Boolean(diff.patch) && !diff.cut;
 
 /** Whether `RequestDetails` has to report the request as shown; without a diff to draw it is at once. */
 export const needsDrawing = (request: ApprovalDescription): boolean => request.diffs.some(isDrawn);
 
-/** A file's diff. `onShown` is called with `index` once its lines are on screen. */
-function DrawnDiff({ path, patch, index, onShown }: { path: string; patch: string; index: number; onShown: (index: number) => void }) {
+type DrawnDiffProps = { path: string; patch: string; index: number; onShown: (index: number) => void };
+
+/**
+ * A file's diff. `onShown` is called with `index` once its lines are on screen, as plain text when the
+ * diff cannot be drawn, so a request is never held back by how it is displayed.
+ */
+function DrawnDiff({ path, patch, index, onShown }: DrawnDiffProps) {
   const [state, setState] = useState<"drawing" | "drawn" | "late">("drawing");
   useEffect(() => {
     if (state !== "drawing") return onShown(index);
@@ -41,7 +46,9 @@ type Props = {
  * lists that hold it are read again several times a second. Mount it anew for another request.
  */
 export const RequestDetails = memo(function RequestDetails({ request, tool, onShown }: Props) {
-  const [waiting] = useState(() => new Set(request.diffs.flatMap((diff, index) => (isDrawn(diff) ? [index] : []))));
+  const [waiting] = useState(
+    () => new Set(request.diffs.flatMap((diff, index) => (isDrawn(diff) ? [index] : []))),
+  );
   const diffShown = useCallback(
     (index: number) => {
       if (waiting.delete(index) && waiting.size === 0) onShown();
