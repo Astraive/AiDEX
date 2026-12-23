@@ -148,7 +148,7 @@ impl NativeEngine {
                 summary: "review native tool arguments".into(),
                 scope: aidex_events::ApprovalScope::Once,
                 expires_at: None,
-                stored_call_id: None,
+                stored_call_id: Some(call.id.clone()),
             },
         );
         Ok(())
@@ -245,7 +245,7 @@ impl NativeEngine {
                         EventKind::ToolDenied {
                             call_id: EntityId::generate("call").map_err(|e| e.to_string())?,
                             reason: "native tool refused; details in encrypted run history".into(),
-                            stored_call_id: None,
+                            stored_call_id: Some(call.id.clone()),
                         },
                     );
                     self.append_result(id, &call.id, format!("Tool refused: {refusal}"))?;
@@ -259,7 +259,7 @@ impl NativeEngine {
                     tool_id: EntityId::new(plan.tool.tool_id()).map_err(|e| e.to_string())?,
                     summary: "native tool arguments stored in encrypted history".into(),
                     risk: plan.tool.risk(),
-                    stored_call_id: None,
+                    stored_call_id: Some(call.id.clone()),
                 },
             );
             if plan.needs_approval {
@@ -303,7 +303,7 @@ impl NativeEngine {
                 tool_id: prepared.plan.tool_id().entity_id().clone(),
                 summary: "native tool arguments stored in encrypted history".into(),
                 risk: prepared.plan.risk(),
-                stored_call_id: None,
+                stored_call_id: Some(call.id.clone()),
             },
         );
         if prepared.needs_approval {

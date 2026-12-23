@@ -201,6 +201,7 @@ struct Fixture {
     session: String,
     provider: Arc<FakeProvider>,
     fake: Arc<Fake>,
+    events: Arc<aidex_events::MemoryEventSink>,
 }
 
 fn fixture(turns: Vec<FakeTurn>, mode: Mode, workspace: bool, fake: Fake) -> Fixture {
@@ -270,11 +271,12 @@ fn fixture(turns: Vec<FakeTurn>, mode: Mode, workspace: bool, fake: Fake) -> Fix
     );
     registry.register_shared(provider.clone()).unwrap();
     let fake = Arc::new(fake);
+    let events = Arc::new(aidex_events::MemoryEventSink::new());
     let engine = NativeEngine::with_extensions(
         store.clone(),
         registry,
         workspaces,
-        Arc::new(aidex_events::MemoryEventSink::new()),
+        events.clone(),
         drive.path().join("scratch"),
         fake.clone(),
     );
@@ -298,6 +300,7 @@ fn fixture(turns: Vec<FakeTurn>, mode: Mode, workspace: bool, fake: Fake) -> Fix
         session: session.id,
         provider,
         fake,
+        events,
     }
 }
 
@@ -1481,4 +1484,209 @@ fn a_panic_while_starting_a_run_does_not_block_later_runs() {
     let run = f.engine.start(&f.session, "hi", "second", None).unwrap();
     let done = wait(&f.engine, &run.id);
     assert_eq!(done.status, RunStatus::Completed, "{:?}", done.error);
+}
+
+/// A repository the git tools can act on, with a local remote to push to.
+fn repository(root: &std::path::Path, remote: &std::path::Path) {
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}");
+    };
+    git(remote, &["init", "--bare", "-q"]);
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.name", "fixture"]);
+    git(root, &["config", "user.email", "fixture@example.invalid"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(root.join("read.txt"), "alpha\n").unwrap();
+    std::fs::write(root.join("delete.txt"), "gone\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "first"]);
+    git(root, &["remote", "add", "origin", remote.to_str().unwrap()]);
+}
+
+/// Every event of a call names it as the stored messages do.
+#[test]
+fn every_native_tool_publishes_the_stored_call_id() {
+    let calls = [
+        ("fs_read", r#"{"path":"read.txt"}"#),
+        ("fs_list", "{}"),
+        ("fs_glob", r#"{"pattern":"*.txt"}"#),
+        ("fs_search", r#"{"pattern":"alpha"}"#),
+        ("fs_write", r#"{"path":"new.txt","content":"one\n"}"#),
+        (
+            "fs_patch",
+            r#"{"path":"new.txt","edits":[{"old":"one","new":"two"}]}"#,
+        ),
+        ("fs_delete", r#"{"path":"delete.txt"}"#),
+        ("git_status", "{}"),
+        ("git_diff", "{}"),
+        ("git_log", "{}"),
+        ("git_show", r#"{"rev":"HEAD"}"#),
+        ("git_branch", "{}"),
+        ("git_commit", r#"{"message":"second","paths":["new.txt"]}"#),
+        ("git_push", r#"{"branch":"main"}"#),
+        ("shell_exec", r#"{"program":"git","args":["--version"]}"#),
+        ("web_search", r#"{"query":"rust"}"#),
+        ("web_fetch", r#"{"url":"https://example.com/"}"#),
+        ("skill_load", r#"{"name":"review"}"#),
+        (
+            "artifact_create",
+            r#"{"name":"notes.md","kind":"document","content":"a"}"#,
+        ),
+        ("artifact_update", r#"{"id":"art_missing","content":"b"}"#),
+        ("mcp__github__search", r#"{"q":"bug"}"#),
+    ];
+    let fake = Fake {
+        toolsets: vec![McpToolset {
+            server_id: "github".into(),
+            server_name: "GitHub".into(),
+            auto_approve_tools: vec![],
+            tools: vec![McpTool {
+                name: "search".into(),
+                description: "Search issues".into(),
+                input_schema: json!({"type":"object","properties":{"q":{"type":"string"}}}),
+            }],
+        }],
+        ..web_on()
+    };
+    let mut turns: Vec<_> = calls
+        .iter()
+        .map(|(name, arguments)| FakeTurn::tool_call(*name, *arguments))
+        .collect();
+    turns.push(FakeTurn::text("done"));
+    // Only Plan mode offers `plan_propose`.
+    turns.push(FakeTurn::tool_call(
+        "plan_propose",
+        r#"{"title":"Plan","markdown":"steps"}"#,
+    ));
+    turns.push(FakeTurn::text("planned"));
+    let f = fixture(turns, Mode::Agent, true, fake);
+    let remote = tempfile::tempdir().unwrap();
+    repository(f._ws.path(), remote.path());
+    f.engine
+        .store()
+        .update(&f.session, |s| {
+            s.configuration.max_steps = 64;
+            Ok(())
+        })
+        .unwrap();
+
+    let run = f
+        .engine
+        .start(&f.session, "use them all", "once", None)
+        .unwrap();
+    let mut decided = 0;
+    let done = loop {
+        let run = wait(&f.engine, &run.id);
+        if run.status != RunStatus::WaitingApproval {
+            break run;
+        }
+        let approval = f
+            .engine
+            .approvals(Some(&run.id))
+            .unwrap()
+            .into_iter()
+            .find(|a| a.status == "pending")
+            .unwrap();
+        decided += 1;
+        f.engine
+            .respond(
+                &approval.id,
+                &approval.fingerprint,
+                true,
+                &format!("approve-{decided}"),
+            )
+            .unwrap();
+    };
+    assert_eq!(done.status, RunStatus::Completed, "{:?}", done.error);
+    f.engine
+        .store()
+        .update(&f.session, |s| {
+            s.configuration.mode = Mode::Plan;
+            Ok(())
+        })
+        .unwrap();
+    let plan = f
+        .engine
+        .start(&f.session, "plan it", "twice", None)
+        .unwrap();
+    let planned = wait(&f.engine, &plan.id);
+    assert_eq!(planned.status, RunStatus::Completed, "{:?}", planned.error);
+
+    let detail = f.engine.store().get(&f.session).unwrap();
+    let stored: Vec<(String, String)> = detail
+        .messages
+        .iter()
+        .flat_map(|m| m.tool_calls.iter().map(|c| (c.id.clone(), c.name.clone())))
+        .collect();
+    assert_eq!(stored.len(), calls.len() + 1);
+    // The stored call id of every event of a call, by the event's own call id.
+    let mut published: std::collections::BTreeMap<String, Vec<(String, Option<String>)>> =
+        Default::default();
+    let mut approvals = vec![];
+    for envelope in f.events.events() {
+        let kind = envelope.event.name().to_owned();
+        let event = serde_json::to_value(&envelope.event).unwrap();
+        // The payload sits beside the type or under its own key.
+        let payload = event
+            .get("data")
+            .or_else(|| event.get("payload"))
+            .unwrap_or(&event);
+        let stored_call_id = payload["stored_call_id"].as_str().map(str::to_owned);
+        if kind.starts_with("tool.") {
+            published
+                .entry(payload["call_id"].as_str().unwrap().to_owned())
+                .or_default()
+                .push((kind, stored_call_id));
+        } else if kind == "approval.created" || kind == "approval.approved" {
+            approvals.push(stored_call_id.expect("approval events name their call"));
+        }
+    }
+    let mut named = std::collections::BTreeSet::new();
+    for events in published.values() {
+        let id = events[0].1.clone().expect("tool events name their call");
+        assert!(
+            events
+                .iter()
+                .all(|(_, other)| other.as_deref() == Some(&id)),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|(kind, _)| kind == "tool.started"),
+            "{id} {events:?} {stored:?} {:?}",
+            tool_results(&f.engine, &f.session)
+        );
+        named.insert(id);
+    }
+    assert_eq!(
+        named,
+        stored.iter().map(|(id, _)| id.clone()).collect(),
+        "{stored:?}"
+    );
+    assert_eq!(approvals.len(), decided * 2);
+    assert!(approvals.iter().all(|id| named.contains(id)));
+    // And the whole output of every call can be read by that id.
+    for (id, name) in &stored {
+        let of = if name == "plan_propose" {
+            &planned
+        } else {
+            &done
+        };
+        let output = f.engine.tool_output(&of.id, id).unwrap();
+        assert!(!output.is_empty(), "{name}");
+        if name == "fs_patch" {
+            assert!(output.contains("-one"), "the applied diff: {output}");
+        }
+    }
 }
