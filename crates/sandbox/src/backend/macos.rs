@@ -1,9 +1,16 @@
 //! macOS backend: process groups, RLIMIT_CPU, and `sandbox-exec` (Seatbelt) profiles for
 //! write confinement and network denial.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 use super::seatbelt::{self, SANDBOX_EXEC};
+use super::unix::Listed;
 pub(crate) use super::unix::{TreeHandle, Watchdog, configure, contain};
 use crate::{
     BackendCapabilities, BackendKind, Capability, Enforcement, EnforcementPlan, HelperStatus,
@@ -11,6 +18,8 @@ use crate::{
     helper::protocol::{HelperPlan, SeatbeltPlan},
     paths,
 };
+
+const LIST_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn sandbox_exec_available() -> bool {
     Path::new(SANDBOX_EXEC).is_file()
@@ -28,9 +37,10 @@ pub(crate) fn probe(helper: HelperStatus) -> BackendCapabilities {
     let capabilities = vec![
         Capability::new(
             Requirement::ProcessTreeTermination,
-            Enforcement::enforced("SIGKILL to the process group led by the target"),
+            Enforcement::enforced("SIGKILL to the process group led by the target and, on a stop, to its descendants outside the group"),
         )
-        .limited("a descendant that calls setsid() or setpgid() leaves the group and is not terminated")
+        .limited("a descendant outside the group outlives a target that ends by itself")
+        .limited("a descendant outside the group is not found once the process that started it has ended")
         .limited("there is no parent-death signal: if the daemon crashes, the tree keeps running"),
         Capability::new(
             Requirement::ProcessCountLimit,
@@ -128,7 +138,41 @@ pub(crate) fn check_program(_plan: &EnforcementPlan, _program: &Path) -> Result<
     Ok(())
 }
 
-/// macOS has no `/proc`; listing group members is not implemented.
-pub(crate) fn group_members(_pgid: i32) -> Result<Vec<u32>, SandboxError> {
-    Err(SandboxError::NotSupported("listing process group members"))
+/// Every live process, as `ps` lists them: macOS has no `/proc`.
+pub(crate) fn processes() -> Result<Vec<Listed>, SandboxError> {
+    let failed = |reason: &str| SandboxError::Io(format!("listing processes: {reason}"));
+    // On a thread of its own, so a `ps` that hangs cannot hold up a stop.
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(
+            Command::new("/bin/ps")
+                .env_clear()
+                .stdin(Stdio::null())
+                .args([
+                    "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
+                ])
+                .output(),
+        );
+    });
+    let output = receiver
+        .recv_timeout(LIST_TIMEOUT)
+        .map_err(|_| failed("ps did not answer"))?
+        .map_err(|error| failed(&error.to_string()))?;
+    if !output.status.success() {
+        return Err(failed("ps failed"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let (pid, parent, group) = (fields.next()?, fields.next()?, fields.next()?);
+            Listed::parse(pid, parent, group, fields.next()?)
+        })
+        .collect())
+}
+
+/// macOS hides the environment of its own programs, so descendants are told only by the
+/// process that started them.
+pub(crate) fn carries(_pid: i32, _entry: &str) -> bool {
+    false
 }

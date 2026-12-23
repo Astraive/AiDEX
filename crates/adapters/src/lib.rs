@@ -4,6 +4,7 @@ mod catalog;
 mod diagnostics;
 mod install;
 mod manager;
+mod omp;
 mod profiles;
 mod protocol;
 mod runtime;

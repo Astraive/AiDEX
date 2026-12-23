@@ -1,0 +1,422 @@
+//! OMP's RPC mode: one JSON object per line. It is not JSON-RPC: a command
+//! carries its `type` and an `id` its `response` repeats, OMP reports what
+//! happens in frames of its own types, and it asks for input with
+//! `extension_ui_request`, which only an `extension_ui_response` answers.
+use super::chunks::Chunks;
+use crate::{state::error, transport::Transport};
+use aidex_core::CancelToken;
+use aidex_native_sessions::{RuntimeError, RuntimeEvent, RuntimeToolStatus};
+use serde_json::{Value, json};
+/// The events of a turn AiDEX reads. The others repeat whole messages, and
+/// `agent_end` the whole transcript. A tool's progress is not shown, but it
+/// tells a tool that works from one that hangs.
+const EVENTS: [&str; 4] = [
+    "message_update",
+    "tool_execution_start",
+    "tool_execution_update",
+    "tool_execution_end",
+];
+/// The state of one OMP process and of the one prompt AiDEX sends it.
+#[derive(Default)]
+pub(crate) struct Rpc {
+    seq: u64,
+    /// Path of the conversation OMP was started to continue.
+    pub conversation: String,
+    /// Id of the prompt in flight; empty before one is sent.
+    prompt: String,
+    /// OMP answered the prompt command, so what settles now is this prompt.
+    accepted: bool,
+    /// OMP completed the prompt, but work it runs in the background may still
+    /// add to the reply.
+    pub answered: bool,
+    /// Id of the message the last text belonged to.
+    message: String,
+    chunks: Chunks,
+}
+enum Reply {
+    Data(Value),
+    /// OMP refused the command; the value is its `error`.
+    Refused(Value),
+}
+impl Rpc {
+    fn id(&mut self) -> String {
+        self.seq += 1;
+        format!("aidex-{}", self.seq)
+    }
+    /// Agree on protocol version 2, which splits frames above 1 MiB instead of
+    /// dropping them, and on text as it grows instead of the whole message
+    /// each time. An OMP without either refuses the command, and the turn
+    /// works the same way with what it does send. Reading the state then
+    /// proves the process speaks the protocol.
+    pub fn start(
+        &mut self,
+        t: &mut Transport,
+        cancel: &CancelToken,
+    ) -> Result<Value, RuntimeError> {
+        for (command, params) in [
+            ("negotiate_protocol", json!({"protocolVersion":2})),
+            (
+                "set_event_filter",
+                json!({"events":EVENTS,"messageUpdates":"delta"}),
+            ),
+        ] {
+            self.request(t, command, params, cancel)?;
+        }
+        self.call(t, "get_state", json!({}), cancel)
+    }
+    /// The next whole frame.
+    pub fn next(&mut self, t: &mut Transport, cancel: &CancelToken) -> Result<Value, RuntimeError> {
+        loop {
+            let frame = t.next(cancel)?;
+            if frame["type"] != "rpc_chunk" {
+                self.chunks.idle()?;
+                return Ok(frame);
+            }
+            if let Some(frame) = self.chunks.push(&frame)? {
+                return Ok(t.scrub_frame(frame));
+            }
+        }
+    }
+    /// Make sure OMP works in the workspace, select the model, if one was
+    /// chosen, and return the native session id.
+    pub fn open(
+        &mut self,
+        t: &mut Transport,
+        model: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<String, RuntimeError> {
+        // An OMP that cannot enter the workspace stays in the folder it started
+        // in and may report no error. It then refuses this conversation,
+        // because it belongs to another folder.
+        let conversation = json!({"sessionPath":self.conversation});
+        let opened = self.call(t, "switch_session", conversation, cancel)?;
+        if opened["cancelled"] != false {
+            return Err(error(
+                "launch_failed",
+                "OMP could not open the workspace folder",
+            ));
+        }
+        if let Some(model) = model {
+            let (provider, id) = model
+                .split_once('/')
+                .ok_or_else(|| error("model_invalid", "OMP model must be provider/model"))?;
+            self.call(
+                t,
+                "set_model",
+                json!({"provider":provider,"modelId":id}),
+                cancel,
+            )?;
+        }
+        let state = self.call(t, "get_state", json!({}), cancel)?;
+        Ok(state["sessionId"].as_str().unwrap_or("ephemeral").into())
+    }
+    pub fn prompt(&mut self, t: &mut Transport, message: &str) -> Result<(), RuntimeError> {
+        self.prompt = self.id();
+        self.accepted = false;
+        self.answered = false;
+        t.send(json!({"type":"prompt","id":self.prompt,"message":message}))
+    }
+    /// Send a command and wait for its response. A refused command is an
+    /// error.
+    pub fn call(
+        &mut self,
+        t: &mut Transport,
+        command: &str,
+        params: Value,
+        cancel: &CancelToken,
+    ) -> Result<Value, RuntimeError> {
+        match self.request(t, command, params, cancel)? {
+            Reply::Data(data) => Ok(data),
+            Reply::Refused(reason) => Err(failure(&reason)),
+        }
+    }
+    /// Frames that arrive while a command waits belong to no turn: AiDEX sends
+    /// commands only before its prompt. A dialog among them is still
+    /// dismissed, since OMP may hold the response back until it is answered.
+    fn request(
+        &mut self,
+        t: &mut Transport,
+        command: &str,
+        mut params: Value,
+        cancel: &CancelToken,
+    ) -> Result<Reply, RuntimeError> {
+        let id = self.id();
+        params["type"] = json!(command);
+        params["id"] = json!(id);
+        t.send(params)?;
+        loop {
+            let frame = self.next(t, cancel)?;
+            if frame["type"] == "response" && frame["id"] == id {
+                return Ok(if frame["success"] == true {
+                    Reply::Data(frame.get("data").cloned().unwrap_or_else(|| json!({})))
+                } else {
+                    Reply::Refused(frame["error"].clone())
+                });
+            }
+            if let Some(reply) = dismissal(&frame) {
+                t.send(reply)?;
+            }
+        }
+    }
+    /// What a frame of the turn shows the user. A reply is one text, so each
+    /// message after its first starts a paragraph of its own.
+    pub fn event(&mut self, frame: &Value) -> Option<RuntimeEvent> {
+        let text = match frame["type"].as_str()? {
+            "message_update" if frame["assistantMessageEvent"]["type"] == "text_delta" => {
+                let delta = frame["assistantMessageEvent"]["delta"].as_str()?;
+                let message = frame["messageId"].as_str().unwrap_or_default();
+                let earlier = std::mem::replace(&mut self.message, message.into());
+                if earlier.is_empty() || earlier == message {
+                    delta.to_owned()
+                } else {
+                    format!("\n\n{delta}")
+                }
+            }
+            // The output of a slash command OMP ran itself.
+            "command_output" => frame["text"].as_str()?.to_owned(),
+            kind @ ("tool_execution_start" | "tool_execution_end") => {
+                return Some(RuntimeEvent::ToolProgress {
+                    call_id: frame["toolCallId"].as_str()?.into(),
+                    tool_name: aidex_events::redact_text(
+                        frame["toolName"].as_str().unwrap_or("external_tool"),
+                    )
+                    .into_owned(),
+                    status: if kind == "tool_execution_start" {
+                        RuntimeToolStatus::Started
+                    } else if frame["isError"] == true {
+                        RuntimeToolStatus::Failed
+                    } else {
+                        RuntimeToolStatus::Completed
+                    },
+                    summary: "Vendor-owned tool activity".into(),
+                });
+            }
+            _ => return None,
+        };
+        Some(RuntimeEvent::TextDelta {
+            text: aidex_events::redact_text(&text).into_owned(),
+        })
+    }
+    /// Whether this frame ends the turn. Only the outcome of AiDEX's own
+    /// prompt does: other frames may report errors (an extension that failed,
+    /// a request OMP tries again) while the turn goes on.
+    pub fn completed(&mut self, frame: &Value) -> Result<bool, RuntimeError> {
+        match frame["type"].as_str() {
+            Some("response") if frame["id"] == self.prompt => {
+                if frame["success"] != true {
+                    return Err(failure(&frame["error"]));
+                }
+                self.accepted = true;
+                // OMP handled the message itself and starts no agent turn, so
+                // nothing else reports its end.
+                Ok(frame["data"]["agentInvoked"] == false)
+            }
+            Some("prompt_result") if frame["id"] == self.prompt => {
+                match frame["status"].as_str() {
+                    Some("completed") => {}
+                    Some("aborted") => {
+                        return Err(error(
+                            "runtime_failed",
+                            "OMP stopped before it finished its reply",
+                        ));
+                    }
+                    _ => return Err(failure(&frame["error"])),
+                }
+                // `session_settled` follows once the background work is done.
+                self.answered = true;
+                Ok(frame["sessionSettled"] != false)
+            }
+            Some("session_settled") => Ok(self.accepted),
+            _ => Ok(false),
+        }
+    }
+}
+/// The answer that closes a dialog OMP opened without choosing anything: a
+/// question stays unanswered and a confirmation is not given. `None` for every
+/// other frame, also for the notifications of the same type (a status line, a
+/// widget, a title), which OMP does not wait on.
+pub(crate) fn dismissal(frame: &Value) -> Option<Value> {
+    if frame["type"] != "extension_ui_request" || !frame["id"].is_string() {
+        return None;
+    }
+    if matches!(
+        frame["method"].as_str()?,
+        "notify"
+            | "setStatus"
+            | "setWidget"
+            | "setTitle"
+            | "set_editor_text"
+            | "open_url"
+            | "cancel"
+    ) {
+        return None;
+    }
+    Some(json!({"type":"extension_ui_response","id":frame["id"],"cancelled":true}))
+}
+/// The error behind the one thing OMP says in plain text: it stays out of the
+/// workspace, because it could not take over the project's settings.
+pub(crate) fn outside_workspace(line: &[u8]) -> Option<RuntimeError> {
+    String::from_utf8_lossy(line)
+        .contains("Could not switch to resumed project")
+        .then(|| {
+            error(
+                "launch_failed",
+                "OMP could not open the project. Its settings file (.omp/config.yml) may be damaged",
+            )
+        })
+}
+/// A closed error for a failure OMP reported: a plain string, or an object
+/// with `message` and, for a model provider's failure, `httpStatus`. The text
+/// itself is never passed on, since a provider can reflect a credential in it.
+fn failure(reason: &Value) -> RuntimeError {
+    let status = reason["httpStatus"].as_u64().filter(|s| *s < 1000);
+    let message = reason
+        .as_str()
+        .or(reason["message"].as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| message.contains(word));
+    if matches!(status, Some(401 | 403))
+        || says(&[
+            "unauthorized",
+            "authenticat",
+            "api key",
+            "login",
+            "log in",
+            "credential",
+        ])
+    {
+        return error(
+            "auth_required",
+            "OMP needs a valid credential for the selected model",
+        );
+    }
+    if says(&["model not found", "no model"]) {
+        return error("model_invalid", "OMP does not know the selected model");
+    }
+    error(
+        "runtime_failed",
+        &match status {
+            Some(status) => format!("The model provider answered OMP with HTTP status {status}"),
+            None => "OMP could not complete the request".into(),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn prompted() -> Rpc {
+        Rpc {
+            prompt: "aidex-1".into(),
+            ..Rpc::default()
+        }
+    }
+    fn accepted() -> Rpc {
+        Rpc {
+            accepted: true,
+            ..prompted()
+        }
+    }
+    fn result(status: &str, settled: bool) -> Value {
+        json!({"type":"prompt_result","id":"aidex-1","agentInvoked":true,"status":status,"sessionSettled":settled})
+    }
+    #[test]
+    fn dialogs_are_dismissed_and_notifications_get_no_answer() {
+        for method in [
+            "select",
+            "confirm",
+            "input",
+            "editor",
+            "ask",
+            "later_dialog",
+        ] {
+            assert_eq!(
+                dismissal(&json!({"type":"extension_ui_request","id":"ui-1","method":method})),
+                Some(json!({"type":"extension_ui_response","id":"ui-1","cancelled":true})),
+                "{method}"
+            );
+        }
+        for method in [
+            "notify",
+            "setStatus",
+            "setWidget",
+            "setTitle",
+            "set_editor_text",
+            "open_url",
+            "cancel",
+        ] {
+            assert_eq!(
+                dismissal(&json!({"type":"extension_ui_request","id":"ui-1","method":method})),
+                None,
+                "{method}"
+            );
+        }
+        assert_eq!(dismissal(&json!({"type":"agent_start","id":"x"})), None);
+    }
+    #[test]
+    fn a_turn_ends_with_its_own_outcome_only() {
+        for frame in [
+            json!({"type":"session_settled"}),
+            json!({"type":"agent_end","messages":[]}),
+            json!({"type":"extension_error","error":"hook failed"}),
+            json!({"type":"auto_retry_start","errorMessage":"overloaded"}),
+            json!({"type":"response","id":"other","success":false,"error":"late"}),
+            json!({"type":"prompt_result","id":"other","status":"error"}),
+        ] {
+            assert!(!prompted().completed(&frame).unwrap(), "{frame}");
+        }
+        let mut rpc = prompted();
+        assert!(
+            !rpc.completed(&json!({"type":"response","id":"aidex-1","success":true}))
+                .unwrap()
+        );
+        assert!(rpc.completed(&json!({"type":"session_settled"})).unwrap());
+        assert!(accepted().completed(&result("completed", true)).unwrap());
+    }
+    #[test]
+    fn background_work_keeps_a_finished_reply_open_until_it_settles() {
+        let mut rpc = accepted();
+        assert!(!rpc.completed(&result("completed", false)).unwrap());
+        assert!(rpc.completed(&json!({"type":"session_settled"})).unwrap());
+    }
+    #[test]
+    fn a_message_omp_handles_itself_ends_with_its_response() {
+        let done =
+            json!({"type":"response","id":"aidex-1","success":true,"data":{"agentInvoked":false}});
+        assert!(prompted().completed(&done).unwrap());
+        assert!(matches!(
+            prompted().event(&json!({"type":"command_output","text":"Session"})),
+            Some(RuntimeEvent::TextDelta { text }) if text == "Session"
+        ));
+    }
+    #[test]
+    fn failures_are_read_from_strings_and_objects_and_never_quoted() {
+        let refused =
+            |error: Value| json!({"type":"response","id":"aidex-1","success":false,"error":error});
+        for (reason, code) in [
+            (json!("No API key found for provider"), "auth_required"),
+            (json!("Model not found: a/b"), "model_invalid"),
+            (json!("Something private broke"), "runtime_failed"),
+            (json!(null), "runtime_failed"),
+        ] {
+            let e = prompted().completed(&refused(reason)).unwrap_err();
+            assert_eq!(e.code, code);
+            assert!(!e.message.contains("private"));
+        }
+        for (status, code) in [(401, "auth_required"), (529, "runtime_failed")] {
+            let mut frame = result("error", true);
+            frame["error"] = json!({"message":"private text","httpStatus":status});
+            let e = accepted().completed(&frame).unwrap_err();
+            assert_eq!(e.code, code);
+            assert!(!e.message.contains("private"));
+        }
+        assert_eq!(
+            accepted()
+                .completed(&result("aborted", true))
+                .unwrap_err()
+                .code,
+            "runtime_failed"
+        );
+    }
+}
