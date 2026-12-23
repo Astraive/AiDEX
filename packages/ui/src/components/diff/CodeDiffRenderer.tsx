@@ -1,12 +1,14 @@
 "use client";
 
 import { FileDiff, type FileDiffMetadata, type FileDiffOptions } from "@pierre/diffs/react";
+import { useEffect, useMemo, useRef } from "react";
 import type { CodeDiffLayout } from "./CodeDiff";
 import styles from "./CodeDiff.module.css";
 
 export type CodeDiffRendererProps = {
   fileDiff: FileDiffMetadata;
   layout: CodeDiffLayout;
+  onShown?: () => void;
 };
 
 /*
@@ -39,11 +41,27 @@ const BASE_OPTIONS = {
 const INHERIT_SCHEME = { colorScheme: "inherit" } as const;
 
 /** Syntax-highlighted diff body. Loaded lazily by `CodeDiff`, and only in the browser. */
-export default function CodeDiffRenderer({ fileDiff, layout }: CodeDiffRendererProps) {
+export default function CodeDiffRenderer({ fileDiff, layout, onShown }: CodeDiffRendererProps) {
+  const shown = useRef(onShown);
+  useEffect(() => {
+    shown.current = onShown;
+  }, [onShown]);
+  // One object per layout: the library draws everything again when an option changes.
+  const options = useMemo<FileDiffOptions<undefined, undefined>>(
+    () => ({
+      ...BASE_OPTIONS,
+      diffStyle: layout,
+      // Also called before the highlighter is ready and after an error, when there are no lines.
+      onPostRender: (node, _, phase) => {
+        if (phase !== "unmount" && node.shadowRoot?.querySelector("[data-line]")) shown.current?.();
+      },
+    }),
+    [layout],
+  );
   return (
     <FileDiff
       fileDiff={fileDiff}
-      options={{ ...BASE_OPTIONS, diffStyle: layout }}
+      options={options}
       className={styles.surface}
       // Inline because Bun's bundler drops `inherit` for this property from a stylesheet.
       style={INHERIT_SCHEME}
