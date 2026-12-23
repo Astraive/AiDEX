@@ -1,6 +1,9 @@
 //! What `aidex chat` passes to Oh My Pi.
 
-use std::{fs, path::Path, process::Command};
+// Oh My Pi is stood in for by shell scripts.
+#![cfg(unix)]
+
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 fn aidex(omp: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_aidex"));
@@ -10,7 +13,6 @@ fn aidex(omp: &Path) -> Command {
 
 /// The options Oh My Pi 18.8.7 lists in `--help` that `aidex chat` uses, and
 /// whether each takes a value.
-#[cfg(unix)]
 const OPTIONS: [(&str, bool); 8] = [
     ("--config", true),
     ("--no-session", false),
@@ -22,11 +24,8 @@ const OPTIONS: [(&str, bool); 8] = [
     ("--tools", true),
 ];
 
-#[cfg(unix)]
 #[test]
 fn chat_passes_only_options_and_tools_omp_accepts() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let omp = dir.path().join("omp");
     // Records its arguments and the settings file, which is gone afterwards.
@@ -75,18 +74,19 @@ fn chat_passes_only_options_and_tools_omp_accepts() {
 }
 
 /// A closed terminal or a signal ends `aidex chat` before it can clean up.
-#[cfg(unix)]
 #[test]
 fn the_next_chat_removes_the_settings_a_killed_chat_left() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let temp = dir.path().join("temp");
     fs::create_dir(&temp).unwrap();
-    let run = |name: &str, script: &str| {
+    let script = |name: &str, body: &str| {
         let omp = dir.path().join(name);
-        fs::write(&omp, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::write(&omp, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&omp, fs::Permissions::from_mode(0o755)).unwrap();
+        omp
+    };
+    let run = |name: &str, body: &str| {
+        let omp = script(name, body);
         aidex(&omp)
             .arg("chat")
             .env("TMPDIR", &temp)
@@ -99,7 +99,8 @@ fn the_next_chat_removes_the_settings_a_killed_chat_left() {
     assert_eq!(left(), 1);
     // A chat that is still running keeps its file while another starts.
     let inner = format!(
-        "AIDEX_OMP=/bin/true '{}' chat && test -f \"$2\"",
+        "AIDEX_OMP='{}' '{}' chat && test -f \"$2\"",
+        script("quiet", "exit 0").display(),
         env!("CARGO_BIN_EXE_aidex")
     );
     assert!(run("nested", &inner).success());
@@ -110,12 +111,9 @@ fn the_next_chat_removes_the_settings_a_killed_chat_left() {
 /// `AIDEX_TEST_OMP=$PWD/node_modules/.bin/omp cargo test -p aidex-cli --test omp -- --ignored`.
 /// `-p` is added so no terminal is needed; with no provider credentials Oh My
 /// Pi then stops before any request is made.
-#[cfg(unix)]
 #[test]
 #[ignore = "needs Oh My Pi 18.8.7 and Bun"]
 fn the_pinned_omp_accepts_the_chat_options() {
-    use std::os::unix::fs::PermissionsExt;
-
     let real = std::env::var_os("AIDEX_TEST_OMP").expect("set AIDEX_TEST_OMP");
     let home = tempfile::tempdir().unwrap();
     let omp = home.path().join("omp-print");
