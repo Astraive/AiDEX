@@ -10,7 +10,8 @@
 //! linked dependency graph. A bundled external agent (Oh My Pi) adds one `application`
 //! component with the digest and download address of its executable, one `library` per
 //! part that carries its own license text, and `file` components for all of its files; its
-//! own packages are listed in its notices file, not here. Output is deterministic (sorted, timestamp = `created_at`).
+//! own packages are listed in its notices file, not here. Output is deterministic (sorted,
+//! timestamp = `created_at`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -473,6 +474,7 @@ mod tests {
         let again = generate(&metadata, &["app"], &checksums, &subject, &files, None).unwrap();
         assert_eq!(sbom.to_json().unwrap(), again.to_json().unwrap());
     }
+
     #[test]
     fn the_sbom_describes_oh_my_pi_with_its_digest_and_license_texts() {
         let root = tempfile::tempdir().unwrap();
