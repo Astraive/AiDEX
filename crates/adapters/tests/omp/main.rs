@@ -1,5 +1,6 @@
 //! OMP through its own RPC protocol, against `peer.py` replaying the start of
 //! a recorded session, and (ignored by default) against a real OMP.
+mod drive;
 mod real;
 use aidex_adapters::*;
 use aidex_auth::AuthService;
@@ -17,7 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 struct Fixture {
+    /// A folder of this host, with the drive and what is not on it.
     root: tempfile::TempDir,
+    drive: PathBuf,
     workspace: PathBuf,
     vault: Arc<VaultService>,
     /// The gate that going offline, a vault lock and an emergency stop close.
@@ -27,35 +30,11 @@ struct Fixture {
 /// A runtime of `executable` and `argv`, and an empty workspace.
 fn runtime(executable: String, argv: Vec<String>) -> Fixture {
     let root = tempfile::tempdir().unwrap();
-    let workspace = root.path().join("workspace");
-    std::fs::create_dir(&workspace).unwrap();
-    let vault = Arc::new(
-        VaultService::open(
-            root.path().join("vault"),
-            VaultServiceConfig {
-                kdf: aidex_vault::KdfParams::new(8, 1, 1).unwrap(),
-                ..Default::default()
-            },
-        )
-        .unwrap(),
-    );
-    vault
-        .init(
-            &SecretString::from("omp-fixture-strong-password".to_owned()),
-            false,
-        )
-        .unwrap();
-    let open = Arc::new(AtomicBool::new(true));
-    let gate = open.clone();
-    let manager = RuntimeManager::open(
-        root.path().to_path_buf(),
-        vault.clone(),
-        Arc::new(AuthService::new(vault.clone()).unwrap()),
-        Sandbox::new(aidex_sandbox::default_helper_path()),
-        Arc::new(move || gate.load(Ordering::SeqCst)),
-    )
-    .unwrap();
-    manager
+    let drive = root.path().join("drive");
+    std::fs::create_dir_all(drive.join("workspace")).unwrap();
+    let fixture = start(root, drive);
+    fixture
+        .manager
         .save(RuntimeConfig {
             id: "omp".into(),
             driver: Driver::Omp,
@@ -66,9 +45,41 @@ fn runtime(executable: String, argv: Vec<String>) -> Fixture {
             auth: RuntimeAuth::None,
         })
         .unwrap();
+    fixture
+}
+/// What a daemon has open on `drive`, whose vault is made if it has none.
+fn start(root: tempfile::TempDir, drive: PathBuf) -> Fixture {
+    let first = !drive.join("vault").exists();
+    let vault = Arc::new(
+        VaultService::open(
+            drive.join("vault"),
+            VaultServiceConfig {
+                kdf: aidex_vault::KdfParams::new(8, 1, 1).unwrap(),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let password = SecretString::from("omp-fixture-strong-password".to_owned());
+    if first {
+        vault.init(&password, false).unwrap();
+    } else {
+        vault.unlock(&password).unwrap();
+    }
+    let open = Arc::new(AtomicBool::new(true));
+    let gate = open.clone();
+    let manager = RuntimeManager::open(
+        drive.clone(),
+        vault.clone(),
+        Arc::new(AuthService::new(vault.clone()).unwrap()),
+        Sandbox::new(aidex_sandbox::default_helper_path()),
+        Arc::new(move || gate.load(Ordering::SeqCst)),
+    )
+    .unwrap();
     Fixture {
+        workspace: drive.join("workspace"),
         root,
-        workspace,
+        drive,
         vault,
         open,
         manager,
@@ -197,6 +208,11 @@ impl Fixture {
             assert!(self.manager.process_registry().is_empty(), "{how}");
         }
     }
+    /// How the peer was started last.
+    fn launched(&self) -> Value {
+        let launch = std::fs::read(self.workspace.join("omp-launch.json")).unwrap();
+        serde_json::from_slice(&launch).unwrap()
+    }
     /// Every line the peer read.
     fn received(&self) -> Vec<Value> {
         std::fs::read_to_string(self.workspace.join("omp-received.jsonl"))
@@ -254,12 +270,8 @@ fn an_omp_that_ends_by_itself_leaves_no_command_running() {
 #[test]
 fn a_projects_extensions_stay_off() {
     let omp = peer("normal");
-    let launched = || -> Value {
-        omp.turn().unwrap();
-        let launch = std::fs::read(omp.workspace.join("omp-launch.json")).unwrap();
-        serde_json::from_slice(&launch).unwrap()
-    };
-    let launch = launched();
+    omp.turn().unwrap();
+    let launch = omp.launched();
     let args: Vec<_> = launch["args"].as_array().unwrap().iter().collect();
     for flag in ["--no-extensions", "--no-lsp"] {
         assert!(args.iter().any(|arg| *arg == flag), "{flag}");
@@ -274,6 +286,9 @@ fn a_projects_extensions_stay_off() {
             "async": {"enabled": false},
             "bash": {"autoBackground": {"enabled": false}},
             "launch": {"enabled": false},
+            "lsp": {"shared": false},
+            "startup": {"setupWizard": false},
+            "marketplace": {"autoUpdate": "off"},
         })
     );
     // OMP starts in an empty folder of the launch, never in the project, and
@@ -288,10 +303,32 @@ fn a_projects_extensions_stay_off() {
             .iter()
             .any(|arg| **arg == launch["conversation"]["cwd"])
     );
-    assert_eq!(launch["starts_beside_home"], true);
-    // The folder name OMP looks for is another one each time.
-    assert_ne!(launch["config_dir"], ".omp");
-    assert_ne!(launch["config_dir"], launched()["config_dir"]);
+}
+/// OMP loads plugins from a project's folder of the same name as the one with
+/// its own settings. No project can know that name, and one that has it all the
+/// same is not opened.
+#[test]
+fn a_project_cannot_pose_as_omps_own_settings() {
+    let omp = peer("normal");
+    let name = || {
+        omp.turn().unwrap();
+        omp.launched()["env"]["PI_CONFIG_DIR"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first = name();
+    assert_eq!(first, name());
+    assert_eq!(first.len(), ".omp-".len() + 16);
+    let other = peer("normal");
+    other.turn().unwrap();
+    assert_ne!(other.launched()["env"]["PI_CONFIG_DIR"], json!(first));
+    std::fs::create_dir(omp.workspace.join(&first)).unwrap();
+    let received = omp.received().len();
+    let e = omp.turn().unwrap_err();
+    assert_eq!(e.code, "launch_failed");
+    assert!(e.message.contains(&first), "{e}");
+    assert_eq!(omp.received().len(), received);
 }
 #[test]
 fn an_omp_that_is_not_in_the_workspace_gets_no_prompt() {

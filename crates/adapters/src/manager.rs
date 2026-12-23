@@ -311,6 +311,7 @@ impl RuntimeManager {
         }
         // Nothing resumes the removed runtime's native sessions any more.
         self.state.remove_runtime_snapshots(id)?;
+        omp::Home::of(&self.state.root, id).remove()?;
         self.configs.write(&configs)?;
         self.executors
             .lock()
@@ -423,8 +424,8 @@ impl RuntimeManager {
     }
     pub fn health(&self, id: &str) -> Result<RuntimeHealth, RuntimeError> {
         let config = self.get(id)?;
-        let executable = self.executable(&config.executable)?;
-        let installed = executable.is_file();
+        let executable = crate::runtime::executable(&config, &self.root);
+        let installed = executable.as_ref().is_some_and(|(path, _)| path.is_file());
         let mut status = if installed {
             "installed_auth_unverified"
         } else {
@@ -486,6 +487,7 @@ impl RuntimeManager {
             protocol_ready,
             authenticated,
             status,
+            executable_source: executable.map(|(_, source)| source),
             limitations: config.driver.info().limitations,
         })
     }

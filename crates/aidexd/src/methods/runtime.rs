@@ -20,8 +20,8 @@ use crate::{
     services::Services,
 };
 use aidex_adapters::{
-    Driver, RuntimeAccountStatus, RuntimeAuth, RuntimeConfig, RuntimeError, RuntimeHealth,
-    RuntimeManager,
+    Driver, ExecutableSource, RuntimeAccountStatus, RuntimeAuth, RuntimeConfig, RuntimeError,
+    RuntimeHealth, RuntimeManager,
 };
 use aidex_native_sessions::{RuntimeExecutor, SessionConfig};
 use aidex_vault::VaultState;
@@ -558,6 +558,7 @@ fn paused_health(
         protocol_ready: false,
         authenticated,
         status,
+        executable_source: Some(ExecutableSource::Configured),
         limitations: aidex_adapters::catalog()
             .into_iter()
             .find(|info| info.driver == config.driver)

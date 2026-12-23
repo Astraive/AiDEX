@@ -88,8 +88,9 @@ fn answer(
     reader.read_exact(&mut body).unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap();
     let messages = body["messages"].as_array().unwrap();
-    let role = |name: &str| messages.iter().filter(|m| m["role"] == name).count();
-    let (users, called) = (role("user"), role("tool"));
+    let users = messages.iter().filter(|m| m["role"] == "user").count();
+    let turn = messages.iter().rev().take_while(|m| m["role"] != "user");
+    let called = turn.filter(|m| m["role"] == "tool").count();
     seen.lock().unwrap().push((authorization, body.clone()));
     let mut events = String::new();
     let mut push = |delta: Value, finish: Option<&str>| {
@@ -205,6 +206,89 @@ fn real_omp_completes_two_turns() {
     for text in ["first question", "Working.", "Answer 1.", "second question"] {
         assert!(last.contains(text), "{text}");
     }
+}
+/// The files OMP leaves on a host, which has a home and settings of its own.
+/// The daemon runs in a process whose environment points at them.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_writes_only_to_the_drive_and_its_temporary_folder() {
+    const HOST: &str = "AIDEX_TEST_OMP_HOST";
+    if std::env::var_os(HOST).is_some() {
+        let command = "echo work > work.txt; echo note > \"$TMPDIR/note\"; mktemp";
+        let server = serve(vec![
+            ("bash", json!({"command":command,"i":"Work"})),
+            (
+                "write",
+                json!({"path":"new.ts","content":"let x = 1\n","i":"Write"}),
+            ),
+            (
+                "eval",
+                json!({"language":"js","code":"await Bun.write(\"cell.txt\", \"ran\");"}),
+            ),
+        ]);
+        let omp = real(&server);
+        omp.manager.models("omp").unwrap();
+        let mut request = omp.request("Do it");
+        request.model = Some("local/local-1".into());
+        omp.run(&request).unwrap();
+        for path in ["work.txt", "new.ts", "cell.txt"] {
+            assert!(omp.workspace.join(path).is_file(), "{path}");
+        }
+        println!("on the drive:");
+        for file in crate::drive::files(&omp.drive.join("private/runtimes")) {
+            println!("  {}", file.strip_prefix(&omp.drive).unwrap().display());
+        }
+        return;
+    }
+    let host = tempfile::tempdir().unwrap();
+    let place = |name: &str| host.path().join(name);
+    for folder in [
+        "home/.omp/agent",
+        "home/.claude",
+        "data/omp",
+        "cache/omp",
+        "state/omp",
+        "tmp",
+    ] {
+        std::fs::create_dir_all(place(folder)).unwrap();
+        std::fs::write(place(folder).join("mine"), "mine").unwrap();
+    }
+    let listing = || {
+        let mut files: Vec<_> = crate::drive::files(host.path())
+            .into_iter()
+            .map(|file| {
+                let metadata = file.metadata().unwrap();
+                (file, metadata.len(), metadata.modified().unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let before = listing();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "real::real_omp_writes_only_to_the_drive_and_its_temporary_folder",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(HOST, "1")
+        .env("HOME", place("home"))
+        .env("XDG_DATA_HOME", place("data"))
+        .env("XDG_CACHE_HOME", place("cache"))
+        .env("XDG_STATE_HOME", place("state"))
+        .env("PI_CODING_AGENT_DIR", place("home/.omp/agent"))
+        .env("CLAUDE_CONFIG_DIR", place("home/.claude"))
+        .env("COPILOT_HOME", place("home/.copilot"))
+        .env("TMPDIR", place("tmp"))
+        .output()
+        .unwrap();
+    println!("{}", String::from_utf8_lossy(&output.stdout));
+    println!("{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success());
+    assert_eq!(listing(), before);
+    assert!(!place("tmp/aidex-rt").exists());
 }
 /// OMP does not move to a project whose settings file it cannot read. The turn
 /// fails then instead of working in the empty folder OMP started in.

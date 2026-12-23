@@ -80,6 +80,8 @@ pub struct RuntimeHealth {
     pub protocol_ready: bool,
     pub authenticated: bool,
     pub status: String,
+    /// Where the program was found; `None` when it was looked for in vain.
+    pub executable_source: Option<crate::ExecutableSource>,
     pub limitations: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

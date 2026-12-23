@@ -41,11 +41,24 @@ if driver=='omp':
     answers={f['command']:f for f in recorded if f['type']=='response'}
     flag=lambda name: sys.argv[sys.argv.index(name)+1]
     # The conversation it continues names the folder it works in.
-    with open(flag('--resume'),encoding='utf-8') as f: conversation=json.loads(f.read())
+    with open(flag('--resume'),encoding='utf-8') as f: entries=[json.loads(line) for line in f]
+    conversation=entries.pop(0)
+    assert conversation['type']=='session'
     workspace=conversation['cwd']
+    state=os.path.join(os.environ['XDG_STATE_HOME'],'omp')
+    agent=os.path.join(os.environ['HOME'],os.environ['PI_CONFIG_DIR'],'agent')
+    memory=os.path.join(state,'memories','project','MEMORY.md')
+    assert os.path.isdir(state)
+    os.makedirs(agent,exist_ok=True)
+    memories=''
+    if os.path.exists(memory):
+        with open(memory) as f: memories=f.read()
     with open(flag('--config'),encoding='utf-8') as f: settings=json.load(f)
     with open(os.path.join(workspace,'omp-launch.json'),'w') as f:
-        json.dump({'args':sys.argv[3:],'settings':settings,'conversation':conversation,'config_dir':os.environ['PI_CONFIG_DIR'],'starts_beside_home':os.path.samefile(os.path.dirname(os.getcwd()),os.path.dirname(os.environ['HOME'])),'start_files':[n for n in os.listdir() if n!='launches.txt']},f)
+        json.dump({'args':sys.argv[3:],'settings':settings,'conversation':conversation,'entries':entries,'memories':memories,'env':dict(os.environ),'pid':os.getpid(),'start':os.getcwd(),'start_files':[n for n in os.listdir() if n!='launches.txt']},f)
+    # Each message is in the conversation's file before OMP reports it.
+    def save(role,content):
+        with open(flag('--resume'),'a',encoding='utf-8',newline='') as f: f.write(json.dumps({'type':'message','message':{'role':role,'content':content}})+'\n')
     def command():
         line=sys.stdin.readline()
         if not line: sys.exit(0)
@@ -95,6 +108,7 @@ if driver=='omp':
             send({'type':'response','id':r['id'],'command':'prompt','success':False,'error':'No API key found for fixture-provider'})
         else:
             send({'type':'response','id':r['id'],'command':'prompt','success':True})
+            save('user',r['message'])
             if scenario in('401','529'):
                 result(r,'error',error={'message':'private provider text','provider':'fixture-provider','model':'fixture','retryable':False,'httpStatus':int(scenario)})
                 continue
@@ -114,6 +128,21 @@ if driver=='omp':
                 program='import sys,time\nfor _ in range(600):\n open(sys.argv[1],"a").write("x"); time.sleep(.1)'
                 subprocess.Popen([sys.executable,'-c',program,beats],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                 while not os.path.exists(beats): time.sleep(.01)
+            if scenario=='memory':
+                os.makedirs(os.path.dirname(memory),exist_ok=True)
+                with open(memory,'a') as f: f.write(r['message']+'\n')
+            if scenario=='prints_key':
+                # What a command printed, in every place OMP writes it to.
+                import sqlite3
+                key=os.environ['FIXTURE_API_KEY']
+                save('toolResult','KEY='+key)
+                os.makedirs(os.path.join(flag('--session-dir'),'aidex'),exist_ok=True)
+                os.makedirs(os.path.dirname(memory),exist_ok=True)
+                for path in(os.path.join(flag('--session-dir'),'aidex','0.bash.log'),memory):
+                    with open(path,'w') as f: f.write('KEY=%s\n'%key)
+                database=sqlite3.connect(os.path.join(agent,'agent.db'))
+                database.executescript('PRAGMA journal_mode=WAL; CREATE TABLE auth_credentials(id INTEGER PRIMARY KEY,data TEXT)')
+                database.execute('INSERT INTO auth_credentials(data) VALUES (?)',(key,)); database.commit()
             if scenario=='crash': os._exit(1)
             if scenario in('silent','command'): time.sleep(60)
             if scenario.startswith('active-'):
@@ -132,6 +161,7 @@ if driver=='omp':
             if scenario=='background':
                 text('more','msg-4'); text(' news','msg-4')
             else: text(' world')
+            save('assistant','hello world')
             if scenario=='server':
                 # The agent started something that keeps running.
                 result(r,settled=False); time.sleep(60)

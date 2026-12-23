@@ -101,6 +101,9 @@ pub struct SandboxRequest {
     /// inside it and exported as TEMP/TMP/TMPDIR and HOME/USERPROFILE. It is mounted
     /// read-write implicitly.
     pub scratch_dir: PathBuf,
+    /// Existing directory exported as HOME/USERPROFILE instead of the scratch `home/`,
+    /// for a program whose home outlives this run. It is mounted read-write implicitly.
+    pub home_dir: Option<PathBuf>,
     /// Parent environment variables that may be copied into the child.
     pub env_allowlist: Vec<String>,
     /// Explicit additions (for example a secret the broker resolved for one tool).
@@ -124,6 +127,7 @@ impl SandboxRequest {
             mounts: Vec::new(),
             cwd: cwd.into(),
             scratch_dir: scratch_dir.into(),
+            home_dir: None,
             env_allowlist: DEFAULT_ENV_ALLOWLIST
                 .iter()
                 .map(|name| (*name).to_owned())
@@ -137,6 +141,11 @@ impl SandboxRequest {
 
     pub fn with_mount(mut self, mount: Mount) -> Self {
         self.mounts.push(mount);
+        self
+    }
+
+    pub fn with_home(mut self, home_dir: impl Into<PathBuf>) -> Self {
+        self.home_dir = Some(home_dir.into());
         self
     }
 
@@ -169,6 +178,7 @@ impl fmt::Debug for SandboxRequest {
             .field("mounts", &self.mounts)
             .field("cwd", &self.cwd)
             .field("scratch_dir", &self.scratch_dir)
+            .field("home_dir", &self.home_dir)
             .field("env_allowlist", &self.env_allowlist)
             .field("env", &format_args!("{env_names:?} (values redacted)"))
             .field("network", &self.network)
