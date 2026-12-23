@@ -3,7 +3,7 @@
 import type { Run, SendParams, SessionDetail } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, refuse, type Handlers } from "../handlers";
-import { bytesOf, run } from "./nativeView";
+import { approval, bytesOf, call, run } from "./nativeView";
 import {
   answerCall,
   append,
@@ -32,9 +32,14 @@ export type ChatScript = {
    * approval, or fails when that is what the call comes to. With no call left it keeps running.
    */
   proceed: (runId: string) => void;
+  /** A running run makes this call next, and asks for approval. Returns the approval's id. */
+  ask: (runId: string, request: ApprovalRequest) => string;
   /** End a run, saving `reply` as its last message. Only one with no call left can complete. */
   finish: (runId: string, end?: { status?: EndStatus; reply?: string; error?: string }) => void;
 };
+
+/** A call that needs approval, with its whole arguments and preview. */
+export type ApprovalRequest = { tool_name: string; arguments: unknown; preview: unknown };
 
 const EXPIRED_CALL =
   "Tool interrupted or approval expired; no automatic retry. Ask for a fresh call if still needed.";
@@ -44,6 +49,7 @@ export function createChat(state: DesktopState): {
   script: ChatScript;
 } {
   let started = 0;
+  let asked = 0;
   /** The run each command started: sending one again answers with that run. */
   const commands = new Map<string, { request: string; run: Run }>();
   /** One root run at a time: `id` is the only one that may be active. */
@@ -115,6 +121,20 @@ export function createChat(state: DesktopState): {
         }
         taskStarted(record);
         requestApproval(state, record);
+      },
+      ask(runId, { tool_name, arguments: args, preview }) {
+        const record = only(isRunning, runId);
+        const id = `approval_ASKED${++asked}`;
+        const next = {
+          call: call(id, tool_name, args),
+          approval: approval(id, runId, tool_name, args, preview),
+          outcome: { result: "done" },
+        };
+        const calls = [next, ...(state.pendingCalls.get(runId) ?? [])];
+        state.pendingCalls.set(runId, calls);
+        record.run.pending_call_count = calls.length;
+        requestApproval(state, record);
+        return id;
       },
       finish(runId, { status = "completed", reply, error } = {}) {
         const done = (run: Run) => isRunning(run) && run.pending_call_count === 0;

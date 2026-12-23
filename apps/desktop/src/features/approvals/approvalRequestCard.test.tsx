@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Approval } from "@aidex/client/dto/sessions";
+import { folderDelete } from "@aidex/client/testing";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
 
 const approval: Approval = {
@@ -50,23 +51,68 @@ test("without a diff the raw request starts open", () => {
   assert.ok(html.includes('aria-expanded="true"'));
 });
 
-test("a truncated request can be denied but not approved", () => {
-  const html = render({ ...approval, preview_truncated: true });
-  assert.match(html, /<button[^>]*disabled[^>]*aria-label="Approve once: change auth.ts"|<button[^>]*aria-label="Approve once: change auth.ts"[^>]*disabled/);
+const button = (html: string, label: string): string =>
+  (html.match(/<button[^>]*>/g) ?? []).find((tag) => tag.includes(`aria-label="${label}`)) ?? "";
+
+test("a request that arrived cut can only be denied while the rest of it loads, and says why", () => {
+  for (const cut of [{ arguments_truncated: true }, { preview_truncated: true }]) {
+    const html = render({ ...approval, ...cut });
+    assert.ok(!button(html, "Deny: ").includes("disabled"));
+    const approve = button(html, "Approve once: change auth.ts");
+    assert.match(approve, / disabled=""/);
+    const reason = /aria-describedby="([^"]+)"/.exec(approve)?.[1];
+    assert.ok(html.includes(`id="${reason}" role="status"`), "the button names its reason");
+    assert.ok(html.includes("Loading the whole request…"));
+    // The cut request is not shown as if it were the one to decide on.
+    assert.ok(!html.includes("+new"));
+  }
 });
 
-test("a cut patch is shown as plain text, with no line counts of its own", () => {
+test("a whole request without a diff can be approved at once and gives no reason not to", () => {
+  const html = render({ ...approval, tool_name: "shell_exec", arguments: { program: "ls" }, preview: null });
+  const approve = button(html, "Approve once: run a command");
+  assert.ok(approve);
+  assert.ok(!approve.includes("disabled"));
+  assert.ok(!approve.includes("aria-describedby"));
+});
+
+test("a delete that names only some of its files warns below the request, and Approve once says so", () => {
+  const { tool_name, arguments: args, preview } = folderDelete(5000);
+  const html = render({ ...approval, tool_name, arguments: args, preview });
+  const warning = "Only 200 of 5000 files are listed above. This request deletes all 5000.";
+  const [list, raw, warned, deny] = ["Files to delete (first 200 of 5000)", "Raw request", warning, 'aria-label="Deny: '].map(
+    (text) => html.indexOf(text),
+  );
+  assert.ok(list > 0 && list < raw && raw < warned && warned < deny, "nothing long is between the warning and the buttons");
+  const approve = button(html, "Approve once: delete src/legacy and everything in it");
+  assert.ok(!approve.includes("disabled"));
+  const id = /aria-describedby="([^"]+)"/.exec(approve)?.[1];
+  assert.ok(id && html.indexOf(`id="${id}"`) > raw && html.indexOf(`id="${id}"`) < warned);
+});
+
+test("a diff that is not drawn yet, as when prerendered, holds back Approve once and only that", () => {
+  const html = render(approval);
+  assert.ok(html.includes("Loading diff…"));
+  assert.match(button(html, "Approve once: change auth.ts"), / disabled=""/);
+  assert.ok(html.includes("Loading the whole request…"));
+  assert.ok(!button(html, "Deny: ").includes("disabled"));
+});
+
+test("a decided request that arrived cut says so, and shows a cut patch as plain text without line counts", () => {
   const html = render({
     ...approval,
+    status: "denied",
     preview_truncated: true,
     preview: {
       files: [{ path: "src/auth.ts", kind: "modified", additions: 40, deletions: 40, unified: "@@ -1 +1 @@\n-old\n+con" }],
       files_omitted: 0,
     },
   });
+  assert.ok(html.includes("Only part of this request is shown."));
   assert.ok(html.includes("This diff is cut short."));
   assert.ok(html.includes("+con"));
   assert.ok(!html.includes('aria-label="Changes to src/auth.ts"'));
   assert.ok(!html.includes("1 addition"));
   assert.ok(html.includes('aria-expanded="true"'));
+  assert.ok(!html.includes("Approve once"));
 });

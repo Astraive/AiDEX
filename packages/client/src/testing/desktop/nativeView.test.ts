@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { approval, bytesOf, call, message } from "./nativeView";
+import { approval, approvalContent, bytesOf, call, message } from "./nativeView";
 
 const request = (args: unknown) => approval("approval_1", "run_1", "fs_patch", args, null);
 
@@ -35,5 +35,33 @@ describe("what the mock sends of a conversation", () => {
     assert.ok(JSON.stringify(wide.arguments).includes("[truncated]"));
     for (const { arguments_truncated } of [listed, deep, wide])
       assert.equal(arguments_truncated, true);
+  });
+
+  it("pages through the whole request without splitting a character", () => {
+    const args = { path: "a.ts", content: `é漢🦀${"x".repeat(2000)}` };
+    const record = approval("approval_1", "run_1", "fs_write", args, null);
+    let text = "";
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page = approvalContent(record, "arguments", { offset, limit: 7 });
+      assert.ok(bytesOf(page.content) <= 7);
+      assert.deepEqual([page.offset, page.total_bytes], [offset, record.arguments_bytes]);
+      text += page.content;
+      offset = page.next_offset;
+    }
+    // The keys are in order, as the daemon writes them.
+    assert.equal(text, JSON.stringify({ content: args.content, path: args.path }));
+
+    const whole = approvalContent(record, "arguments");
+    assert.deepEqual([whole.content, whole.truncated], [text, false]);
+    const none = approvalContent(record, "preview");
+    assert.deepEqual([none.exists, none.content, none.next_offset], [false, "", null]);
+  });
+
+  it("refuses an offset inside a character, past the end, and an empty page", () => {
+    const record = approval("approval_1", "run_1", "fs_write", { content: "é" }, null);
+    const inside = '{"content":"'.length + 1;
+    for (const page of [{ offset: inside }, { offset: 1000 }, { limit: 0 }])
+      assert.throws(() => approvalContent(record, "arguments", page), { kind: "invalid_params" });
   });
 });

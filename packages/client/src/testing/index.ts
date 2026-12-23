@@ -3,6 +3,8 @@
 export { bundleMock } from "./bundle";
 export type { EventSink } from "./events";
 export type { DesktopHost } from "./desktop/host";
+export { fileEdit, fileWrite, folderDelete } from "./desktop/largeRequests";
+export { approval, approvalContent } from "./desktop/nativeView";
 export { desktopScenarios, type DesktopOptions, type DesktopScenario } from "./desktop/options";
 export type { InstallerHost } from "./installer/host";
 export {

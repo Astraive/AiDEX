@@ -6,6 +6,7 @@ use crate::{
     rpc::{parse_params, to_result},
     services::Services,
 };
+use aidex_native_sessions::Approval;
 use aidex_providers::ChatMessage;
 use serde_json::Value;
 use std::sync::Arc;
@@ -54,6 +55,25 @@ fn scoped(
             "choose exactly one session_id or run_id",
         )),
     }
+}
+/// Params of `approval.arguments` and `approval.preview`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalContentParams {
+    id: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+/// The approval as stored, whole: `approval.list` sends a bounded view of it.
+fn stored_approval(s: &Services, id: &str) -> Result<Approval, RpcError> {
+    s.native()
+        .approvals(None)
+        .map_err(native_error)?
+        .into_iter()
+        .find(|approval| approval.id == id)
+        .ok_or_else(|| native_error("approval not found".into()))
 }
 pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<(), RouterError> {
     let s = services.clone();
@@ -114,28 +134,21 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
     })?;
     let s = services.clone();
     router.register("approval.arguments", move |_, p| {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Params {
-            id: String,
-            #[serde(default)]
-            offset: usize,
-            #[serde(default)]
-            limit: Option<usize>,
-        }
-        let p: Params = parse_params(p)?;
-        let approval = s
-            .native()
-            .approvals(None)
-            .map_err(native_error)?
-            .into_iter()
-            .find(|a| a.id == p.id)
-            .ok_or_else(|| native_error("approval not found".into()))?;
-        to_result(&view::chunk(
-            Some(&approval.arguments.to_string()),
-            p.offset,
-            p.limit,
-        )?)
+        let p: ApprovalContentParams = parse_params(p)?;
+        let arguments = stored_approval(&s, &p.id)?.arguments.to_string();
+        to_result(&view::chunk(Some(&arguments), p.offset, p.limit)?)
+    })?;
+    let s = services.clone();
+    router.register("approval.preview", move |_, p| {
+        let p: ApprovalContentParams = parse_params(p)?;
+        let preview = stored_approval(&s, &p.id)?
+            .preview
+            .map(|value| value.to_string());
+        to_result(&view::chunk(preview.as_deref(), p.offset, p.limit)?)
     })?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "native_history_tests.rs"]
+mod tests;
