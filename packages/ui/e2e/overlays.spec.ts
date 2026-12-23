@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Page } from "@playwright/test";
-import { accessibilityProblems, expect, pick, test } from "./gallery";
+import { contrastRatio } from "../src/tokens/contrast";
+import { accessibilityProblems, expect, painted, pick, test, token, type Theme } from "./gallery";
 
 test.use({ section: "overlays" });
 
@@ -446,7 +447,6 @@ test.describe("command palette and menu", () => {
     await expect(palette).toHaveCount(0);
   });
 
-  test("the best match is highlighted even when it cannot run", async ({ gallery }) => {
   test("Enter held with another key is left alone", async ({ gallery }) => {
     await button(gallery, "Search commands").click();
     const palette = gallery.getByRole("dialog", { name: "Commands" });
@@ -459,6 +459,7 @@ test.describe("command palette and menu", () => {
     await expect(gallery.getByText("Ran: Open settings")).toBeVisible();
   });
 
+  test("the best match is highlighted even when it cannot run", async ({ gallery }) => {
     await button(gallery, "Search commands").click();
     const palette = gallery.getByRole("dialog", { name: "Commands" });
     const field = palette.getByRole("combobox");
@@ -482,6 +483,29 @@ test.describe("command palette and menu", () => {
     await palette.getByRole("option", { name: /^Rename/ }).click();
     await expect(gallery.getByText("Ran: Rename conversation")).toBeVisible();
   });
+
+  for (const theme of ["dark", "light"] satisfies Theme[]) {
+    test(`the row Enter runs and the field with focus stand out, ${theme}`, async ({ gallery }) => {
+      await pick(gallery, theme === "dark" ? "Dark" : "Light");
+      const surface = token("color-surface-raised", theme);
+      await gallery.getByLabel("Message").pressSequentially("/con");
+      const suggestion = gallery.getByRole("listbox", { name: "Suggestions" }).locator('[aria-selected="true"]');
+      expect(contrastRatio(await painted(suggestion, "boxShadow"), surface)).toBeGreaterThanOrEqual(3);
+      await gallery.keyboard.press("Escape");
+
+      await button(gallery, "Search commands").click();
+      const palette = gallery.getByRole("dialog", { name: "Commands" });
+      const row = (name: RegExp) => palette.getByRole("option", { name });
+      const outline = async (name: RegExp) => contrastRatio(await painted(row(name), "boxShadow"), surface);
+      await expect.poll(() => outline(/^Export/)).toBeGreaterThanOrEqual(3);
+      expect((await painted(row(/^Rename/), "boxShadow"))[3]).toBe(0);
+      await gallery.keyboard.press("ArrowDown");
+      await expect.poll(() => outline(/^Rename/)).toBeGreaterThanOrEqual(3);
+      expect((await painted(row(/^Export/), "boxShadow"))[3]).toBe(0);
+      const border = await painted(palette.locator('[data-slot="input-group"]'), "borderTopColor");
+      expect(border).toEqual(token("color-focus", theme).map(Math.round));
+    });
+  }
 
   test("the menu follows a text field that keeps focus", async ({ gallery }) => {
     const message = gallery.getByLabel("Message");
@@ -571,6 +595,20 @@ test.describe("notifications", () => {
     await expect(details).toHaveCount(0);
   });
 
+  test("the oldest closes for good when there are too many", async ({ gallery }) => {
+    await button(gallery, "Notify an update").click();
+    await button(gallery, "Notify a problem").click();
+    await button(gallery, "Notify").click();
+    await expect(notices(gallery)).toHaveCount(3);
+    await button(gallery, "Notify").click();
+    await expect(notices(gallery).getByText("An update is ready.")).toHaveCount(0);
+    await expect(notices(gallery)).toHaveCount(3);
+    for (const left of [2, 1, 0]) {
+      await gallery.getByRole("button", { name: "Dismiss notification" }).first().click();
+      await expect(notices(gallery)).toHaveCount(left);
+    }
+  });
+
   test("a message its owner keeps goes only when it is closed", async ({ gallery }) => {
     await button(gallery, "Keep a message").click();
     await expect(notices(gallery)).toHaveText("Kept by its owner.");
@@ -606,20 +644,6 @@ test.describe("floating sidebar", () => {
     await gallery.keyboard.press("Escape");
     await expect(gallery.getByRole("menu")).toHaveCount(0);
     await expect(menuButton).toBeFocused();
-
-  test("the oldest closes for good when there are too many", async ({ gallery }) => {
-    await button(gallery, "Notify an update").click();
-    await button(gallery, "Notify a problem").click();
-    await button(gallery, "Notify").click();
-    await expect(notices(gallery)).toHaveCount(3);
-    await button(gallery, "Notify").click();
-    await expect(notices(gallery).getByText("An update is ready.")).toHaveCount(0);
-    await expect(notices(gallery)).toHaveCount(3);
-    for (const left of [2, 1, 0]) {
-      await gallery.getByRole("button", { name: "Dismiss notification" }).first().click();
-      await expect(notices(gallery)).toHaveCount(left);
-    }
-  });
 
     await gallery.keyboard.press("Enter");
     await gallery.keyboard.press("Enter");

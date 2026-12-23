@@ -112,7 +112,7 @@ export function CommandPalette({
           status={loading ? "loading" : "idle"}
           announcement={() => commandMenuStatus(items, { loading, loadingText, emptyText })}
         >
-          <div className="relative shrink-0">
+          <div className="relative shrink-0 **:data-[slot=input-group]:focus-within:border-ring **:data-[slot=input-group]:focus-within:ring-3 **:data-[slot=input-group]:focus-within:ring-ring/50">
             <CommandInput
               ref={inputRef}
               aria-label={inputLabel ?? label}
@@ -154,7 +154,8 @@ export function CommandPalette({
                             if (!item.disabled) onSelect(item);
                           }}
                           className={cn(
-                            "cursor-pointer [&>svg:last-child]:hidden",
+                            // The fill alone is close to the palette's own color; the outline marks the row Enter opens.
+                            "cursor-pointer inset-ring-accent-text data-highlighted:inset-ring [&>svg:last-child]:hidden",
                             item.disabled && "cursor-not-allowed *:opacity-55",
                           )}
                         >

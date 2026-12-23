@@ -73,7 +73,7 @@
 }
 
 [data-modality="keyboard"] .active {
-  box-shadow: inset 0 0 0 1px var(--aidex-color-accent-subtle-border);
+  box-shadow: inset 0 0 0 1px var(--aidex-color-accent-text);
 }
 
 /* Only the contents dim, so a disabled row that holds the highlight still shows it at full strength. */
