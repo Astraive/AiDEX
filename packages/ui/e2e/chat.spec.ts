@@ -15,6 +15,7 @@ const card = (page: Page) => live(page).locator('[data-slot="approval-card"]');
 const deny = (page: Page) => card(page).getByRole("button", { name: /^Deny/ });
 const approve = (page: Page) => card(page).getByRole("button", { name: /^Approve/ });
 const decisions = (page: Page) => page.getByTestId("decisions");
+const changeRequest = (page: Page) => live(page).getByRole("button", { name: "Change the request" });
 const ask = (page: Page, what: "run a command" | "change a file") => live(page).getByRole("button", { name: `Ask to ${what}` });
 
 /** Presses a button without moving the focus, as when a request arrives by itself. */
@@ -59,6 +60,51 @@ test.describe("approval, with the time held still", () => {
     await paint(page);
     await page.keyboard.press("Enter");
     await expect(decisions(page)).toHaveText("none");
+  });
+
+  test("a press that starts in the pause decides nothing, however late it is let go", async ({ gallery: page }) => {
+    await pressWithoutFocus(ask(page, "run a command"));
+    await paint(page);
+    await approve(page).hover();
+    await page.mouse.down();
+    await page.clock.runFor(1000);
+    await page.mouse.up();
+    await expect(decisions(page)).toHaveText("none");
+
+    // A slow press that starts after the pause is a decision, with the mouse and with the space bar.
+    await page.mouse.down();
+    await page.clock.runFor(1000);
+    await page.mouse.up();
+    await expect(decisions(page)).toHaveText("approved");
+
+    await pressWithoutFocus(ask(page, "run a command"));
+    await paint(page);
+    await approve(page).focus();
+    await page.keyboard.down("Space");
+    await page.clock.runFor(1000);
+    await page.keyboard.up("Space");
+    await expect(decisions(page)).toHaveText("approved");
+    await page.keyboard.down("Space");
+    await page.clock.runFor(1000);
+    await page.keyboard.up("Space");
+    await expect(decisions(page)).toHaveText("approved, approved");
+  });
+
+  test("the pause starts over when the same request asks for something else", async ({ gallery: page }) => {
+    await pressWithoutFocus(ask(page, "run a command"));
+    await approve(page).focus();
+    await paint(page);
+    await page.clock.runFor(1000);
+    await pressWithoutFocus(changeRequest(page));
+    await expect(card(page)).toContainText("rm -rf packages/ui/dist");
+    await page.keyboard.press("Enter");
+    await paint(page);
+    await page.clock.runFor(200);
+    await page.keyboard.press("Enter");
+    await expect(decisions(page)).toHaveText("none");
+    await page.clock.runFor(100);
+    await page.keyboard.press("Enter");
+    await expect(decisions(page)).toHaveText("approved");
   });
 
   test("a key that is held down decides nothing", async ({ gallery: page }) => {
@@ -121,6 +167,43 @@ test("file changes must be on screen before they can be approved", async ({ gall
 
   release();
   await expect(card(page).locator("[data-line]").first()).toBeVisible();
+  await expect(approve(page)).not.toHaveAttribute("aria-disabled", "true");
+  await page.waitForTimeout(400);
+  await approve(page).click();
+  await expect(decisions(page)).toHaveText("approved");
+});
+
+test("a request whose files change must show the new ones before it can be approved", async ({ gallery: page }) => {
+  let release: () => void = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/ApprovalDiff-*.js", async (route) => {
+    await released;
+    return route.fallback();
+  });
+  await page.reload();
+  await ask(page, "change a file").click();
+  await expect(approve(page)).toHaveAttribute("aria-disabled", "true");
+
+  // There is nothing to show yet, and then there is.
+  await changeRequest(page).click();
+  await expect(card(page)).toContainText("The change is still being written.");
+  await expect(approve(page)).not.toHaveAttribute("aria-disabled", "true");
+  await changeRequest(page).click();
+  await expect(card(page)).toContainText("Loading the change");
+  await expect(approve(page)).toHaveAttribute("aria-disabled", "true");
+  await page.waitForTimeout(400);
+  await approve(page).click({ force: true });
+  await expect(decisions(page)).toHaveText("none");
+  release();
+  await expect(card(page).locator("[data-line]").first()).toBeVisible();
+  await expect(approve(page)).not.toHaveAttribute("aria-disabled", "true");
+
+  // One more file, and one less.
+  await changeRequest(page).click();
+  await expect(card(page).getByRole("group", { name: "Changes to src/list.ts" }).locator("[data-line]").first()).toBeVisible();
+  await expect(approve(page)).not.toHaveAttribute("aria-disabled", "true");
+  await changeRequest(page).click();
+  await expect(card(page).getByRole("group", { name: /^Changes to/ })).toHaveCount(1);
   await expect(approve(page)).not.toHaveAttribute("aria-disabled", "true");
   await page.waitForTimeout(400);
   await approve(page).click();

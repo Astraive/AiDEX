@@ -209,8 +209,9 @@ Every component accepts its root element's props (including `ref` and `className
 | `CodeBlock`, `Markdown`, `PlanCard` | The ones from `@aidex/ui/components` |
 
 - **Scrolling.** `MessageScroller` follows new content while the end is in view and stops as soon as the reader scrolls up; "Jump to latest" brings the end back. Rows above the view that grow, load or open do not move the ones in view. Long histories are put on the page a few rows per frame, and rows out of view are not drawn. Keep `renderItem` and the items stable, so unchanged rows are not drawn again. Give each conversation its own `key`, so that another one opens at its end.
-- **Approvals.** Everything a person decides on is on the card. Long lines wrap, names are never cut, characters that cannot be seen show as codes (`@aidex/ui/visible-text`), and a long request says that it goes on and can be shown at once. A change shows as a diff only when the diff view shows all of the patch, and as text otherwise. Approve stays unavailable until every change is on the page, and always when `complete` is false or the request expired.
-- **Answering.** Deny comes first and has the focus. A press within 300 ms of the card appearing, or a key that was already held down, does nothing.
+- **Approvals.** Everything a person decides on is on the card. Long lines wrap, names are never cut, characters that cannot be seen show as codes (`@aidex/ui/visible-text`), and a long request says that it goes on and can be shown at once. A change shows as a diff only when the diff view shows all of the patch, and as text otherwise. Approve stays unavailable until every change is on the page, also when `files` change under the same `requestId`, and always when `complete` is false or the request expired.
+- **Answering.** Deny comes first and has the focus. A press that starts within 300 ms of the card appearing, or a key that was already held down, does nothing, however late it is let go. When the request says something new, Approve waits 300 ms again.
+- **Questions.** While an answer is sent (`busy`) the questions and what was picked stay on the card and keep the focus, but cannot be changed or sent again.
 - **Colors.** Approval cards use the built-in colors of the light or dark theme (`builtInColors.module.css`). No accent or theme changes them.
 
 ## Composer layout

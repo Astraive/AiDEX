@@ -89,7 +89,10 @@ function ChangedFile({ file, onShown }: { file: ApprovalFile; onShown: () => voi
   );
 }
 
-/** The files a request would change. Calls `onAllShown` once every change is on the page. */
+/**
+ * The files a request would change. Calls `onAllShown` once every change is on the page. It counts the files
+ * it was mounted with, so mount it anew (`key`) when they change.
+ */
 export function ApprovalFiles({ files, onAllShown }: { files: readonly ApprovalFile[]; onAllShown: () => void }) {
   const shown = useRef(new Set<number>());
   const count = files.length;

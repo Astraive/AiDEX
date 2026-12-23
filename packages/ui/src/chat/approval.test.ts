@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { approvalBlock, drawableChange, pressCounts, SCOPE, SETTLE_MS } from "./approval";
+import { approvalBlock, drawableChange, pressCounts, sameContent, SCOPE, SETTLE_MS } from "./approval";
 
 describe("approval", () => {
   test("a press counts only 300 ms after the card could be seen", () => {
@@ -9,6 +9,21 @@ describe("approval", () => {
     assert.equal(pressCounts(1000, 1000), false);
     assert.equal(pressCounts(1299, 1000), false);
     assert.equal(pressCounts(1300, 1000), true);
+    // It went down before the card could be seen.
+    assert.equal(pressCounts(500, 1000), false);
+  });
+
+  test("a request says the same until a part of it changes, whatever objects it comes in", () => {
+    const request = (patch: string | null = "+a") => ({ action: "Change 1 file", files: [{ path: "a.ts", patch }], raw: undefined });
+    assert.equal(sameContent(request(), request()), true);
+    assert.equal(sameContent(request(null), request(null)), true);
+    assert.equal(sameContent(request(null), request()), false);
+    assert.equal(sameContent(request("+a"), request("+b")), false);
+    assert.equal(sameContent([{ path: "a.ts" }, { path: "b.ts" }], [{ path: "a.ts" }]), false);
+    assert.equal(sameContent([{ path: "a.ts" }], [{ path: "a.ts" }, { path: "b.ts" }]), false);
+    assert.equal(sameContent([], {}), false);
+    assert.equal(sameContent(null, {}), false);
+    assert.equal(sameContent({ note: undefined }, { path: undefined }), false);
   });
 
   test("a request that expired, is cut short or is not on screen yet cannot be approved", () => {

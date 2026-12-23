@@ -6,7 +6,7 @@ import { Button } from "#components/ui/button";
 import { AlertTriangleIcon, CheckIcon, HistoryIcon, LoaderIcon, ShieldIcon, XCircleIcon } from "../icons";
 import { formatDateTime, toDate } from "../utils/format";
 import { countedLines, visibleName, visibleText } from "../utils/visibleText";
-import { approvalBlock, pressCounts, SCOPE, type ApprovalScope, type ApprovalStatus } from "./approval";
+import { approvalBlock, pressCounts, sameContent, SCOPE, type ApprovalScope, type ApprovalStatus } from "./approval";
 import { ApprovalFiles, type ApprovalFile } from "./ApprovalFiles";
 import { ExactText, RequestBody } from "./ApprovalText";
 import colors from "./builtInColors.module.css";
@@ -44,7 +44,10 @@ export type ApprovalCardProps = {
   expiresAt?: Date | string | number;
   /** What the decision depends on: the command, its input, where a push goes. */
   sections?: readonly ApprovalSection[];
-  /** The files it would change. Nobody can approve before every change is on the page. */
+  /**
+   * The files it would change. Nobody can approve before every change is on the page, also when the files
+   * change while the card is open.
+   */
   files?: readonly ApprovalFile[];
   /** Short facts, e.g. "Network" and "Can reach the internet". */
   details?: readonly { label: string; value: string }[];
@@ -86,13 +89,24 @@ function Expiry({ at, left }: { at: number; left: number }) {
   return <>{left > HOUR ? `Expires ${formatDateTime(new Date(at))}` : `Expires in ${formatCountdown(left)}`}</>;
 }
 
+/** A number that goes up when `value` says something else. The same content in a new object keeps it. */
+function useVersion(value: unknown): number {
+  const [known, setKnown] = useState({ value, version: 0 });
+  if (sameContent(known.value, value)) return known.version;
+  const next = { value, version: known.version + 1 };
+  setKnown(next);
+  return next.version;
+}
+
 /**
- * Tells whether a press on a button counts. The pause starts when the button can be used and has been on
- * screen for a frame, so a slow or hidden window does not use it up, and again after every press.
+ * Tells whether a press on a button counts, given when it started. The pause starts when the button can be
+ * used and has been on screen for a frame, so a slow or hidden window does not use it up. It starts over with
+ * another `version` of what the button is about, and after every press.
  */
-function usePause(usable: boolean): () => boolean {
+function usePause(usable: boolean, version: number): (startedAt: number) => boolean {
   const since = useRef<number>(undefined);
-  useEffect(() => {
+  // Before the next event, so no press falls between the new content and its pause.
+  useLayoutEffect(() => {
     since.current = undefined;
     if (!usable) return;
     let frame = requestAnimationFrame(() => {
@@ -101,11 +115,10 @@ function usePause(usable: boolean): () => boolean {
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [usable]);
-  return () => {
-    const now = performance.now();
-    if (!pressCounts(now, since.current)) return false;
-    since.current = now;
+  }, [usable, version]);
+  return (startedAt) => {
+    if (!pressCounts(startedAt, since.current)) return false;
+    since.current = performance.now();
     return true;
   };
 }
@@ -118,9 +131,9 @@ function isWriting(): boolean {
 
 /**
  * A request that needs a person's decision: what would happen, where, how far the approval reaches and
- * until when, with the command and the changes in full. Deny comes first and takes the focus. Presses in
- * the first 300 ms are ignored, so a key meant for something else decides nothing. The card always has the
- * colors AiDEX ships, whatever theme is on.
+ * until when, with the command and the changes in full. Deny comes first and takes the focus. Presses that
+ * start in the first 300 ms are ignored, so a key meant for something else decides nothing, and Approve waits
+ * again when the request says something new. The card always has the colors AiDEX ships, whatever theme is on.
  */
 export function ApprovalCard(props: ApprovalCardProps) {
   return <Request key={props.requestId} {...props} />;
@@ -151,10 +164,11 @@ function Request({
   const effectId = useId();
   const blockId = useId();
   const denyRef = useRef<HTMLButtonElement>(null);
-  const fileCount = files.length;
-  const [shownFiles, setShownFiles] = useState(0);
-  const changesShown = shownFiles === fileCount;
-  const markShown = useCallback(() => setShownFiles(fileCount), [fileCount]);
+  const filesVersion = useVersion(files);
+  const [shownVersion, setShownVersion] = useState<number>();
+  const changesShown = files.length === 0 || shownVersion === filesVersion;
+  const markShown = useCallback(() => setShownVersion(filesVersion), [filesVersion]);
+  const version = useVersion({ action, requester, effect, workspace, scope, sections, files, details, warnings, raw: raw?.text });
 
   const end = toDate(expiresAt)?.getTime();
   const left = useTimeLeft(status === "pending" ? end : undefined);
@@ -164,8 +178,21 @@ function Request({
 
   const canDeny = open && !busy;
   const canApprove = canDeny && block === null;
-  const denyCounts = usePause(canDeny);
-  const approveCounts = usePause(canApprove);
+  // Denying is safe whatever the request says by now.
+  const denyCounts = usePause(canDeny, 0);
+  const approveCounts = usePause(canApprove, version);
+
+  // A click comes when the mouse or the space bar is let go. What counts is when it went down.
+  const pressedAt = useRef<number>(undefined);
+  const startPress = () => {
+    pressedAt.current = performance.now();
+  };
+  /** When the press behind a click started. A click without one, as from a screen reader, starts as it comes. */
+  const takePress = (): number => {
+    const startedAt = pressedAt.current ?? performance.now();
+    pressedAt.current = undefined;
+    return startedAt;
+  };
 
   const focusFirst = useRef(autoFocus && open);
   useLayoutEffect(() => {
@@ -173,9 +200,11 @@ function Request({
     focusFirst.current = false;
   }, []);
 
-  // A key that is held down, perhaps since before the card appeared, is not a decision.
-  const ignoreHeldKeys = (event: KeyboardEvent) => {
-    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  const startKeyPress = (event: KeyboardEvent) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    // A key that is held down, perhaps since before the card appeared, is not a decision.
+    if (event.repeat) event.preventDefault();
+    else startPress();
   };
 
   const title = visibleText(action);
@@ -216,7 +245,7 @@ function Request({
           text={countedLines(section.prose ? visibleText(section.text) : visibleName(section.text))}
         />
       ))}
-      <ApprovalFiles files={files} onAllShown={markShown} />
+      <ApprovalFiles key={filesVersion} files={files} onAllShown={markShown} />
       {raw !== undefined ? (
         <ToolTrace label="Raw request" defaultExpanded={raw.open}>
           <ExactText title="As it was sent" text={visibleText(raw.text)} />
@@ -293,7 +322,11 @@ function Request({
           {visibleText(unavailable)}
         </p>
       ) : (
-        <div className="flex flex-wrap items-center justify-end gap-2" onKeyDownCapture={ignoreHeldKeys}>
+        <div
+          className="flex flex-wrap items-center justify-end gap-2"
+          onPointerDownCapture={startPress}
+          onKeyDownCapture={startKeyPress}
+        >
           {blockText ? (
             <p id={blockId} className="mr-auto min-w-0 flex-1 basis-60 text-warning">
               {blockText}
@@ -306,7 +339,7 @@ function Request({
             disabled={!canDeny}
             focusableWhenDisabled
             className="aria-disabled:opacity-50"
-            onClick={() => denyCounts() && onDeny()}
+            onClick={() => denyCounts(takePress()) && onDeny()}
           >
             Deny
           </Button>
@@ -316,7 +349,7 @@ function Request({
             disabled={!canApprove}
             focusableWhenDisabled
             className="aria-disabled:opacity-50"
-            onClick={() => canApprove && approveCounts() && onApprove()}
+            onClick={() => canApprove && approveCounts(takePress()) && onApprove()}
           >
             {busy ? <LoaderIcon className="animate-spin motion-reduce:animate-none" /> : null}
             {SCOPE[scope].approve}

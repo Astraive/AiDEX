@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ApprovalCard, PlanCard, QuestionCard, type ApprovalCardProps, type QuestionAnswers } from "../../../src/chat";
+import { ApprovalCard, PlanCard, QuestionCard, type ApprovalCardProps, type ApprovalFile, type Question, type QuestionAnswers } from "../../../src/chat";
 import { Button, Stack, Text } from "../../../src/primitives";
 import { Section } from "./Section";
 
@@ -48,9 +48,21 @@ const edit: ApprovalCardProps = {
   files: [{ path: "src/limit.ts", patch: PATCH }],
 };
 
+/** What the live request asks for, one after the other under the same id. */
+const COMMANDS = ["bun run --cwd packages/ui test", "rm -rf packages/ui/dist"];
+const LIMIT: ApprovalFile = { path: "src/limit.ts", patch: PATCH };
+const CHANGES: readonly (readonly ApprovalFile[])[] = [
+  [LIMIT],
+  [{ path: "src/limit.ts", patch: null, note: "The change is still being written." }],
+  [LIMIT],
+  [LIMIT, { path: "src/list.ts", patch: PATCH_TWICE }],
+  [LIMIT],
+];
+
 /** A request that appears on a button press, and what was decided about it. */
 function LiveRequest() {
   const [request, setRequest] = useState(0);
+  const [version, setVersion] = useState(0);
   const [shown, setShown] = useState<"command" | "files">();
   const [decisions, setDecisions] = useState<string[]>([]);
   const decide = (decision: string) => {
@@ -59,6 +71,7 @@ function LiveRequest() {
   };
   const ask = (kind: "command" | "files") => {
     setRequest((current) => current + 1);
+    setVersion(0);
     setShown(kind);
   };
   return (
@@ -66,13 +79,16 @@ function LiveRequest() {
       <Stack direction="row" gap={2} align="center">
         <Button onClick={() => ask("command")}>Ask to run a command</Button>
         <Button onClick={() => ask("files")}>Ask to change a file</Button>
+        <Button onClick={() => setVersion((current) => current + 1)}>Change the request</Button>
         <Text tone="muted">
           Decisions: <span data-testid="decisions">{decisions.join(", ") || "none"}</span>
         </Text>
       </Stack>
       {shown ? (
         <ApprovalCard
-          {...(shown === "command" ? run : edit)}
+          {...(shown === "command"
+            ? { ...run, sections: [{ title: "Command", text: COMMANDS[version % COMMANDS.length] }] }
+            : { ...edit, files: CHANGES[version % CHANGES.length] })}
           requestId={`live-${request}`}
           autoFocus
           onApprove={() => decide("approved")}

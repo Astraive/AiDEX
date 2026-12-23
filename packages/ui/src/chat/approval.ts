@@ -17,11 +17,21 @@ export const SCOPE: Record<ApprovalScope, { approve: string; approved: string; r
 export const SETTLE_MS = 300;
 
 /**
- * Whether a press may act. `readyAt` is when the card could first be seen, or when it was last pressed;
- * undefined means that it has not been drawn yet.
+ * Whether a press may act. `startedAt` is when the button or the key went down, not when it came up again.
+ * `readyAt` is when what the card says now could first be seen, or when the card was last pressed; undefined
+ * means that it has not been drawn yet.
  */
-export function pressCounts(now: number, readyAt: number | undefined): boolean {
-  return readyAt !== undefined && now - readyAt >= SETTLE_MS;
+export function pressCounts(startedAt: number, readyAt: number | undefined): boolean {
+  return readyAt !== undefined && startedAt - readyAt >= SETTLE_MS;
+}
+
+/** Whether two values made of texts, numbers, lists and plain objects say the same. */
+export function sameContent(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
+  const before = new Map(Object.entries(a));
+  const after = Object.entries(b);
+  return before.size === after.length && after.every(([key, value]) => before.has(key) && sameContent(before.get(key), value));
 }
 
 /** Why the request cannot be approved right now, in the order the reader should fix it. Null when it can. */
