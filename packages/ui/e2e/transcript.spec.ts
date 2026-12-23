@@ -7,10 +7,24 @@ test.use({ section: "transcript" });
 const FRAME_LIMIT = 100;
 const WHEEL_STEPS = 30;
 
-// Plain selectors: finding an element by its role takes the browser longer than a frame with 2,000 rows.
+// Two things take the browser longer than a frame with 2,000 rows, so the tests here do without them: finding
+// an element by its role, and an expectation that fails at first, for which Playwright describes the whole
+// page each time it looks. Counting elements is free of both.
 const viewport = (page: Page) => page.locator("[data-chat-viewport]");
 const row = (page: Page, id: string) => page.locator(`[data-row="${id}"]`);
 const jump = (page: Page) => page.locator('[data-slot="message-scroller"] > button');
+const expectFollowing = (page: Page, following: boolean) =>
+  expect(page.locator(`[data-chat-viewport][data-following="${following}"]`)).toHaveCount(1);
+const expectInView = (page: Page, id: string) =>
+  expect
+    .poll(() =>
+      row(page, id).evaluateAll(([element]) => {
+        const box = element?.getBoundingClientRect();
+        const view = element?.closest("[data-chat-viewport]")!.getBoundingClientRect();
+        return box !== undefined && box.bottom > view.top && box.top < view.bottom;
+      }),
+    )
+    .toBe(true);
 /** All rows are in the page, also the oldest. */
 const ready = (page: Page, count = 2000) => expect(page.locator("[data-row]")).toHaveCount(count, { timeout: 60_000 });
 
@@ -73,7 +87,7 @@ test("2,000 rows stream without a dropped frame over 100 ms", async ({ gallery: 
   };
 
   await page.reload();
-  await expect(row(page, "row-1999")).toBeVisible();
+  await expectInView(page, "row-1999");
   expect(await phase("filling in the history", () => ready(page))).toBeLessThanOrEqual(1);
   await page.getByRole("button", { name: "Stream" }).click();
   expect(await phase("streaming at the end", () => page.waitForTimeout(6000))).toBeLessThanOrEqual(1);
@@ -114,7 +128,7 @@ test.describe("the place in the transcript", () => {
     await page.getByRole("button", { name: "Stream" }).click();
     await viewport(page).hover();
     await page.mouse.wheel(0, -4000);
-    await expect(jump(page)).toBeVisible();
+    await expect(jump(page)).toHaveCount(1);
     await page.waitForTimeout(300);
     const { id, top } = await rowInView(page);
     const before = await rowCount(page);
@@ -126,7 +140,49 @@ test.describe("the place in the transcript", () => {
     await expect(jump(page)).toHaveCount(0);
     const last = await rowCount(page);
     await expect.poll(() => rowCount(page), { timeout: 20_000 }).toBeGreaterThan(last + 2);
-    await expect(viewport(page)).toHaveAttribute("data-following", "true");
+    await expectFollowing(page, true);
+  });
+
+  test("a small step up is enough to stop following", async ({ gallery: page }) => {
+    await ready(page);
+    await viewport(page).hover();
+    // Close enough to the end to still count as being there.
+    await page.mouse.wheel(0, -8);
+    await expectFollowing(page, false);
+    await page.waitForTimeout(300);
+    await expectFollowing(page, false);
+    const { id, top } = await rowInView(page);
+    await page.getByRole("button", { name: "Stream" }).click();
+    await expect.poll(() => rowCount(page), { timeout: 20_000 }).toBeGreaterThan(2004);
+    expect(Math.abs((await topOf(page, id)) - top)).toBeLessThanOrEqual(1);
+    await expect(jump(page)).toHaveCount(1);
+
+    // Back at the end, the view follows again.
+    await page.getByRole("button", { name: "Stop" }).click();
+    await viewport(page).hover();
+    await page.mouse.wheel(0, 100_000);
+    await expectFollowing(page, true);
+  });
+
+  test("a step up counts also when the end has just moved", async ({ gallery: page }) => {
+    await ready(page);
+    await page.getByRole("button", { name: "Stream" }).click();
+    const following = await viewport(page).evaluate(
+      (view) =>
+        new Promise<string | null>((resolve) => {
+          const top = view.scrollTop;
+          // Runs right after the view moved to the new end, before the browser reports that movement.
+          const observer = new MutationObserver(() => {
+            if (view.scrollTop === top) return;
+            observer.disconnect();
+            view.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+            [...document.querySelectorAll("button")].find((button) => button.textContent === "Stop")!.click();
+            setTimeout(() => resolve(view.getAttribute("data-following")), 1000);
+          });
+          observer.observe(view, { childList: true, characterData: true, subtree: true });
+        }),
+    );
+    expect(following).toBe("false");
   });
 
   test("earlier messages load above without moving the ones in view", async ({ gallery: page }) => {
@@ -139,10 +195,10 @@ test.describe("the place in the transcript", () => {
 
     // Also from the very top, where there is no row above to hold on to.
     await viewport(page).evaluate((element) => element.scrollTo({ top: 0 }));
-    await expect(page.locator("[data-row]").first()).toBeInViewport();
     const first = await page.locator("[data-row]").first().getAttribute("data-row");
+    await expectInView(page, first!);
     await ready(page, 2200);
-    await expect(row(page, first!)).toBeInViewport();
+    await expectInView(page, first!);
     await expect(page.getByRole("button", { name: "Load earlier messages" })).toHaveCount(0);
   });
 
@@ -158,14 +214,14 @@ test.describe("the place in the transcript", () => {
   });
 
   test("the scroll area opens at the end and the keyboard scrolls it", async ({ gallery: page }) => {
-    await expect(row(page, "row-1999")).toBeInViewport();
+    await expectInView(page, "row-1999");
     await ready(page);
-    await expect(row(page, "row-1999")).toBeInViewport();
+    await expectInView(page, "row-1999");
     await viewport(page).focus();
     await page.keyboard.press("Home");
-    await expect(row(page, "row-0")).toBeInViewport();
+    await expectInView(page, "row-0");
     await page.keyboard.press("End");
-    await expect(row(page, "row-1999")).toBeInViewport();
+    await expectInView(page, "row-1999");
     await expect(jump(page)).toHaveCount(0);
   });
 });

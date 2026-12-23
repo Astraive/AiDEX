@@ -18,6 +18,7 @@ import {
 import { flushSync } from "react-dom";
 import { Button } from "#components/ui/button";
 import { ArrowUpIcon, LoaderIcon } from "../icons";
+import { followEnd } from "./followEnd";
 import { firstMountedRow, nextMountedRow, rowBlocks, type RowBlock } from "./mountedRows";
 
 export type MessageScrollerHandle = {
@@ -213,7 +214,7 @@ export function MessageScroller<T>({
     return () => cancelAnimationFrame(frame);
   }, [complete, keys, start, stick]);
 
-  useLayoutEffect(() => stick.connect(viewportRef.current!), [stick]);
+  useLayoutEffect(() => followEnd(stick, viewportRef.current!), [stick]);
 
   const showRow = (key: string, align: "start" | "center" = "start") => {
     const viewport = viewportRef.current;
