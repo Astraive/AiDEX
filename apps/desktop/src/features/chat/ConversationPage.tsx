@@ -989,6 +989,7 @@ export function ConversationPage({
     anchorRef: composerRef,
     skills: extensions.skills,
     skillsLoading: extensions.skillsLoading,
+    skillsFailed: extensions.skillsFailed,
     skillsEnabled: !external,
     commands: slashCommandStates,
     onCommand: runSlashCommand,
@@ -1345,6 +1346,7 @@ export function ConversationPage({
           open={continuing}
           onClose={() => setPopup(null)}
           workspaces={workspaces.data?.workspaces ?? []}
+          workspacesError={workspaces.error?.message}
           workspaceIds={[session.data?.workspace_id, preferences.workspaceId]}
           models={agentModels}
           modelKeys={[resolved.key]}
@@ -1393,6 +1395,7 @@ export function ConversationPage({
           open={popup === "attach"}
           onClose={() => setPopup(null)}
           workspaces={workspaces.data?.workspaces ?? []}
+          workspacesError={workspaces.error?.message}
           defaultWorkspaceId={workspaceId}
           onAttach={(id, path, name) => {
             const problem = attachments.draft.addProjectFile(id, path, name);

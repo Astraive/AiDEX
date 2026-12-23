@@ -47,3 +47,11 @@ all = "warn"
 
 [workspace.dependencies]
 clap = { version = "4.5", features = ["derive"] }
+
+# The packager and its tests hash and compress whole bundles in development builds; with
+# Oh My Pi in them that takes minutes unless these are optimized.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3

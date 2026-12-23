@@ -86,7 +86,15 @@ export function AuditPanel() {
           columns={columns}
           rows={audit.rows}
           rowKey={(row) => row.cursor}
-          emptyText={audit.loading ? "Reading the audit log…" : browsing ? "No audited events on this page." : "No recent audited events."}
+          emptyText={
+            audit.error
+              ? "The audit log is unavailable."
+              : audit.loading
+                ? "Reading the audit log…"
+                : browsing
+                  ? "No audited events on this page."
+                  : "No recent audited events."
+          }
         />
         {browsing ? (
           <Stack direction="row" gap={3} align="center" justify="between">

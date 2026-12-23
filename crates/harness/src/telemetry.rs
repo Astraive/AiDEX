@@ -23,25 +23,35 @@ impl EventSink for ToolEventSink {
                 call_id,
                 tool_id,
                 risk,
+                stored_call_id,
                 ..
             } => EventKind::ToolRequested {
                 call_id,
                 tool_id,
                 risk,
+                stored_call_id,
                 summary: "native tool arguments stored in encrypted history".into(),
             },
             EventKind::ToolCompleted {
                 call_id,
                 duration_ms,
+                stored_call_id,
                 ..
             } => EventKind::ToolCompleted {
                 call_id,
                 duration_ms,
+                stored_call_id,
                 summary: "native tool completed; output in encrypted history".into(),
             },
-            EventKind::ToolFailed { call_id, code, .. } => EventKind::ToolFailed {
+            EventKind::ToolFailed {
                 call_id,
                 code,
+                stored_call_id,
+                ..
+            } => EventKind::ToolFailed {
+                call_id,
+                code,
+                stored_call_id,
                 message: "native tool failed; details in encrypted history".into(),
             },
             EventKind::ProcessStarted {

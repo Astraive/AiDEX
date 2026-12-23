@@ -174,6 +174,7 @@ impl ToolRegistry {
             ctx.scope(),
             EventKind::ToolStarted {
                 call_id: call_id.clone(),
+                stored_call_id: None,
             },
         ) {
             self.release(plan.plan_id());
@@ -197,6 +198,7 @@ impl ToolRegistry {
                     call_id,
                     duration_ms,
                     summary: output.summary.clone(),
+                    stored_call_id: None,
                 };
                 if let Err(error) = ctx.events.emit(ctx.scope(), completed) {
                     warnings.push(format!("tool.completed was not recorded: {error}"));
@@ -209,6 +211,7 @@ impl ToolRegistry {
                     call_id,
                     code: error.reason().to_owned(),
                     message: text::bounded(&error.to_string(), MAX_FAILURE_MESSAGE),
+                    stored_call_id: None,
                 };
                 // The failure is returned either way; a lost event cannot be retried.
                 let _ = ctx.events.emit(ctx.scope(), failed);

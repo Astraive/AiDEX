@@ -4,6 +4,7 @@
   list-style: none;
   color: var(--aidex-color-text-secondary);
   font-family: var(--aidex-font-mono);
+  font-variant-ligatures: none;
   font-size: var(--aidex-text-xs);
   line-height: var(--aidex-leading-sm);
 }
@@ -46,5 +47,5 @@
 }
 
 .accent .text {
-  color: var(--aidex-color-accent);
+  color: var(--aidex-color-accent-text);
 }

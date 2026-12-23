@@ -110,7 +110,7 @@
   flex: none;
   place-items: center;
   width: var(--aidex-icon-md);
-  color: var(--aidex-color-accent);
+  color: var(--aidex-color-accent-text);
 }
 
 .indicator[data-unchecked] {

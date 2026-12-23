@@ -19,15 +19,6 @@ export type PageId =
   | "remote"
   | "settings";
 
-/**
- * Pages whose whole content is sample data because their backend has not landed; the shell labels
- * them with a "Sample data" badge. None is left. What is not live yet says so where it appears:
- * Settings → Drive labels its host cleanup report as a sample (#28), actions without a backend show
- * a "Preview" toast, and Remote access (#29) says it is coming soon. Review changes shows the live
- * Checkpoints page until AiDEX Core exposes workspace diffs.
- */
-export const samplePages: ReadonlySet<PageId> = new Set<PageId>();
-
 /** `tab` selects a section within a page; `id` names the record a page shows (workspace, conversation, agent, model). */
 export type Route = { page: PageId; tab?: string; id?: string };
 

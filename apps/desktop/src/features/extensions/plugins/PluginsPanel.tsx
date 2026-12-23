@@ -43,8 +43,8 @@ export function PluginsPanel({ selectedId, onSelect }: Props) {
 
   const list =
     plugins.length === 0 ? (
-      listing.loading || listing.error ? (
-        listing.error ? null : <Text tone="muted">Loading plugins…</Text>
+      listing.data === undefined || listing.error ? (
+        !listing.loading || listing.error ? null : <Text tone="muted">Loading plugins…</Text>
       ) : (
         <EmptyState
           icon={<PuzzleIcon />}

@@ -3,6 +3,7 @@ import { ChatIcon, FolderIcon, PlusCircleIcon } from "@aidex/ui/icons";
 import { Text } from "@aidex/ui/primitives";
 import { useNavigation } from "../app/providers/navigation";
 import { usePreferences } from "../app/providers/preferences";
+import { readEmpty } from "../hooks/emptyRead";
 import { useRpc } from "../hooks/useRpc";
 import { SectionSidebar } from "./SectionSidebar";
 import { useShell } from "./shell";
@@ -35,9 +36,8 @@ export function HomeSidebar() {
             }}
           />
         ))}
-        {!workspaces.loading && !workspaces.data?.workspaces.length && (
-          <Text tone="muted">No projects added.</Text>
-        )}
+        {workspaces.error && <Text tone="muted">Projects could not be read: {workspaces.error.message}</Text>}
+        {readEmpty(workspaces, (data) => data.workspaces) && <Text tone="muted">No projects added.</Text>}
         <SidebarItem
           label="Add workspace"
           icon={<PlusCircleIcon />}
@@ -45,6 +45,7 @@ export function HomeSidebar() {
         />
       </SidebarSection>
       <SidebarSection title="Recent chats">
+        {sessions.error && <Text tone="muted">Chats could not be read: {sessions.error.message}</Text>}
         {sessions.data?.sessions
           .filter((s) => !s.locked)
           .slice(0, 7)

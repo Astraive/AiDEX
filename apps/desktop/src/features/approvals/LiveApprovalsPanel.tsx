@@ -6,6 +6,7 @@ import { call } from "@aidex/client/rpc";
 import { ErrorKind, toAidexError } from "@aidex/client/errors";
 import type { Approval, ApprovalStatus } from "@aidex/client/dto/sessions";
 import { useToast } from "../../app/providers/toast";
+import { describeApproval } from "../../lib/approvalDescriptions";
 import { useRpc } from "../../hooks/useRpc";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
@@ -80,7 +81,8 @@ export function LiveApprovalsPanel({ version, onChanged }: Props) {
     decisionFocus.begin(approval.id);
     try {
       await call("approval.respond", approvalDecision(approval, approved, crypto.randomUUID()));
-      notify(approved ? `Approved ${approval.tool_name} once.` : `Denied ${approval.tool_name}.`);
+      const { action } = describeApproval(approval);
+      notify(approved ? `Approved once: ${action}.` : `Denied: ${action}.`);
     } catch (caught) {
       decisionFocus.cancel();
       setError(toAidexError(caught).message);

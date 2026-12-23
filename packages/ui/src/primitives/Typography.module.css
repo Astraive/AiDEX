@@ -70,7 +70,7 @@
 }
 
 .accent {
-  color: var(--aidex-color-accent);
+  color: var(--aidex-color-accent-text);
 }
 
 .start {

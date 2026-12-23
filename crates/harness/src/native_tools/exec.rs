@@ -128,6 +128,7 @@ impl NativeEngine {
             &run.session_id,
             EventKind::ToolStarted {
                 call_id: plan.call_id.clone(),
+                stored_call_id: None,
             },
         );
         let started = Instant::now();
@@ -146,6 +147,7 @@ impl NativeEngine {
                         call_id: plan.call_id.clone(),
                         duration_ms: started.elapsed().as_millis() as u64,
                         summary: "native tool completed; output in encrypted history".into(),
+                        stored_call_id: None,
                     },
                 );
                 content
@@ -157,6 +159,7 @@ impl NativeEngine {
                         call_id: plan.call_id.clone(),
                         code: "extension_tool_failed".into(),
                         message: "native tool failed; details in encrypted run history".into(),
+                        stored_call_id: None,
                     },
                 );
                 format!(

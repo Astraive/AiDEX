@@ -199,12 +199,14 @@ pub(crate) fn import_v1_body(body: &str) -> Result<(EventScope, EventKind), Even
         } => EventKind::ApprovalDenied {
             approval_id: id(approval_id)?,
             reason: None,
+            stored_call_id: None,
         },
         V1Kind::ApprovalResolved {
             approval_id,
             decision: LegacyApprovalDecision::Expired,
         } => EventKind::ApprovalExpired {
             approval_id: id(approval_id)?,
+            stored_call_id: None,
         },
         V1Kind::ApprovalResolved {
             approval_id,

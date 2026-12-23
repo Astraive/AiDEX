@@ -101,7 +101,7 @@ export function ModelInventory({ localOnly = false }: { localOnly?: boolean }) {
           );
         })}
       </List>
-      {!catalog.loading && !listed.length && (
+      {!catalog.loading && catalog.modelList && !listed.length && (
         <Text tone="muted">
           {localOnly
             ? status?.state === "starting"

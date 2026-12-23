@@ -72,7 +72,7 @@ export function PresetStep({ presets, drivers, runtimesNotice, onPreset, onRunti
             ))}
           </Grid>
         ) : (
-          <Text tone="muted">No providers match.</Text>
+          <Text tone="muted">{presets.length ? "No providers match." : "The provider list is not available."}</Text>
         )}
       </Stack>
       {category === "all" && (

@@ -1,0 +1,76 @@
+.terminal {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--aidex-color-border);
+  border-radius: var(--aidex-radius-md);
+  background: var(--aidex-color-surface-raised);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--aidex-space-2);
+  min-height: var(--aidex-row-sm);
+  padding: 0 var(--aidex-space-1) 0 var(--aidex-space-3);
+  border-bottom: 1px solid var(--aidex-color-border-subtle);
+  color: var(--aidex-color-text-muted);
+  font-size: var(--aidex-text-xs);
+}
+
+.headerIcon {
+  display: inline-flex;
+  flex: none;
+}
+
+.headerIcon svg {
+  width: var(--aidex-icon-sm);
+  height: var(--aidex-icon-sm);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--aidex-space-1);
+}
+
+.body {
+  margin: 0;
+  padding: var(--aidex-space-3) var(--aidex-space-3-5);
+  overflow-x: auto;
+  color: var(--aidex-color-text-secondary);
+  font: var(--aidex-text-code) / var(--aidex-code-line-height) var(--aidex-font-mono);
+  font-variant-ligatures: none;
+}
+
+.body:focus-visible {
+  outline-offset: -2px;
+}
+
+/* min-height keeps blank output lines visible. */
+.line {
+  display: block;
+  min-height: var(--aidex-code-line-height);
+}
+
+.command {
+  color: var(--aidex-color-text);
+}
+
+.prompt {
+  color: var(--aidex-color-accent-text);
+  user-select: none;
+}
+
+.error {
+  color: var(--aidex-color-danger);
+}

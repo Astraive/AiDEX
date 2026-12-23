@@ -1,18 +1,15 @@
 import { KeyValueList, MediaItem, Meter, Notice, SectionHeader } from "@aidex/ui/components";
-import { EjectIcon, HardDriveIcon, RefreshIcon, ShieldCheckIcon } from "@aidex/ui/icons";
+import { HardDriveIcon, RefreshIcon, ShieldCheckIcon } from "@aidex/ui/icons";
 import { Button, Card, IconBadge, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
 import { removableLabels } from "@aidex/client/dto/drive";
 import { formatBytes, UNKNOWN } from "@aidex/client/format";
 import { useNavigation } from "../../app/providers/navigation";
-import { useToast } from "../../app/providers/toast";
 import { useDriveReport } from "../../hooks/useCoreReports";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { driveSourceLabels } from "../system/labels";
-import { ResidueCleanup } from "./ResidueCleanup";
 
-/** The session's AiDEX drive: live identity, health, capacity, and migration advice; integrity is in Updates, eject is planned. */
+/** The session's AiDEX drive: live identity, health, capacity, and migration advice; integrity is in Updates. */
 export function DrivePanel() {
-  const notify = useToast();
   const { replace } = useNavigation();
   const drive = useDriveReport();
   const report = drive.data;
@@ -51,16 +48,6 @@ export function DrivePanel() {
                   {healthIndicator}
                   <Button variant="ghost" size="md" icon={<RefreshIcon />} onClick={drive.refetch}>
                     Refresh
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="md"
-                    icon={<EjectIcon />}
-                    onClick={() =>
-                      notify("Preview: safe eject (checkpoint sessions, stop AiDEX Core, clean up) arrives with the cleanup service.")
-                    }
-                  >
-                    Safe eject
                   </Button>
                 </Stack>
               }
@@ -126,7 +113,6 @@ export function DrivePanel() {
           you install before it is used.
         </Text>
       </section>
-      <ResidueCleanup />
     </Stack>
   );
 }
