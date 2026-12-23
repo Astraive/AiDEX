@@ -4,6 +4,7 @@ Developer and CI tool for portable bundles. It is never shipped inside a bundle.
 
 ```sh
 cargo run --locked -p aidex-packager -- build --target windows-x64 --out dist
+cargo run --locked -p aidex-packager -- fetch-runtime --target windows-x64      # once, then `build --omp`
 cargo run -p aidex-packager -- install --bundle dist/aidex-0.1.0-windows-x64.zip --drive H:\
 cargo run -p aidex-packager -- --json smoke --archive dist/aidex-0.1.0-windows-x64.zip --work <empty dir>
 cargo run -p aidex-packager -- keygen --name dev --out ~/.aidex-dev-keys
@@ -11,7 +12,8 @@ cargo run -p aidex-packager -- sign --key ~/.aidex-dev-keys/dev.key dist/aidex-0
 cargo run -p aidex-packager -- verify --trust-key ~/.aidex-dev-keys/dev.pub.json dist/aidex-0.1.0-windows-x64.zip
 ```
 
-- `build --target <t> [--out dist] [--triple <triple>] [--target-dir <dir>] [--manifest-path <Cargo.toml>] [--desktop <path>] [--installer <path>] [--trust-key <file.pub.json>]...`: `cargo build --release --locked` of `aidex`, `aidexd`, `aidex-sandbox-exec`, and `aidex-launcher` with the packaging flags (static CRT and `/Brepro` on Windows, remapped source paths, stripped symbols, `SOURCE_DATE_EPOCH`), license collection from `cargo metadata`, a CycloneDX 1.5 SBOM (`docs/sbom.cdx.json` in the bundle, role `doc`, also written as `dist/aidex-<version>-<target>.cdx.json`), `bundle.json`, full verification, a deterministic `.zip`/`.tar.gz`, and `SHA256SUMS` entries for the archive and the SBOM. `--trust-key` bakes extra public keys into the binaries (`AIDEX_BUILD_TRUSTED_KEYS`, compile time; without it the variable is removed from the build environment). Reports file counts, sizes, digests, SBOM components, baked keys, and timings. The bundle is **not** signed by `build`.
+- `build --target <t> [--out dist] [--triple <triple>] [--target-dir <dir>] [--manifest-path <Cargo.toml>] [--desktop <path>] [--installer <path>] [--omp [--runtime-cache <dir>]] [--trust-key <file.pub.json>]...`: `cargo build --release --locked` of `aidex`, `aidexd`, `aidex-sandbox-exec`, and `aidex-launcher` with the packaging flags (static CRT and `/Brepro` on Windows, remapped source paths, stripped symbols, `SOURCE_DATE_EPOCH`), license collection from `cargo metadata`, a CycloneDX 1.5 SBOM (`docs/sbom.cdx.json` in the bundle, role `doc`, also written as `dist/aidex-<version>-<target>.cdx.json`), `bundle.json`, full verification, a deterministic `.zip`/`.tar.gz`, and `SHA256SUMS` entries for the archive and the SBOM. `--trust-key` bakes extra public keys into the binaries (`AIDEX_BUILD_TRUSTED_KEYS`, compile time; without it the variable is removed from the build environment). Reports file counts, sizes, digests, SBOM components, baked keys, and timings. The bundle is **not** signed by `build`. `--omp` adds the locked Oh My Pi release from the runtime cache (`runtime/omp/omp[.exe]` with role `agent`, `licenses/omp/`, license and SBOM entries); every cached file is checked against the lock before anything is compiled or written, and again after it was copied. `build` never downloads it.
+- `fetch-runtime (--target <platform>... | --all) [--cache target/runtime-cache]`: the executables and license texts named in [`omp.lock.json`](../../portable/toolchains/README.md) into `<cache>/omp/<version>/`, through the system's `curl` (https only). A download is written under a temporary name and renamed only when its size and SHA-256 match; anything else is deleted and reported. Files that already match are not downloaded again.
 - `keygen --out <dir> [--name dev]`: a development/CI Ed25519 key pair, `<name>.key` (secret, 0600 on Unix, never overwritten) and `<name>.pub.json`. Never a release key.
 - `sign --key <file.key> <archive|dir>`: writes `bundle.sig` (a directory) or rewrites the archive with it deterministically and updates its `SHA256SUMS` line.
 - `verify [--trust-key <file.pub.json>]... [--allow-unsigned] <archive|dir>`: `SHA256SUMS` (when next to the archive), every file, the signature against the built-in keys plus `--trust-key`, and the SBOM.
@@ -27,6 +29,7 @@ See [`portable/packaging/README.md`](../../portable/packaging/README.md) for the
 
 - Builds the host's own targets only; cross-compilation is untested.
 - Does not build or sign the Tauri apps; `--desktop`/`--installer` copy prebuilt artifacts and refuse symbolic links.
+- `fetch-runtime` needs `curl` (part of Windows 10 and later, macOS, and most Linux distributions).
 - No provenance attestation (SLSA/in-toto) and no signing of the Tauri apps or OS-level code signing (Authenticode, notarization).
 - The smoke's host-residue check lists the top level of the watched directories only; it does not detect writes inside existing directories or changes to existing entries. On macOS, three OS-managed directories skip new state in Apple's `com.apple.` namespace (below); every other new entry, including unrelated and AiDEX names, is audited. File types are captured with the snapshot without following symlinks; unreadable types are never excluded. The audit identifies new entries under these rules; it does not attribute every host write to a process or prove the absence of host writes.
 
