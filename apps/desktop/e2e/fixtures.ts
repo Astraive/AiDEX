@@ -107,6 +107,8 @@ const staysTheSame = (page: Page): Promise<boolean> =>
     });
     observer.observe(document, { childList: true, characterData: true, subtree: true });
     await new Promise((resolve) => setTimeout(resolve, 150));
+    // Not longer than this: a page that shows a run reads it again every 250 ms.
+    const isQuiet = host?.calls.length === calls;
     // Its turn comes after the work that waits, which a slow machine has not done by now.
     await new Promise((resolve) => requestIdleCallback(resolve, { timeout: 2000 }));
     observer.disconnect();
@@ -117,7 +119,7 @@ const staysTheSame = (page: Page): Promise<boolean> =>
       [...document.querySelectorAll("diffs-container")].some(
         ({ shadowRoot }) => !shadowRoot?.querySelector("[data-line]"),
       );
-    return host?.pending() === 0 && host.calls.length === calls && !hasChanged && !isLoading;
+    return host?.pending() === 0 && isQuiet && !hasChanged && !isLoading;
   });
 
 /** Goes through the launch screens to the workspace, whatever they ask for on this drive. */
