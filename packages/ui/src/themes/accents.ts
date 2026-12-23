@@ -1,4 +1,5 @@
 import { contrastRatio, mix, parseHex, toHex, type Rgba } from "../tokens/contrast";
+import { BLACK, TEXT_CONTRAST, WHITE } from "./readable";
 
 /** Accent presets. Each keeps the dark `--aidex-color-on-accent` text of the built-in themes. */
 export const accentPresets = [
@@ -12,11 +13,6 @@ export const accentPresets = [
 
 export const DEFAULT_ACCENT = accentPresets[0].value;
 
-/** WCAG AA for text. */
-export const TEXT_CONTRAST = 4.5;
-
-const BLACK: Rgba = [0, 0, 0, 1];
-const WHITE: Rgba = [255, 255, 255, 1];
 /** The built-in `on-accent` first. A few mid-tone accents take neither that nor white, but do take black. */
 const ON_ACCENT: readonly Rgba[] = [parseHex("#04111d")!, WHITE, BLACK];
 

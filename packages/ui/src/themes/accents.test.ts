@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { contrastRatio, parseHex, resolveColor } from "../tokens/contrast";
 import { block, read } from "../tokens/stylesheets";
-import { DEFAULT_ACCENT, TEXT_CONTRAST, accentHover, accentPresets, applyAccent, textOnAccent } from "./accents";
+import { DEFAULT_ACCENT, accentHover, accentPresets, applyAccent, textOnAccent } from "./accents";
+import { TEXT_CONTRAST } from "./readable";
 
 const TOKENS = new Map(block(read(join(fileURLToPath(new URL("..", import.meta.url)), "tokens", "tokens.css")), ":root").declarations);
 
