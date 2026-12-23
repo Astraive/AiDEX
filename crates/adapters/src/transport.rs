@@ -3,14 +3,64 @@ use aidex_core::CancelToken;
 use aidex_native_sessions::RuntimeError;
 use aidex_sandbox::ManagedProcess;
 use serde_json::Value;
-use std::{collections::VecDeque, thread, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 pub(crate) const MAX_FRAME: usize = 1024 * 1024;
+/// How long a launch may stay silent before it is stopped. There is no limit
+/// on its whole length: a long build or a large change is ordinary work. A
+/// command the agent runs can be quiet for minutes, so this is well above the
+/// five OMP gives a command unless the agent asks for more.
+pub(crate) const IDLE_LIMIT: Duration = Duration::from_secs(600);
+/// Notices a launch that went silent: no protocol output and no input for
+/// `limit`. Shared by the thread that reads it and its watcher.
+pub(crate) struct Idle {
+    limit: Duration,
+    since: Mutex<Instant>,
+    /// Stays set, so whoever looks later sees why the process was stopped.
+    over: AtomicBool,
+}
+impl Idle {
+    pub fn new(limit: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
+            since: Mutex::new(Instant::now()),
+            over: AtomicBool::new(false),
+        })
+    }
+    fn reset(&self) {
+        *self.since.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+    pub fn over(&self) -> bool {
+        let silent = self
+            .since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .elapsed();
+        if silent >= self.limit {
+            self.over.store(true, Ordering::SeqCst);
+        }
+        self.over.load(Ordering::SeqCst)
+    }
+}
 /// Protocol output one launch may produce. The process capture buffer gets
 /// the same size: output the reader has not taken yet (a vendor replaying a
 /// long history while the reader parses) must not be dropped as truncated.
 pub(crate) const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 pub(crate) struct Transport {
-    pub process: std::sync::Arc<ManagedProcess>,
+    pub process: Arc<ManagedProcess>,
+    idle: Arc<Idle>,
+    /// Bytes of output the launch may produce in total.
+    limit: u64,
+    /// What a line that is no frame means, for a vendor that says some things
+    /// in plain text.
+    text: fn(&[u8]) -> Option<RuntimeError>,
     pending: Vec<u8>,
     frames: VecDeque<Value>,
     total: u64,
@@ -23,9 +73,16 @@ pub(crate) struct Transport {
 /// Stderr kept for diagnostics; never returned or logged.
 const STDERR_SAMPLE: usize = 16 * 1024;
 impl Transport {
-    pub fn new(process: ManagedProcess, secrets: Vec<zeroize::Zeroizing<String>>) -> Self {
+    pub fn new(
+        process: ManagedProcess,
+        secrets: Vec<zeroize::Zeroizing<String>>,
+        idle: Arc<Idle>,
+    ) -> Self {
         Self {
-            process: std::sync::Arc::new(process),
+            process: Arc::new(process),
+            idle,
+            limit: MAX_OUTPUT as u64,
+            text: |_| None,
             pending: vec![],
             frames: VecDeque::new(),
             total: 0,
@@ -35,6 +92,18 @@ impl Transport {
             stderr_truncated: false,
         }
     }
+    /// Do not bound the output of the whole launch, only what waits to be read
+    /// and each frame: for a vendor that repeats a running command's output as
+    /// it grows, so that a long run may well pass any total.
+    pub fn without_total_limit(mut self) -> Self {
+        self.limit = u64::MAX;
+        self
+    }
+    /// Fail with what `meaning` finds in a line that is no frame.
+    pub fn with_text(mut self, meaning: fn(&[u8]) -> Option<RuntimeError>) -> Self {
+        self.text = meaning;
+        self
+    }
     pub fn send(&self, value: Value) -> Result<(), RuntimeError> {
         let mut bytes = serde_json::to_vec(&value)
             .map_err(|_| error("protocol_error", "Invalid outgoing protocol frame"))?;
@@ -42,6 +111,7 @@ impl Transport {
             return Err(error("output_limit", "Protocol input exceeds limit"));
         }
         bytes.push(b'\n');
+        self.idle.reset();
         self.process
             .write_stdin(&bytes)
             .map_err(|_| error("process_closed", "Runtime input closed"))
@@ -81,8 +151,11 @@ impl Transport {
         self.stderr.extend_from_slice(&output.stderr.bytes[..kept]);
         self.stderr_truncated |= kept < output.stderr.bytes.len();
         drop(zeroize::Zeroizing::new(output.stderr.bytes));
+        if !output.stdout.bytes.is_empty() {
+            self.idle.reset();
+        }
         self.total = self.total.saturating_add(output.stdout.bytes.len() as u64);
-        if output.stdout.truncated || self.total > MAX_OUTPUT as u64 {
+        if output.stdout.truncated || self.total > self.limit {
             self.stop();
             return Err(error(
                 "output_limit",
@@ -106,7 +179,8 @@ impl Transport {
             }
             let frame: Value = serde_json::from_slice(line).map_err(|_| {
                 self.stop();
-                error("protocol_error", "Malformed runtime protocol frame")
+                (self.text)(line)
+                    .unwrap_or_else(|| error("protocol_error", "Malformed runtime protocol frame"))
             })?;
             if !frame.is_object() {
                 self.stop();
@@ -120,6 +194,13 @@ impl Transport {
         }
         if !self.frames.is_empty() {
             return Ok(true);
+        }
+        if self.idle.over() {
+            self.stop();
+            return Err(error(
+                "idle_timeout",
+                "The runtime sent nothing for too long and was stopped",
+            ));
         }
         if !self.process.is_running() {
             let exit = self.process.try_wait().ok().flatten();
@@ -142,6 +223,9 @@ impl Transport {
         }
         Ok(false)
     }
+    /// Stop the vendor and everything it started, also a command it runs in a
+    /// session of its own. After the vendor ended by itself, this stops what
+    /// it left running.
     pub fn stop(&self) {
         let _ = self.process.kill_tree();
         let _ = self.process.wait_timeout(Duration::from_secs(5));
@@ -150,6 +234,11 @@ impl Transport {
     /// frames (a value split across streamed fragments).
     pub fn scrub_text(&self, text: String) -> String {
         scrub_text(text, &self.secrets)
+    }
+    /// Scrub a frame put together from encoded parts, which hid its text from
+    /// the scrubbing each line gets.
+    pub fn scrub_frame(&self, frame: Value) -> Value {
+        scrub(frame, &self.secrets)
     }
     /// Also scrub these values from later frames: a credential the vendor
     /// refreshed after launch. Values already scrubbed are kept.

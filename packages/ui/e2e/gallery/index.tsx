@@ -1,3 +1,4 @@
+import { lazy, Suspense, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { Container, Grid, Stack } from "../../src/primitives";
 import { Current } from "./Current";
@@ -6,16 +7,34 @@ import { Pinned } from "./Pinned";
 import { Settings } from "./Settings";
 import { Vendored } from "./Vendored";
 
-createRoot(document.getElementById("root")!).render(
+/** Pages for one part of the package, opened by their address, e.g. `/#chat`; the rest share the first one. */
+const pages: Record<string, ComponentType> = {
+  "#chat": lazy(() => import("./chat/Chat")),
+  "#transcript": lazy(() => import("./chat/Transcript")),
+};
+const Page = pages[location.hash];
+
+createRoot(document.getElementById("root")!, {
+  // An error that a component handles by itself is not a failure of the page.
+  onCaughtError: () => {},
+}).render(
   <Container size="lg">
     <Stack gap={5}>
       <Settings />
-      <Grid columns={2} gap={6}>
-        <Current />
-        <Vendored />
-      </Grid>
-      <Data />
-      <Pinned />
+      {Page ? (
+        <Suspense>
+          <Page />
+        </Suspense>
+      ) : (
+        <>
+          <Grid columns={2} gap={6}>
+            <Current />
+            <Vendored />
+          </Grid>
+          <Data />
+          <Pinned />
+        </>
+      )}
     </Stack>
   </Container>,
 );

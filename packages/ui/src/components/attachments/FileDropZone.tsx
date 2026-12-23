@@ -13,7 +13,6 @@ import {
 } from "react";
 import { DropOverlay } from "./DropOverlay";
 import { useFileDrop } from "./useFileDrop";
-import styles from "./FileDropZone.module.css";
 
 /** True inside a `FileDropZone`: a `Composer` there leaves drops to the zone. */
 export const FileDropZoneContext = createContext(false);
@@ -141,7 +140,7 @@ export function FileDropZone({
 
   return (
     <FileDropZoneContext.Provider value>
-      <div ref={zoneRef} className={styles.zone} data-aidex-drop-zone="" {...handlers}>
+      <div ref={zoneRef} className="contents" data-aidex-drop-zone="" {...handlers}>
         {children}
         {active && style ? (
           <DropOverlay

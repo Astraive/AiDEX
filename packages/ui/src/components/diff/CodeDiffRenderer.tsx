@@ -19,6 +19,7 @@ export type CodeDiffRendererProps = {
  *   it inherits that from the page instead of asking the computer.
  * - Changed rows show the diff tokens as they are; the library would mix them with the background again.
  * - Changed words have a stronger fill, so they are set in the plain text color to stay readable.
+ * - The note on a missing line break at the end of a file is as easy to read as the code.
  * - Our header replaces the library's, and long lines wrap so no inner scroller needs keyboard focus.
  * - Classic +/- indicators keep additions and deletions distinguishable without color.
  * - Hunk separators show line ranges; the library's expand controls are mouse-only, so they stay off.
@@ -29,6 +30,8 @@ const BASE_OPTIONS = {
   unsafeCSS: `
     [data-line-type^="change-"] { --mix-light: 0%; --mix-dark: 0%; }
     [data-diff-span], [data-diff-span] * { color: var(--aidex-color-text); }
+    [data-no-newline] { padding-inline-start: 2ch; }
+    [data-no-newline] span { color: var(--aidex-color-text-secondary); opacity: 1; }
   `,
   preferredHighlighter: "shiki-js",
   disableFileHeader: true,

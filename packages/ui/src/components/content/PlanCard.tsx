@@ -1,20 +1,19 @@
 "use client";
 
+import { cn } from "cn";
 import { useId, useMemo, useState, type ComponentPropsWithRef, type ReactNode } from "react";
+import { Button } from "#components/ui/button";
 import { CheckIcon, ChevronDownIcon } from "../../icons/interface";
 import { ClipboardCheckIcon } from "../../icons/system";
-import { Badge, type BadgeTone } from "../../primitives/Badge";
-import { cx } from "../../utils/cx";
 import { Markdown, type MarkdownCodeBlock } from "./Markdown";
 import { planLineCount, planPreview, splitPlanMarkdown } from "./planText";
-import styles from "./PlanCard.module.css";
 
 export type PlanStatus = "active" | "superseded" | "completed";
 
-const STATUS: Record<PlanStatus, { label: string; tone: BadgeTone }> = {
-  active: { label: "Active", tone: "accent" },
-  completed: { label: "Completed", tone: "success" },
-  superseded: { label: "Superseded", tone: "neutral" },
+const STATUS: Record<PlanStatus, { label: string; tone: string }> = {
+  active: { label: "Active", tone: "text-accent-text" },
+  completed: { label: "Completed", tone: "text-success" },
+  superseded: { label: "Superseded", tone: "text-muted-foreground" },
 };
 
 export type PlanCardProps = Omit<ComponentPropsWithRef<"article">, "children" | "title"> & {
@@ -42,8 +41,8 @@ export type PlanCardProps = Omit<ComponentPropsWithRef<"article">, "children" | 
 };
 
 /**
- * A proposed plan: "Plan" label, title, status badge, the plan rendered with `Markdown`, and
- * actions. Long plans show a preview with "Show full plan".
+ * A proposed plan: its title and status, the plan itself, and what to do with it. Long plans show the
+ * first lines and open with "Show full plan".
  */
 export function PlanCard({
   markdown,
@@ -79,55 +78,51 @@ export function PlanCard({
     if (expanded === undefined) setInternal(next);
     onExpandedChange?.(next);
   };
-  const statusInfo = STATUS[status];
 
   return (
     <article
       aria-labelledby={titleId}
+      data-slot="plan-card"
       data-status={status}
-      className={cx(styles.card, status === "superseded" && styles.superseded, className)}
+      // A replaced plan stays readable but steps back.
+      className={cn("min-w-0 overflow-hidden rounded-xl border bg-card text-sm", status === "superseded" && "border-dashed", className)}
       {...props}
     >
-      <header className={styles.header}>
-        <Badge tone="neutral" size="sm" icon={<ClipboardCheckIcon />} className={styles.kind}>
-          Plan
-        </Badge>
-        <Title id={titleId} className={styles.title}>
+      <header className="flex min-h-(--aidex-row-md) min-w-0 items-center gap-2 border-b border-(--aidex-color-border-subtle) py-2 pr-2 pl-4">
+        <ClipboardCheckIcon size={16} className="shrink-0 text-muted-foreground" />
+        <Title id={titleId} className="m-0 min-w-0 flex-1 truncate text-sm font-semibold">
+          <span className="sr-only">Plan: </span>
           {title ?? parts.title ?? "Proposed plan"}
         </Title>
-        <Badge
-          tone={statusInfo.tone}
-          size="sm"
-          icon={status === "completed" ? <CheckIcon /> : undefined}
-          className={styles.status}
-        >
-          {statusInfo.label}
-        </Badge>
-        {headerActions ? <div className={styles.headerActions}>{headerActions}</div> : null}
+        <span className={cn("inline-flex shrink-0 items-center gap-1 pr-2 text-xs font-medium", STATUS[status].tone)}>
+          {status === "completed" ? <CheckIcon size={14} /> : null}
+          {STATUS[status].label}
+        </span>
+        {headerActions ? <div className="flex shrink-0 items-center gap-1">{headerActions}</div> : null}
       </header>
       {parts.body ? (
-        <div id={bodyId} className={cx(styles.body, collapsed && styles.collapsed)}>
-          <Markdown
-            source={collapsed ? preview : parts.body}
-            headingLevelOffset={titleLevel}
-            onOpenLink={onOpenLink}
-            codeBlockActions={codeBlockActions}
-          />
+        <div className={cn("px-4 pt-3 pb-4", status === "superseded" && "text-muted-foreground")}>
+          {/* The preview fades out at the end; the button below says in words that there is more. */}
+          <div id={bodyId} className={cn("min-w-0", collapsed && "mask-b-from-60%")}>
+            <Markdown
+              source={collapsed ? preview : parts.body}
+              // The heading that became the title is not in the body, so what was under it starts there.
+              headingLevelOffset={parts.title === null ? titleLevel : titleLevel - 1}
+              onOpenLink={onOpenLink}
+              codeBlockActions={codeBlockActions}
+            />
+          </div>
+          {canCollapse ? (
+            <Button variant="ghost" size="sm" className="mt-1 -ml-2.5" aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
+              {open ? "Show less" : "Show full plan"}
+              <ChevronDownIcon className={cn("transition-transform", open && "rotate-180")} />
+            </Button>
+          ) : null}
         </div>
       ) : null}
-      {parts.body && canCollapse ? (
-        <button
-          type="button"
-          className={styles.toggle}
-          aria-expanded={open}
-          aria-controls={bodyId}
-          onClick={toggle}
-        >
-          {open ? "Show less" : "Show full plan"}
-          <ChevronDownIcon size={16} className={cx(styles.toggleIcon, open && styles.toggleIconOpen)} />
-        </button>
+      {actions ? (
+        <footer className="flex flex-wrap items-center gap-2 border-t border-(--aidex-color-border-subtle) px-4 py-3">{actions}</footer>
       ) : null}
-      {actions ? <div className={styles.actions}>{actions}</div> : null}
     </article>
   );
 }

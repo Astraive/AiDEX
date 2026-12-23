@@ -2167,6 +2167,19 @@ fn a_parked_launch_awaits_its_decision_only_while_its_process_lives() {
     );
 }
 #[test]
+fn a_parked_approval_nobody_answers_is_released_after_the_idle_limit() {
+    let (_dir, manager, request) = setup(Driver::Acp, "approval");
+    let manager = manager.with_idle_limit(Duration::from_secs(5));
+    let executor = manager.executors().unwrap().remove(0);
+    pause_for_approval(&executor, &request, &CancelToken::new());
+    assert!(executor.awaits_decision(&request.run_id));
+    wait_until("the silent launch is released", || {
+        manager.parked_runs() == 0 && manager.temporary_homes() == 0
+    });
+    assert!(!executor.awaits_decision(&request.run_id));
+    assert!(manager.process_registry().is_empty());
+}
+#[test]
 fn releasing_parked_approvals_removes_their_homes_before_it_returns() {
     let (_dir, manager, mut request) = setup(Driver::Acp, "approval");
     let executor = manager.executors().unwrap().remove(0);

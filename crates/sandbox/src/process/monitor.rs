@@ -10,7 +10,7 @@ use std::{
 use super::{ExitStatusInfo, KillReason, ProcessShared, Stream};
 use crate::{
     SandboxError,
-    backend::{self, WATCHDOG_INTERVAL, Watchdog},
+    backend::{self, Reach, WATCHDOG_INTERVAL, Watchdog},
     helper::protocol::{self, FailureSniff, HELPER_FAILURE_EXIT, READY_FRAME},
 };
 
@@ -34,7 +34,7 @@ pub(crate) fn run_monitor(
     shared: Arc<ProcessShared>,
     launched: SyncSender<Result<LaunchedPipes, SandboxError>>,
 ) {
-    let mut child = match backend::launch(&shared.plan) {
+    let mut child = match backend::launch(&shared.plan, &shared.id) {
         Ok(launch) => {
             let _ = shared.tree.set(launch.tree);
             launch.child
@@ -56,11 +56,11 @@ pub(crate) fn run_monitor(
     drop(launched);
     // Honour a kill requested while the helper was starting (or a vanished caller).
     if !delivered || shared.kill_requested() {
-        let _ = shared.kill_tree_now();
+        let _ = shared.kill_now(Reach::Tree);
     }
     let status = child.wait();
-    // The managed program is over: nothing it left behind may keep running.
-    let _ = shared.kill_tree_now();
+    // The managed program is over: nothing it left in its container may keep running.
+    let _ = shared.kill_now(Reach::Group);
     let complete = shared.wait_streams(DRAIN_TIMEOUT);
     let result = exit_result(&shared, status, complete);
     shared.finish(result);
