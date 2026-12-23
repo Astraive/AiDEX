@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import type { Theme } from "../src/themes/format";
 import { importTheme } from "../src/themes/import/importTheme";
 import { THEME_TOKENS, resolveTheme } from "../src/themes/resolve";
 import { parseHex } from "../src/tokens/contrast";
+import { settledColors } from "./colors";
 import { painted, pick, test } from "./gallery";
 
 const BASES = ["dark", "light"] as const;
@@ -47,18 +48,6 @@ async function draw(page: Page, base: Theme["base"], tokens: Readonly<Record<str
 const clear = (page: Page) =>
   page.evaluate((names) => names.forEach((name) => document.documentElement.style.removeProperty(name)), [...THEME_TOKENS]);
 
-/** Every color of every element on a surface, its own and those of `::before` and `::after`. */
-const colorsOf = (surface: Locator): Promise<string[]> =>
-  surface.evaluate((root) =>
-    [root, ...root.querySelectorAll("*")].flatMap((element) =>
-      ["", "::before", "::after", "::placeholder"].map((part) => {
-        const style = getComputedStyle(element, part || null);
-        const colors = [...style].filter((name) => /color|fill|stroke|shadow|image|scheme/.test(name)).map((name) => `${name}: ${style.getPropertyValue(name)}`);
-        return `${element.tagName}${part} ${element.textContent?.slice(0, 20)} ${colors.join("; ")}`;
-      }),
-    ),
-  );
-
 test("a surface with the built-in colors is identical under a hostile theme", async ({ gallery }) => {
   test.slow();
   const surface = gallery.getByRole("group", { name: "Approval" });
@@ -68,9 +57,9 @@ test("a surface with the built-in colors is identical under a hostile theme", as
     await pick(gallery, base === "dark" ? "Dark" : "Light");
     await pick(gallery, "Electric blue");
     await gallery.mouse.move(0, 0);
-    const plain = await colorsOf(surface);
+    const plain = await settledColors(surface);
     await approve.hover();
-    const hovered = await colorsOf(surface);
+    const hovered = await settledColors(surface);
     expect(hovered).not.toEqual(plain);
 
     const loud = Object.fromEntries(THEME_TOKENS.map((name) => [name, "#ff00ff"]));
@@ -79,9 +68,9 @@ test("a surface with the built-in colors is identical under a hostile theme", as
       await gallery.mouse.move(0, 0);
       // The theme did reach the page around it.
       await expect.poll(() => painted(gallery.locator("body"), "backgroundColor")).toEqual(parseHex(tokens["--aidex-color-bg"]));
-      expect(await colorsOf(surface)).toEqual(plain);
+      expect(await settledColors(surface)).toEqual(plain);
       await approve.hover();
-      expect(await colorsOf(surface)).toEqual(hovered);
+      expect(await settledColors(surface)).toEqual(hovered);
     }
     await gallery.mouse.move(0, 0);
     await surface.screenshot({ path: path.join(__dirname, "..", "dist", "e2e", "shots", `pinned-${base}.png`) });

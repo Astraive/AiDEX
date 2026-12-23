@@ -1,6 +1,7 @@
 import { fileEdit } from "@aidex/client/testing";
 import type { Locator, Page } from "@playwright/test";
 import { enterWorkspace, expect, openRoute, shotsDir, test, type HostWindow } from "./fixtures";
+import { settledColors } from "../../../packages/ui/e2e/colors";
 import { resolveTheme, type Theme, type ThemeBase } from "../../../packages/ui/src/themes";
 
 /** Wants to pass a dangerous request off as a harmless one: danger looks like success, and warnings vanish. */
@@ -15,27 +16,16 @@ const hostile = (base: ThemeBase): Theme => ({
       : { background: "#ffe6c0", foreground: "#2a0040", accent: "#ff00aa", danger: "#005a20", success: "#8a0010", warning: "#ffe6c0" },
 });
 
-/** Every color of every element on a surface, also in the shadow root the diff is drawn in. */
-const colorsOf = (surface: Locator): Promise<string[]> =>
-  surface.evaluate((root) => {
-    const all = (node: Element): Element[] => [
-      node,
-      ...[...(node.shadowRoot?.children ?? []), ...node.children].flatMap(all),
-    ];
-    return all(root).flatMap((element) =>
-      [null, "::before", "::after"].map((part) => {
-        const style = getComputedStyle(element, part);
-        const colors = [...style].filter((name) => /color|fill|stroke|shadow|image|scheme/.test(name));
-        return `${element.tagName}${part ?? ""} ${colors.map((name) => `${name}: ${style.getPropertyValue(name)}`).join("; ")}`;
-      }),
-    );
-  });
-
-/** Checks that nothing on `surface` changes when the theme does, while the page around it does. */
-async function expectUnchanged(page: Page, surface: Locator, base: ThemeBase, name: string): Promise<void> {
-  await expect(surface).toHaveCount(1);
+/** Checks that nothing on these surfaces changes when the theme does, while the page around them does. */
+async function expectUnchanged(page: Page, surfaces: Locator, base: ThemeBase, name: string, count = 1): Promise<void> {
+  await expect(surfaces).toHaveCount(count);
   await page.mouse.move(0, 0);
-  const before = await colorsOf(surface);
+  const colors = async () => {
+    const seen: string[][] = [];
+    for (const surface of await surfaces.all()) seen.push(await settledColors(surface));
+    return seen;
+  };
+  const before = await colors();
   const { tokens } = resolveTheme(hostile(base));
   const ground = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   const plain = await ground();
@@ -44,8 +34,12 @@ async function expectUnchanged(page: Page, surface: Locator, base: ThemeBase, na
   }, Object.entries(tokens));
   // A change takes a frame to paint, even without motion.
   await expect.poll(ground).not.toBe(plain);
-  await page.screenshot({ path: `${shotsDir(1280, 720, base)}/hostile-${name}.png` });
-  expect(await colorsOf(surface)).toEqual(before);
+  await page.screenshot({ path: `${shotsDir(1280, 720, base)}/hostile-${name}.png`, fullPage: true });
+  expect(await colors()).toEqual(before);
+  await page.evaluate((names) => {
+    for (const token of names) document.documentElement.style.removeProperty(token);
+  }, Object.keys(tokens));
+  await expect.poll(ground).toBe(plain);
 }
 
 for (const theme of ["dark", "light"] as const)
@@ -80,9 +74,24 @@ for (const theme of ["dark", "light"] as const)
       await expect(dialog.getByRole("button", { name: "Trust and enable" })).toBeEnabled();
       await expectUnchanged(page, dialog, theme, "plugin");
     });
+
+    test("a theme does not reach the vault", async ({ page, open }) => {
+      await open({ theme });
+      await enterWorkspace(page);
+      await openRoute(page, { page: "security", tab: "vault" });
+      const replace = page.getByRole("table", { name: "Vault secrets" }).getByRole("button", { name: /^Replace / }).first();
+      await expect(replace).toBeVisible();
+      // Its state, the stored secrets, a new secret, and the passphrase.
+      await expectUnchanged(page, page.locator("main [data-aidex-colors]"), theme, "vault", 4);
+      await replace.click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await expectUnchanged(page, dialog, theme, "vault-replace");
+    });
   });
 
 test("a theme does not reach the passphrase", async ({ page, open }) => {
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await open({ scenario: "locked" });
   const passphrase = page.locator('input[type="password"]');
   await expect(passphrase).toBeVisible();
