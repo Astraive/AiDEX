@@ -46,6 +46,18 @@ test("Enter sends, Shift+Enter adds a line, and a blank message is not sent", as
   await expect(field(page)).toBeFocused();
 });
 
+test("Enter that confirms a word of an input method does not send", async ({ gallery: page }) => {
+  await field(page).fill("こんにちは");
+  const press = (keyCode: number) =>
+    field(page).evaluate((element, code) => {
+      element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: code, bubbles: true, cancelable: true }));
+    }, keyCode);
+  await press(229);
+  await expect(status(page)).toContainText("Sent: nothing");
+  await press(13);
+  await expect(status(page)).toContainText('Sent: "こんにちは"');
+});
+
 test("the reason a message cannot be sent is shown and read out", async ({ gallery: page }) => {
   const button = send(page, "Blocked message");
   await expect(button).toHaveAccessibleDescription("Wait until the files are uploaded, or remove them.");
