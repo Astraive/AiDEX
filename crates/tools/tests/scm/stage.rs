@@ -219,6 +219,8 @@ fn a_stale_state_changes_nothing() {
             ),
             ("scm.unstage", json!({"all": true})),
             ("scm.commit", json!({"message": "mine"})),
+            ("scm.switch", json!({"branch": "other"})),
+            ("scm.create_branch", json!({"name": "fresh"})),
         ] {
             input["expected"] = seen.clone();
             assert_eq!(repo.refused(tool, input), "stale", "{tool}");

@@ -1,0 +1,226 @@
+//! `scm.branches`, `scm.switch`, and `scm.create_branch`.
+
+use super::*;
+
+fn head(repo: &Repo) -> String {
+    repo.git(&["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn branches_are_listed_with_what_they_follow() {
+    let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
+        return;
+    };
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://user:pw@git.example/x.git",
+    ]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    repo.git(&["switch", "-qc", "topic", "--track", "origin/main"]);
+    repo.write("a.txt", "b\n");
+    repo.git(&["commit", "-qam", "Work on it"]);
+    let list = repo.ok("scm.branches", json!({}));
+    assert_eq!(
+        (&list["current"], &list["total"]),
+        (&json!("topic"), &json!(2))
+    );
+    let branch = |list: &Value, name: &str| {
+        let branches = list["branches"].as_array().unwrap();
+        branches
+            .iter()
+            .find(|it| it["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let topic = branch(&list, "topic");
+    assert_eq!(
+        (&topic["current"], &topic["ahead"]),
+        (&json!(true), &json!(1))
+    );
+    assert_eq!(
+        (&topic["upstream"], &topic["subject"]),
+        (&json!("origin/main"), &json!("Work on it"))
+    );
+    assert_eq!(branch(&list, "main")["upstream"], Value::Null);
+    assert_eq!(list["default_base"], "origin/main");
+    assert_eq!(
+        list["remotes"],
+        json!([{
+            "name": "origin",
+            "fetch_url": "https://git.example/x.git",
+            "push_url": "https://git.example/x.git",
+        }])
+    );
+    let all = repo.ok("scm.branches", json!({"remote": true}));
+    assert_eq!(all["total"], 3);
+    assert_eq!(branch(&all, "origin/main")["remote"], true);
+}
+
+#[test]
+fn switching_needs_a_clean_working_tree() {
+    let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
+        return;
+    };
+    repo.git(&["switch", "-qc", "other"]);
+    repo.write("only-here.txt", "x\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "other"]);
+    repo.git(&["switch", "-q", "main"]);
+    let input = json!({"branch": "other"});
+    repo.write("a.txt", "dirty\n");
+    let before = repo.fingerprint();
+    assert_eq!(
+        repo.refused("scm.switch", repo.now(input.clone())),
+        "uncommitted_changes"
+    );
+    repo.git(&["add", "a.txt"]);
+    assert_eq!(
+        repo.refused("scm.switch", repo.now(input.clone())),
+        "uncommitted_changes"
+    );
+    repo.git(&["reset", "-q", "a.txt"]);
+    assert_eq!(repo.fingerprint(), before);
+    repo.write("a.txt", "a\n");
+    // Untracked files come along unless the branch has a file there.
+    repo.write("only-here.txt", "mine\n");
+    assert_eq!(
+        repo.refused("scm.switch", repo.now(input.clone())),
+        "would_overwrite"
+    );
+    assert_eq!(
+        (head(&repo).as_str(), repo.0.read("only-here.txt").as_str()),
+        ("main", "mine\n")
+    );
+    std::fs::rename(
+        repo.path().join("only-here.txt"),
+        repo.path().join("notes.txt"),
+    )
+    .unwrap();
+    let done = repo.ok("scm.switch", repo.now(input));
+    assert_eq!(
+        (&done["previous"], &done["state"]["branch"]),
+        (&json!("main"), &json!("other"))
+    );
+    assert_eq!(done["state"], repo.state());
+    assert_eq!(repo.0.read("notes.txt"), "mine\n");
+}
+
+#[test]
+fn switching_never_leaves_a_branch_by_surprise() {
+    let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
+        return;
+    };
+    let commit = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(&["tag", "v1"]);
+    repo.git(&["update-ref", "refs/remotes/origin/far", "HEAD"]);
+    for name in [commit.as_str(), "v1", "far", "origin/far"] {
+        assert_eq!(
+            repo.refused("scm.switch", repo.now(json!({ "branch": name }))),
+            "branch_not_found",
+            "{name}"
+        );
+    }
+    assert_eq!(
+        repo.refused("scm.switch", repo.now(json!({"branch": "-"}))),
+        "invalid_input"
+    );
+    assert_eq!(head(&repo), "main");
+
+    // Commits made without a branch would be out of sight after switching.
+    repo.git(&["switch", "-q", "--detach"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "loose"]);
+    let back = json!({"branch": "main"});
+    assert_eq!(
+        repo.refused("scm.switch", repo.now(back.clone())),
+        "commits_without_branch"
+    );
+    repo.ok("scm.create_branch", repo.now(json!({"name": "kept"})));
+    assert_eq!(head(&repo), "kept");
+    repo.ok("scm.switch", repo.now(back));
+}
+
+#[test]
+fn switching_waits_for_an_unfinished_merge() {
+    let Some(repo) = Repo::new(&[("f.txt", "base\n")]) else {
+        return;
+    };
+    conflict(&repo);
+    assert_eq!(
+        repo.refused("scm.switch", repo.now(json!({"branch": "other"}))),
+        "operation_in_progress"
+    );
+}
+
+#[test]
+fn a_new_branch_takes_the_changes_along() {
+    let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
+        return;
+    };
+    repo.write("a.txt", "b\n");
+    repo.git(&["add", "a.txt"]);
+    let done = repo.ok("scm.create_branch", repo.now(json!({"name": "neu/größe"})));
+    assert_eq!(done["state"]["branch"], "neu/größe");
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "a.txt\n");
+    assert_eq!(
+        repo.refused("scm.create_branch", repo.now(json!({"name": "main"}))),
+        "branch_exists"
+    );
+    // Another start replaces files, so there it is like switching.
+    repo.git(&["branch", "old", "main"]);
+    repo.git(&["commit", "-qm", "b"]);
+    repo.write("a.txt", "c\n");
+    let input = json!({"name": "from-old", "start": "old"});
+    assert_eq!(
+        repo.refused("scm.create_branch", repo.now(input)),
+        "uncommitted_changes"
+    );
+    let done = repo.ok(
+        "scm.create_branch",
+        repo.now(json!({"name": "from-old", "start": "old", "switch": false})),
+    );
+    assert_eq!(done["state"]["branch"], "neu/größe");
+    assert_eq!(done["oid"], json!(repo.git(&["rev-parse", "old"]).trim()));
+    assert_eq!(
+        repo.refused(
+            "scm.create_branch",
+            repo.now(json!({"name": "x", "start": "nope"}))
+        ),
+        "revision_not_found"
+    );
+}
+
+#[test]
+fn a_new_branch_follows_only_its_namesake() {
+    let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
+        return;
+    };
+    repo.git(&["remote", "add", "origin", "https://git.example/x.git"]);
+    repo.git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    repo.git(&["config", "branch.autoSetupMerge", "always"]);
+    let upstream = |name: &str| {
+        repo.git(&[
+            "for-each-ref",
+            "--format=%(upstream:short)",
+            &format!("refs/heads/{name}"),
+        ])
+        .trim()
+        .to_owned()
+    };
+    for (name, expected) in [("topic", "origin/topic"), ("fix", "")] {
+        let input = json!({"name": name, "start": "origin/topic"});
+        repo.ok("scm.create_branch", repo.now(input));
+        assert_eq!(
+            (head(&repo).as_str(), upstream(name).as_str()),
+            (name, expected)
+        );
+    }
+}

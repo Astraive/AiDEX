@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::{
     GitRun, GitTransport, PushDestination, contained, pathspec_args, pathspecs,
     refuse_repository_programs, refuse_uncontained_submodules,
-    remote::{display_url, is_destination, push_destination, reroutes},
+    remote::{Direction, display_url, is_destination, push_destination, reroutes},
     require_repository, run, run_privately, stdout, validate_branch,
 };
 use crate::{
@@ -204,27 +204,36 @@ struct PushOutput {
 }
 
 fn validate_push(input: &PushInput) -> Result<(), ToolError> {
-    let remote_ok = !input.remote.is_empty()
-        && input.remote.len() <= 128
-        && !input.remote.starts_with(['-', '.'])
-        && input
-            .remote
+    validate_remote(&input.remote)?;
+    validate_branch("branch", &input.branch)
+}
+
+/// Names of remotes, never a URL or a path.
+pub(crate) fn validate_remote(name: &str) -> Result<(), ToolError> {
+    let valid = !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with(['-', '.'])
+        && name
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || "._-".contains(ch));
-    if !remote_ok {
-        return Err(ToolError::invalid(
+    if valid {
+        Ok(())
+    } else {
+        Err(ToolError::invalid(
             "remote",
             InputError::InvalidValue,
             "a configured remote name is required (letters, digits, ._-)",
-        ));
+        ))
     }
-    validate_branch("branch", &input.branch)
 }
 
 /// Configuration that makes a push run a command: ssh, askpass, proxy, and credential
 /// helper programs, hooks defined in configuration, remote helpers, and the programs run
 /// on a local "remote" side.
 const COMMAND_KEYS: &str = r"^(core\.(sshcommand|askpass|gitproxy)|credential\.(.*\.)?helper|hook\..*\.command|remote\..*\.(receivepack|uploadpack|vcs))$";
+
+/// Configuration that makes a fetch run a further command or download from elsewhere.
+const FETCH_KEYS: &str = r"^(core\.alternaterefscommand|gc\.recentobjectshook|fetch\.bundle.*)$";
 
 /// Settings that may send a push elsewhere than its URL; [`reroutes`] picks them out.
 const ROUTE_KEYS: &str = r"^(http\..*|remote\..*\.proxy.*|ssh\.variant)$";
@@ -239,6 +248,74 @@ fn push_checks(push: &PushDestination) -> GitRun {
     }
 }
 
+/// Check with git itself, right before a push or fetch, that the repository's
+/// configuration runs no program and leads nowhere else than planned. A call that needs
+/// the network cannot be contained like the other git tools. Returns how to run it.
+pub(crate) fn check_transfer(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    permit: &ExecutionPermit,
+    push: &PushDestination,
+    direction: Direction,
+) -> Result<GitRun, ToolError> {
+    check_destination(ctx, push)?;
+    let (keys, name): (&[&str], _) = match direction {
+        Direction::Push => (&[COMMAND_KEYS], "push"),
+        Direction::Fetch => (&[COMMAND_KEYS, FETCH_KEYS], "fetch"),
+    };
+    for keys in keys {
+        refuse_repository_programs(
+            ctx,
+            plan,
+            permit,
+            keys,
+            |_| true,
+            push_checks(push),
+            &format!(
+                "a program `git {name}` would run outside the sandbox; remove it from the \
+                 repository's git configuration, or {name} yourself"
+            ),
+        )?;
+    }
+    if push.external {
+        // The plan could not see these, and `git remote get-url` does not show them.
+        refuse_repository_programs(
+            ctx,
+            plan,
+            permit,
+            ROUTE_KEYS,
+            reroutes,
+            push_checks(push),
+            &format!(
+                "which can send this {name} elsewhere, and configuration outside `.git/config` \
+                 is in use; remove it, or {name} yourself"
+            ),
+        )?;
+    }
+    let confirmed = confirm_destination(ctx, plan, permit, push, direction)?;
+    Ok(GitRun {
+        writes: true,
+        network: true,
+        protocols: Some(allowed_protocols(push, confirmed)),
+        ..GitRun::default()
+    })
+}
+
+/// `git push` with nothing the approved call does not name.
+pub(crate) const PUSH_OPTIONS: [&str; 7] = [
+    // Negotiation runs a second git, for which the URL is a remote's name.
+    "-c",
+    "push.negotiate=false",
+    "push",
+    "--porcelain",
+    // Submodules are pushed by their own configuration, and signing runs a configured
+    // program.
+    "--no-recurse-submodules",
+    "--no-signed",
+    // Only the approved branch, whatever `push.followTags` says.
+    "--no-follow-tags",
+];
+
 /// Ask git itself where it would push, and refuse any other destination than the planned
 /// one. Returns whether the destination is confirmed; one that only `.git/config` leaves
 /// open (rewrites, several URLs) is not, but the plan binds that file's hash.
@@ -247,13 +324,16 @@ fn confirm_destination(
     plan: &ToolPlan,
     permit: &ExecutionPermit,
     push: &PushDestination,
+    direction: Direction,
 ) -> Result<bool, ToolError> {
     if !push.is_exact() && !push.external {
         return Ok(false);
     }
-    let args = ["remote", "get-url", "--push", "--all", &push.remote]
-        .map(str::to_owned)
-        .to_vec();
+    let mut args = vec!["remote".to_owned(), "get-url".to_owned()];
+    if direction == Direction::Push {
+        args.push("--push".to_owned());
+    }
+    args.extend(["--all".to_owned(), push.remote.clone()]);
     let output = run_privately(ctx, plan, permit, args, push_checks(push))?
         .output
         .stdout;
@@ -303,7 +383,10 @@ fn allowed_protocols(push: &PushDestination, confirmed: bool) -> &'static str {
 
 /// A push to a local path runs that repository's hooks and configured programs outside
 /// the sandbox, so it must not be one the workspace supplies.
-fn check_destination(ctx: &ToolContext, push: &PushDestination) -> Result<(), ToolError> {
+pub(crate) fn check_destination(
+    ctx: &ToolContext,
+    push: &PushDestination,
+) -> Result<(), ToolError> {
     let Some(remote) = push
         .resolved
         .as_ref()
@@ -421,67 +504,15 @@ impl Tool for GitPush {
                 input.remote
             )));
         }
-        check_destination(ctx, &push)?;
-        // A push needs the network, so it cannot be contained like the other git tools.
-        refuse_repository_programs(
-            ctx,
-            plan,
-            permit,
-            COMMAND_KEYS,
-            |_| true,
-            push_checks(&push),
-            "a program `git push` would run outside the sandbox; remove it from the repository's \
-             git configuration, or push yourself",
-        )?;
-        if push.external {
-            // The plan could not see these, and `git remote get-url` does not show them.
-            refuse_repository_programs(
-                ctx,
-                plan,
-                permit,
-                ROUTE_KEYS,
-                reroutes,
-                push_checks(&push),
-                "which can send this push elsewhere, and configuration outside `.git/config` \
-                 is in use; remove it, or push yourself",
-            )?;
-        }
-        let confirmed = confirm_destination(ctx, plan, permit, &push)?;
-        let mut args: Vec<String> = [
-            // Negotiation runs a second git, for which the URL is a remote's name.
-            "-c",
-            "push.negotiate=false",
-            "push",
-            "--porcelain",
-            // Submodules are pushed by their own configuration, and signing runs a
-            // configured program.
-            "--no-recurse-submodules",
-            "--no-signed",
-            // Only the approved branch, whatever `push.followTags` says.
-            "--no-follow-tags",
-        ]
-        .iter()
-        .map(|arg| (*arg).to_owned())
-        .collect();
+        let options = check_transfer(ctx, plan, permit, &push, Direction::Push)?;
+        let mut args = PUSH_OPTIONS.map(str::to_owned).to_vec();
         if input.set_upstream {
             args.push("--set-upstream".to_owned());
         }
         args.push("--end-of-options".to_owned());
         args.push(input.remote.clone());
         args.push(format!("refs/heads/{0}:refs/heads/{0}", input.branch));
-        let outcome = run(
-            ctx,
-            plan,
-            permit,
-            args,
-            GitRun {
-                writes: true,
-                network: true,
-                protocols: Some(allowed_protocols(&push, confirmed)),
-                ..GitRun::default()
-            },
-            None,
-        )?;
+        let outcome = run(ctx, plan, permit, args, options, None)?;
         let report: Vec<String> = stdout(&outcome)
             .0
             .lines()

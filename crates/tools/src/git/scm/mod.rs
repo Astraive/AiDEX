@@ -1,5 +1,5 @@
 //! Source control the user runs from a client (`scm.*`): what changed, staging by file
-//! or hunk, commits, and branches.
+//! or hunk, commits, branches, and remotes.
 //!
 //! These are not built-in tools, so no agent is offered them. Reads run through
 //! [`read_tools`]; everything else is added to the broker's registry with
@@ -13,14 +13,18 @@
 mod branches;
 mod commit;
 mod diff;
+mod fetch;
 mod identity;
 mod patch;
 mod problem;
+mod push;
+mod remotes;
 mod repository;
 mod snapshot;
 mod stage;
+mod switch;
 
-use std::{marker::PhantomData, path::PathBuf};
+use std::{marker::PhantomData, path::PathBuf, time::Duration};
 
 use aidex_core::WorkspacePath;
 use aidex_events::RiskLevel;
@@ -46,8 +50,12 @@ use crate::{
 
 /// Most bytes read of one git output (lists of changes, a file's patch).
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+/// Longest time a fetch or push may take.
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(600);
 /// Lock key of changes to the index, branches, and working tree.
 const REPOSITORY_LOCK: &str = ".git";
+/// Lock key of network calls, so a slow one does not hold up staging or a commit.
+const NETWORK_LOCK: &str = ".git-network";
 
 /// The read-only source control tools.
 pub fn read_tools() -> Result<ToolRegistry, ToolError> {
@@ -56,6 +64,7 @@ pub fn read_tools() -> Result<ToolRegistry, ToolError> {
     registry.register(Box::new(diff::list_tool()?))?;
     registry.register(Box::new(diff::file_tool()?))?;
     registry.register(Box::new(branches::list_tool()?))?;
+    registry.register(Box::new(push::preview_tool()?))?;
     Ok(registry)
 }
 
@@ -63,7 +72,11 @@ pub fn read_tools() -> Result<ToolRegistry, ToolError> {
 pub fn register_changes(registry: &mut ToolRegistry) -> Result<(), ToolError> {
     registry.register(Box::new(stage::stage_tool()?))?;
     registry.register(Box::new(stage::unstage_tool()?))?;
-    registry.register(Box::new(commit::commit_tool()?))
+    registry.register(Box::new(commit::commit_tool()?))?;
+    registry.register(Box::new(switch::switch_tool()?))?;
+    registry.register(Box::new(switch::create_tool()?))?;
+    registry.register(Box::new(fetch::fetch_tool()?))?;
+    registry.register(Box::new(push::push_tool()?))
 }
 
 /// What a tool's plan reports.
@@ -174,6 +187,26 @@ impl Effect {
             },
             capabilities: &["workspace:read", "repository:write", "process:git"],
             lock: Some(REPOSITORY_LOCK),
+        }
+    }
+
+    fn network(action: Action) -> Self {
+        let push = action == Action::GitPush;
+        Self {
+            risk: RiskProfile {
+                base_risk: if push {
+                    RiskLevel::High
+                } else {
+                    RiskLevel::Medium
+                },
+                writes_workspace: true,
+                spawns_process: true,
+                network: true,
+                remote_write: push,
+                ..RiskProfile::read_only(action)
+            },
+            capabilities: &["repository:write", "network:remote", "process:git"],
+            lock: Some(NETWORK_LOCK),
         }
     }
 }

@@ -3,8 +3,11 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod branches;
 mod commit;
 mod diff;
+mod hostile;
+mod remotes;
 mod stage;
 
 use std::path::Path;
