@@ -21,7 +21,7 @@ import {
   ZoomOutIcon,
 } from "../../icons/interface";
 import { IconButton } from "../../primitives/IconButton";
-import { modalContainer } from "../overlay/modalFocus";
+import { modalProps } from "../overlay/modalFocus";
 import { containFileDrag } from "./fileDropGuard";
 import { safeImageDataUrl } from "./model";
 import styles from "./ImageLightbox.module.css";
@@ -265,7 +265,7 @@ export function ImageLightbox({ open, images, index, onIndexChange, onClose, lab
     >
       <DialogBackdrop className={styles.backdrop} />
       <DialogContent
-        container={modalContainer()}
+        {...modalProps(visible)}
         className={styles.dialog}
         aria-label={label}
         initialFocus={() => closeRef.current}

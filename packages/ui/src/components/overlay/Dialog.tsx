@@ -15,7 +15,7 @@ import { IconButton } from "../../primitives/IconButton";
 import { ScrollArea } from "../../primitives/ScrollArea";
 import { FileDropZoneContext } from "../attachments/FileDropZone";
 import { containFileDrag } from "../attachments/fileDropGuard";
-import { initialModalFocus, modalContainer } from "./modalFocus";
+import { initialModalFocus, modalProps } from "./modalFocus";
 
 export type DialogProps = {
   open: boolean;
@@ -98,7 +98,7 @@ export function Dialog({
     >
       <DialogContent
         ref={contentRef}
-        container={modalContainer()}
+        {...modalProps(open)}
         keepMounted={keepMounted}
         showCloseButton={false}
         initialFocus={() =>

@@ -238,6 +238,7 @@ function Dialogs() {
         <Button onClick={() => setOpen("text")}>Read terms</Button>
         <Button onClick={() => setOpen("locked")}>Set up</Button>
         <Button onClick={() => setOpen("wide")}>Compare</Button>
+        <Guarded />
         <Menu>
           <MenuTrigger render={<IconButton label="Project menu" icon={<SettingsIcon />} />} />
           <MenuPopup>
@@ -297,6 +298,32 @@ function Dialogs() {
         <FocusesItself />
       </Dialog>
     </Section>
+  );
+}
+
+/** Closing asks first, in a dialog beside this one rather than inside it; Discard then closes both. */
+function Guarded() {
+  const [open, setOpen] = useState(false);
+  const [asking, setAsking] = useState(false);
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>Write note</Button>
+      <Dialog open={open} title="New note" onClose={() => setAsking(true)}>
+        <TextField label="Note" />
+      </Dialog>
+      <AlertDialog
+        open={asking}
+        title="Discard the note?"
+        description="It was not saved."
+        confirmLabel="Discard"
+        cancelLabel="Keep writing"
+        onConfirm={() => {
+          setAsking(false);
+          setOpen(false);
+        }}
+        onClose={() => setAsking(false)}
+      />
+    </>
   );
 }
 

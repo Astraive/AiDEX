@@ -28,7 +28,12 @@ export function initialModalFocus(
 }
 
 /**
- * Dialogs render at the end of the page, so their fields never belong to a form around the button that
- * opens them. Null while prerendering, when no dialog is open.
+ * What the content of every dialog gets. It renders at the end of the page, so its fields never belong to
+ * a form around the button that opens it (null while prerendering, when no dialog is open). It is inert
+ * from the moment it closes, so when a dialog and the one opened from it close together, focus goes past
+ * the closing one to the button that opened it, not into it.
  */
-export const modalContainer = () => (typeof document === "undefined" ? null : document.body);
+export const modalProps = (open: boolean) => ({
+  container: typeof document === "undefined" ? null : document.body,
+  inert: !open,
+});

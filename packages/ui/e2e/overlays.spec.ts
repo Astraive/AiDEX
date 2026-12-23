@@ -397,6 +397,33 @@ test.describe("alert dialog", () => {
     await expect(button(gallery, "Delete Beta")).toHaveCount(0);
     await expect(button(gallery, "Delete Gamma")).toBeFocused();
   });
+
+  test("closing together with the dialog that asked, it returns to the button that opened that one", async ({ gallery }) => {
+    const dialog = gallery.getByRole("dialog", { name: "New note" });
+    const question = gallery.getByRole("alertdialog", { name: "Discard the note?" });
+    const note = dialog.getByLabel("Note");
+    await button(gallery, "Write note").press("Enter");
+    await expect(note).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(question.getByRole("button", { name: "Keep writing" })).toBeFocused();
+    await gallery.keyboard.press("Enter");
+    await expect(question).toHaveCount(0);
+    await expect(note).toBeFocused();
+
+    await gallery.keyboard.press("Escape");
+    await expect(question.getByRole("button", { name: "Keep writing" })).toBeFocused();
+    await gallery.keyboard.press("Tab");
+    await gallery.keyboard.press("Enter");
+    await expect(question).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    await expect(button(gallery, "Write note")).toBeFocused();
+
+    await button(gallery, "Write note").click();
+    await dialog.getByRole("button", { name: "Close dialog" }).click();
+    await question.getByRole("button", { name: "Discard" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(button(gallery, "Write note")).toBeFocused();
+  });
 });
 
 test.describe("command palette and menu", () => {
@@ -609,7 +636,7 @@ test.describe("appearance", () => {
     question: async (page) => {
       await button(page, "Delete Beta").click();
       await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
-      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(page.getByRole("alertdialog").getByRole("alert")).toBeVisible();
     },
     palette: async (page) => {
       await button(page, "Search commands").click();
