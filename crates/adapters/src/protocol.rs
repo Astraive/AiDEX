@@ -15,7 +15,7 @@ pub(crate) struct Protocol {
     /// Whether an ACP agent advertised `agentCapabilities.loadSession`.
     load_session: bool,
     /// OMP's own protocol; unused by every other driver.
-    omp: omp::Rpc,
+    pub omp: omp::Rpc,
 }
 /// Notifications one request may leave buffered for the turn.
 const MAX_BUFFERED: usize = 1024;

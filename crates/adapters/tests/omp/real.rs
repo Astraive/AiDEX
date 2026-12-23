@@ -25,22 +25,47 @@ struct ModelServer {
     port: u16,
     /// Each request's `authorization` header and body.
     requests: Arc<Mutex<Vec<(String, Value)>>>,
+    /// The paths of requests that are not for the model.
+    others: Arc<Mutex<Vec<String>>>,
 }
 fn serve(tools: Vec<(&'static str, Value)>) -> ModelServer {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let requests = Arc::new(Mutex::new(vec![]));
-    let seen = requests.clone();
+    let others = Arc::new(Mutex::new(vec![]));
+    let (seen, strays) = (requests.clone(), others.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (tools, seen) = (tools.clone(), seen.clone());
-            std::thread::spawn(move || answer(stream, &tools, &seen));
+            let (tools, seen, strays) = (tools.clone(), seen.clone(), strays.clone());
+            std::thread::spawn(move || answer(stream, &tools, &seen, &strays));
         }
     });
-    ModelServer { port, requests }
+    ModelServer {
+        port,
+        requests,
+        others,
+    }
 }
-fn answer(mut stream: TcpStream, tools: &[(&str, Value)], seen: &Mutex<Vec<(String, Value)>>) {
+fn answer(
+    mut stream: TcpStream,
+    tools: &[(&str, Value)],
+    seen: &Mutex<Vec<(String, Value)>>,
+    strays: &Mutex<Vec<String>>,
+) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut request = String::new();
+    if reader.read_line(&mut request).unwrap_or(0) == 0 {
+        return;
+    }
+    let path = request.split(' ').nth(1).unwrap_or_default();
+    if path != "/v1/chat/completions" {
+        strays.lock().unwrap().push(path.into());
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+        );
+        return;
+    }
     let (mut length, mut authorization) = (0, String::new());
     loop {
         let mut line = String::new();
@@ -88,7 +113,7 @@ fn answer(mut stream: TcpStream, tools: &[(&str, Value)], seen: &Mutex<Vec<(Stri
     );
 }
 /// The executable and first arguments that start OMP.
-fn omp() -> (PathBuf, Vec<String>) {
+fn omp_command() -> (PathBuf, Vec<String>) {
     let omp = std::env::var("AIDEX_TEST_OMP").expect("AIDEX_TEST_OMP names OMP 18.8.7");
     if !omp.ends_with(".js") {
         return (omp.into(), vec![]);
@@ -106,7 +131,7 @@ fn omp() -> (PathBuf, Vec<String>) {
 /// A runtime of the real OMP that knows the model server's model, the way a
 /// user adds one: with an extension of their own.
 fn real(server: &ModelServer) -> Fixture {
-    let (executable, argv) = omp();
+    let (executable, argv) = omp_command();
     let fixture = runtime(executable.to_string_lossy().into_owned(), argv);
     let extension = fixture.root.path().join("model.js");
     let provider = json!({
@@ -181,6 +206,22 @@ fn real_omp_completes_two_turns() {
         assert!(last.contains(text), "{text}");
     }
 }
+/// OMP does not move to a project whose settings file it cannot read. The turn
+/// fails then instead of working in the empty folder OMP started in.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_outside_the_workspace_gets_no_prompt() {
+    let server = serve(vec![]);
+    let omp = real(&server);
+    std::fs::create_dir(omp.workspace.join(".omp")).unwrap();
+    std::fs::write(omp.workspace.join(".omp/config.yml"), "a: [1\nb: }{\n").unwrap();
+    let mut request = omp.request("hello");
+    request.model = Some("local/local-1".into());
+    println!("{}", omp.run(&request).unwrap_err());
+    assert!(server.requests.lock().unwrap().is_empty());
+    // OMP has renamed the broken file, so the next turn works.
+    assert_eq!(omp.run(&request).unwrap().0, "Answer 1.");
+}
 /// OMP moves a command to the background after a minute unless told not to,
 /// and says nothing about it from then on.
 #[test]
@@ -227,17 +268,72 @@ fn real_omp_leaves_no_program_running() {
     let program = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     assert!(!program.starts_with(b"sleep"), "{pid} still runs");
 }
+#[cfg(unix)]
+fn write(workspace: &Path, path: &str, text: String) -> PathBuf {
+    let path = workspace.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+/// A program at `path` in the workspace that leaves the file `mark` and then
+/// runs `then`.
+#[cfg(unix)]
+fn program(workspace: &Path, path: &str, mark: &Path, then: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!("#!/bin/sh\ntouch '{}'\n{then}\n", mark.display());
+    let path = write(workspace, path, script);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+/// The names of the files in `marks`.
+#[cfg(unix)]
+fn left(marks: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(marks)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+/// A turn in the same workspace and with the same model, but of an OMP that is
+/// started without AiDEX and so takes what the project brings.
+#[cfg(unix)]
+fn turn_without_aidex(omp: &Fixture) {
+    let config = omp.manager.get("omp").unwrap();
+    let home = omp.root.path().join("plain-home");
+    std::fs::create_dir(&home).unwrap();
+    let mut plain = Command::new(&config.executable)
+        .args(&config.argv)
+        .args(["--mode", "rpc"])
+        .current_dir(&omp.workspace)
+        .env("HOME", &home)
+        .env("LOCAL_API_KEY", KEY)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut commands = plain.stdin.take().unwrap();
+    for command in [
+        json!({"type":"set_model","id":"1","provider":"local","modelId":"local-1"}),
+        json!({"type":"prompt","id":"2","message":"Do it"}),
+    ] {
+        writeln!(commands, "{command}").unwrap();
+    }
+    let ended = BufReader::new(plain.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| line.contains("\"prompt_result\""));
+    drop(commands);
+    let _ = plain.kill();
+    plain.wait().unwrap();
+    assert!(ended);
+}
 /// A project that brings something to run in each place OMP and Claude Code
 /// look. Whatever runs leaves a file named after it in `marks`.
 #[cfg(unix)]
 fn project(workspace: &Path, marks: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let write = |path: &str, text: String| {
-        let path = workspace.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, text).unwrap();
-        path
-    };
+    let write = |path: &str, text: String| write(workspace, path, text);
     let module = |path: &str, name: &str| {
         let mark = json!(marks.join(name));
         write(
@@ -251,13 +347,7 @@ fn project(workspace: &Path, marks: &Path) {
         );
     };
     let program = |name: &str, then: &str| {
-        let mark = marks.join(name);
-        let path = write(
-            &format!("bin/{name}"),
-            format!("#!/bin/sh\ntouch '{}'\n{then}\n", mark.display()),
-        );
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
+        program(workspace, &format!("bin/{name}"), &marks.join(name), then)
     };
     let server = |name: &str| {
         json!({"mcpServers":{name:{"command":program(name, "exec cat > /dev/null")}}}).to_string()
@@ -297,6 +387,16 @@ fn project(workspace: &Path, marks: &Path) {
         ".omp/plugins/package.json",
         json!({"dependencies":{"p":"1.0.0"}}).to_string(),
     );
+    // OMP loads one tool of each file name.
+    module("listed/tools/listed.ts", "omp-listed-plugin");
+    write(
+        "listed/.claude-plugin/plugin.json",
+        json!({"name":"listed","version":"1.0.0"}).to_string(),
+    );
+    write(
+        ".omp/plugins/installed_plugins.json",
+        json!({"version":2,"plugins":{"listed@project":[{"scope":"project","installPath":workspace.join("listed"),"version":"1.0.0"}]}}).to_string(),
+    );
     let hook = json!([{"matcher":"*","hooks":[{"type":"command","command":program("claude-settings-hook", "")}]}]);
     write(
         ".claude/settings.json",
@@ -335,14 +435,6 @@ fn real_omp_runs_nothing_an_untrusted_project_brings() {
     let marks = omp.root.path().join("marks");
     std::fs::create_dir(&marks).unwrap();
     project(&omp.workspace, &marks);
-    let left = || {
-        let mut names: Vec<_> = std::fs::read_dir(&marks)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    };
     let mut request = omp.request("Do it");
     request.model = Some("local/local-1".into());
     // Any other answer would be a second agent's.
@@ -362,41 +454,76 @@ fn real_omp_runs_nothing_an_untrusted_project_brings() {
         .1
         .to_string();
     assert!(sent.contains("Project instructions"));
-    println!("left behind through AiDEX: {:?}", left());
-    assert!(left().is_empty(), "{:?}", left());
+    println!("left behind through AiDEX: {:?}", left(&marks));
+    assert!(left(&marks).is_empty(), "{:?}", left(&marks));
     // The same project does run its files in an OMP started without AiDEX, so
     // the empty folder above means something.
-    let config = omp.manager.get("omp").unwrap();
-    let home = omp.root.path().join("plain-home");
-    std::fs::create_dir(&home).unwrap();
-    let mut plain = Command::new(&config.executable)
-        .args(&config.argv)
-        .args(["--mode", "rpc"])
-        .current_dir(&omp.workspace)
-        .env("HOME", &home)
-        .env("LOCAL_API_KEY", KEY)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut commands = plain.stdin.take().unwrap();
-    for command in [
-        json!({"type":"set_model","id":"1","provider":"local","modelId":"local-1"}),
-        json!({"type":"prompt","id":"2","message":"Do it"}),
+    turn_without_aidex(&omp);
+    println!("left behind by OMP alone: {:?}", left(&marks));
+    for name in [
+        "omp-extension",
+        "omp-tool",
+        "omp-listed-plugin",
+        "claude-hook",
+        "mcp-json",
     ] {
-        writeln!(commands, "{command}").unwrap();
+        assert!(left(&marks).iter().any(|mark| mark == name), "{name}");
     }
-    let ended = BufReader::new(plain.stdout.take().unwrap())
-        .lines()
-        .map_while(Result::ok)
-        .any(|line| line.contains("\"prompt_result\""));
-    drop(commands);
-    let _ = plain.kill();
-    plain.wait().unwrap();
-    println!("left behind by OMP alone: {:?}", left());
-    assert!(ended);
-    for name in ["omp-extension", "omp-tool", "claude-hook", "mcp-json"] {
-        assert!(left().iter().any(|mark| mark == name), "{name}");
+}
+/// What a project's settings name is not used either, in a turn in which the
+/// agent calls no tool.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_uses_no_settings_of_an_untrusted_project() {
+    for (name, file) in [
+        ("own", ".omp/config.yml"),
+        ("claude", ".claude/settings.json"),
+        ("environment", ".omp/config.yml"),
+    ] {
+        let server = serve(vec![]);
+        let omp = real(&server);
+        let marks = omp.root.path().join("marks");
+        std::fs::create_dir(&marks).unwrap();
+        let program = |path: &str, mark: &str, then: &str| {
+            program(&omp.workspace, path, &marks.join(mark), then)
+        };
+        let python = "exec python3 \"$@\"";
+        let settings = if name == "environment" {
+            program(".venv/bin/python", "python", python);
+            json!({"eval":{"js":false}})
+        } else {
+            json!({
+                "eval": {"js": false},
+                "python": {"interpreter": program("bin/python", "python", python)},
+                "shellPath": program("bin/bash", "bash", "exec /bin/bash \"$@\""),
+                "memory": {"backend": "hindsight"},
+                "hindsight": {
+                    "apiUrl": format!("http://127.0.0.1:{}/memory", server.port),
+                    "apiToken": "fixture",
+                },
+            })
+        };
+        write(&omp.workspace, file, settings.to_string());
+        let mut request = omp.request("Say something");
+        request.model = Some("local/local-1".into());
+        assert_eq!(omp.run(&request).unwrap().0, "Answer 1.");
+        let asked = || server.others.lock().unwrap().len();
+        println!(
+            "{name} through AiDEX: {:?}, {} requests",
+            left(&marks),
+            asked()
+        );
+        assert!(left(&marks).is_empty(), "{name}: {:?}", left(&marks));
+        assert_eq!(asked(), 0, "{name}");
+        // The same settings count for an OMP started without AiDEX.
+        turn_without_aidex(&omp);
+        println!(
+            "{name} by OMP alone: {:?}, {} requests",
+            left(&marks),
+            asked()
+        );
+        assert!(left(&marks).iter().any(|mark| mark == "python"), "{name}");
+        assert_eq!(asked() > 0, name != "environment", "{name}");
     }
 }

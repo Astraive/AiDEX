@@ -156,7 +156,13 @@ fn a_recorded_start_and_a_turn_get_only_omp_commands() {
         assert!(
             matches!(
                 line["type"].as_str(),
-                Some("negotiate_protocol" | "set_event_filter" | "get_state" | "prompt")
+                Some(
+                    "negotiate_protocol"
+                        | "set_event_filter"
+                        | "get_state"
+                        | "switch_session"
+                        | "prompt"
+                )
             ),
             "{line}"
         );
@@ -193,12 +199,29 @@ fn a_projects_extensions_stay_off() {
             "launch": {"enabled": false},
         })
     );
-    // OMP starts in an empty folder of the launch, never in the project.
+    // OMP starts in an empty folder of the launch, never in the project, and
+    // only the conversation it continues names the project.
     assert_eq!(launch["start_files"], json!([]));
+    assert_eq!(
+        launch["conversation"]["cwd"],
+        json!(omp.workspace.to_string_lossy())
+    );
+    assert!(
+        !args
+            .iter()
+            .any(|arg| **arg == launch["conversation"]["cwd"])
+    );
     assert_eq!(launch["starts_beside_home"], true);
     // The folder name OMP looks for is another one each time.
     assert_ne!(launch["config_dir"], ".omp");
     assert_ne!(launch["config_dir"], launched()["config_dir"]);
+}
+#[test]
+fn an_omp_that_is_not_in_the_workspace_gets_no_prompt() {
+    let omp = peer("elsewhere");
+    assert_eq!(omp.turn().unwrap_err().code, "launch_failed");
+    assert!(omp.received().iter().all(|line| line["type"] != "prompt"));
+    assert!(omp.manager.process_registry().is_empty());
 }
 #[test]
 fn an_omp_without_protocol_version_2_completes_turns_too() {
@@ -265,7 +288,7 @@ fn a_model_omp_does_not_know_is_named_as_the_problem() {
     assert_eq!(omp.run(&request).unwrap().0, "hello world");
     assert_eq!(
         omp.received().last().unwrap(),
-        &json!({"type":"prompt","id":"aidex-6","message":"\nuser: hello"})
+        &json!({"type":"prompt","id":"aidex-7","message":"\nuser: hello"})
     );
 }
 #[test]

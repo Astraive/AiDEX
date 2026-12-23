@@ -3,10 +3,12 @@
 //! project ships for it: extensions, hooks, commands, custom tools, plugins,
 //! MCP servers, language servers, debuggers and settings. Subagents wait for
 //! that trust too. What a project says in text still loads: its instruction
-//! files and the skills in `.agents` and `.github`. Measured against OMP
-//! 18.8.7. This decides what OMP loads and is no confinement: the commands and
-//! code cells the agent runs keep full access and start in the project.
+//! files and the skills in `.agents` and `.github`, and with them the model it
+//! names for a role in `.omp/config.yml`. Measured against OMP 18.8.7. This
+//! decides what OMP loads and is no confinement: the commands and code cells
+//! the agent runs keep full access and start in the project.
 use crate::{protocol::uuid, state::error};
+use aidex_core::Timestamp;
 use aidex_native_sessions::RuntimeError;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -15,9 +17,11 @@ use std::path::{Path, PathBuf};
 /// model providers, so its `cursor` provider is off too.
 const PROJECT_SOURCES: [&str; 6] = ["native", "claude", "codex", "gemini", "opencode", "cursor"];
 pub(crate) struct Launch {
-    /// An empty folder, so OMP itself does not start among the project's
-    /// files. It then moves to the workspace, where the agent's work runs.
+    /// An empty folder, where OMP settles its own settings before it sees a
+    /// project. It then moves to the workspace, where the agent's work runs.
     pub cwd: PathBuf,
+    /// Path of the empty conversation that takes it there.
+    pub conversation: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
 }
@@ -52,20 +56,39 @@ pub(crate) fn launch(
         .to_string(),
     )
     .map_err(unavailable)?;
+    // OMP moves to the folder of the conversation it continues, so this one
+    // holds nothing but the workspace as its folder.
+    let sessions = home.join("sessions");
+    std::fs::create_dir_all(&sessions).map_err(unavailable)?;
+    let file = sessions.join("aidex.jsonl");
+    let header = json!({
+        "type": "session",
+        "version": 3,
+        "id": uuid(),
+        "timestamp": Timestamp::now(),
+        "cwd": argument(workspace),
+    });
+    std::fs::write(&file, format!("{header}\n")).map_err(unavailable)?;
+    let conversation = argument(&file);
     Ok(Launch {
-        cwd,
         args: vec![
+            "--cwd".into(),
+            argument(&cwd),
             "--session-dir".into(),
-            argument(&home.join("sessions")),
+            argument(&sessions),
+            "--resume".into(),
+            conversation.clone(),
             "--no-extensions".into(),
             "--no-lsp".into(),
             "--config".into(),
             argument(&settings),
-            "--cwd".into(),
-            argument(workspace),
         ],
-        // The name of OMP's folder in a project and in the home. No project
-        // can know this one, and the home is this launch's own.
+        cwd,
+        conversation,
+        // The name of OMP's folder in the home and of the one in a project that
+        // holds the project's plugins. No project can know this one. For the
+        // rest of a project's `.omp` the name is fixed, and the settings above
+        // turn it off.
         env: vec![("PI_CONFIG_DIR".into(), format!(".omp-{}", uuid()))],
     })
 }

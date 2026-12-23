@@ -40,10 +40,12 @@ if driver=='omp':
         recorded=[json.loads(line) for line in f]
     answers={f['command']:f for f in recorded if f['type']=='response'}
     flag=lambda name: sys.argv[sys.argv.index(name)+1]
-    workspace=flag('--cwd')
+    # The conversation it continues names the folder it works in.
+    with open(flag('--resume'),encoding='utf-8') as f: conversation=json.loads(f.read())
+    workspace=conversation['cwd']
     with open(flag('--config'),encoding='utf-8') as f: settings=json.load(f)
     with open(os.path.join(workspace,'omp-launch.json'),'w') as f:
-        json.dump({'args':sys.argv[3:],'settings':settings,'config_dir':os.environ['PI_CONFIG_DIR'],'starts_beside_home':os.path.samefile(os.path.dirname(os.getcwd()),os.path.dirname(os.environ['HOME'])),'start_files':[n for n in os.listdir() if n!='launches.txt']},f)
+        json.dump({'args':sys.argv[3:],'settings':settings,'conversation':conversation,'config_dir':os.environ['PI_CONFIG_DIR'],'starts_beside_home':os.path.samefile(os.path.dirname(os.getcwd()),os.path.dirname(os.environ['HOME'])),'start_files':[n for n in os.listdir() if n!='launches.txt']},f)
     def command():
         line=sys.stdin.readline()
         if not line:
@@ -72,13 +74,17 @@ if driver=='omp':
         r=command(); kind=r.get('type')
         if kind=='get_state':
             if scenario=='dialog': dialog('before-turn')
-            answer(r)
+            answer(r,data={**answers[kind]['data'],'sessionId':conversation['id'],'sessionFile':flag('--resume')})
         elif kind=='get_available_models':
             models={'models':[{'id':'fixture','provider':'fixture-provider','name':'Fixture'}]}
             if scenario=='chunks': chunks({**answers[kind],'id':r['id'],'data':models})
             else: answer(r,data=models)
         elif scenario=='version_1' and kind in('negotiate_protocol','set_event_filter'):
             answer({'id':r['id']},command=kind,error='Unknown command: '+kind)
+        elif kind=='switch_session':
+            # A real OMP that could not enter the workspace answers like this.
+            assert r['sessionPath']==flag('--resume')
+            answer(r,data={'cancelled':scenario=='elsewhere'})
         elif kind=='set_model' and r['provider']!='fixture-provider':
             answer(r,success=False,error='Model not found: %s/%s'%(r['provider'],r['modelId']))
         elif kind!='prompt': answer(r)

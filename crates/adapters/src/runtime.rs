@@ -795,9 +795,11 @@ impl ExternalRuntime {
                 home.join("sessions").to_string_lossy().into_owned(),
             ]);
         }
+        let mut protocol = Protocol::new(self.config.driver);
         if let Some(omp) = omp {
             request.env.extend(omp.env);
             args.extend(omp.args);
+            protocol.omp.conversation = omp.conversation;
         }
         if matches!(self.config.driver, Driver::ClaudeCode | Driver::Cursor) {
             if let Some(model) = &r.model {
@@ -852,7 +854,7 @@ impl ExternalRuntime {
         }
         let mut live = Live {
             transport,
-            protocol: Protocol::new(self.config.driver),
+            protocol,
             profile,
             evidence,
             legacy_snapshot,

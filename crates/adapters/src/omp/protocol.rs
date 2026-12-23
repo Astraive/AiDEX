@@ -20,6 +20,8 @@ const EVENTS: [&str; 4] = [
 #[derive(Default)]
 pub(crate) struct Rpc {
     seq: u64,
+    /// Path of the conversation OMP was started to continue.
+    pub conversation: String,
     /// Id of the prompt in flight; empty before one is sent.
     prompt: String,
     /// OMP answered the prompt command, so what settles now is this prompt.
@@ -75,13 +77,25 @@ impl Rpc {
             }
         }
     }
-    /// Select the model, if one was chosen, and return the native session id.
+    /// Make sure OMP works in the workspace, select the model, if one was
+    /// chosen, and return the native session id.
     pub fn open(
         &mut self,
         t: &mut Transport,
         model: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<String, RuntimeError> {
+        // An OMP that cannot enter the workspace stays in the folder it started
+        // in and may report no error. It then refuses this conversation,
+        // because it belongs to another folder.
+        let conversation = json!({"sessionPath":self.conversation});
+        let opened = self.call(t, "switch_session", conversation, cancel)?;
+        if opened["cancelled"] != false {
+            return Err(error(
+                "launch_failed",
+                "OMP could not open the workspace folder",
+            ));
+        }
         if let Some(model) = model {
             let (provider, id) = model
                 .split_once('/')
