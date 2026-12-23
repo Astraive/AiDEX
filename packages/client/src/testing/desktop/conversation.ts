@@ -8,7 +8,7 @@ import type {
 } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, pageOf, refuse, type Handlers } from "../handlers";
-import { bytesOf, chunkOf, conversation, sessionView, wholeText } from "./nativeView";
+import { bytesOf, chunk, conversation, sessionView, wholeText } from "./nativeView";
 import { sandbox } from "./drive";
 import { requireIdle } from "./runs";
 import { requireVault, whileUnlocked, type DesktopState } from "./state";
@@ -151,10 +151,10 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
       "history.read": ({ index, field = "content", call_index = 0, offset, limit, ...scope }) => {
         const saved = scoped(scope).messages[index];
         if (!saved) return refuse("invalid_params", "message index exceeds history");
-        if (field === "content") return chunkOf(wholeText(saved), offset, limit);
+        if (field === "content") return chunk(wholeText(saved), { offset, limit });
         const called = saved.tool_calls[call_index];
         if (!called) return refuse("invalid_params", "tool call index exceeds message");
-        return chunkOf(field === "tool_arguments" ? called.arguments : "", offset, limit);
+        return chunk(field === "tool_arguments" ? called.arguments : "", { offset, limit });
       },
     }),
   };

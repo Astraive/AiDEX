@@ -196,7 +196,7 @@ describe("a long conversation", () => {
     for (let turn = 0; turn < turns; turn += 1) {
       const asked = { session_id: id, command_id: `turn-${turn}`, content: `Question ${turn}` };
       const { id: started } = await daemon.call("message.send", asked);
-      script.ask(started, [{ call: call(`c${turn}`, "fs_list", {}) }], "I'll look.");
+      script.callTools(started, [{ call: call(`c${turn}`, "fs_list", {}) }], "I'll look.");
       script.begin(started);
       script.answer(started, "nothing");
       script.finish(started, { reply: `Answer ${turn}` });
@@ -248,7 +248,7 @@ describe("a long conversation", () => {
     // Something leads to a read before the run wrote anything.
     emit(session.id, { type: "approval.expired", data: { approval_id: "approval_OTHER" } });
     await until(() => asked.slice(length).some(({ method }) => method === "conversation.get"));
-    script.ask(run_id, [{ call: call("last", "fs_list", {}) }], "I'll look.");
+    script.callTools(run_id, [{ call: call("last", "fs_list", {}) }], "I'll look.");
     script.begin(run_id);
     script.answer(run_id, "nothing");
     script.finish(run_id, { reply: "Done." });

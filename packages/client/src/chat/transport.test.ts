@@ -46,7 +46,7 @@ describe("what the AI SDK asks for by itself", () => {
     void session.send("Go on");
     await until(() => chat.lastMessage?.role === "assistant");
     const run = chat.lastMessage?.id as string;
-    script.ask(run, [commandCall(run)], "I'll run the tests.");
+    script.callTools(run, [commandCall(run)], "I'll run the tests.");
     await until(() => toolsOf(chat.lastMessage)[0]?.state === "approval-requested");
     // This is the SDK's own answer to a request. Only `respond` tells the daemon.
     const { approval } = toolsOf(chat.lastMessage)[0];

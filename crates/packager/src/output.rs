@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::{
     build::BuildReport,
     error::PackagerError,
+    runtime::fetch::FetchReport,
     signing::{KeygenReport, SignReport, VerifyReport},
     smoke::SmokeReport,
 };
@@ -58,6 +59,16 @@ pub fn build(report: &BuildReport, as_json: bool) -> Result<(), PackagerError> {
         mib(report.bundle_bytes),
         report.licenses
     );
+    if let Some(agent) = &report.agent {
+        println!(
+            "Agent: {} {} at {} ({}, sha256 {})",
+            agent.component,
+            agent.version,
+            agent.path,
+            mib(agent.size),
+            agent.sha256
+        );
+    }
     if !report.missing_license_texts.is_empty() {
         println!(
             "Components without a bundled license text: {}",
@@ -89,6 +100,33 @@ pub fn build(report: &BuildReport, as_json: bool) -> Result<(), PackagerError> {
         report.timings.archive_ms,
         report.timings.total_ms
     );
+    Ok(())
+}
+
+pub fn fetch_runtime(report: &FetchReport, as_json: bool) -> Result<(), PackagerError> {
+    if as_json {
+        return json(report);
+    }
+    println!(
+        "{} {} in {}",
+        report.component,
+        report.version,
+        plain(&report.dir).display()
+    );
+    for file in &report.files {
+        println!(
+            "  {} ({} bytes, sha256 {}, {})",
+            file.file,
+            file.size,
+            file.sha256,
+            if file.downloaded {
+                "downloaded and verified"
+            } else {
+                "verified copy in the cache"
+            }
+        );
+    }
+    println!("Next: build with `--omp` (add `--runtime-cache` if you chose another cache)");
     Ok(())
 }
 

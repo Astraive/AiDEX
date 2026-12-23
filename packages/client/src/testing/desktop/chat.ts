@@ -3,7 +3,7 @@
 import type { Run, SendParams, SessionDetail, ToolCall } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, refuse, type Handlers } from "../handlers";
-import { bytesOf, message, run, wholeText } from "./nativeView";
+import { approval, bytesOf, call, message, run, wholeText } from "./nativeView";
 import {
   answerCall,
   append,
@@ -33,7 +33,7 @@ export type ChatScript = {
    * End what the run writes with `calls`, saving both. The run handles them in order: it asks for
    * the approval of the first, or waits for `begin`.
    */
-  ask: (runId: string, calls: (PendingCall | FreeCall)[], text?: string) => void;
+  callTools: (runId: string, calls: (PendingCall | FreeCall)[], text?: string) => void;
   /**
    * Report that the first call left was requested and started. `named`: by its saved id, too, which
    * an older daemon leaves out. Returns the id its events use.
@@ -46,9 +46,14 @@ export type ChatScript = {
    * approval, or fails when that is what the call comes to. With no call left it keeps running.
    */
   proceed: (runId: string) => void;
+  /** A running run makes this call next, and asks for approval. Returns the approval's id. */
+  ask: (runId: string, request: ApprovalRequest) => string;
   /** End a run, saving `reply` as its last message. Only one with no call left can complete. */
   finish: (runId: string, end?: { status?: EndStatus; reply?: string; error?: string }) => void;
 };
+
+/** A call that needs approval, with its whole arguments and preview. */
+export type ApprovalRequest = { tool_name: string; arguments: unknown; preview: unknown };
 
 const EXPIRED_CALL =
   "Tool interrupted or approval expired; no automatic retry. Ask for a fresh call if still needed.";
@@ -58,6 +63,7 @@ export function createChat(state: DesktopState): {
   script: ChatScript;
 } {
   let started = 0;
+  let asked = 0;
   let requested = 0;
   /** The call each run is on, as its events name it. */
   const begun = new Map<string, { call_id: string; stored_call_id?: string }>();
@@ -136,7 +142,7 @@ export function createChat(state: DesktopState): {
       save(runId, text) {
         write(only(isRunning, runId).session, text);
       },
-      ask(runId, calls, text) {
+      callTools(runId, calls, text) {
         const record = only(isRunning, runId);
         write(record.session, text, calls.map(({ call }) => call));
         state.pendingCalls.set(runId, calls);
@@ -186,6 +192,20 @@ export function createChat(state: DesktopState): {
         }
         taskStarted(record);
         requestApproval(state, record);
+      },
+      ask(runId, { tool_name, arguments: args, preview }) {
+        const record = only(isRunning, runId);
+        const id = `approval_ASKED${++asked}`;
+        const next = {
+          call: call(id, tool_name, args),
+          approval: approval(id, runId, tool_name, args, preview),
+          outcome: { result: "done" },
+        };
+        const calls = [next, ...(state.pendingCalls.get(runId) ?? [])];
+        state.pendingCalls.set(runId, calls);
+        record.run.pending_call_count = calls.length;
+        requestApproval(state, record);
+        return id;
       },
       finish(runId, { status = "completed", reply, error } = {}) {
         const done = (run: Run) => isRunning(run) && run.pending_call_count === 0;

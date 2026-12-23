@@ -286,7 +286,7 @@ describe("following", () => {
     });
     const { session, run } = await sent(chats);
     fails = true;
-    chats.script.ask(run, [commandCall(run)], "I'll run the tests.");
+    chats.script.callTools(run, [commandCall(run)], "I'll run the tests.");
     await until(() => toolsOf(session.chat.lastMessage)[0]?.state === "approval-requested");
     assert.equal(fails, false);
   });
@@ -298,7 +298,7 @@ describe("following", () => {
     });
     const { session, run, answered } = await sent(chats);
     isBroken = true;
-    chats.script.ask(run, [commandCall(run)], "I'll run the tests.");
+    chats.script.callTools(run, [commandCall(run)], "I'll run the tests.");
     await answered;
     assert.equal(session.chat.status, "error");
     assert.match(session.chat.error?.message ?? "", /network/);
@@ -379,7 +379,7 @@ describe("following", () => {
     during = () => {
       during = () => {};
       chats.script.stream(run, "I'll run the tests.");
-      chats.script.ask(run, [commandCall(run)], "I'll run the tests.");
+      chats.script.callTools(run, [commandCall(run)], "I'll run the tests.");
     };
     void session.reconnect();
     await until(() => toolsOf(session.chat.lastMessage)[0]?.state === "approval-requested");
@@ -401,7 +401,7 @@ describe("following", () => {
       chats.emit("session_CHAT", { type: "model.fallback", data: { from: "a", to: "b", reason: "busy" } });
       chats.host.endSubscriptions("closed");
     };
-    chats.script.ask(run, [commandCall(run)], "I'll run the tests.");
+    chats.script.callTools(run, [commandCall(run)], "I'll run the tests.");
     await answered;
     assert.equal(session.chat.status, "error");
     void session.reconnect();

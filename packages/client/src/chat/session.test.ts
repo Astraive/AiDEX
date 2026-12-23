@@ -81,7 +81,7 @@ describe("sending a message", () => {
   it("shows each tool call with its result, the same as when it is read later", async () => {
     const { session, script, run, answer, answered, saved } = await sent();
     script.stream(run, "I'll look.");
-    script.ask(run, [READ, SEARCH], "I'll look.");
+    script.callTools(run, [READ, SEARCH], "I'll look.");
     script.begin(run, { named: true });
     await until(() => progressOf(answer())[0]?.state === "running");
     const [reading, waiting] = toolsOf(answer());
@@ -183,7 +183,7 @@ describe("a lost connection", () => {
   it("in the middle of a tool goes on with that tool", async () => {
     for (const named of [true, false]) {
       const { session, script, run, answer, host, saved, acts } = await sent();
-      script.ask(run, [READ, SEARCH], "I'll look.");
+      script.callTools(run, [READ, SEARCH], "I'll look.");
       script.begin(run, { named });
       await until(() => toolsOf(answer())[0]);
       host.endSubscriptions("closed");
@@ -224,7 +224,7 @@ describe("a lost connection", () => {
 describe("events that come twice or late", () => {
   it("change nothing the second time, and are not lost when they come out of order", async () => {
     const { session, script, run, answer, answered, host, saved } = await sent();
-    script.ask(run, [READ, SEARCH], "I'll look.");
+    script.callTools(run, [READ, SEARCH], "I'll look.");
     const scope = { session_id: "session_CHAT" };
     const hold: EventEnvelope[] = [];
     const later = (type: string, data: Record<string, unknown>): EventEnvelope => {
@@ -297,7 +297,7 @@ describe("events that come twice or late", () => {
 describe("a run that asks for approval", () => {
   it("waits for a person, whose answer is sent once and shows when the daemon has it", async () => {
     const { session, script, run, answer, answered, acts, saved } = await sent();
-    script.ask(run, [newCommand(run)], "I'll run the tests.");
+    script.callTools(run, [newCommand(run)], "I'll run the tests.");
     await until(() => toolsOf(answer())[0]?.state === "approval-requested");
     const [part] = toolsOf(answer());
     const [waiting] = (await saved()).approvals.slice(-1);
@@ -332,7 +332,7 @@ describe("a run that asks for approval", () => {
   it("shows what came of an answer that was given while nothing was followed", async () => {
     for (const isLost of [true, false]) {
       const { session, script, run, answer, answered, acts, host } = await sent();
-      script.ask(run, [newCommand(run)], "I'll run the tests.");
+      script.callTools(run, [newCommand(run)], "I'll run the tests.");
       await until(() => toolsOf(answer())[0]?.state === "approval-requested");
       const asked = approvalOf(toolsOf(answer())[0]);
       if (isLost) host.endSubscriptions("closed");
@@ -365,7 +365,7 @@ describe("a run that asks for approval", () => {
 describe("stopping", () => {
   it("cancels the run, and the answer ends when the daemon says so", async () => {
     const { session, script, run, answer, answered, acts, saved } = await sent();
-    script.ask(run, [READ], "I'll look.");
+    script.callTools(run, [READ], "I'll look.");
     script.begin(run);
     await until(() => toolsOf(answer())[0]);
     await session.stop();
@@ -417,7 +417,7 @@ describe("stopping", () => {
   it("takes an open request with it, whether the run is followed or not", async () => {
     for (const isLost of [true, false]) {
       const { session, script, run, answer, answered, host } = await sent();
-      script.ask(run, [newCommand(run)], "I'll run the tests.");
+      script.callTools(run, [newCommand(run)], "I'll run the tests.");
       await until(() => toolsOf(answer())[0]?.state === "approval-requested");
       if (isLost) host.endSubscriptions("closed");
       else await session.chat.stop();
@@ -493,7 +493,7 @@ describe("a run that ends another way", () => {
   it("was interrupted, told by an event or by what is saved", async () => {
     for (const hasEvent of [true, false]) {
       const { session, script, run, answer, answered, acts, emit, host } = await sent();
-      script.ask(run, [READ], "I'll look.");
+      script.callTools(run, [READ], "I'll look.");
       script.begin(run);
       await until(() => toolsOf(answer())[0]);
       script.finish(run, { status: "interrupted" });
@@ -553,7 +553,7 @@ describe("a vault that locks while an answer is written", () => {
     ];
     for (const [method, act] of acts) {
       const { session, script, run, answer, answered, host } = await sent();
-      script.ask(run, [newCommand(run)], "I'll run the tests.");
+      script.callTools(run, [newCommand(run)], "I'll run the tests.");
       await until(() => toolsOf(answer())[0]?.state === "approval-requested");
       const asked = approvalOf(toolsOf(answer())[0]) as Approval;
       host.endSubscriptions("closed");

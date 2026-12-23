@@ -161,6 +161,15 @@ describe("the mock desktop host", () => {
     assert.deepEqual(await call("workspace.list"), { workspaces: [], selected: null });
   });
 
+  it("fails a method for as many calls as a test asks, from the call it names", async () => {
+    const { host, call, refusal } = open();
+    host.fail("workspace.list", { answered: 1, times: 2 });
+    await call("workspace.list");
+    assert.equal((await refusal("workspace.list")).kind, "internal");
+    assert.equal((await refusal("workspace.list")).kind, "internal");
+    await call("workspace.list");
+  });
+
   it("reports a method it does not know, and counts what is unanswered", async () => {
     const reported: unknown[] = [];
     const { error } = console;

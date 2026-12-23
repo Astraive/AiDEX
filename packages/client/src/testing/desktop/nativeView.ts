@@ -9,6 +9,7 @@ import type {
   SessionDetail,
   ToolCall,
 } from "../../dto/sessions";
+import { refuse } from "../handlers";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -106,23 +107,6 @@ export function sessionView(
   };
 }
 
-/** A part of a long text, cut on whole characters: 64 KiB unless `limit` asks for less. */
-export function chunkOf(text: string, offset = 0, limit = 64 * 1024): ContentChunk {
-  const bytes = encoder.encode(text);
-  const content = prefix(decoder.decode(bytes.subarray(offset)), Math.min(limit, 64 * 1024));
-  const end = offset + bytesOf(content);
-  const truncated = end < bytes.length;
-  return {
-    content,
-    exists: true,
-    offset,
-    next_offset: truncated ? end : null,
-    total_bytes: bytes.length,
-    truncated,
-    digest: null,
-  };
-}
-
 export function call(id: string, name: string, args: unknown): ToolCall {
   const whole = JSON.stringify(args);
   const kept = prefix(whole, 1024);
@@ -168,6 +152,63 @@ export function editOutput(tool: "fs_write" | "fs_patch", change: FileChange): s
   });
 }
 
+/** What `approval.arguments` and `approval.preview` page through: the whole values as JSON text. */
+const approvalTexts = new WeakMap<Approval, { arguments: string; preview: string | null }>();
+
+/** One page of a request's whole arguments or preview. */
+export function approvalContent(
+  record: Approval,
+  part: "arguments" | "preview",
+  page: { offset?: number; limit?: number } = {},
+): ContentChunk {
+  const text = approvalTexts.get(record);
+  if (!text) throw new Error(`${record.id} was not made with approval()`);
+  return chunk(text[part], page);
+}
+
+/** JSON text as serde_json writes it: the keys of an object in order. */
+const jsonText = (value: unknown): string =>
+  JSON.stringify(value, (_, item: unknown) =>
+    typeof item === "object" && item !== null && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : item,
+  );
+
+const CHUNK_LIMIT = 64 * 1024;
+
+/** One page of `content`, as `chunk` of native_view.rs cuts it. */
+export function chunk(
+  content: string | null,
+  { offset = 0, limit = CHUNK_LIMIT }: { offset?: number; limit?: number } = {},
+): ContentChunk {
+  if (content === null)
+    return {
+      content: "",
+      exists: false,
+      offset: 0,
+      next_offset: null,
+      total_bytes: 0,
+      truncated: false,
+      digest: null,
+    };
+  const bytes = encoder.encode(content);
+  const inside = (at: number) => at < bytes.length && (bytes[at] & 0xc0) === 0x80;
+  if (limit === 0 || offset > bytes.length || inside(offset))
+    refuse("invalid_params", "invalid byte offset or chunk limit");
+  let end = Math.min(offset + Math.min(limit, CHUNK_LIMIT), bytes.length);
+  while (inside(end)) end -= 1;
+  const more = end < bytes.length;
+  return {
+    content: decoder.decode(bytes.subarray(offset, end)),
+    exists: true,
+    offset,
+    next_offset: more ? end : null,
+    total_bytes: bytes.length,
+    truncated: more,
+    digest: AFTER,
+  };
+}
+
 /** A request waiting for an answer, whose `args` and `preview` are given whole. */
 export function approval(
   id: string,
@@ -178,12 +219,16 @@ export function approval(
 ): Approval {
   const request = bounded(args);
   const shown = bounded(preview);
-  return {
+  const text = {
+    arguments: jsonText(args),
+    preview: preview === null ? null : jsonText(preview),
+  };
+  const record: Approval = {
     id,
     run_id,
     tool_name,
     arguments: request.value,
-    arguments_bytes: bytesOf(JSON.stringify(args)),
+    arguments_bytes: bytesOf(text.arguments),
     arguments_truncated: request.cut,
     fingerprint: `${id}-fingerprint`,
     status: "pending",
@@ -193,6 +238,8 @@ export function approval(
     runtime_request_id: null,
     runtime_ref_omitted: false,
   };
+  approvalTexts.set(record, text);
+  return record;
 }
 
 export function run(

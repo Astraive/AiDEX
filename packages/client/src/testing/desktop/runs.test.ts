@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { Approval } from "../../dto/sessions";
+import type { Approval, ContentChunk } from "../../dto/sessions";
+import { fileWrite } from "./largeRequests";
 import { open } from "./openHost";
 
 const answer = ({ id, fingerprint }: Approval, approved: boolean) => ({
@@ -37,6 +38,38 @@ describe("a run that asks for approval", () => {
         assert.equal(pending_call_count > 0, waiting, `calls left for ${run_id}`);
       }
     }
+  });
+
+  it("asks for a call a test makes up, and returns its whole request in pages", async () => {
+    const { chat, call, refusal, host } = openRun("session_CHAT");
+    const { id } = await call("message.send", {
+      session_id: "session_CHAT",
+      content: "Go on.",
+      command_id: "send-1",
+    });
+    const request = fileWrite(200 * 1024);
+    const approval_id = chat.ask(id, request);
+    assert.throws(() => chat.ask(id, request), /is waiting_approval/);
+
+    const { approvals } = await call("approval.list", { run_id: id });
+    assert.deepEqual(approvals.map((approval) => approval.id), [approval_id]);
+    assert.equal(approvals[0].arguments_truncated, true);
+    for (const [method, part] of [
+      ["approval.arguments", request.arguments],
+      ["approval.preview", request.preview],
+    ] as const) {
+      const pages: string[] = [];
+      for (let offset: number | null = 0; offset !== null; ) {
+        const page: ContentChunk = await call(method, { id: approval_id, offset });
+        pages.push(page.content);
+        offset = page.next_offset;
+      }
+      assert.ok(pages.length > 1);
+      assert.deepEqual(JSON.parse(pages.join("")), part);
+      assert.equal((await refusal(method, { id: "none" })).kind, "not_found");
+    }
+    host.lockVault();
+    assert.equal((await refusal("approval.preview", { id: approval_id })).kind, "vault_locked");
   });
 
   it("runs after each answer, then asks for the next", async () => {
