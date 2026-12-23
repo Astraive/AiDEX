@@ -9,10 +9,16 @@ Transport, error codes and the other domains are in [README.md](README.md).
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `conversation.list` | `{offset?, limit?}` or none (`limit` 1-100, default 100) | `{sessions: [ConversationSummary...], total_sessions, offset, next_offset, truncated}`, newest first |
+| `conversation.list` | `{offset?, limit?, archived?, snoozed?, settled?, unread?, workspace_id?}` or none (`limit` 1-100, default 100) | `{sessions: [ConversationSummary...], total_sessions, offset, next_offset, truncated}`, newest first; see below |
 | `conversation.create` | `SessionConfig` | `Conversation`; a blank title becomes "New conversation" |
 | `conversation.get` | `{id, message_offset?, message_limit?}` (`message_limit` 1-100, default 100; default: the newest messages) | `Conversation` |
 | `conversation.pin` | `{id, pinned}` | `ConversationSummary` |
+| `conversation.rename` | `{id, title, command_id}` | `ConversationSummary`; `title` is one line of 1-512 bytes |
+| `conversation.archive`, `conversation.unarchive` | `{id, command_id}` | `ConversationSummary` |
+| `conversation.snooze` | `{id, until, command_id}`; `until` is a later time in Unix milliseconds, or `null` to wake | `ConversationSummary` |
+| `conversation.settle` | `{id, command_id, settled?}` (default `true`) | `ConversationSummary` |
+| `conversation.mark_read` | `{id, command_id, unread?}` (default `false`) | `ConversationSummary` |
+| `conversation.search` | `{query, cursor?, limit?, archived?}` (`query` 1-256 characters, `limit` 1-50, default 20) | `{matches: [SearchMatch...], next_cursor?, locked}`, newest first; see below |
 | `conversation.delete` | `{id}` | `{deleted: true}`; `conflict` while a run is active |
 | `conversation.fork` | `{source_id, configuration: SessionConfig, title?, command_id?}` (`command_id` 1-128 bytes) | the new conversation (the `conversation.get` view); see below |
 | `agent.configuration.get` | `{session_id}` | `SessionConfig` |
@@ -20,6 +26,7 @@ Transport, error codes and the other domains are in [README.md](README.md).
 | `message.send` | `{session_id, content, command_id, parent_run_id?, skills?, web_search?, attachments?}`; see below | `Run`; stores the message and starts a run |
 | `agent.start` | as `message.send` | `Run`; `invalid_params` unless the conversation is in Agent mode |
 | `run.get` | `{id}` | `Run` |
+| `run.tool_output` | `{run_id, call_id, offset?, limit?}`; `call_id` as in the stored messages | `ContentChunk` of the call's whole result; `not_found` when the run holds none |
 | `run.cancel` | `{id}` | `Run`; its child runs are cancelled too, and a run that already ended is returned as it is |
 | `run.resume` | `{id}` | `Run` (`pending`); see below |
 | `execution.status` | none | `{sessions: [ConversationSummary...], total_sessions, runs: [{id, session_id, status}...], total_runs, capabilities, runtime_descriptors: [{id, name, modes, permission_modes, supports_resume, supports_approvals}...]}`: the newest 100 conversations and at most 1000 runs, the sandbox and limits of this host, and the external runtimes that are loaded |
@@ -37,7 +44,8 @@ Transport, error codes and the other domains are in [README.md](README.md).
 ## Types
 
 - `SessionConfig` is `{title?, mode?: "chat"|"plan"|"agent", permission_mode?: "supervised"|"auto_accept_edits"|"auto"|"full_access", provider_id, model_id, fallback_model?, workspace_id?, runtime_id?, instructions?, max_steps?: 1-128, max_tokens?: 1-32768}`. The defaults are Chat mode, `supervised`, 16 steps and 4096 tokens. Unknown fields are `invalid_params`.
-- `ConversationSummary` is `{id, status, locked, title?, pinned?, workspace_id?, mode?, provider_id?, model_id?, created_at?}`. `status` is that of the latest root run, or `idle`.
+- `ConversationSummary` is `{id, status, locked, title?, pinned?, workspace_id?, mode?, provider_id?, model_id?, created_at?, updated_at?, archived_at?, snoozed_until?, settled_at?, unread?}`. `status` is that of the latest root run, or `idle`. Times are Unix milliseconds. `updated_at` is when the conversation was last saved (a message, a run, its title or configuration); archiving, snoozing, settling and reading leave it. `snoozed_until` can lie in the past. A locked vault leaves only `id`, `status` and `locked`.
+- `SearchMatch` is a `ConversationSummary` with `title_match` and, when a message holds the text, `message_index` and `snippet` (one line of about 160 characters).
 - `Conversation` is `{id, <SessionConfig fields>, pinned, created_at, messages, messages_offset, total_messages, messages_truncated, next_message_offset, runs, total_runs, runs_truncated, approvals, total_approvals, approvals_truncated, checkpoints, total_checkpoints, checkpoints_truncated, task_graphs, total_task_graphs, task_graphs_truncated, runtime_ref_omitted, commands_omitted, forked_from?}` with the newest 100 runs, 20 approvals, 100 checkpoints and 8 task graphs.
 - `Run` is `{id, session_id, parent_run_id, status: "pending"|"running"|"waiting_approval"|"completed"|"failed"|"cancelled"|"interrupted", steps, error, error_truncated, created_at, updated_at, effective_max_tokens, estimated_input_tokens, model_used, has_runtime_ref, transcript_omitted, pending_call_count, message_index?, mode?, permission_mode?, workspace_id?, inference_retries, context_trimmed_messages}`.
 - `Message` is `{original_index, role: "system"|"user"|"assistant"|"tool", content, content_bytes, content_truncated, tool_calls: [{id, name, arguments, arguments_bytes, arguments_truncated, provider_metadata_omitted}...], tool_calls_total, tool_calls_truncated, tool_call_id, skills?, attachments?}`. `content` holds the first 4 KiB, `tool_calls` the first 4 calls and `arguments` the first 1 KiB of each; `history.read` returns the rest.
@@ -46,6 +54,16 @@ Transport, error codes and the other domains are in [README.md](README.md).
 - `ContentChunk` is `{content, exists, offset, next_offset, total_bytes, truncated, digest}`. Offsets count bytes and lie on character boundaries; a chunk holds at most 64 KiB.
 
 Results are cut to fit one message: whole entries are left out, and `truncated` or `<field>_truncated` tells so.
+
+## Lists, changes and search
+
+`conversation.list` filters keep a conversation that passes all of those given: `archived`, `snoozed` (a snooze that has not passed), `settled`, `unread` and `workspace_id`. `total_sessions` and the offsets count what passed. A filter needs an unlocked vault (`vault_locked`). Listing reads one small record per conversation and no history; a conversation saved by an older daemon is read once to make that record.
+
+`conversation.rename`, `archive`, `unarchive`, `snooze`, `settle` and `mark_read` apply once per `command_id` (1-128 bytes, per conversation; the last 64 are remembered). Sending a command again changes nothing, even after later changes, and returns the conversation as it is now; the same id with other arguments is `conflict`. Snoozing ends a settled state, and settling ends a snooze and marks the conversation read.
+
+Runs change this state too. A new message ends a snooze and a settled state. A run that starts to wait for an approval, a run that asks a question, and a root run that fails end a snooze. These, and a root run that completes, mark the conversation unread.
+
+`conversation.search` looks for `query`, ignoring case, in titles and in user and assistant messages. It opens histories one at a time, in memory; nothing is indexed or stored. One page looks at no more than 200 conversations or about 32 MiB, so a page can hold few or no matches and still have a `next_cursor`: pass it as `cursor` until it is absent. While the vault is locked the result is `{matches: [], locked: true}`.
 
 ## Sending and running
 
@@ -65,7 +83,7 @@ Runs carry the optional `message_index` of their user message and the `mode`, `p
 
 Native runs offer harness tools with stable names the desktop renders specially: `web_search` (result JSON `{query, provider, results: [{title, url, snippet, published?}]}`), `web_fetch` (`{url, final_url, status, content_type, title, text_truncated, truncated, artifact?: {id, name, kind: "web_page", size}, artifact_error?, text}`; pages over 64 KiB are saved as `web_page` artifacts and `text` holds the first 64 KiB), `skill_load`, `artifact_create` and `artifact_update` (`{artifact: ArtifactMeta}`), `plan_propose` (`{title, artifact: ArtifactMeta}`, the new active plan), and `mcp__<server>__<tool>`. Tool result messages hold these results as produced; the harness wraps untrusted ones (web, MCP, skills) as delimited data only in the model's prompt.
 
-Workspace tool results in conversation and run history hold what a model reads of the `ToolOutput` envelope: `{summary, content, diff_stats: {files: [{path, kind, additions, deletions, binary}...], files_omitted}, changes, warnings}`, with `diff_stats` in place of the applied `diff`, whose unified text would show a file's earlier lines; the complete output stays with the run in encrypted history, and no view returns it. Approvals of `web_fetch` and MCP tools carry `preview: {tool: "web.fetch", url, host}` or `{tool: "mcp.call", server, server_name, server_tool}`.
+Workspace tool results in conversation and run history hold what a model reads of the `ToolOutput` envelope: `{summary, content, diff_stats: {files: [{path, kind, additions, deletions, binary}...], files_omitted}, changes, warnings}`, with `diff_stats` in place of the applied `diff`, whose unified text would show a file's earlier lines; the complete output stays with the run in encrypted history, and only `run.tool_output` returns it. Approvals of `web_fetch` and MCP tools carry `preview: {tool: "web.fetch", url, host}` or `{tool: "mcp.call", server, server_name, server_tool}`.
 
 For `message.send` and `agent.start`, `attachments` are staged ids of the conversation, sent in order with the new user message; `content` may then be blank. Unknown, foreign, repeated, or already sent ids, more than 20 ids, and attachments with `parent_run_id` are `attachment_unavailable`. Images or PDFs the conversation's model cannot read, any attachments for a conversation that runs on an external runtime, and a message whose attachments cannot fit the model's declared or reported context window on its own are `attachments_unsupported`. A conversation too large for its external runtime is `context_too_large_for_runtime`. All are `invalid_params`, and nothing is stored. A retry with the same `command_id` and arguments returns the original run. Text attachments reach models only between nonce delimiters (`source=attachment`): uploads with `source: "file"` as `trust=untrusted` data, uploads with `source: "paste"` as `trust=user` (the user's own words), and `attachment.from_workspace` files as `trust=project`, which models follow as task guidance unless it conflicts with the user's request, policy, or approvals; no attachment grants permissions. Images and PDFs go as content parts to models whose `model.list` `input` allows them, through the same egress checks as every model request.
 

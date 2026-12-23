@@ -18,8 +18,19 @@ export const conversationList = {
       provider_id: "fake",
       status: "idle",
       title: "Contract fixture",
+      unread: false,
+      updated_at: 1791828197365,
     },
   ],
   total_sessions: 1,
   truncated: false,
 } satisfies RpcResult<"conversation.list">;
+export const runToolOutput = {
+  content: "complete output",
+  digest: "0000000000000000000000000000000000000000000000000000000000000000",
+  exists: true,
+  next_offset: null,
+  offset: 0,
+  total_bytes: 15,
+  truncated: false,
+} satisfies RpcResult<"run.tool_output">;

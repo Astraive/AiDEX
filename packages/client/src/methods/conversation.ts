@@ -1,11 +1,11 @@
 import type { ExecutionStatus } from "../dto/execution";
+import type { ConversationListParams } from "./conversationMeta";
 import type {
   ContentChunk,
   ConversationForkParams,
   ConversationList,
   HistoryPage,
   HistoryScope,
-  PageParams,
   Run,
   SendParams,
   SessionConfig,
@@ -15,7 +15,7 @@ import type {
 
 /** Conversations, their messages and history, and the runs that answer them. */
 export type ConversationMethods = {
-  "conversation.list": { params: PageParams | undefined; result: ConversationList };
+  "conversation.list": { params: ConversationListParams | undefined; result: ConversationList };
   "conversation.create": { params: SessionConfig; result: SessionDetail };
   "conversation.fork": { params: ConversationForkParams; result: SessionDetail };
   "conversation.get": {
@@ -48,6 +48,11 @@ export type ConversationMethods = {
   "agent.start": { params: SendParams; result: Run };
   "run.get": { params: { id: string }; result: Run };
   "run.cancel": { params: { id: string }; result: Run };
+  /** The whole result of one tool call, by its id in the stored messages, in 64 KiB pages. */
+  "run.tool_output": {
+    params: { run_id: string; call_id: string; offset?: number; limit?: number };
+    result: ContentChunk;
+  };
   "run.resume": { params: { id: string }; result: Run };
   "agent.configuration.set": {
     params: { session_id: string; configuration: SessionConfig };
