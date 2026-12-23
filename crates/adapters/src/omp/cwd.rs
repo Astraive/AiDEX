@@ -2,8 +2,10 @@
 //! the title in newer files, the next the folders the conversation works in,
 //! as absolute paths, and each later one is an entry OMP adds at the end.
 //!
-//! OMP works in the folder a conversation names. The file is replaced as a
-//! whole, and only while no process has it open.
+//! OMP works in the folder a conversation names, even when that is an old
+//! place that still exists. So before OMP opens one, AiDEX writes down where
+//! the workspace is now. The file is replaced as a whole, and only while no
+//! process has it open.
 use crate::{protocol::uuid, state::error};
 use aidex_core::Timestamp;
 use aidex_native_sessions::RuntimeError;
@@ -131,13 +133,10 @@ pub(super) fn reopen(
         kept = entries;
     }
     let mut conversation = Conversation::read(file)?;
-    if conversation.header["cwd"] != workspace {
-        return Err(unreadable());
-    }
-    let header = conversation.header.clone();
+    let header = moved(&conversation.header, workspace);
     let head = conversation.title.as_ref().map_or(0, Vec::len) as u64;
     let whole = fs::metadata(file).map_err(|_| unreadable())?.len();
-    if kept == entries {
+    if header == conversation.header && kept == entries {
         let line = serde_json::to_vec(&header).unwrap_or_default().len() as u64;
         // Nothing after the last whole entry either.
         if head + line + 1 + length == whole {
@@ -162,6 +161,67 @@ pub(super) fn reopen(
     drop(conversation);
     fs::rename(&staged, file).map_err(unavailable)?;
     Ok(id)
+}
+/// The header with the workspace where it is now, and the other folders of
+/// the conversation where they moved with it.
+fn moved(header: &Value, workspace: &str) -> Value {
+    let mut header = header.clone();
+    let old = header["cwd"].as_str().unwrap_or_default().to_owned();
+    header["cwd"] = json!(workspace);
+    if let Some(folders) = header["additionalDirectories"].as_array() {
+        let folders: Vec<_> = folders
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|folder| {
+                [rebase(folder, &old, workspace), folder.to_owned()]
+                    .into_iter()
+                    .find(|folder| Path::new(folder).is_dir())
+            })
+            .filter(|folder| folder != workspace)
+            .collect();
+        if folders.is_empty() {
+            header
+                .as_object_mut()
+                .unwrap()
+                .remove("additionalDirectories");
+        } else {
+            header["additionalDirectories"] = json!(folders);
+        }
+    }
+    header
+}
+/// Whether `path` is written the way Windows does.
+fn windows(path: &str) -> bool {
+    path.starts_with(r"\\") || path.as_bytes().get(1) == Some(&b':')
+}
+/// The names in `path`. The first one is empty for a path from the root.
+fn names(path: &str) -> Vec<&str> {
+    let windows = windows(path);
+    let path = path.trim_end_matches(|c| c == '/' || (windows && c == '\\'));
+    path.split(|c| c == '/' || (windows && c == '\\')).collect()
+}
+/// Where `path` is after a move that took a folder from `old` to `new`. The
+/// names `old` and `new` end with alike moved together, so everything beside
+/// them did too; what was elsewhere stays.
+fn rebase(path: &str, old: &str, new: &str) -> String {
+    let (path_names, old_names, new_names) = (names(path), names(old), names(new));
+    let alike = old_names
+        .iter()
+        .rev()
+        .zip(new_names.iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let same = alike == old_names.len() && alike == new_names.len();
+    let base = &old_names[..old_names.len() - alike];
+    match path_names.strip_prefix(base) {
+        Some(rest) if !same => {
+            let separator = if windows(new) { "\\" } else { "/" };
+            let mut moved = new_names[..new_names.len() - alike].to_vec();
+            moved.extend(rest);
+            moved.join(separator)
+        }
+        _ => path.to_owned(),
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -195,6 +255,27 @@ mod tests {
         text.lines().map(str::to_owned).collect()
     }
     #[test]
+    fn a_moved_conversation_names_the_new_folder_and_keeps_its_digest() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = conversation(folder.path(), &header("/old/work"), 3, "");
+        let before = lines(&file);
+        let saved = digest(&file).unwrap();
+        assert_eq!(reopen(&file, &saved, false, "/new/work").unwrap(), "id-1");
+        assert_eq!(digest(&file).unwrap(), saved);
+        let after = lines(&file);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[2..], before[2..]);
+        let mut expected = header("/old/work");
+        expected["cwd"] = json!("/new/work");
+        assert_eq!(serde_json::from_str::<Value>(&after[1]).unwrap(), expected);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        // Nothing to change a second time.
+        let modified = || fs::metadata(&file).unwrap().modified().unwrap();
+        let written = modified();
+        reopen(&file, &saved, false, "/new/work").unwrap();
+        assert_eq!(modified(), written);
+    }
+    #[test]
     fn only_a_recovered_run_keeps_what_came_after_the_saved_point() {
         let folder = tempfile::tempdir().unwrap();
         let saved = digest(&conversation(folder.path(), &header("/w"), 1, "")).unwrap();
@@ -214,7 +295,7 @@ mod tests {
         let saved = digest(&conversation(folder.path(), &other, 2, "")).unwrap();
         let file = conversation(folder.path(), &header("/w"), 3, "");
         let before = lines(&file);
-        let refused = |saved: &str| reopen(&file, saved, true, "/w").unwrap_err().code;
+        let refused = |saved: &str| reopen(&file, saved, true, "/new").unwrap_err().code;
         assert_eq!(refused(&saved), "resume_unavailable");
         assert_eq!(refused(""), "resume_unavailable");
         assert_eq!(lines(&file), before);
@@ -222,5 +303,48 @@ mod tests {
             fs::write(&file, broken).unwrap();
             assert_eq!(digest(&file).unwrap_err().code, "resume_unavailable");
         }
+    }
+    #[test]
+    fn other_folders_of_a_conversation_move_with_the_drive() {
+        for (path, old, new, expected) in [
+            (
+                "/m/a/AiDEX/lib",
+                "/m/a/AiDEX/app",
+                "/m/b/AiDEX/app",
+                "/m/b/AiDEX/lib",
+            ),
+            ("/old/app/sub", "/old/app", "/new/place", "/new/place/sub"),
+            ("/srv/shared", "/old/app", "/new/app", "/srv/shared"),
+            ("/m/a/lib", "/m/a/app", "/m/a/app", "/m/a/lib"),
+            (
+                r"E:\AiDEX\lib",
+                r"E:\AiDEX\app",
+                "/m/AiDEX/app",
+                "/m/AiDEX/lib",
+            ),
+            (
+                r"E:\AiDEX\lib",
+                r"E:\AiDEX\app",
+                r"F:\AiDEX\app",
+                r"F:\AiDEX\lib",
+            ),
+            (
+                "/m/AiDEX/lib",
+                "/m/AiDEX/app",
+                r"F:\AiDEX\app",
+                r"F:\AiDEX\lib",
+            ),
+        ] {
+            assert_eq!(rebase(path, old, new), expected, "{path}");
+        }
+        let drive = tempfile::tempdir().unwrap();
+        let place = |path: &str| drive.path().join(path).to_string_lossy().into_owned();
+        for folder in ["b/app", "b/lib"] {
+            fs::create_dir_all(place(folder)).unwrap();
+        }
+        let mut header = header(&place("a/app"));
+        header["additionalDirectories"] = json!([place("a/lib"), place("a/gone")]);
+        let moved = moved(&header, &place("b/app"));
+        assert_eq!(moved["additionalDirectories"], json!([place("b/lib")]));
     }
 }

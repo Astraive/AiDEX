@@ -1,8 +1,9 @@
 //! A real OMP and a model server on this computer; no account and no network.
 //! `AIDEX_TEST_OMP` names OMP 18.8.7: its executable, or the `dist/cli.js` of
 //! the npm package, which `AIDEX_TEST_BUN` (or the `bun` on `PATH`) runs.
-use crate::{Fixture, runtime};
+use crate::{Fixture, drive::holding, runtime};
 use aidex_adapters::RuntimeAuth;
+use aidex_core::CancelToken;
 use aidex_vault as vault;
 use serde_json::{Value, json};
 use std::{
@@ -205,6 +206,49 @@ fn real_omp_completes_two_turns() {
     let last = requests.last().unwrap().1.to_string();
     for text in ["first question", "Working.", "Answer 1.", "second question"] {
         assert!(last.contains(text), "{text}");
+    }
+}
+/// A conversation goes on where the drive is now, although a folder is still
+/// at its old place, and OMP itself remembers what was said.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_continues_a_conversation_after_the_drive_moved() {
+    let command = "pwd -P > place.txt; echo $LOCAL_API_KEY";
+    let server = serve(vec![("bash", json!({"command":command,"i":"Look"}))]);
+    let mut omp = real(&server);
+    let mut request = omp.request("first question");
+    for (turn, place) in ["first place", "second place", "third place"]
+        .into_iter()
+        .enumerate()
+    {
+        let old = omp.workspace.clone();
+        omp = omp.moved(place);
+        std::fs::create_dir_all(&old).unwrap();
+        let _ = std::fs::remove_file(omp.workspace.join("place.txt"));
+        request.workspace.as_mut().unwrap().root = omp.workspace.to_str().unwrap().into();
+        request.model = Some("local/local-1".into());
+        let sent = server.requests.lock().unwrap().len();
+        let started = Instant::now();
+        let done = omp.follow(&request, &CancelToken::new()).0.unwrap();
+        println!("{place}: {:?} after {:?}", done.message, started.elapsed());
+        let answer = format!("Working.\n\nAnswer {}.", turn + 1);
+        assert_eq!(done.message.unwrap().content, answer);
+        let seen = std::fs::read_to_string(omp.workspace.join("place.txt")).unwrap();
+        let workspace = omp.workspace.canonicalize().unwrap();
+        assert_eq!(seen.trim(), workspace.to_str().unwrap());
+        assert!(old.read_dir().unwrap().next().is_none());
+        // The history is OMP's own, not a transcript in the new message.
+        let requests = server.requests.lock().unwrap();
+        let messages = requests[sent].1["messages"].to_string();
+        for (n, question) in ["first", "second", "third"].iter().enumerate() {
+            let times = messages.matches(&format!("{question} question")).count();
+            assert_eq!(times, usize::from(n <= turn), "{question}");
+        }
+        // The command printed the key, and no file has it.
+        assert_eq!(holding(&omp.drive, KEY), Vec::<PathBuf>::new());
+        let next = ["second question", "third question", ""][turn];
+        let reference = done.runtime_ref.unwrap();
+        request = omp.next(&format!("run-{}", turn + 2), next, &reference);
     }
 }
 /// The files OMP leaves on a host, which has a home and settings of its own.

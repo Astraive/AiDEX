@@ -82,6 +82,20 @@ impl Fixture {
         found.retain(|file| file.ends_with("aidex.jsonl"));
         found
     }
+    /// End this daemon and start one on the drive at another path.
+    pub fn moved(self, place: &str) -> Fixture {
+        let Fixture {
+            root,
+            drive,
+            manager,
+            vault,
+            ..
+        } = self;
+        drop((manager, vault));
+        let to = root.path().join(place);
+        fs::rename(drive, &to).unwrap();
+        start(root, to)
+    }
 }
 /// What the messages of a launch's conversation say.
 fn said(launch: &Value) -> Vec<&str> {
@@ -205,6 +219,26 @@ fn a_conversation_continues_with_only_the_new_message() {
     assert_eq!(next["snapshot_id"], reference["snapshot_id"]);
     assert_ne!(next["snapshot_digest"], reference["snapshot_digest"]);
     assert_eq!(omp.conversations().len(), 1);
+}
+#[test]
+fn a_conversation_continues_after_the_drive_moved() {
+    let omp = peer("normal");
+    let reference = omp.first_turn();
+    let old = omp.workspace.to_string_lossy().into_owned();
+    let omp = omp.moved("another place on ünother host");
+    let mut request = omp.next("run-2", "and now?", &reference);
+    let place = omp.workspace.to_string_lossy().into_owned();
+    assert_ne!(old, place);
+    for run in ["run-2", "run-3"] {
+        request.run_id = run.into();
+        let (done, _) = omp.follow(&request, &CancelToken::new());
+        request.runtime_ref = done.unwrap().runtime_ref;
+        let launch = omp.launched();
+        assert_eq!(launch["conversation"]["cwd"], json!(place));
+        assert_eq!(launch["conversation"]["id"], reference["native_session_id"]);
+        assert_eq!(said(&launch)[..2], ["\nuser: hello", "hello world"]);
+    }
+    assert!(holding(&omp.runtimes(), &old).is_empty());
 }
 /// AiDEX sends the messages of a turn that ended early again, so the next turn
 /// starts from the point before it. The turn itself is recovered from what it
