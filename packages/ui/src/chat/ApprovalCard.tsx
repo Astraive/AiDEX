@@ -4,11 +4,11 @@ import { cn } from "cn";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
 import { Button } from "#components/ui/button";
 import { AlertTriangleIcon, CheckIcon, HistoryIcon, LoaderIcon, ShieldIcon, XCircleIcon } from "../icons";
+import { builtInColors } from "../themes/builtInColors";
 import { formatDateTime, toDate } from "../utils/format";
 import { approvalBlock, pressCounts, pressStart, sameContent, SCOPE, type ApprovalScope, type ApprovalStatus } from "./approval";
 import { ApprovalFiles, type ApprovalFile } from "./ApprovalFiles";
 import { ExactText, RequestBody, shownName, shownText } from "./ApprovalText";
-import colors from "./builtInColors.module.css";
 import { formatCountdown } from "./format";
 import { ToolTrace } from "./ToolTrace";
 
@@ -263,7 +263,7 @@ function Request({
   if (status !== "pending") {
     const approved = status === "approved";
     return (
-      <div className={colors.builtInColors} data-built-in-colors="">
+      <div {...builtInColors} className="rounded-md bg-background">
         <ToolTrace
           icon={approved ? <CheckIcon /> : status === "denied" ? <XCircleIcon /> : <HistoryIcon />}
           // On as many lines as it needs, like in the open card.
@@ -296,11 +296,8 @@ function Request({
       aria-labelledby={titleId}
       aria-describedby={effectId}
       data-slot="approval-card"
-      data-built-in-colors=""
-      className={cn(
-        colors.builtInColors,
-        "flex w-full min-w-0 flex-col gap-3 rounded-xl border border-warning/40 bg-card p-4 text-sm text-foreground",
-      )}
+      {...builtInColors}
+      className="flex w-full min-w-0 flex-col gap-3 rounded-xl border border-warning/40 bg-card p-4 text-sm text-foreground"
     >
       <div className="flex min-w-0 items-start gap-2.5">
         <ShieldIcon size={20} className="shrink-0 text-warning" />
