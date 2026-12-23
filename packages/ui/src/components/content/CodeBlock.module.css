@@ -58,3 +58,14 @@
 .pre code {
   font: inherit;
 }
+
+.wrap .title {
+  padding: var(--aidex-space-1) 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.wrap .pre {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

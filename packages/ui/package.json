@@ -12,7 +12,8 @@
     "./installer": "./src/installer/index.ts",
     "./primitives": "./src/primitives/index.ts",
     "./styles.css": "./src/styles.css",
-    "./themes": "./src/themes/index.ts"
+    "./themes": "./src/themes/index.ts",
+    "./visible-text": "./src/utils/visibleText.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",

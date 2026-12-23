@@ -2,12 +2,12 @@
 // daemon's request (tool name, arguments, preview); anything it cannot show this way is marked so the
 // card opens the raw request.
 import type { Approval } from "@aidex/client/dto/sessions";
+import { visibleHost, visibleName, visiblePatch, visibleText } from "@aidex/ui/visible-text";
 import { commandLine, count, lineStats, type ToolSection } from "./toolDescriptions";
-import { countedGaps, reorders, visibleHost, visibleText } from "./visibleText";
 
 export type ApprovalDiff = {
   path: string;
-  /** Unified diff of the file; null when there is no text to show. */
+  /** Unified diff of the file, with unseen characters as codes; null when there is no text to show. */
   patch: string | null;
   additions: number;
   deletions: number;
@@ -41,7 +41,7 @@ const asObject = (value: unknown): Fields | null =>
 const asString = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
 const asNumber = (value: unknown): number => (typeof value === "number" ? value : 0);
 
-const baseName = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+const baseName = (path: string): string => visibleName(path.split(/[\\/]/).filter(Boolean).at(-1) ?? path);
 
 /** What the daemon puts where a request is too large to send (`bounded_value` in its native view). */
 const PLACEHOLDER = "[truncated]";
@@ -86,23 +86,24 @@ function readDiffs(preview: unknown, trimmed: boolean): { diffs: ApprovalDiff[];
       complete = false;
       return [];
     }
-    const patch = asString(file.unified);
+    const sentPatch = asString(file.unified);
+    const patch = sentPatch && visiblePatch(sentPatch);
     const additions = asNumber(file.additions);
     const deletions = asNumber(file.deletions);
     const cut =
-      patch !== null &&
+      sentPatch !== null &&
       (file.truncated === true ||
-        (trimmed && new TextEncoder().encode(patch).length >= CUT_STRING_BYTES) ||
-        !patchMatches(patch, additions, deletions));
+        (trimmed && new TextEncoder().encode(sentPatch).length >= CUT_STRING_BYTES) ||
+        !patchMatches(sentPatch, additions, deletions));
     const missing = patch ? null : withoutPatch(file);
-    const reordered = patch !== null && reorders(patch);
+    const unseen = patch !== sentPatch;
     const note = cut
       ? "This diff is cut short."
-      : reordered
-        ? "This file has hidden characters that change the order its text is shown in. The raw request marks them."
+      : unseen
+        ? "This file has characters that cannot be seen. They are written as codes, such as [U+200B]."
         : (missing?.note ?? (file.binary === true ? "Binary file, so there is no text to compare." : undefined));
-    if (cut || reordered || file.binary === true || missing?.complete === false) complete = false;
-    return [{ path: visibleText(path), patch, additions, deletions, cut, note }];
+    if (cut || unseen || file.binary === true || missing?.complete === false) complete = false;
+    return [{ path: visibleName(path), patch, additions, deletions, cut, note }];
   });
   const omitted = asNumber(value?.files_omitted);
   return { diffs, omitted, complete: complete && omitted === 0 };
@@ -119,15 +120,22 @@ type Plan = {
 
 /** An address the request reaches, with a warning when it can be mistaken for another one. */
 function readAddress(text: string, host: string | null, trimmed: boolean): { section: ToolSection; warnings: string[] } {
-  const shown = visibleText(text).replace(/\s{2,}/g, (gap) => ` [${gap.length} spaces] `);
+  const shown = visibleName(text);
   // `git@github.com@other.example:app` names a user "git@github.com" on other.example.
-  const users = text.replace(/^[a-z][a-z\d+.-]*:\/\//i, "").split("/")[0].split("@").length - 1;
-  const misleading = shown !== text || users > 1 || (host !== null && visibleHost(host) !== host);
+  const [, scheme, rest] = text.match(/^([a-z][a-z\d+.-]*:\/\/)?([^]*)$/i)!;
+  const users = host === null ? 0 : rest.split(scheme ? "/" : ":")[0].split("@").length - 1;
+  const misleading = shown !== text || /\s{2}/.test(text) || users > 1 || (host !== null && !/^[\w.:-]+$/.test(host));
   const target = host === null ? "" : ` It leads to ${visibleHost(host)}.`;
   return {
     section: { title: trimmed ? "Address (cut short)" : "Address", text: shown },
     warnings: misleading ? [`This address can be mistaken for another one.${target}`] : [],
   };
+}
+
+/** Where a push without a server goes: a path, which on Windows can name a computer on the network. */
+function localPlace(address: string): string {
+  const server = address.match(/^(?:file:)?[\\/]{2}(?:\?[\\/]UNC[\\/])?([^\\/?.][^\\/]*)/i)?.[1];
+  return server ? `a shared folder on ${visibleHost(server)}` : "a folder";
 }
 
 /**
@@ -138,7 +146,7 @@ function planPush(args: Fields, preview: Fields | null, trimmed: boolean): Plan 
   const branch = asString(args.branch);
   if (!branch) return null;
   const remote = asString(args.remote) ?? "origin";
-  const push = `push ${branch} to ${remote}`;
+  const push = `push ${visibleName(branch)} to ${visibleName(remote)}`;
   const upstream = args.set_upstream === true ? [`${remote} also becomes the place this branch pulls from.`] : [];
 
   const destination = asObject(preview?.destination);
@@ -158,8 +166,9 @@ function planPush(args: Fields, preview: Fields | null, trimmed: boolean): Plan 
       complete: false,
     };
 
-  const host = name && `${name}${typeof resolved?.port === "number" ? `:${resolved.port}` : ""}`;
-  const address = readAddress(display, host, trimmed);
+  const port = asNumber(resolved?.port);
+  const host = name && port && name.includes(":") ? `[${name}]` : name;
+  const address = readAddress(display, name, trimmed);
   const login = resolved?.embeds_credentials === true ? ["The address holds a login, which is not shown here."] : [];
   const warnings = [...address.warnings];
   if (destination?.external !== false)
@@ -167,7 +176,7 @@ function planPush(args: Fields, preview: Fields | null, trimmed: boolean): Plan 
   else if (resolved?.exact !== true)
     warnings.push("This repository's Git settings can send the push to a different address, or to more than one. AiDEX does not stop that.");
   return {
-    action: `${push} (${host ? visibleHost(host) : "a folder on this computer"})`,
+    action: `${push} (${host ? `${visibleHost(host)}${port ? `:${port}` : ""}` : localPlace(display)})`,
     sections: [address.section],
     notes: [...login, ...upstream],
     warnings,
@@ -196,7 +205,7 @@ function planNative(
     case "fs_delete":
       if (!path) return null;
       return {
-        action: args.recursive === true ? `delete ${path} and everything in it` : `delete ${baseName(path)}`,
+        action: args.recursive === true ? `delete ${visibleName(path)} and everything in it` : `delete ${baseName(path)}`,
         needsDiff: true,
       };
     case "shell_exec": {
@@ -208,7 +217,8 @@ function planNative(
         action: "run a command",
         complete: true,
         sections: [
-          { title: title(folder ? `Command, run in ${folder}` : "Command"), text: line },
+          { title: title("Command"), text: visibleName(line) },
+          ...(folder ? [{ title: title("Folder"), text: visibleName(folder) }] : []),
           ...(stdin ? [{ title: title("Input sent to the command"), text: stdin }] : []),
         ],
       };
@@ -222,7 +232,7 @@ function planNative(
         complete: true,
         sections: [
           { title: title("Message"), text: message },
-          { title: title("Files"), text: paths.join("\n") },
+          { title: title("Files"), text: paths.map(visibleName).join("\n") },
         ],
       };
     }
@@ -289,8 +299,7 @@ export function describeApproval(
     action,
     sections: (plan.sections ?? []).map((section) => ({
       ...section,
-      title: visibleText(section.title),
-      text: countedGaps(visibleText(section.text)),
+      text: visibleText(section.text),
     })),
     diffs,
     notes: notes.map(visibleText),
