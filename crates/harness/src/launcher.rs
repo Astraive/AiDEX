@@ -18,7 +18,11 @@ use aidex_tools::{
 };
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -50,45 +54,94 @@ impl Drop for CallScratch {
 }
 
 /// Remove `path` and everything in it, never following links. A tool can leave
-/// read-only entries behind (package caches do), so those are opened up and the
-/// removal tried once more. What still cannot be removed (the drive is gone, a
-/// file is held open) is left for the sweep at the next start.
+/// read-only entries behind (package caches do), so those are opened up. What
+/// still cannot be removed (the drive is gone, a file is held open) is left for
+/// the sweep at the next start.
 pub(crate) fn remove_tree(path: &Path) {
+    remove_until(path, &AtomicBool::new(false));
+}
+
+/// [`remove_tree`] that gives up once `stop` is set.
+fn remove_until(path: &Path, stop: &AtomicBool) {
+    if stop.load(Ordering::SeqCst) {
+        return;
+    }
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return;
     };
-    if !metadata.is_dir() {
-        let _ = std::fs::remove_file(path);
-    } else if std::fs::remove_dir_all(path).is_err() {
-        make_writable(path);
-        let _ = std::fs::remove_dir_all(path);
+    if metadata.is_dir() {
+        // A folder without its owner's bits cannot be listed or emptied.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = metadata.permissions();
+            if permissions.mode() & 0o700 != 0o700 {
+                permissions.set_mode(permissions.mode() | 0o700);
+                let _ = std::fs::set_permissions(path, permissions);
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                remove_until(&entry.path(), stop);
+            }
+        }
+        let _ = std::fs::remove_dir(path);
+    } else if std::fs::remove_file(path).is_err() {
+        // Windows removes neither a read-only file nor, as a file, a link to
+        // a folder.
+        #[cfg(windows)]
+        {
+            if !metadata.file_type().is_symlink() {
+                let mut permissions = metadata.permissions();
+                permissions.set_readonly(false);
+                let _ = std::fs::set_permissions(path, permissions);
+            }
+            if std::fs::remove_file(path).is_err() {
+                let _ = std::fs::remove_dir(path);
+            }
+        }
     }
 }
 
-fn make_writable(path: &Path) {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if metadata.file_type().is_symlink() {
-        return;
+/// Removes the scratch folders an earlier run left behind, on its own thread:
+/// there can be many files and a slow drive, and nothing waits for them.
+/// Dropping it stops the removal; what is left goes at the next start.
+#[must_use = "dropping it stops the removal"]
+pub struct ScratchSweep {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ScratchSweep {
+    /// Remove `leftovers`. Only these: folders made later are not touched.
+    pub(crate) fn start(leftovers: Vec<PathBuf>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        // Without a thread the folders stay for the next start.
+        let thread = std::thread::Builder::new()
+            .name("aidex-scratch-sweep".into())
+            .spawn(move || {
+                for path in leftovers {
+                    remove_until(&path, &stopped);
+                }
+            })
+            .ok();
+        Self { stop, thread }
     }
-    let mut permissions = metadata.permissions();
-    #[cfg(unix)]
-    if metadata.is_dir() {
-        use std::os::unix::fs::PermissionsExt;
-        permissions.set_mode(permissions.mode() | 0o700);
-        let _ = std::fs::set_permissions(path, permissions);
+
+    /// Wait until the removal has finished.
+    pub fn wait(mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
-    #[cfg(windows)]
-    {
-        permissions.set_readonly(false);
-        let _ = std::fs::set_permissions(path, permissions);
-    }
-    if metadata.is_dir()
-        && let Ok(entries) = std::fs::read_dir(path)
-    {
-        for entry in entries.flatten() {
-            make_writable(&entry.path());
+}
+
+impl Drop for ScratchSweep {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = thread.join();
         }
     }
 }
@@ -505,5 +558,17 @@ mod tests {
             publishable(b"-----BEGIN CERTIFICATE-----\nAAAA\n"),
             b"-----BEGIN CERTIFICATE-----\nAAAA\n".len()
         );
+    }
+
+    #[test]
+    fn a_removal_told_to_stop_leaves_the_rest() {
+        let folder = tempfile::tempdir().unwrap();
+        let left = folder.path().join("call_left");
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("file"), "old").unwrap();
+        remove_until(&left, &AtomicBool::new(true));
+        assert!(left.join("file").is_file());
+        remove_until(&left, &AtomicBool::new(false));
+        assert!(!left.exists());
     }
 }

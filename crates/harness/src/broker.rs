@@ -2,7 +2,7 @@
 use crate::{
     NativeEngine,
     extensions::Extensions,
-    launcher::{NativeLauncher, remove_tree},
+    launcher::{NativeLauncher, ScratchSweep},
     telemetry::ToolEventSink,
 };
 use aidex_core::{EntityId, WorkspacePath};
@@ -119,15 +119,17 @@ pub(crate) struct Prepared {
     level: SandboxLevel,
 }
 impl NativeEngine {
-    /// Remove the process scratch folders an earlier run left behind (it was
-    /// killed, or the drive was pulled). Call only once this process is the
-    /// drive's only daemon and no tool is running.
-    pub fn sweep_scratch(&self) {
-        self.broker.sweep_scratch();
+    /// Start removing the process scratch folders an earlier run left behind
+    /// (it was killed, or the drive was pulled). Call only once this process is
+    /// the drive's only daemon and no tool is running. What is listed now is
+    /// removed in the background, until the result is dropped.
+    pub fn sweep_scratch(&self) -> ScratchSweep {
+        self.broker.sweep_scratch()
     }
 }
 impl Broker {
-    fn sweep_scratch(&self) {
+    fn sweep_scratch(&self) -> ScratchSweep {
+        let mut leftovers = Vec::new();
         // Tool calls, and the desktop's read-only workspace inspection.
         let inspection = self
             .workspaces
@@ -142,10 +144,9 @@ impl Broker {
             let Ok(entries) = std::fs::read_dir(root) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                remove_tree(&entry.path());
-            }
+            leftovers.extend(entries.flatten().map(|entry| entry.path()));
         }
+        ScratchSweep::start(leftovers)
     }
     pub(crate) fn policy_state(
         &self,
@@ -1022,7 +1023,7 @@ mod tests {
         std::fs::write(call.join("home/history"), "old").unwrap();
         std::os::unix::fs::symlink(outside.path(), call.join("link")).unwrap();
         std::os::unix::fs::symlink(outside.path(), f.broker.scratch.join("top")).unwrap();
-        f.broker.sweep_scratch();
+        f.broker.sweep_scratch().wait();
         assert!(leftovers(&f).is_empty());
         assert!(outside.path().join("keep").is_file());
     }

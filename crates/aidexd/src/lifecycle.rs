@@ -287,7 +287,8 @@ impl Daemon {
         // before serving (outcome and failures are events and `update.status`).
         self.services.recover_updates();
         // Likewise, no tool of an earlier daemon owns its scratch folders now.
-        self.services.native().sweep_scratch();
+        // There may be a lot to delete, so requests are served meanwhile.
+        let sweep = self.services.native().sweep_scratch();
         let events = self.services.events().clone();
         let started = EventKind::DaemonStarted {
             pid: self.services.pid(),
@@ -317,6 +318,7 @@ impl Daemon {
                 // accepting IPC never waits for GGUF hashing or llama.cpp readiness.
                 let _ = inference.restore_saved();
                 let outcome = server.run(&root, options.poll_interval, &drive_present, |outcome| {
+                    drop(sweep);
                     native.shutdown();
                     // Official logins end and no vendor process outlives
                     // the daemon; nothing starts on this manager afterwards.

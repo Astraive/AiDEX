@@ -8,18 +8,17 @@ use aidexd::{
 };
 use common::{PATIENCE, Raw, client, options, start};
 use serde_json::{Value, json};
-#[cfg(not(windows))]
-use std::path::{Path, PathBuf};
 use std::{
     fs,
     net::TcpListener,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 fn write_endpoint(root: &std::path::Path, contents: &str) {
@@ -565,19 +564,62 @@ fn reachable_peer_with_foreign_dpapi_is_never_granted_access_or_replaced() {
     assert_eq!(fs::read(endpoint::state_path(root.path())).unwrap(), before);
 }
 
+fn native_scratch(root: &Path) -> PathBuf {
+    aidex_drive::DrivePaths::open(root)
+        .unwrap()
+        .runtime_state()
+        .join("native-processes")
+}
+
+/// Wait until the background removal has emptied `folder`.
+fn wait_until_empty(folder: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while fs::read_dir(folder).unwrap().next().is_some() {
+        assert!(Instant::now() < deadline, "leftovers remain");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn a_start_removes_process_scratch_left_by_an_earlier_daemon() {
     let root = common::temp_drive();
-    let scratch = aidex_drive::DrivePaths::open(root.path())
-        .unwrap()
-        .runtime_state()
-        .join("native-processes");
+    let scratch = native_scratch(root.path());
     let left = scratch.join("call_left").join("home");
     fs::create_dir_all(&left).unwrap();
     fs::write(left.join("history"), b"old").unwrap();
 
     let daemon = start(root.path(), options(), |_| {});
-    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+    wait_until_empty(&scratch);
+    daemon.stop();
+    daemon.wait().unwrap();
+}
+
+/// Many leftover files must not hold back the start, or a stop.
+#[test]
+fn the_daemon_answers_and_stops_while_leftover_scratch_is_being_removed() {
+    let root = common::temp_drive();
+    let scratch = native_scratch(root.path());
+    for call in 0..200 {
+        let home = scratch.join(format!("call_{call:03}")).join("home");
+        fs::create_dir_all(&home).unwrap();
+        for file in 0..250 {
+            fs::File::create(home.join(file.to_string())).unwrap();
+        }
+    }
+
+    let daemon = start(root.path(), options(), |_| {});
+    client(daemon.endpoint())
+        .call("daemon.ping", Value::Null)
+        .unwrap();
+    daemon.stop();
+    daemon.wait().unwrap();
+    assert!(
+        fs::read_dir(&scratch).unwrap().next().is_some(),
+        "the start or the stop waited for the whole removal"
+    );
+
+    let daemon = start(root.path(), options(), |_| {});
+    wait_until_empty(&scratch);
     daemon.stop();
     daemon.wait().unwrap();
 }
