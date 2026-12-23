@@ -69,10 +69,11 @@ Windows note: Level 1 on Windows contains runaway and accidental behaviour, not 
 
 ## Stopping a tree
 
-On Windows no process can leave the Job Object, so every end is the end of the whole tree. On Unix a program leaves the process group when it gets a session or group of its own, as some agent CLIs give every command they run. A stop (`kill_tree()`, dropping the handle, a limit, `terminate_all()`) therefore pauses the group, looks for its descendants outside it, pauses those too until it finds no more, and kills them all. Descendants are told by the process that started them and, on Linux, by the variable `AIDEX_PROCESS` that each tree has in its environment. What a stop does not find:
+On Windows no process can leave the Job Object, so every end is the end of the whole tree. On Unix a program leaves the process group when it gets a session or group of its own, as some agent CLIs give every command they run. A stop (`kill_tree()`, dropping the handle, a limit, `terminate_all()`) therefore pauses the group, looks for its descendants outside it, pauses those too until it finds no more, and kills them all. Descendants are told by the process that started them and, on Linux, by the variable `AIDEX_PROCESS` that each tree has in its environment. What a stop does not find or end:
 
 - Linux: a program outside the group that cleared its environment and whose starter has ended.
 - macOS: every program outside the group whose starter has ended. The system hides the environment of its own programs, so the variable does not help there.
+- Both: it cannot end a program that runs as another user, for example through `sudo`, and returns an error then.
 
 When the target ends by itself, only its group is killed: a program that detached itself on purpose goes on, unlike on Windows. `kill_tree()` stops that one as well on Linux.
 
