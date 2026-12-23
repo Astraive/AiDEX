@@ -80,6 +80,20 @@ for (const { name, request: asked, question, additions, deletions, files } of ca
     assert.equal(shown.rawOpen, false);
   });
 
+test("a delete of more files than the tool names is loaded, and warns that most are not listed", async () => {
+  const { approval, read } = request(folderDelete(5000));
+  const whole = await load(approval, read);
+  assert.equal(approvable(whole), true);
+  const shown = describeApproval(whole);
+  assert.equal(shown.sections[0].title, "Files to delete (first 200 of 5000)");
+  assert.equal(shown.sections[0].text.split("\n").length, 200);
+  assert.deepEqual(shown.warnings, ["Only 200 of 5000 files are listed above. This request deletes all 5000."]);
+  assert.equal(shown.rawOpen, true);
+  // Up to 200 every file is named, so there is nothing to warn about.
+  const all = request(folderDelete(200));
+  assert.deepEqual(describeApproval(await load(all.approval, all.read)).warnings, []);
+});
+
 test("only what was cut is loaded, page after page, whatever the pages split", async () => {
   const text = { program: "echo", args: ["aé漢🦀\n".repeat(400)] };
   const { approval, read, calls } = request({ tool_name: "shell_exec", arguments: text, preview: null }, 1000);

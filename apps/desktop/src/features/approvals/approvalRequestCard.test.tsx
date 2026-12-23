@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Approval } from "@aidex/client/dto/sessions";
+import { folderDelete } from "@aidex/client/testing";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
 
 const approval: Approval = {
@@ -73,6 +74,20 @@ test("a whole request without a diff can be approved at once and gives no reason
   assert.ok(approve);
   assert.ok(!approve.includes("disabled"));
   assert.ok(!approve.includes("aria-describedby"));
+});
+
+test("a delete that names only some of its files warns below the request, and Approve once says so", () => {
+  const { tool_name, arguments: args, preview } = folderDelete(5000);
+  const html = render({ ...approval, tool_name, arguments: args, preview });
+  const warning = "Only 200 of 5000 files are listed above. This request deletes all 5000.";
+  const [list, raw, warned, deny] = ["Files to delete (first 200 of 5000)", "Raw request", warning, 'aria-label="Deny: '].map(
+    (text) => html.indexOf(text),
+  );
+  assert.ok(list > 0 && list < raw && raw < warned && warned < deny, "nothing long is between the warning and the buttons");
+  const approve = button(html, "Approve once: delete src/legacy and everything in it");
+  assert.ok(!approve.includes("disabled"));
+  const id = /aria-describedby="([^"]+)"/.exec(approve)?.[1];
+  assert.ok(id && html.indexOf(`id="${id}"`) > raw && html.indexOf(`id="${id}"`) < warned);
 });
 
 test("a diff that is not drawn yet, as when prerendered, holds back Approve once and only that", () => {

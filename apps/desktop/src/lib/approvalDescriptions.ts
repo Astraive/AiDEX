@@ -26,7 +26,7 @@ export type ApprovalDescription = {
   sections: ToolSection[];
   diffs: ApprovalDiff[];
   notes: string[];
-  /** What makes the request riskier than it reads. */
+  /** What makes the request riskier than it reads; shown beside the decision, however long the request is. */
   warnings: string[];
   /** The complete request as the daemon sent it, for the disclosure. */
   raw: string;
@@ -291,17 +291,31 @@ export function describeApproval(
   // The files of a deleted folder are one list, not the same note under each of them.
   const deleted = diffs.filter((diff) => diff.note === DELETED);
   const listed = deleted.length > 1;
+  // The tool names only the first files of a large folder; the others are nowhere in the request.
+  const unlisted = !trimmed && omitted > 0;
+  const total = diffs.length + omitted;
   const list = {
-    title: trimmed ? "Files to delete (cut short)" : "Files to delete",
+    title: trimmed
+      ? "Files to delete (cut short)"
+      : unlisted
+        ? `Files to delete (first ${deleted.length} of ${total})`
+        : "Files to delete",
     text: deleted.map((diff) => diff.path).join("\n"),
   };
   const notes = [
     ...(plan.notes ?? []),
     ...(listed ? ["The contents of these files are not shown."] : []),
     ...(plan.needsDiff && trimmed && diffs.length ? ["Some of this change may not be shown here."] : []),
-    ...(!trimmed && omitted ? [`${count(omitted, "more file")} not shown here.`] : []),
-    ...(counted ? [`${count(diffs.length + omitted, "file")}${lines}`] : []),
+    ...(counted ? [`${count(total, "file")}${lines}`] : []),
     ...(plan.needsDiff && !diffs.length ? ["No diff is available. Check the raw request before you decide."] : []),
+  ];
+  const warnings = [
+    ...(plan.warnings ?? []),
+    ...(unlisted
+      ? [
+          `Only ${diffs.length} of ${count(total, "file")} are listed above. This request ${approval.tool_name === "fs_delete" ? "deletes" : "changes"} all ${total}.`,
+        ]
+      : []),
   ];
   const action = visibleText(plan.action);
   return {
@@ -313,7 +327,7 @@ export function describeApproval(
     })),
     diffs: listed ? diffs.filter((diff) => !deleted.includes(diff)) : diffs,
     notes: notes.map(visibleText),
-    warnings: plan.warnings ?? [],
+    warnings,
     raw: visibleText(
       JSON.stringify(
         // The preview is left out only when the diffs above show all of it.

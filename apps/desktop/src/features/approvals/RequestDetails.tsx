@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useState } from "react";
-import { CodeBlock, CodeDiff, Notice } from "@aidex/ui/components";
+import { CodeBlock, CodeDiff } from "@aidex/ui/components";
 import { Stack, Text } from "@aidex/ui/primitives";
 import type { ApprovalDescription, ApprovalDiff } from "../../lib/approvalDescriptions";
 import { RawDisclosure } from "../system/RawDisclosure";
@@ -42,8 +42,9 @@ type Props = {
 
 /**
  * What a request would run or change (untrusted text, shown as code that wraps, so none of it is out of
- * view), and the raw request behind a disclosure. Memoized, because a request can be a megabyte and the
- * lists that hold it are read again several times a second. Mount it anew for another request.
+ * view), and the raw request behind a disclosure. The card shows the warnings itself, beside the
+ * decision. Memoized, because a request can be a megabyte and the lists that hold it are read again
+ * several times a second. Mount it anew for another request.
  */
 export const RequestDetails = memo(function RequestDetails({ request, tool, onShown }: Props) {
   const [waiting] = useState(
@@ -77,11 +78,6 @@ export const RequestDetails = memo(function RequestDetails({ request, tool, onSh
         <Text key={note} tone="muted">
           {note}
         </Text>
-      ))}
-      {request.warnings.map((warning) => (
-        <Notice key={warning} tone="warning">
-          {warning}
-        </Notice>
       ))}
       <RawDisclosure label="Raw request" defaultOpen={request.rawOpen}>
         <CodeBlock wrap title={tool} language="json" code={request.raw} />

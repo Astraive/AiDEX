@@ -64,6 +64,7 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
   const request = useMemo(() => describeApproval(shown), [shown]);
   const labels = decisionLabels(approval, showOrigin, request.action);
   const reasonId = useId();
+  const warningId = useId();
 
   // Another request, or this one once it is whole, starts over: its raw request and its diffs.
   const details = `${approval.id} ${approval.fingerprint} ${cut}`;
@@ -71,6 +72,8 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
   const onShown = useCallback(() => setDrawn(details), [details]);
   const loading = load?.state === "loading";
   const complete = approvable(shown) && (!needsDrawing(request) || drawn === details);
+  const warned = !loading && request.warnings.length > 0;
+  const described = [...(complete ? [] : [reasonId]), ...(warned ? [warningId] : [])].join(" ");
   const waiting = pending && !complete && (loading || load === null);
 
   // A retry that works takes its button away, and with it the focus: that goes to the first decision.
@@ -93,6 +96,16 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
         />
         {/* Not while loading: what the daemon sent would be replaced a moment later. */}
         {loading ? null : <RequestDetails key={details} request={request} tool={approval.tool_name} onShown={onShown} />}
+        {/* Below the request, which can be many screens long: they belong where the decision is made. */}
+        {warned ? (
+          <Stack id={warningId} gap={2}>
+            {request.warnings.map((warning) => (
+              <Notice key={warning} tone="warning">
+                {warning}
+              </Notice>
+            ))}
+          </Stack>
+        ) : null}
         <LoadProblem
           id={reasonId}
           load={load}
@@ -128,7 +141,7 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
                 size="md"
                 icon={<CheckIcon />}
                 aria-label={labels.approve}
-                aria-describedby={complete ? undefined : reasonId}
+                aria-describedby={described || undefined}
                 disabled={busy || !complete}
                 focusableWhenDisabled={busy}
                 onClick={() => onDecide(true, shown)}

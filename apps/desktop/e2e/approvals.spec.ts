@@ -162,6 +162,23 @@ for (const { name, request, counts, lines } of large)
     expect(decided).toMatchObject({ id: listed.id, fingerprint: listed.fingerprint, status: "approved" });
   });
 
+test("a delete of more files than are listed says so where it is approved", async ({ page }) => {
+  const run = await askFor(page, folderDelete(5000));
+  await openRoute(page, { page: "chat", id: "session_CHAT" });
+  const { approve, deny } = requests(page);
+  await expect(approve).toBeEnabled();
+  await expect(page.getByText("Files to delete (first 200 of 5000)")).toHaveCount(1);
+  await expect(approve).toHaveAccessibleDescription(/Only 200 of 5000 files are listed/);
+  // The list and the raw request are many screens long: the warning is in view with the buttons.
+  await approve.scrollIntoViewIfNeeded();
+  const warning = page.getByText("Only 200 of 5000 files are listed above. This request deletes all 5000.");
+  await expect(warning).toBeInViewport({ ratio: 1 });
+  await expect(deny).toBeInViewport({ ratio: 1 });
+  await approve.click();
+  await expect(approve).toHaveCount(0);
+  expect((await approvalsOf(page, run))[0].status).toBe("approved");
+});
+
 test("a request is loaded once, however often its conversation is read again", async ({ page }) => {
   await askFor(page, write);
   await openRoute(page, { page: "chat", id: "session_CHAT" });

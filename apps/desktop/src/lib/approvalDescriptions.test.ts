@@ -43,7 +43,7 @@ test("whatever the diff cannot show opens the raw request", () => {
     request("fs_write", { path: "a" }, { files: [{ ...file, ...change }], files_omitted: omitted });
   for (const incomplete of [view({ binary: true, unified: null }), view({ truncated: true }), view({ unified: null }), view({}, 3)])
     assert.equal(incomplete.rawOpen, true);
-  assert.ok(view({}, 3).notes.join(" ").includes("3 more files"));
+  assert.deepEqual(view({}, 3).warnings, ["Only 1 of 4 files are listed above. This request changes all 4."]);
   const none = request("fs_write", { path: "a", content: "x" });
   assert.equal(none.rawOpen, true);
   assert.ok(none.notes.join(" ").includes("No diff"));
@@ -210,6 +210,7 @@ test("a folder delete says its files are deleted, never that no lines change", (
   assert.deepEqual(view.sections, [{ title: "Files to delete", text: "src/a.ts\nsrc/b.ts" }]);
   assert.deepEqual(view.diffs, []);
   assert.deepEqual(view.notes, ["The contents of these files are not shown.", "2 files"]);
+  assert.deepEqual(view.warnings, []);
   assert.equal(view.rawOpen, false);
 
   const single = request("fs_delete", { path: "src", recursive: true }, { files: [listed("src/a.ts")], files_omitted: 0 });
@@ -217,7 +218,9 @@ test("a folder delete says its files are deleted, never that no lines change", (
   assert.deepEqual(single.sections, []);
 
   const more = request("fs_delete", { path: "src", recursive: true }, { files: [listed("src/a.ts"), listed("src/b.ts")], files_omitted: 3 });
-  assert.ok(more.notes.includes("3 more files not shown here.") && more.notes.includes("5 files"));
+  assert.equal(more.sections[0].title, "Files to delete (first 2 of 5)");
+  assert.ok(more.notes.includes("5 files"));
+  assert.deepEqual(more.warnings, ["Only 2 of 5 files are listed above. This request deletes all 5."]);
   assert.equal(more.rawOpen, true);
 });
 
