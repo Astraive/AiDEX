@@ -5,7 +5,7 @@ import { THEME_TOKENS, type ThemeTokens } from "./resolve";
  * built-in themes. Nothing but known tokens is written. The caller sets `data-theme` to the theme's `base`,
  * as it does for the built-in ones, and calls `applyAccent` after going back to a built-in theme.
  *
- * Elements marked with `builtInColors` do not change.
+ * Surfaces marked with `builtInColors` do not change.
  */
 export function applyTheme(tokens: ThemeTokens | null, root: Pick<HTMLElement, "style"> = document.documentElement): void {
   for (const token of THEME_TOKENS) {

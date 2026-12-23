@@ -21,7 +21,7 @@ import {
   type Base,
   type Pairs,
 } from "./pairs";
-import { block, blocks, declared, read, sourceFiles } from "./stylesheets";
+import { blocks, declared, read, sourceFiles, themeDeclarations } from "./stylesheets";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const TEXT_MINIMUM = 4.5;
@@ -34,11 +34,7 @@ const CUSTOM = ["#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#ffff00"
 
 const THEMES: readonly Base[] = ["dark", "light"];
 
-function variables(theme: Base, accent: string = PRESETS[0]): Map<string, string> {
-  const root = block(read(join(SRC, "tokens", "tokens.css")), ":root").declarations;
-  const light = block(read(join(SRC, "styles.css")), 'html[data-theme="light"]').declarations;
-  return new Map([...root, ...(theme === "light" ? light : []), ["--aidex-color-accent", accent]]);
-}
+const variables = (theme: Base, accent: string = PRESETS[0]) => themeDeclarations(SRC, theme).set("--aidex-color-accent", accent);
 
 /** Fails with every pair that is too close, so one run shows the whole damage. */
 function check(minimum: number, pairs: Pairs, accents: readonly string[] = PRESETS) {
@@ -127,7 +123,7 @@ describe("utility contrast", () => {
   /** Tailwind color name to the CSS that defines it, e.g. `muted-foreground` to `var(--aidex-color-text-muted)`. */
   const colors = new Map<string, string>();
   const shadcn = new Map(
-    [...map.find((b) => b.selector.endsWith(":root"))!.body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2]]),
+    [...map.find((b) => b.selector.startsWith(":root"))!.body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2]]),
   );
   for (const [, name, value] of map.find((b) => b.selector.endsWith("@theme inline"))!.body.matchAll(/--color-([\w-]+):\s*([^;]+);/g)) {
     const local = /^var\((--[\w-]+)\)$/.exec(value)?.[1] ?? "";

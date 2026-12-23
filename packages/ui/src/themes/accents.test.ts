@@ -1,13 +1,12 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { contrastRatio, parseHex, resolveColor } from "../tokens/contrast";
-import { block, read } from "../tokens/stylesheets";
+import { themeDeclarations } from "../tokens/stylesheets";
 import { DEFAULT_ACCENT, accentHover, accentPresets, applyAccent, textOnAccent } from "./accents";
 import { TEXT_CONTRAST } from "./readable";
 
-const TOKENS = new Map(block(read(join(fileURLToPath(new URL("..", import.meta.url)), "tokens", "tokens.css")), ":root").declarations);
+const TOKENS = themeDeclarations(fileURLToPath(new URL("..", import.meta.url)), "dark");
 
 /** The inline properties `applyAccent` leaves on `<html>`. */
 function applied(color: string): Map<string, string> {

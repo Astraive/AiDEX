@@ -15,6 +15,7 @@ import {
   trackFocusHistory,
 } from "../../primitives/layers";
 import { ScrollArea } from "../../primitives/ScrollArea";
+import { builtInColors } from "../../themes/builtInColors";
 import { cx } from "../../utils/cx";
 import { FileDropZoneContext } from "../attachments/FileDropZone";
 import { containFileDrag } from "../attachments/fileDropGuard";
@@ -50,6 +51,8 @@ export type DialogProps = {
    * content unmounts once the exit transition ends.
    */
   keepMounted?: boolean;
+  /** Keeps the built-in colors under any theme, for what asks for trust or a secret (default false). */
+  builtInColors?: boolean;
   children: ReactNode;
 };
 
@@ -73,6 +76,7 @@ export function Dialog({
   returnFocus,
   dismissible = true,
   keepMounted = false,
+  builtInColors: pinned = false,
   children,
 }: DialogProps) {
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
@@ -225,6 +229,7 @@ export function Dialog({
             initialFocus={focusInitial}
             finalFocus={false}
             {...{ [PORTAL_ROOT_ATTRIBUTE]: "", [LAYER_ATTRIBUTE]: "" }}
+            {...(pinned ? builtInColors : {})}
             onDragEnter={containFileDrag}
             onDragOver={containFileDrag}
             onDrop={containFileDrag}

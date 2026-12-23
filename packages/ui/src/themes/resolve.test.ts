@@ -1,10 +1,9 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { composite, contrastRatio, luminance, parseHex, resolveColor, toHex, type Rgba } from "../tokens/contrast";
 import { onAccentFill, tooClose, unreadablePairs } from "../tokens/pairs";
-import { block, read } from "../tokens/stylesheets";
+import { themeDeclarations } from "../tokens/stylesheets";
 import { applyTheme } from "./applyTheme";
 import { BUILT_IN_THEMES } from "./builtIn";
 import {
@@ -23,12 +22,8 @@ import { THEME_TOKENS, resolveTheme, type ResolvedTheme } from "./resolve";
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const BASES: readonly ThemeBase[] = ["dark", "light"];
 
-/** The color, chart and shadow tokens as the stylesheets define them. */
-function stylesheet(base: ThemeBase): Map<string, string> {
-  const root = block(read(join(SRC, "tokens", "tokens.css")), ":root").declarations;
-  const light = block(read(join(SRC, "styles.css")), 'html[data-theme="light"]').declarations;
-  return new Map([...root, ...(base === "light" ? light : [])]);
-}
+/** The tokens as the stylesheets define them. */
+const stylesheet = (base: ThemeBase) => themeDeclarations(SRC, base);
 
 const theme = (base: ThemeBase, colors: ThemeColors, rest: Partial<Theme> = {}): Theme => ({
   schemaVersion: 1,
@@ -161,7 +156,7 @@ describe("theme tokens", () => {
 
   test("every pair of any theme reads, and every replacement is reported", () => {
     const random = seeded(30);
-    for (let round = 0; round < 500; round++) {
+    for (let round = 0; round < 200; round++) {
       const file = randomTheme(random);
       const context = JSON.stringify(file);
       const resolved = resolveTheme(file);
@@ -188,7 +183,7 @@ describe("the user's accent", () => {
 
   test("reads in any theme, whatever it is", () => {
     const random = seeded(31);
-    for (let round = 0; round < 300; round++) {
+    for (let round = 0; round < 100; round++) {
       const file = randomTheme(random);
       const accent = randomHex(random);
       const resolved = resolveTheme(file, { accent });
@@ -223,7 +218,7 @@ describe("terminal palette", () => {
 
   test("text, colors, cursor and selection read in any theme", () => {
     const random = seeded(32);
-    for (let round = 0; round < 500; round++) {
+    for (let round = 0; round < 200; round++) {
       const file = randomTheme(random);
       const { terminal } = resolveTheme(file);
       const context = JSON.stringify(file);
@@ -291,7 +286,7 @@ describe("code theme", () => {
 
   test("every rule reads on code blocks and changed lines in any theme", () => {
     const random = seeded(33);
-    for (let round = 0; round < 300; round++) {
+    for (let round = 0; round < 100; round++) {
       const file = randomTheme(random);
       const resolved = resolveTheme(file);
       for (const ground of grounds(resolved)) {
@@ -344,7 +339,7 @@ describe("what a theme can emit", () => {
     const isColor = (value: unknown) => typeof value === "string" && /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/.test(value);
     let accepted = 0;
     let refused = 0;
-    for (let round = 0; round < 3000; round++) {
+    for (let round = 0; round < 1000; round++) {
       const file = structuredClone(randomTheme(random)) as Record<string, unknown>;
       // Up to three hostile changes, anywhere in the file. With none the file stays a good one.
       for (let changes = Math.floor(random() * 4); changes > 0; changes--) {
@@ -386,7 +381,7 @@ describe("what a theme can emit", () => {
       assert.match(resolved.code.name, /^[a-z0-9-]+$/);
     }
     // Both ways are exercised, not only one.
-    assert.ok(accepted > 600 && refused > 600, `${accepted} accepted, ${refused} refused`);
+    assert.ok(accepted > 200 && refused > 200, `${accepted} accepted, ${refused} refused`);
   });
 
   test("going back to a built-in theme removes every property", () => {

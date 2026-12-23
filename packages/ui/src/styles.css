@@ -20,7 +20,8 @@ html {
   color-scheme: dark;
 }
 
-html[data-theme="light"] {
+html[data-theme="light"],
+html[data-theme="light"] [data-aidex-colors="built-in"] {
   color-scheme: light;
   --aidex-color-bg: #f7f8fa;
   --aidex-color-surface: #ffffff;
