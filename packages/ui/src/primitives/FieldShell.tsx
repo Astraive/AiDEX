@@ -44,7 +44,8 @@ type FieldShellProps = FieldText & {
 export function FieldShell({ ids, label, labelVisibility, hint, error, className, children }: FieldShellProps) {
   return (
     // One control needs no group around it. `relative` keeps a hidden label inside the field's scroll container.
-    <Field role={undefined} className={cn("relative min-w-0 shrink-99 gap-(--aidex-space-1-5)", className)}>
+    // The button beside it may shrink too, and a fraction of a pixel already cuts its label off.
+    <Field role={undefined} className={cn("relative min-w-0 shrink-[9999] gap-(--aidex-space-1-5)", className)}>
       <FieldLabel id={ids.labelId} htmlFor={ids.controlId} className={labelClasses(labelVisibility)}>
         {label}
       </FieldLabel>
