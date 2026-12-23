@@ -144,6 +144,7 @@ dependencies = [
  "aidex-workspace",
  "aidexd",
  "clap",
+ "fs2",
  "rpassword",
  "serde",
  "serde_json",

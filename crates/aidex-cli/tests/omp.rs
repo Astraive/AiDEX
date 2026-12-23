@@ -74,6 +74,38 @@ fn chat_passes_only_options_and_tools_omp_accepts() {
     assert_eq!(fs::read_dir(&temp).unwrap().count(), 0, "settings removed");
 }
 
+/// A closed terminal or a signal ends `aidex chat` before it can clean up.
+#[cfg(unix)]
+#[test]
+fn the_next_chat_removes_the_settings_a_killed_chat_left() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let temp = dir.path().join("temp");
+    fs::create_dir(&temp).unwrap();
+    let run = |name: &str, script: &str| {
+        let omp = dir.path().join(name);
+        fs::write(&omp, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&omp, fs::Permissions::from_mode(0o755)).unwrap();
+        aidex(&omp)
+            .arg("chat")
+            .env("TMPDIR", &temp)
+            .status()
+            .unwrap()
+    };
+    let left = || fs::read_dir(&temp).unwrap().count();
+
+    assert!(!run("hangup", "kill -HUP $PPID").success());
+    assert_eq!(left(), 1);
+    // A chat that is still running keeps its file while another starts.
+    let inner = format!(
+        "AIDEX_OMP=/bin/true '{}' chat && test -f \"$2\"",
+        env!("CARGO_BIN_EXE_aidex")
+    );
+    assert!(run("nested", &inner).success());
+    assert_eq!(left(), 0);
+}
+
 /// Run by hand against the pinned package (`bun install` first):
 /// `AIDEX_TEST_OMP=$PWD/node_modules/.bin/omp cargo test -p aidex-cli --test omp -- --ignored`.
 /// `-p` is added so no terminal is needed; with no provider credentials Oh My
