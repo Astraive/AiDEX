@@ -106,6 +106,19 @@ pub fn write_bundle(dir: &Path, target: Target, version: &str, tag: &str) -> Bun
     manifest
 }
 
+/// Add `contents` as another file of the bundle in `dir` and rewrite its manifest.
+pub fn add_file(dir: &Path, path: &str, role: FileRole, contents: &[u8]) {
+    let (mut manifest, _) = aidex_bundle::read_manifest(dir).unwrap();
+    let absolute = dir.join(path);
+    fs::create_dir_all(absolute.parent().unwrap()).unwrap();
+    fs::write(&absolute, contents).unwrap();
+    manifest
+        .files
+        .push(BundleFile::describe(dir, path, role, true).unwrap());
+    manifest.normalize();
+    write_manifest(dir, &manifest);
+}
+
 pub fn write_manifest(dir: &Path, manifest: &BundleManifest) {
     fs::write(dir.join(MANIFEST_FILE_NAME), manifest.to_json().unwrap()).unwrap();
 }

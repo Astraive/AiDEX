@@ -41,6 +41,15 @@ Packaging build settings, applied through the environment of that one `cargo bui
 
 Optional components: `--desktop <path>` and `--installer <path>` copy a *prebuilt* Tauri app (a file, or a directory such as `AiDEX.app`) under `desktop/` or `installer/` with roles `desktop` / `installer`. The packager never builds the Tauri apps, and nothing in the CLI bundle depends on them. Symbolic links are refused, so macOS app bundles that contain framework links cannot be packaged yet.
 
+`--omp` adds Oh My Pi as the bundle's external agent: a standalone executable that needs no Bun or Node.js on the host. AiDEX does not start it from the bundle yet (see [Not included yet](#not-included-yet)). Download it once, then build as often as you like without a network:
+
+```sh
+cargo run --locked -p aidex-packager -- fetch-runtime --target linux-x64
+cargo run --locked -p aidex-packager -- build --target linux-x64 --out dist --omp
+```
+
+Only the exact files in [`portable/toolchains/omp.lock.json`](../toolchains/README.md) are accepted: `fetch-runtime` checks size and SHA-256 before a download gets its name in the cache, and `build` checks the cache again before it compiles or writes anything. The executable goes to `runtime/omp/omp[.exe]` with role `agent`, its license texts to `licenses/omp/`. See [Size and update cost](#size-and-update-cost) for what this adds to a drive.
+
 ## Install a bundle onto a drive
 
 ```sh
@@ -90,6 +99,8 @@ Guarantees:
 │   │       ├── bin/aidex-launcher[.exe]        launcher
 │   │       ├── licenses/aidex/LICENSE
 │   │       ├── licenses/third-party/<crate>-<version>.txt
+│   │       ├── licenses/omp/                   license texts of Oh My Pi (with --omp)
+│   │       ├── runtime/omp/omp[.exe]           Oh My Pi (with --omp)
 │   │       ├── docs/sbom.cdx.json              CycloneDX 1.5 SBOM
 │   │       ├── desktop/   installer/           optional prebuilt apps
 │   ├── launcher/<target>/aidex-launcher        Unix launchers (selected by ./aidex)
@@ -148,13 +159,13 @@ A closed schema: every object rejects unknown fields, and a document with anothe
 | `min_drive_schema` | Lowest `aidex-drive.json` schema the bundle runs on. |
 | `state` | Drive-relative state paths the binaries use at build time (`aidex-drive.json`, `.aidex/runtime`, and the default layout); services still resolve real paths from the drive manifest. `host_extraction` is always `false`; launchers refuse a bundle that sets it. |
 | `files` | Every file except `bundle.json` and `bundle.sig`, sorted by path: bundle-relative path, lowercase-hex SHA-256, size, executable flag, role. |
-| `licenses` | Every crate linked into the binaries, sorted: name, version, declared SPDX expression (or `NOASSERTION`), source (`workspace`, registry, or git URL), and the bundled license text (`null` if the crate ships none). |
+| `licenses` | Every crate linked into the binaries and every part of a bundled agent, sorted: name, version, declared SPDX expression (or `NOASSERTION`), source (`workspace`, registry, or project URL), and the bundled license text (`null` if the crate ships none). |
 
 Rules enforced by `BundleManifest::validate`:
 
 - Paths are slash-separated, at most 240 bytes and 16 levels, ASCII `[A-Za-z0-9._+@ -]`, with no empty, `.` or `..` segments, no Windows device names (`CON`, `NUL`, `COM1`, ...), and no segment starting or ending with a space or ending with a dot. Paths are unique case-insensitively, and no path is both a file and a directory.
 - `bin/aidex-launcher`, `bin/aidex`, `bin/aidexd`, and `bin/aidex-sandbox-exec` (with `.exe` on Windows) must each be listed exactly once with roles `launcher`, `cli`, `daemon`, and `helper`, and be executable.
-- Roles and locations: `launcher`, `cli`, `daemon`, `helper` under `bin/`; `runtime` under `bin/` or `runtime/`; `desktop` under `desktop/`; `installer` under `installer/`; `doc` under `licenses/` or `docs/`. Critical roles (verified on every launch): `launcher`, `cli`, `daemon`, `helper`, `runtime`.
+- Roles and locations: `launcher`, `cli`, `daemon`, `helper` under `bin/`; `runtime` under `bin/` or `runtime/`; `agent` under `runtime/`; `desktop` under `desktop/`; `installer` under `installer/`; `doc` under `licenses/` or `docs/`. Critical roles (verified on every launch): `launcher`, `cli`, `daemon`, `helper`, `runtime`. An `agent` is not critical, because AiDEX starts without it and it is larger than everything else together: whoever starts it calls `aidex_bundle::verify_role` first, which hashes only that role's files and refuses anything unlisted next to them.
 - Digests are 64 lowercase hex digits; a license `path` must be a listed `doc` file.
 
 `BundleManifest::to_json` writes pretty JSON with a trailing newline in field order; with `normalize()` applied, equal manifests are byte-identical.
@@ -221,12 +232,15 @@ The launcher writes nothing — not to the host and not to the drive — and ext
 
 The inventory is the normal-dependency closure of the four shipped packages for the target platform, from `cargo metadata --locked --filter-platform <triple>`; build and dev dependencies are not linked and are excluded, proc-macro crates are included. Each crate's declared SPDX expression is recorded, and its `LICENSE*`, `LICENCE*`, `COPYING*`, `NOTICE*`, `COPYRIGHT*`, and `UNLICENSE*` files (plus `license-file`) are concatenated into `licenses/third-party/<name>-<version>.txt`. Workspace crates are covered by the repository's MIT `LICENSE`, shipped as `licenses/aidex/LICENSE`. Crates with no license file in their package are listed with `path: null` and reported by `build`. The same closure is described, with versions, purls, and hashes, by the SBOM below.
 
+With `--omp` the inventory also has `omp` (Oh My Pi's MIT license), `omp-third-party` (its own notices file with the texts of the packages it contains), and `bun` (the runtime linked into its executable, which those notices leave out). The texts are pinned in `omp.lock.json` like the executable and shipped unchanged under `licenses/omp/`.
+
 ## SBOM
 
 Every bundle carries a CycloneDX 1.5 JSON SBOM at `docs/sbom.cdx.json` (listed in `bundle.json` with role `doc`, so it is hashed and covered by the signature); `build` also writes it next to the archive as `aidex-<version>-<target>.cdx.json` with a `SHA256SUMS` line, and every update copies it to `manifests/<version>-<target>/sbom.cdx.json` on the drive.
 
 - `metadata.component`: the bundle (`type: application`, `name: aidex`, the version, MIT, properties `aidex:target`, `aidex:rust_target`, `aidex:git_commit`, `aidex:source_dirty`, `aidex:rustc`); `metadata.timestamp` is `created_at`; `metadata.tools` names `aidex-packager`.
 - `components`: every crate linked into the shipped binaries (`type: library`) with name, version, purl (`pkg:cargo/<name>@<version>` for crates.io; `repository_url`/`vcs_url` qualifiers for other registries and git; none for unpublished workspace crates, whose `bom-ref` is `workspace:<name>@<version>`), the declared SPDX expression (Cargo's `MIT/Apache-2.0` becomes `MIT OR Apache-2.0`), the `Cargo.lock` SHA-256 of the `.crate` archive where recorded, and `aidex:source`; plus one `type: file` component per critical binary (`bin/...`) with its SHA-256.
+- With `--omp`: `omp` (`type: application`) with its version, purl, SPDX expression, the SHA-256 of its executable, and the address it was downloaded from; `omp-third-party` and `bun` as its dependencies, each naming its text in `aidex:license_text`; and a `type: file` component for the executable and each text. The packages inside Oh My Pi are not separate components; `THIRD-PARTY-NOTICES.txt` lists them.
 - `dependencies`: the linked dependency graph, rooted at the bundle.
 - Deterministic: sorted components, no random serial number, timestamp = `created_at`.
 
@@ -281,10 +295,36 @@ aidex update verify                                          # installed bundle:
 
 Versions follow SemVer precedence: older packages are refused (`downgrade`) unless `--allow-downgrade` is given **and** the package is exactly the recorded previous bundle. Every refusal (bad, unknown, or revoked signature, tampered or missing file, wrong platform, downgrade, incompatible drive schema, unsafe or oversized archive, failed self-test, checksum mismatch) leaves the drive unchanged; integrity and signature refusals exit 11, version and platform refusals exit 10. Details: [`crates/updater/README.md`](../../crates/updater/README.md).
 
+## Size and update cost
+
+Oh My Pi 18.8.7 is one file of 200 to 258 MB, depending on the platform. It dominates what a drive has to store and write. Measured with the `linux-x64` CLI bundle (no desktop):
+
+| | Without Oh My Pi | With `--omp` |
+| --- | --- | --- |
+| Archive (`.tar.gz`) | 14.4 MB | 156.2 MB |
+| Installed version | 37.8 MB | 297.0 MB |
+| After one update (current and previous version) | 76.5 MB | 594.9 MB |
+| Written by one install or update | 48 MB | 307 MB |
+
+Every update writes the whole bundle again, also when Oh My Pi did not change. The version that is no longer needed is removed only after the switch, so an update on a drive that already has two versions needs room for a third: about 0.9 GB in total per target. A drive that carries several targets has one such set for each.
+
+| Time | 30 MB/s read, 10 MB/s write | 100 MB/s read, 40 MB/s write | No limit |
+| --- | --- | --- | --- |
+| Install | 31 s (5 s without) | 8.0 s (1.5 s) | 1.8 s (0.5 s) |
+| `aidex update apply` | 35 s (5 s) | 11 s (2.0 s) | 5.1 s (1.2 s) |
+| `aidex <arguments>` start | 1.3 s (1.3 s) | 0.3 s (0.3 s) | 0.2 s (0.2 s) |
+| Check of the agent before use (`verify_role`) | 8.6 s | 2.6 s | 0.4 s |
+| Check of every file (`--launcher-verify`, or a start without arguments) | 9.9 s (1.2 s) | 3.0 s (0.3 s) | 0.6 s (0.1 s) |
+
+Conditions: release binaries, an ext4 image on a loop device with that transfer limit and an empty file cache, 4 cores, the bundle read from another disk; the values without Oh My Pi are in parentheses. This is not a real USB stick: small writes, exFAT, and a worn or hot stick can be much slower. The rate a stick sustains when writing decides the install and update time, so divide 307 MB by it for an estimate.
+
+A start with arguments does not read Oh My Pi at all. A start without arguments (a double-click) still checks every listed file and therefore does. One file may have at most 256 MiB; the packager refuses a lock file with a larger one, so a release that outgrows the limit is a deliberate decision instead of a slower drive.
+
 ## Verification and its limits
 
 Verification detects corruption, partial copies, accidental edits, wrong-platform bundles, and files planted next to the binaries, and signatures detect bundles and update packages that were not produced by a trusted signer; both fail closed. The trust anchor is compiled into the launcher and CLI **on the drive**, so signatures do not defend against someone who can replace `AiDEX.exe` or `aidex` itself; they do stop a modified bundle, manifest, or pointer, and an untrusted update package, from being run or installed by an intact AiDEX. Other known gaps:
 
+- Files outside `bin/` that are not critical, such as a bundled agent, are not checked by a start with arguments; the code that uses them must call `verify_role` first.
 - Files are hashed and then executed by path, so a process that rewrites the drive between the check and `exec` is not detected.
 - Windows resolves a launcher's DLL imports before `main` runs, so a DLL planted next to `AiDEX.exe` at the drive root could be loaded before any check (the bundle's own `bin/` is checked).
 - Binaries are unsigned. Windows SmartScreen and Mark-of-the-Web may warn for archives downloaded from the internet; macOS Gatekeeper quarantines downloaded archives (`xattr -dr com.apple.quarantine <dir>` after verifying `SHA256SUMS`).
@@ -306,7 +346,7 @@ cargo run -p aidex-packager -- --json smoke --archive dist/aidex-0.1.0-windows-x
 | Target | Built by CI (`package.yml`) | Smoke-tested | Status |
 | --- | --- | --- | --- |
 | `windows-x64` | yes | CI (`windows-latest`) and locally on Windows 11 | Supported for the CLI bundle. |
-| `linux-x64` (musl) | yes | CI (`ubuntu-latest`) | Supported for the CLI bundle; on FAT32 drives mounted with `showexec` (the udisks default) nothing without `.exe` is executable, so remount with exec or use exFAT/ext4. |
+| `linux-x64` (musl) | yes | CI (`ubuntu-latest`) | Supported for the CLI bundle; on FAT32 drives mounted with `showexec` (the udisks default) nothing without `.exe` is executable, so remount with exec or use exFAT/ext4. The bundled Oh My Pi is not static: it needs glibc 2.17 or later on the host. |
 | `macos-arm64` | yes | CI (`macos-latest`) | CI-tested only; no `AiDEX.app` (use `./aidex` from Terminal). |
 | `linux-arm64` | no | no | Not supported: the target name exists, but no bundle is built or tested. |
 | `macos-x64` | no | no | Not supported: the target name exists, but no bundle is built or tested. |
@@ -318,5 +358,6 @@ A macOS `AiDEX.app` entry (a signed and notarized app bundle that opens Terminal
 ## Not included yet
 
 - A provisioned release key (see [Signing keys](#signing-keys)), provenance attestations (SLSA/in-toto), OS code signing (Authenticode, notarization), and an online update feed or channels; updates are offline/manual packages.
-- Bun and Oh My Pi: `aidex chat` and `aidex run` still need Oh My Pi installed on the host; the native agent and local model runtimes (#15) are not bundled.
+- Starting the bundled Oh My Pi: `--omp` ships and verifies it, but `aidex chat` and `aidex run` still look for Oh My Pi (and Bun) on the host. CI does not build with `--omp` yet, and only the `linux-x64` payload has been packaged and installed.
+- The native agent and local model runtimes (#15).
 - Building the Tauri desktop and installer apps.

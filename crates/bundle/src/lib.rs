@@ -64,4 +64,6 @@ pub use signature::{
 };
 pub use sums::{SHA256SUMS_FILE_NAME, Sha256Sums};
 pub use target::{Target, UnknownTarget};
-pub use verify::{VerifiedBundle, VerifyScope, read_manifest, read_manifest_bytes, verify_bundle};
+pub use verify::{
+    VerifiedBundle, VerifyScope, read_manifest, read_manifest_bytes, verify_bundle, verify_role,
+};
