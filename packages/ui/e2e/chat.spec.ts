@@ -90,6 +90,22 @@ test.describe("approval, with the time held still", () => {
     await expect(decisions(page)).toHaveText("approved, approved");
   });
 
+  test("a press that the page gets late counts from when it was made", async ({ gallery: page }) => {
+    // As when the page is busy: what it hears of a key now happened 200 ms ago.
+    await page.evaluate(() =>
+      window.addEventListener("keydown", (event) => Object.defineProperty(event, "timeStamp", { value: performance.now() - 200 }), true),
+    );
+    await pressWithoutFocus(ask(page, "run a command"));
+    await approve(page).focus();
+    await paint(page);
+    await page.clock.runFor(400);
+    await page.keyboard.press("Enter");
+    await expect(decisions(page)).toHaveText("none");
+    await page.clock.runFor(100);
+    await page.keyboard.press("Enter");
+    await expect(decisions(page)).toHaveText("approved");
+  });
+
   test("the pause starts over when the same request asks for something else", async ({ gallery: page }) => {
     await pressWithoutFocus(ask(page, "run a command"));
     await approve(page).focus();

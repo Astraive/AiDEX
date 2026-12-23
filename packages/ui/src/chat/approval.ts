@@ -25,6 +25,15 @@ export function pressCounts(startedAt: number, readyAt: number | undefined): boo
   return readyAt !== undefined && startedAt - readyAt >= SETTLE_MS;
 }
 
+/**
+ * When a press was made: the time its event carries, because a busy page gets the event late. An event from
+ * a clock that does not agree with the page's counts from now.
+ */
+export function pressStart(eventTime: number, now: number): number {
+  const late = now - eventTime;
+  return late > 0 && late < 10_000 ? eventTime : now;
+}
+
 /** Whether two values made of texts, numbers, lists and plain objects say the same. */
 export function sameContent(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;

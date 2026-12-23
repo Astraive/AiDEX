@@ -1,11 +1,11 @@
 "use client";
 
 import { cn } from "cn";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
 import { Button } from "#components/ui/button";
 import { AlertTriangleIcon, CheckIcon, HistoryIcon, LoaderIcon, ShieldIcon, XCircleIcon } from "../icons";
 import { formatDateTime, toDate } from "../utils/format";
-import { approvalBlock, pressCounts, sameContent, SCOPE, type ApprovalScope, type ApprovalStatus } from "./approval";
+import { approvalBlock, pressCounts, pressStart, sameContent, SCOPE, type ApprovalScope, type ApprovalStatus } from "./approval";
 import { ApprovalFiles, type ApprovalFile } from "./ApprovalFiles";
 import { ExactText, RequestBody, shownName, shownText } from "./ApprovalText";
 import colors from "./builtInColors.module.css";
@@ -184,12 +184,12 @@ function Request({
 
   // A click comes when the mouse or the space bar is let go. What counts is when it went down.
   const pressedAt = useRef<number>(undefined);
-  const startPress = () => {
-    pressedAt.current = performance.now();
+  const startPress = (event: SyntheticEvent) => {
+    pressedAt.current = pressStart(event.timeStamp, performance.now());
   };
   /** When the press behind a click started. A click without one, as from a screen reader, starts as it comes. */
-  const takePress = (): number => {
-    const startedAt = pressedAt.current ?? performance.now();
+  const takePress = (event: SyntheticEvent): number => {
+    const startedAt = pressedAt.current ?? pressStart(event.timeStamp, performance.now());
     pressedAt.current = undefined;
     return startedAt;
   };
@@ -204,7 +204,7 @@ function Request({
     if (event.key !== "Enter" && event.key !== " ") return;
     // A key that is held down, perhaps since before the card appeared, is not a decision.
     if (event.repeat) event.preventDefault();
-    else startPress();
+    else startPress(event);
   };
 
   const title = shownText(action);
@@ -349,7 +349,7 @@ function Request({
             disabled={!canDeny}
             focusableWhenDisabled
             className="aria-disabled:opacity-50"
-            onClick={() => denyCounts(takePress()) && onDeny()}
+            onClick={(event) => denyCounts(takePress(event)) && onDeny()}
           >
             Deny
           </Button>
@@ -359,7 +359,7 @@ function Request({
             disabled={!canApprove}
             focusableWhenDisabled
             className="aria-disabled:opacity-50"
-            onClick={() => canApprove && approveCounts(takePress()) && onApprove()}
+            onClick={(event) => canApprove && approveCounts(takePress(event)) && onApprove()}
           >
             {busy ? <LoaderIcon className="animate-spin motion-reduce:animate-none" /> : null}
             {SCOPE[scope].approve}

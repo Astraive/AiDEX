@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { approvalBlock, drawableChange, pressCounts, sameContent, SCOPE, SETTLE_MS } from "./approval";
+import { approvalBlock, drawableChange, pressCounts, pressStart, sameContent, SCOPE, SETTLE_MS } from "./approval";
 
 describe("approval", () => {
   test("a press counts only 300 ms after the card could be seen", () => {
@@ -11,6 +11,15 @@ describe("approval", () => {
     assert.equal(pressCounts(1300, 1000), true);
     // It went down before the card could be seen.
     assert.equal(pressCounts(500, 1000), false);
+  });
+
+  test("a press counts from when it was made, not from when a busy page got to it", () => {
+    assert.equal(pressStart(1200, 1200), 1200);
+    assert.equal(pressStart(1200, 1700), 1200);
+    // Events from another clock: these times cannot be when the press was made.
+    assert.equal(pressStart(1800, 1700), 1700);
+    assert.equal(pressStart(1_798_000_000_000, 1700), 1700);
+    assert.equal(pressStart(0, 60_000), 60_000);
   });
 
   test("a request says the same until a part of it changes, whatever objects it comes in", () => {
