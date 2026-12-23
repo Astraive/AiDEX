@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { Button } from "#components/ui/button";
 import { AlertTriangleIcon, CheckIcon, HistoryIcon, LoaderIcon, ShieldIcon, XCircleIcon } from "../icons";
 import { formatDateTime, toDate } from "../utils/format";
-import { visibleName, visibleText } from "../utils/visibleText";
+import { countedLines, visibleName, visibleText } from "../utils/visibleText";
 import { approvalBlock, pressCounts, SCOPE, type ApprovalScope, type ApprovalStatus } from "./approval";
 import { ApprovalFiles, type ApprovalFile } from "./ApprovalFiles";
 import { ExactText, RequestBody } from "./ApprovalText";
@@ -213,7 +213,7 @@ function Request({
         <ExactText
           key={index}
           title={visibleText(section.title)}
-          text={section.prose ? visibleText(section.text) : visibleName(section.text)}
+          text={countedLines(section.prose ? visibleText(section.text) : visibleName(section.text))}
         />
       ))}
       <ApprovalFiles files={files} onAllShown={markShown} />
