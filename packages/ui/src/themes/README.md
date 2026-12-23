@@ -1,6 +1,6 @@
 # Themes
 
-`accents.ts` defines the accent presets and `applyAccent`, which sets `--aidex-color-accent` at runtime. The accent family (border, soft, ring, focus) is derived from that one token in `../tokens/tokens.css`. The dark theme is the default; `html[data-theme="light"]` in `../styles.css` switches to the light one.
+`accents.ts` defines the accent presets and `applyAccent`, which sets `--aidex-color-accent` at runtime, with an `on-accent` text color that reads on it and a hover fill that keeps it readable. The rest of the accent family (border, soft, ring, focus, text) is derived from the accent in `../tokens/tokens.css`. The dark theme is the default; `html[data-theme="light"]` in `../styles.css` switches to the light one.
 
 `appearance.ts` applies the sizing and layout options. It does not depend on `@aidex/client`; the app maps its stored appearance record to `AppearanceTokens`.
 
