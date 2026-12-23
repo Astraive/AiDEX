@@ -1,10 +1,29 @@
 // How a chat reaches the daemon, and the reads it makes of a saved conversation.
 import type { ContentChunk, Message, SessionDetail } from "../dto/sessions";
+import { ErrorKind, toAidexError } from "../errors";
 import { call, subscribe } from "../rpc";
 
 /** The parts of `../rpc` a chat uses; tests give it a mock host instead. */
 export type ChatDaemon = { call: typeof call; subscribe: typeof subscribe };
 export const rpcDaemon: ChatDaemon = { call, subscribe };
+
+const isLocked = (error: unknown) => toAidexError(error).is(ErrorKind.vaultLocked);
+
+/**
+ * `daemon`, with `onLocked` called for everything it refuses because the vault is locked, whatever
+ * becomes of the refusal: the AI SDK drops the error of a message that is not followed any more.
+ */
+export function watchLock({ call, subscribe }: ChatDaemon, onLocked: () => void): ChatDaemon {
+  const watched = <T>(asked: Promise<T>): Promise<T> =>
+    asked.catch((error) => {
+      if (isLocked(error)) onLocked();
+      throw error;
+    });
+  return {
+    call: (method, params) => watched(call(method, params)),
+    subscribe: (method, params, handlers) => watched(subscribe(method, params, handlers)),
+  };
+}
 
 /** Most messages the daemon returns at once. */
 const PAGE = 100;
@@ -119,7 +138,8 @@ export async function readText(
 
 /**
  * `messages` with the whole text of what was asked and answered. A text that cannot be read stays
- * the excerpt it is, and says so. The results of tools stay excerpts: a screen reads the one it opens.
+ * the excerpt it is, and says so, unless the vault was locked: then nothing of them is to be shown.
+ * The results of tools stay excerpts: a screen reads the one it opens.
  */
 export async function withTexts(
   daemon: ChatDaemon,
@@ -131,7 +151,9 @@ export async function withTexts(
   const read = async () => {
     for (let message = cut.shift(); message; message = cut.shift()) {
       const at = whole.indexOf(message);
-      const content = await readText(daemon, id, message.original_index).catch(() => undefined);
+      const content = await readText(daemon, id, message.original_index).catch((error) => {
+        if (isLocked(error)) throw error;
+      });
       if (content !== undefined) whole[at] = { ...message, content, content_truncated: false };
     }
   };

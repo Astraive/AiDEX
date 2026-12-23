@@ -3,8 +3,7 @@ import { Chat } from "@ai-sdk/react";
 import { ATTACHMENT_ONLY_CONTENT } from "../dto/attachments";
 import type { EventEnvelope } from "../dto/daemon";
 import type { Approval, Run, SessionDetail } from "../dto/sessions";
-import { ErrorKind, toAidexError, type AidexError } from "../errors";
-import type { RpcMethod, RpcParams, RpcResult } from "../rpc";
+import { toAidexError, type AidexError } from "../errors";
 import { readNewest, readOlder, withTexts, type ChatDaemon } from "./daemon";
 import type { Follower } from "./eventHub";
 import { toMessages } from "./history";
@@ -63,15 +62,14 @@ export class ChatSession {
   /** Runs that started and were not read since. */
   readonly #started = new Set<string>();
 
-  constructor(id: string, daemon: ChatDaemon, transport: AidexChatTransport) {
+  constructor(id: string, transport: AidexChatTransport) {
     this.id = id;
-    this.#daemon = daemon;
+    this.#daemon = transport.daemon;
     this.#transport = transport;
     this.chat = new Chat<AidexMessage>({
       id,
       transport,
       generateId: () => crypto.randomUUID(),
-      onError: (error) => void this.#errorOf(error),
       onFinish: ({ isDisconnect }) => {
         this.#isResuming = false;
         // A lost connection stays lost until `reconnect`.
@@ -139,8 +137,7 @@ export class ChatSession {
     } catch (caught) {
       if (read !== this.#reads) return;
       forgetHeard();
-      const error = this.#errorOf(caught);
-      this.#set({ phase: "failed", error });
+      this.#set({ phase: "failed", error: toAidexError(caught) });
     }
   }
 
@@ -153,13 +150,6 @@ export class ChatSession {
     // There was nothing to follow any more: the run ended just before.
     this.#isResuming = false;
     if (this.chat.status === "ready") await this.load();
-  }
-
-  /** What a call was refused with. A vault that turns out to be locked takes everything with it. */
-  #errorOf(caught: unknown): AidexError {
-    const error = toAidexError(caught);
-    if (error.is(ErrorKind.vaultLocked)) this.lock();
-    return error;
   }
 
   /** Take what a read says about the conversation besides its messages. */
@@ -223,7 +213,7 @@ export class ChatSession {
       this.#set({ older: page.offset > 0 ? "available" : "none" });
     } catch (caught) {
       this.#set({ older: "available" });
-      throw this.#errorOf(caught);
+      throw toAidexError(caught);
     }
   }
 
@@ -288,7 +278,7 @@ export class ChatSession {
   async stop(): Promise<void> {
     if (this.#loading) await this.#loading;
     const run = (await this.#transport.runOf(this.id)) ?? (await this.#activeRun());
-    if (run) await this.#ask("run.cancel", { id: run.id });
+    if (run) await this.#daemon.call("run.cancel", { id: run.id });
     const shown = this.chat.lastMessage?.metadata?.run;
     const isShown = shown && !isActive(shown) && (!run || run.id === shown.id);
     if (!isShown) await this.reconnect();
@@ -296,16 +286,8 @@ export class ChatSession {
 
   /** The run that works on the conversation now, by what the daemon says. */
   async #activeRun(): Promise<Run | undefined> {
-    return activeOf(await this.#ask("conversation.get", { id: this.id, message_limit: 1 }));
-  }
-
-  /** Call the daemon for something a person did. */
-  async #ask<M extends RpcMethod>(method: M, params: RpcParams<M>): Promise<RpcResult<M>> {
-    try {
-      return await this.#daemon.call(method, params);
-    } catch (caught) {
-      throw this.#errorOf(caught);
-    }
+    const params = { id: this.id, message_limit: 1 };
+    return activeOf(await this.#daemon.call("conversation.get", params));
   }
 
   /**
@@ -321,7 +303,7 @@ export class ChatSession {
   /** Answer the request a run waits for, as it was shown. */
   async respond({ id, fingerprint }: Approval, approved: boolean): Promise<void> {
     const command_id = crypto.randomUUID();
-    await this.#ask("approval.respond", { id, fingerprint, approved, command_id });
+    await this.#daemon.call("approval.respond", { id, fingerprint, approved, command_id });
     await this.reconnect();
   }
 

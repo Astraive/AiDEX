@@ -1,29 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { RpcMethod } from "../rpc";
 import { commandCall } from "../testing/desktop/approvalRecords";
-import type { ChatDaemon } from "./daemon";
-import { openChats, openDaemon, outline, settle, textOf, toolsOf, until } from "./openChats";
-import { createChatRegistry } from "./registry";
-
-/** A registry whose daemon does something else before or after a call, where a test needs that moment. */
-function interposed(before: (method: string) => void, after: (method: string) => void = () => {}) {
-  const opened = openDaemon();
-  const daemon: ChatDaemon = {
-    call: async <M extends RpcMethod>(method: M, params?: never) => {
-      before(method);
-      const result = await opened.daemon.call(method, params as never);
-      after(method);
-      return result;
-    },
-    subscribe: async (method, params, handlers) => {
-      const subscription = await opened.daemon.subscribe(method, params, handlers);
-      before(method);
-      return subscription;
-    },
-  } as ChatDaemon;
-  return { ...opened, registry: createChatRegistry(daemon) };
-}
+import { interposed, openChats, outline, settle, textOf, toolsOf, until } from "./openChats";
 
 /** The run of a message that was just sent. */
 async function sent({ registry }: Pick<ReturnType<typeof openChats>, "registry">) {

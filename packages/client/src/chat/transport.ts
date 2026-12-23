@@ -46,7 +46,7 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
   /** `reconnectToStream` writes the whole answer again. */
   readonly resumeStreamIsReplay = true;
   readonly hub: EventHub;
-  readonly #daemon: ChatDaemon;
+  readonly daemon: ChatDaemon;
   readonly #onRead?: (session: SessionDetail) => void;
   /** What each chat follows, or followed last if it stopped before the run ended. */
   readonly #following = new Map<string, Following>();
@@ -56,7 +56,7 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
   readonly #sent = new Set<string>();
 
   constructor({ daemon = rpcDaemon, onRead }: TransportOptions = {}) {
-    this.#daemon = daemon;
+    this.daemon = daemon;
     this.#onRead = onRead;
     this.hub = new EventHub(daemon);
   }
@@ -105,7 +105,7 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
       await follower.attach(this.hub, abortSignal);
       const isNew = !this.#sent.has(message.id);
       this.#sent.add(message.id);
-      const accepted = await this.#daemon.call("message.send", sendParams(chatId, message));
+      const accepted = await this.daemon.call("message.send", sendParams(chatId, message));
       following.setRun(accepted);
       const model = new RunModel(await this.#placed(accepted), isNew);
       following.model = model;
@@ -157,7 +157,7 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
       if (how === "dropped" && following.model) this.#cutOff.set(chatId, following.model);
       if (how === "locked") this.#cutOff.delete(chatId);
     };
-    const follower = new RunFollower(this.#daemon, chatId, { onClose, onRead: this.#onRead });
+    const follower = new RunFollower(this.daemon, chatId, { onClose, onRead: this.#onRead });
     let setRun!: Following["setRun"];
     const run = new Promise<Run | undefined>((resolve) => (setRun = resolve));
     const following: Following = { follower, run, setRun };
@@ -180,7 +180,7 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
 
   async #activeRun(chatId: string): Promise<RunModel | undefined> {
     const run = activeOf(
-      await this.#daemon.call("conversation.get", { id: chatId, message_limit: 1 }),
+      await this.daemon.call("conversation.get", { id: chatId, message_limit: 1 }),
     );
     return run && new RunModel(await this.#placed(run), false);
   }
@@ -188,7 +188,7 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
   /** A run recorded by an older daemon does not say which message it answers: the newest one. */
   async #placed(run: Run): Promise<Run> {
     if (run.message_index !== undefined) return run;
-    const { messages } = await this.#daemon.call("conversation.get", { id: run.session_id });
+    const { messages } = await this.daemon.call("conversation.get", { id: run.session_id });
     const asked = messages.findLast(({ role }) => role === "user");
     return { ...run, message_index: asked?.original_index };
   }

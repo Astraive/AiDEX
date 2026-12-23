@@ -51,7 +51,7 @@ const state = useSyncExternalStore(session.subscribe, () => session.state);
 - **What is saved wins.** Events bring text early, and tell when to read the conversation; a completed answer is only what is saved of it. Live details (reasoning, usage, todos, questions, output of other programs) are shown while the app is open and are gone afterwards.
 - **An answer ends** only when the daemon says that the run completed, failed, was cancelled or was interrupted. A lost connection is an error with `isFollowing: false`; `reconnect()` goes on from there. Nothing reconnects by itself.
 - **A refused message** is `state.unsent`: `resend()` sends it again under the same command id, and `takeBack()` returns it to the composer.
-- **A locked vault** takes every message with it, whether an event tells or the daemon refuses something. Call `chats.lock()` as well when the app learns of it another way, and open the conversation again after unlocking.
+- **A locked vault** takes the messages of every open chat with it, as soon as an event tells one of them or the daemon refuses one of them something. Call `chats.lock()` as well when the app learns of it another way, and open the conversation again after unlocking.
 - Every chat shares one subscription (the app can hold 16), and `loadOlder()` puts one more page in front.
 
 Unit tests run chats against the mock desktop host (`src/chat/openChats.ts`).

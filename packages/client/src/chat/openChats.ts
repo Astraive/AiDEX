@@ -84,6 +84,28 @@ export function openChats(scenario?: DesktopScenario) {
   return { ...opened, registry: createChatRegistry(opened.daemon) };
 }
 
+/** Chats whose daemon does something else before or after a call, where a test needs that moment. */
+export function interposed(
+  before: (method: string) => void,
+  after: (method: string, result: unknown) => void = () => {},
+) {
+  const opened = openDaemon();
+  const daemon: ChatDaemon = {
+    call: async <M extends RpcMethod>(method: M, params?: RpcParams<M>) => {
+      before(method);
+      const result = await opened.daemon.call(method, params as RpcParams<M>);
+      after(method, result);
+      return result;
+    },
+    subscribe: async (method, params, handlers) => {
+      const subscription = await opened.daemon.subscribe(method, params, handlers);
+      before(method);
+      return subscription;
+    },
+  };
+  return { ...opened, registry: createChatRegistry(daemon) };
+}
+
 export const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** Wait for something a chat does in its own time. */

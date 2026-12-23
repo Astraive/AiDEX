@@ -1,5 +1,5 @@
 // The open conversations of the app.
-import { rpcDaemon, type ChatDaemon } from "./daemon";
+import { rpcDaemon, watchLock, type ChatDaemon } from "./daemon";
 import { ChatSession } from "./session";
 import { AidexChatTransport } from "./transport";
 
@@ -15,17 +15,23 @@ export type ChatRegistry = {
 };
 
 /**
- * Keeps chats outside React. Every chat shares one subscription, however many are open. A chat
- * forgets its messages when it hears that the vault was locked; call `lock` as well where the app
- * learns of it by itself, because nothing is heard while the connection is lost.
+ * Keeps chats outside React. Every chat shares one subscription, however many are open. As soon as
+ * one of them hears that the vault is locked, or is refused something because it is, all of them
+ * forget their messages. Call `lock` as well where the app learns of it by itself: while the
+ * connection is lost and nothing is asked, no chat does.
  */
 export function createChatRegistry(daemon: ChatDaemon = rpcDaemon): ChatRegistry {
   const sessions = new Map<string, ChatSession>();
-  const start = () =>
-    new AidexChatTransport({
-      daemon,
+  const start = (): AidexChatTransport => {
+    const started = new AidexChatTransport({
+      daemon: watchLock(daemon, () => {
+        // A refusal that comes late says nothing about the chats that were opened since.
+        if (transport === started) lock();
+      }),
       onRead: (session) => sessions.get(session.id)?.update(session),
     });
+    return started;
+  };
   let transport = start();
   /** Starts over, with a transport that knows nothing of these conversations. */
   const clear = (leave: (session: ChatSession) => void) => {
@@ -34,13 +40,18 @@ export function createChatRegistry(daemon: ChatDaemon = rpcDaemon): ChatRegistry
     transport = start();
     open.forEach(leave);
   };
+  const lock = () => clear((session) => session.lock());
 
   return {
     open(id) {
       const known = sessions.get(id);
-      if (known && known.state.phase !== "locked") return known;
-      const session = new ChatSession(id, daemon, transport);
+      if (known) return known;
+      const session = new ChatSession(id, transport);
       sessions.set(id, session);
+      // An event told this one that the vault is locked. The others may not follow anything.
+      session.subscribe(() => {
+        if (session.state.phase === "locked" && sessions.get(id) === session) lock();
+      });
       void session.load();
       return session;
     },
@@ -50,6 +61,6 @@ export function createChatRegistry(daemon: ChatDaemon = rpcDaemon): ChatRegistry
       session?.close();
     },
     closeAll: () => clear((session) => session.close()),
-    lock: () => clear((session) => session.lock()),
+    lock,
   };
 }
