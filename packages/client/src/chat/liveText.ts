@@ -38,6 +38,13 @@ function placeAfter(saved: string, text: string): number | undefined {
 export class LiveText {
   #saved = "";
   #live: Stretch;
+  /**
+   * Output since the run was found resting, for as long as it can be something that is saved and
+   * only came late.
+   */
+  #held?: string;
+  /** What was held back last and left out, because the saved text ends with it. */
+  #leftOut = "";
   /** The answer ended, and only what is saved of it counts. */
   #isSettled = false;
 
@@ -47,20 +54,41 @@ export class LiveText {
   }
 
   append(text: string): void {
-    this.#live.text += text;
+    if (this.#held === undefined) {
+      this.#live.text += text;
+      return;
+    }
+    this.#held += text;
+    if (!this.#saved.includes(this.#held)) this.settle();
+  }
+
+  /** The run did something else, so all that it wrote before that has arrived. */
+  settle(): void {
+    if (!this.#held) return;
+    if (this.#saved.endsWith(this.#held)) this.#leftOut = this.#held;
+    else this.#live.text += this.#held;
+    this.#held = undefined;
   }
 
   /**
-   * `resting`: nothing was being written when `saved` was read, and all output from before then is
-   * in `append`ed text. So that is the end of what is saved, and new output goes on after it.
+   * `resting`: nothing was being written when `saved` was read. So it has all output from before
+   * then, whether that arrived already or comes late, and new output goes on after it.
    */
   save(saved: string, resting: boolean): void {
+    if (saved !== this.#saved) {
+      this.settle();
+      // The run said the same again: it is saved twice now.
+      if (this.#isAtEnd && saved.startsWith(this.#saved + this.#leftOut))
+        this.#live.text += this.#leftOut;
+      this.#leftOut = "";
+    }
     const { text, start } = this.#live;
     if (start !== undefined && !text.startsWith(saved.slice(start, start + text.length)))
       this.interrupt();
     this.#saved = saved;
-    if (resting && saved.endsWith(this.#live.text))
-      this.#live.start ??= saved.length - this.#live.text.length;
+    if (!resting || this.#live.start !== undefined || !saved.endsWith(this.#live.text)) return;
+    this.#live.start = saved.length - this.#live.text.length;
+    this.#held = "";
   }
 
   /**
@@ -68,6 +96,7 @@ export class LiveText {
    * where its place is certain.
    */
   end(isWhole: boolean): void {
+    this.settle();
     this.#isSettled = isWhole || this.#live.isFound === true;
   }
 
@@ -76,6 +105,14 @@ export class LiveText {
     // What was marked in the old stretch keeps its place.
     this.#live.start ??= Math.max(0, this.#saved.length - this.#live.text.length);
     this.#live = { text: "" };
+    this.#held = undefined;
+    this.#leftOut = "";
+  }
+
+  /** The live output ends where the saved text does. */
+  get #isAtEnd(): boolean {
+    const { text, start } = this.#live;
+    return start !== undefined && start + text.length === this.#saved.length;
   }
 
   /** Done when the text is asked for: one piece of output says less than all that arrived. */
@@ -102,11 +139,12 @@ export class LiveText {
   }
 
   here(): Place {
+    this.settle();
     return { stretch: this.#live, offset: this.#live.text.length };
   }
 
   isHere({ stretch, offset }: Place): boolean {
-    return stretch === this.#live && offset === this.#live.text.length;
+    return stretch === this.#live && offset === this.#live.text.length && !this.#held;
   }
 
   positionOf({ stretch, offset }: Place): number {

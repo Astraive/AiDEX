@@ -1,7 +1,7 @@
 // What a run has written so far: what is saved of it, with what its events added on top. The saved
 // conversation is right about everything it holds; events bring text early, and what is never saved.
 import type { EventEnvelope } from "../dto/daemon";
-import type { KnownEvent, Subagent } from "../dto/events";
+import { EPHEMERAL_EVENTS, type KnownEvent, type Subagent } from "../dto/events";
 import type { Approval, Message, Run, RunStatus, SessionDetail } from "../dto/sessions";
 import { isFor, savedItems, type SavedItem } from "./history";
 import { LiveText, type Place } from "./liveText";
@@ -205,6 +205,7 @@ export class RunModel {
   }
 
   apply(envelope: EventEnvelope): Effect {
+    if (!EPHEMERAL_EVENTS.has(envelope.event.type)) this.#text.settle();
     // An event of a type that is not in the list falls through to the end.
     const event = { data: {}, ...envelope.event } as KnownEvent;
     const isOurs = (id: string) => id === this.#run.id;

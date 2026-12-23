@@ -104,6 +104,81 @@ describe("the text of an answer", () => {
     assert.equal(heard.whole, "Now the tests.They pass.");
   });
 
+  it("leaves out what was written before the run stopped to wait, and only comes late", () => {
+    const text = new LiveText(false);
+    text.save("Now the tests.", true);
+    text.append("the ");
+    // It is read again before the rest of it comes.
+    text.save("Now the tests.", true);
+    text.append("tests.");
+    assert.equal(text.whole, "Now the tests.");
+    text.settle();
+    text.append("They pass.");
+    assert.equal(text.whole, "Now the tests.They pass.");
+    text.end(false);
+    assert.equal(text.whole, "Now the tests.They pass.");
+
+    const stopped = new LiveText(false);
+    stopped.save("Now the tests.", true);
+    stopped.append("tests.");
+    stopped.end(false);
+    assert.equal(stopped.whole, "Now the tests.");
+  });
+
+  it("shows new output that starts like something saved as soon as it differs", () => {
+    const text = new LiveText(false);
+    text.save("The tests run.", true);
+    text.append("The");
+    assert.equal(text.whole, "The tests run.");
+    text.append(" tests pass.");
+    assert.equal(text.whole, "The tests run.The tests pass.");
+    text.append("The");
+    assert.equal(text.whole, "The tests run.The tests pass.The");
+
+    const stopped = new LiveText(false);
+    stopped.save("Done. Now the tests.", true);
+    stopped.append("Done.");
+    stopped.end(false);
+    assert.equal(stopped.whole, "Done. Now the tests.Done.");
+  });
+
+  it("goes on after a line the run said again", () => {
+    for (const heard of ["", "check."]) {
+      const text = new LiveText(false);
+      text.append(heard);
+      text.save("Let me check.", true);
+      text.append("Let me check.");
+      // This is the last line or a new one, until it is saved.
+      text.settle();
+      assert.equal(text.whole, "Let me check.");
+      text.save("Let me check.Let me check.", true);
+      text.append("All tests pass.");
+      assert.equal(text.whole, "Let me check.Let me check.All tests pass.");
+      text.end(false);
+      assert.equal(text.whole, "Let me check.Let me check.All tests pass.");
+    }
+
+    const late = new LiveText(false);
+    late.save("Let me check.", true);
+    late.append("Let me check.");
+    late.settle();
+    late.append("Let me check.");
+    late.save("Let me check.Let me check.", true);
+    late.append("All tests pass.");
+    assert.equal(late.whole, "Let me check.Let me check.All tests pass.");
+  });
+
+  it("keeps the place of what comes after output that was held back", () => {
+    const text = new LiveText(false);
+    text.save("Done. Now the tests.", true);
+    text.append("Done.");
+    const place = text.here();
+    assert.ok(text.isHere(place));
+    text.append("Now");
+    assert.ok(!text.isHere(place));
+    assert.equal(text.positionOf(place), "Done. Now the tests.Done.".length);
+  });
+
   it("takes the saved text when output was lost or came twice", () => {
     const text = new LiveText(true);
     text.append("One, ");

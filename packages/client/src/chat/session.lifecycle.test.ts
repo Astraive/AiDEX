@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { EventEnvelope } from "../dto/daemon";
 import { commandCall } from "../testing/desktop/approvalRecords";
 import {
   assertEmpty,
@@ -446,6 +447,49 @@ describe("following", () => {
       "text: I'll run the tests.",
       "shell_exec: approval-requested",
     ]);
+  });
+
+  it("says nothing twice that was written before it joined a run that waits", async () => {
+    // Events that are on their way for longer than it takes to read the conversation.
+    const late: { type: string; deliver: () => void }[] = [];
+    const { daemon, script } = openDaemon();
+    const registry = createChatRegistry({
+      ...daemon,
+      subscribe: (method, params, handlers) =>
+        daemon.subscribe(method, params, {
+          ...handlers,
+          onData: (data, kind) => {
+            const type = (data as Partial<EventEnvelope>).event?.type ?? kind;
+            late.push({ type, deliver: () => handlers.onData(data, kind) });
+          },
+        }),
+    });
+    const arrive = (type?: string) => {
+      const next = late.filter((event) => type === undefined || event.type === type);
+      late.splice(0, late.length, ...late.filter((event) => !next.includes(event)));
+      for (const { deliver } of next) deliver();
+    };
+    const session = registry.open("session_CHAT");
+    await until(() => session.state.phase === "ready");
+
+    // Another program asks, and its run writes until it needs an approval.
+    const params = { session_id: "session_CHAT", command_id: "other", content: "Go on" };
+    const { id: run } = await daemon.call("message.send", params);
+    for (const text of ["I'll run ", "the ", "tests."]) script.stream(run, text);
+    script.callTools(run, [commandCall(run)], "I'll run the tests.");
+    arrive("task.started");
+    const answer = () => outline(session.chat.lastMessage);
+    const asked = ["text: I'll run the tests.", "shell_exec: approval-requested"];
+    await until(() => answer().length === asked.length);
+    arrive();
+    await settle();
+    assert.deepEqual(answer(), asked);
+
+    // Nothing more of it is saved, so what is shown now stays.
+    script.finish(run, { status: "cancelled" });
+    arrive();
+    await until(() => session.chat.status === "ready");
+    assert.deepEqual(answer(), ["text: I'll run the tests.", "shell_exec: output-error"]);
   });
 
   it("keeps what was heard just before the connection was lost", async () => {
