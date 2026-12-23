@@ -64,6 +64,31 @@ const fail = (
     [method, options] as const,
   );
 
+type HeldWindow = Window & {
+  __TAURI_INTERNALS__: { invoke: (command: string, args?: { method?: string }) => Promise<unknown> };
+  release?: () => void;
+};
+
+/** Holds back the answers to `approval.preview` until `release`. */
+const holdPreviews = (page: Page) =>
+  page.evaluate(() => {
+    const held = window as unknown as HeldWindow;
+    const { invoke } = held.__TAURI_INTERNALS__;
+    const released = new Promise<void>((resolve) => (held.release = resolve));
+    held.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      const answer = await invoke(command, args);
+      if (args?.method === "approval.preview") await released;
+      return answer;
+    };
+  });
+const release = (page: Page) => page.evaluate(() => (window as unknown as HeldWindow).release?.());
+
+const callsOf = (page: Page, method: string): Promise<number> =>
+  page.evaluate(
+    (name) => (window as HostWindow).__AIDEX_MOCK_HOST__?.calls.filter((call) => call === name).length ?? 0,
+    method,
+  );
+
 test.beforeEach(async ({ page, open }) => {
   await open();
   await enterWorkspace(page);
@@ -141,15 +166,10 @@ test("a request is loaded once, however often its conversation is read again", a
   await askFor(page, write);
   await openRoute(page, { page: "chat", id: "session_CHAT" });
   await expect(requests(page).approve).toBeEnabled();
-  const read = (method: string) =>
-    page.evaluate(
-      (name) => (window as HostWindow).__AIDEX_MOCK_HOST__?.calls.filter((call) => call === name).length ?? 0,
-      method,
-    );
-  const before = await read("conversation.get");
-  await expect.poll(() => read("conversation.get")).toBeGreaterThan(before + 3);
-  expect(await read("approval.preview")).toBe(1);
-  expect(await read("approval.arguments")).toBe(1);
+  const before = await callsOf(page, "conversation.get");
+  await expect.poll(() => callsOf(page, "conversation.get")).toBeGreaterThan(before + 3);
+  expect(await callsOf(page, "approval.preview")).toBe(1);
+  expect(await callsOf(page, "approval.arguments")).toBe(1);
 });
 
 test("a request that did not load can be denied, or loaded again and approved", async ({ page }) => {
@@ -205,8 +225,7 @@ test("a request over the size limit can only be denied", async ({ page }) => {
   await expect(approve).toBeDisabled();
   await expect(approve).toHaveAccessibleDescription(/too large/);
   await settled(page);
-  const asked = await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__?.calls ?? []);
-  expect(asked).not.toContain("approval.arguments");
+  expect(await callsOf(page, "approval.arguments")).toBe(0);
   await deny.click();
   await expect(deny).toHaveCount(0);
   expect((await approvalsOf(page, run))[0].status).toBe("denied");
@@ -233,4 +252,49 @@ test("a request is approved only after its diff is drawn", async ({ page }) => {
   const log = await page.evaluate(() => (window as unknown as { log: string[] }).log);
   expect(log).toContain("off 0");
   expect(log.filter((entry) => entry.startsWith("on") && entry !== `on ${write.lines}`)).toEqual([]);
+});
+
+/** More than one page, so a load that goes on would ask again. */
+const paged = fileWrite(90 * 1024);
+
+for (const { name, leave, status } of [
+  {
+    name: "was denied",
+    leave: (page: Page) => requests(page).deny.click(),
+    status: "denied",
+  },
+  {
+    name: "left the screen",
+    leave: (page: Page) => openRoute(page, { page: "home" }),
+    status: "pending",
+  },
+])
+  test(`a load that ends after its request ${name} is dropped`, async ({ page }) => {
+    await holdPreviews(page);
+    const run = await askFor(page, paged);
+    await openRoute(page, { page: "chat", id: "session_CHAT" });
+    const { approve, deny } = requests(page);
+    await expect(page.getByText("Loading the whole request…")).toBeVisible();
+    await expect(approve).toBeDisabled();
+    await expect(approve).toHaveAccessibleDescription(/loading/i);
+    await expect(deny).toBeEnabled();
+
+    await leave(page);
+    await expect(approve).toHaveCount(0);
+    await release(page);
+    await settled(page);
+    expect(await callsOf(page, "approval.preview")).toBe(1);
+    expect(await callsOf(page, "approval.arguments")).toBe(0);
+    await expect(approve).toHaveCount(0);
+    expect((await approvalsOf(page, run))[0].status).toBe(status);
+  });
+
+test("a loaded request leaves the screen when the vault locks", async ({ page }) => {
+  await askFor(page, paged);
+  await openRoute(page, { page: "chat", id: "session_CHAT" });
+  await expect(requests(page).approve).toBeEnabled();
+  await expect(drawnLines(page)).toHaveCount(paged.lines);
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__?.lockVault());
+  await expect(drawnLines(page)).toHaveCount(0);
+  await expect(page.getByText("en.ts")).toHaveCount(0);
 });
