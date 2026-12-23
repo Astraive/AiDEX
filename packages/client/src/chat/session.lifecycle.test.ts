@@ -187,6 +187,74 @@ describe("a message whose answer from the daemon was lost", () => {
   });
 });
 
+describe("sending", () => {
+  it("shows first what happened while nothing was followed", async () => {
+    for (const isLost of [true, false]) {
+      const chats = openChats();
+      const { session, answered, run } = await sent(chats);
+      if (isLost) chats.host.endSubscriptions("closed");
+      else await session.chat.stop();
+      await answered;
+      assert.equal(session.chat.lastMessage?.metadata?.run?.status, "running");
+      chats.script.finish(run, { reply: "All of it." });
+      void session.send("And now?");
+      await until(() => session.chat.lastMessage?.id !== run && session.chat.status === "submitted");
+      const shown = session.chat.messages.slice(-4).map((message) => {
+        const status = message.metadata?.run?.status;
+        return status ? `${status}: ${textOf(message)}` : textOf(message);
+      });
+      assert.deepEqual(shown, ["Go on", "completed: All of it.", "And now?", "running: "]);
+      assert.equal(session.state.isFollowing, true);
+      assert.deepEqual(
+        chats.acts().map(({ method }) => method),
+        ["message.send", "message.send"],
+      );
+      chats.registry.closeAll();
+    }
+  });
+
+  it("does not start while the last answer turns out to go on", async () => {
+    const chats = openChats();
+    const { session, answered, run } = await sent(chats);
+    chats.host.endSubscriptions("closed");
+    await answered;
+    await assert.rejects(session.send("And now?"), /still working/);
+    await until(() => session.chat.status === "submitted");
+    assert.equal(session.chat.lastMessage?.id, run);
+    assert.equal(chats.acts().length, 1);
+  });
+
+  it("keeps a message that was refused after it was not followed any more", async () => {
+    const chats = interposed((method) => {
+      if (method === "message.send") throw new Error("the drive was busy");
+    });
+    const session = chats.registry.open("session_CHAT");
+    await until(() => session.state.phase === "ready");
+    const before = session.chat.messages.length;
+    const answered = session.send("Go on");
+    void session.chat.stop();
+    await answered;
+    assert.equal(textOf(session.state.unsent), "Go on");
+    assert.equal(session.chat.messages.length, before);
+  });
+
+  it("takes everything with it when the daemon says that the vault is locked", async () => {
+    const chats = interposed((method) => {
+      if (method !== "message.send") return;
+      // Its event never arrives.
+      chats.host.endSubscriptions("closed");
+      chats.host.lockVault();
+    });
+    const session = chats.registry.open("session_CHAT");
+    await until(() => session.state.phase === "ready");
+    await session.send("Go on");
+    await settle();
+    assert.equal(session.state.phase, "locked");
+    assert.deepEqual(session.chat.messages, []);
+    assert.equal(session.state.unsent, undefined);
+  });
+});
+
 describe("stopping", () => {
   it("finds a run that only the daemon knows of", async () => {
     const { session, run, daemon, acts } = await unanswered({ deaf: true });

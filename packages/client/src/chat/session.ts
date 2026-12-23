@@ -22,7 +22,7 @@ export type ChatSessionState = {
   /** Why the conversation could not be read. */
   error?: AidexError;
   conversation?: Conversation;
-  /** A message the daemon refused, or did not answer. `chat.error` says why. */
+  /** A message the daemon refused, or did not answer. `chat.error` says why, if it was followed. */
   unsent?: AidexMessage;
   /** Whether there are messages before the first one shown. */
   older: "none" | "available" | "loading";
@@ -98,6 +98,14 @@ export class ChatSession {
   get #isBusy(): boolean {
     const { status } = this.chat;
     return this.#isResuming || status === "submitted" || status === "streaming";
+  }
+
+  /** More can have happened than is shown: the last answer, or the conversation, is not followed. */
+  get #isBehind(): boolean {
+    const { phase, isFollowing } = this.#state;
+    const run = this.chat.lastMessage?.metadata?.run;
+    const isOpen = run !== undefined && isActive(run);
+    return phase === "ready" && !this.#isBusy && (isOpen || !isFollowing);
   }
 
   /** Read the newest messages, and follow the run that is working on them, if any. */
@@ -221,7 +229,9 @@ export class ChatSession {
 
   /** Send a new message. Resolves when its answer ended; `chat.status` and `chat.error` tell how. */
   async send(text: string, sent: SentWith = {}): Promise<void> {
-    if (this.#loading) await this.#loading;
+    // Whatever happened meanwhile comes before a new message.
+    if (this.#isBehind) await this.load();
+    else if (this.#loading) await this.#loading;
     this.#requireIdle();
     await this.#sending({
       id: crypto.randomUUID(),
@@ -258,14 +268,15 @@ export class ChatSession {
     // A read that began earlier does not know this message.
     this.#reads += 1;
     this.#unsentAfter = this.#state.conversation?.total_messages ?? 0;
+    void this.#listen();
     const answered = this.chat.sendMessage(message);
-    void this.#transport.runOf(this.id).then((run) => {
+    const accepted = this.#transport.runOf(this.id);
+    void accepted.then((run) => {
       if (run?.message_index !== undefined) this.#sentIds.set(run.message_index, message.id);
     });
     await answered;
     // The list holds what the daemon has. What it does not have is kept next to it.
-    if (this.chat.status !== "error" || this.chat.lastMessage?.id !== message.id) return;
-    if (this.#transport.isCutOff(this.id)) return;
+    if ((await accepted) || this.chat.lastMessage?.id !== message.id) return;
     this.chat.messages = this.chat.messages.slice(0, -1);
     this.#set({ unsent: message });
   }
