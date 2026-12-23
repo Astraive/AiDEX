@@ -2,7 +2,14 @@
 // in the mock happens by itself, so what a test sees a chat do is all that it does.
 import assert from "node:assert/strict";
 import type { EventEnvelope, EventKind } from "../dto/daemon";
-import type { RpcMethod, RpcParams, RpcResult, SubscribeHandlers, Subscription } from "../rpc";
+import type {
+  RpcMethod,
+  RpcParams,
+  RpcResult,
+  SubscribeHandlers,
+  Subscription,
+  SubscriptionEnded,
+} from "../rpc";
 import { toAidexError } from "../errors";
 import { createDesktopHost } from "../testing/desktop/host";
 import type { DesktopScenario } from "../testing/desktop/options";
@@ -17,8 +24,9 @@ type Notification = { subscription: string; method: string; data: unknown };
 
 export function openDaemon(scenario: DesktopScenario = "live") {
   const handlers = new Map<string, SubscribeHandlers>();
-  // The daemon sends what was missed before the page knows its subscription.
+  // The daemon sends what was missed, or ends the stream, before the page knows its subscription.
   let early: Notification[] = [];
+  const earlyEnds = new Map<string, SubscriptionEnded>();
   const host = createDesktopHost(
     { scenario },
     {
@@ -29,8 +37,9 @@ export function openDaemon(scenario: DesktopScenario = "live") {
       },
       ended: (event) => {
         const known = handlers.get(event.subscription);
+        if (!known) return void earlyEnds.set(event.subscription, event);
         handlers.delete(event.subscription);
-        known?.onEnd?.(event);
+        known.onEnd?.(event);
       },
     },
   );
@@ -56,11 +65,13 @@ export function openDaemon(scenario: DesktopScenario = "live") {
       const missed = early.filter((event) => event.subscription === subscription);
       early = early.filter((event) => event.subscription !== subscription);
       for (const { data, method: kind } of missed) given.onData(data, kind);
+      const ended = earlyEnds.get(subscription);
+      if (ended && handlers.delete(subscription)) given.onEnd?.(ended);
       return {
         id: subscription,
         initial,
         unsubscribe: async () => {
-          handlers.delete(subscription);
+          if (!handlers.delete(subscription)) return;
           await invoke("rpc_unsubscribe", { subscription });
         },
       };

@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { commandCall } from "../testing/desktop/approvalRecords";
-import { interposed, openChats, outline, settle, textOf, toolsOf, until } from "./openChats";
+import {
+  interposed,
+  openChats,
+  openDaemon,
+  outline,
+  settle,
+  textOf,
+  toolsOf,
+  until,
+} from "./openChats";
+import { createChatRegistry } from "./registry";
 
 /** The run of a message that was just sent. */
 async function sent({ registry }: Pick<ReturnType<typeof openChats>, "registry">) {
@@ -275,6 +285,55 @@ describe("following", () => {
     assert.equal(session.state.isFollowing, false);
     await session.reconnect();
     assert.equal(session.state.isFollowing, true);
+  });
+
+  it("ends, and can be asked for again, when the connection is lost before it began", async () => {
+    // The daemon ended the subscription before the page knew that it had one.
+    let isLost = false;
+    const opened = openDaemon();
+    const registry = createChatRegistry({
+      ...opened.daemon,
+      subscribe: (...given) => {
+        const subscribed = opened.daemon.subscribe(...given);
+        if (isLost) queueMicrotask(() => opened.host.endSubscriptions("closed"));
+        return subscribed;
+      },
+    });
+    const { script, acts } = opened;
+    isLost = true;
+    const session = registry.open("session_CHAT");
+    await until(() => session.state.phase === "ready");
+    assert.equal(session.state.isFollowing, false);
+    assert.equal(opened.openStreams(), 0);
+
+    // A message is not sent while nothing would tell what becomes of it.
+    await session.send("Go on");
+    assert.equal(session.chat.status, "error");
+    assert.match(session.chat.error?.message ?? "", /network/);
+    assert.equal(textOf(session.state.unsent), "Go on");
+    assert.equal(session.state.isFollowing, false);
+    assert.deepEqual(acts(), []);
+
+    isLost = false;
+    const answered = session.resend();
+    await until(() => session.chat.lastMessage?.role === "assistant");
+    const run = session.chat.lastMessage?.id as string;
+    // It is lost again while a run is followed, and once more on the way back.
+    opened.host.endSubscriptions("closed");
+    await answered;
+    isLost = true;
+    await session.reconnect();
+    await until(() => session.chat.status === "error");
+    await settle();
+    assert.equal(session.chat.status, "error");
+    assert.equal(session.state.isFollowing, false);
+
+    isLost = false;
+    script.finish(run, { reply: "Here it is." });
+    await session.reconnect();
+    await until(() => session.chat.status === "ready");
+    assert.equal(textOf(session.chat.lastMessage), "Here it is.");
+    assert.equal(acts().length, 1);
   });
 
   it("reads again when a read failed that an approval waits for", async () => {
