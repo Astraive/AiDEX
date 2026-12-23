@@ -47,10 +47,10 @@ export function answerCall(state: DesktopState, { session, run }: RunRecord, res
   run.pending_call_count = rest.length;
 }
 
-/** Park the run on the approval its first pending call needs. */
+/** Park the run on the approval its first pending call needs, if it needs one. */
 export function requestApproval(state: DesktopState, { session, run }: RunRecord): void {
   const [next] = state.pendingCalls.get(run.id) ?? [];
-  if (!next) return;
+  if (!next?.approval) return;
   const { approval, call } = next;
   run.status = "waiting_approval";
   session.approvals = [...session.approvals, approval];

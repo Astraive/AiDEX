@@ -311,7 +311,7 @@ const agentMessages: Message[] = [
 
 /** The conversations, newest first as `conversation.list` returns them, and their open calls. */
 export function liveRecords(): Pick<DesktopState, "conversations" | "pendingCalls"> {
-  const pendingCalls = new Map<string, PendingCall[]>();
+  const pendingCalls: DesktopState["pendingCalls"] = new Map();
   /** A run parked on the first call of its answer: the others are asked for one after the other. */
   const waiting = (
     id: string,

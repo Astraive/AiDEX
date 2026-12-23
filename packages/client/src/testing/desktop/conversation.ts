@@ -1,5 +1,6 @@
 import type {
   ConversationForkParams,
+  HistoryScope,
   Message,
   SessionConfig,
   SessionDetail,
@@ -7,7 +8,7 @@ import type {
 } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, pageOf, refuse, type Handlers } from "../handlers";
-import { bytesOf, conversation } from "./nativeView";
+import { bytesOf, chunkOf, conversation, sessionView, wholeText } from "./nativeView";
 import { sandbox } from "./drive";
 import { requireIdle } from "./runs";
 import { requireVault, whileUnlocked, type DesktopState } from "./state";
@@ -85,6 +86,12 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
     return copy;
   };
 
+  /** The conversation that `history.list` or `history.read` is about. */
+  const scoped = ({ session_id, run_id }: HistoryScope) =>
+    session_id
+      ? byId(session_id)
+      : find(state.conversations, ({ runs }) => runs.some(({ id }) => id === run_id), "run");
+
   return {
     "conversation.list": (params) => {
       const { items, total, page } = pageOf(state.conversations, params);
@@ -115,7 +122,8 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
       };
     },
     ...whileUnlocked<Handlers<ConversationMethods>>(state, {
-      "conversation.get": ({ id }) => byId(id),
+      "conversation.get": ({ id, message_offset, message_limit }) =>
+        sessionView(byId(id), message_limit, message_offset),
       "conversation.create": (config) => create(config),
       "conversation.fork": fork,
       "conversation.pin": ({ id, pinned }) => {
@@ -135,12 +143,18 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
         Object.assign(session, configuration);
         return configuration;
       },
-      "history.list": ({ session_id, run_id, ...params }) => {
-        const session = session_id
-          ? byId(session_id)
-          : find(state.conversations, ({ runs }) => runs.some(({ id }) => id === run_id), "run");
-        const { items, total, page } = pageOf(session.messages, params);
+      "history.list": ({ session_id, run_id, limit = 100, ...params }) => {
+        const { messages } = scoped({ session_id, run_id });
+        const { items, total, page } = pageOf(messages, { ...params, limit });
         return { messages: items, total_messages: total, ...page };
+      },
+      "history.read": ({ index, field = "content", call_index = 0, offset, limit, ...scope }) => {
+        const saved = scoped(scope).messages[index];
+        if (!saved) return refuse("invalid_params", "message index exceeds history");
+        if (field === "content") return chunkOf(wholeText(saved), offset, limit);
+        const called = saved.tool_calls[call_index];
+        if (!called) return refuse("invalid_params", "tool call index exceeds message");
+        return chunkOf(field === "tool_arguments" ? called.arguments : "", offset, limit);
       },
     }),
   };
