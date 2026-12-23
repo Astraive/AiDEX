@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { message } from "../testing/desktop/nativeView";
+import { withTexts, type ChatDaemon } from "./daemon";
 import { interposed, openChats, settle, textOf, until } from "./openChats";
 import { vaultLocked } from "./runFollower";
 import type { ChatSession } from "./session";
@@ -38,6 +40,25 @@ describe("a vault that locked while nothing was heard", () => {
     await session.load();
     await settle();
     isEmpty(session);
+  });
+
+  it("ends the reading of long texts, which any other failure leaves as excerpts", async () => {
+    const texts = Array.from({ length: 12 }, (_, at) => message(at, "assistant", "Long. ".repeat(9000)));
+    const refusing = (error: Error) => {
+      let reads = 0;
+      const call = async () => {
+        reads += 1;
+        throw error;
+      };
+      return { daemon: { call } as unknown as ChatDaemon, reads: () => reads };
+    };
+    const busy = refusing(new Error("the drive was busy"));
+    assert.deepEqual(await withTexts(busy.daemon, "session_CHAT", texts), texts);
+    assert.equal(busy.reads(), texts.length);
+    const locked = refusing(vaultLocked());
+    await assert.rejects(withTexts(locked.daemon, "session_CHAT", texts), /locked/);
+    await settle();
+    assert.ok(locked.reads() < texts.length);
   });
 
   it("takes everything with it when a message is refused that nobody follows any more", async () => {

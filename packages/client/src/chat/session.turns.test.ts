@@ -238,6 +238,23 @@ describe("a message after a read that failed", () => {
     assert.equal(acts().length, 2);
   });
 
+  it("is sent as soon as the conversation can be read again", async () => {
+    let isBusy = false;
+    const chats = interposed((method) => {
+      if (method === "conversation.get" && isBusy) throw new Error("the drive was busy");
+    });
+    const session = await opened(chats);
+    isBusy = true;
+    await session.load();
+    assert.equal(session.state.phase, "failed");
+    isBusy = false;
+    // Nothing else says that something is missing: the last answer is over, and events arrive.
+    assert.equal(session.state.isFollowing, true);
+    const { run } = await sendTo(session, "And now?");
+    assert.equal(session.state.phase, "ready");
+    assert.equal(session.chat.lastMessage?.id, run);
+  });
+
   it("reads again when it is followed again", async () => {
     const { session, drive, shown } = await unread();
     await session.load();
