@@ -42,7 +42,7 @@ const TABS = ["Overview", "Files", "Changes", "Terminal", "Checkpoints", "Permis
   disabled: label === "Terminal",
 }));
 
-/** Rows too narrow for what they hold: the field gives way first, but stays wide enough to type in. */
+/** Rows too narrow for what they hold: the field gives way first, but never collapses. */
 function NarrowRows() {
   const [filter, setFilter] = useState("all");
   return (
@@ -59,7 +59,7 @@ function NarrowRows() {
           value={filter}
           onValueChange={setFilter}
         />
-        <Button>Refresh list</Button>
+        <Button>Refresh</Button>
       </Stack>
       <Stack direction="row" gap={3} align="center">
         <TextField label="Folder" />
@@ -69,7 +69,7 @@ function NarrowRows() {
         <TextField label="Server" />
         <Button>Test the server</Button>
       </Stack>
-      <Stack style={{ width: 96 }}>
+      <Stack style={{ width: 64 }}>
         <TextField label="Port" />
       </Stack>
     </Stack>

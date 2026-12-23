@@ -40,13 +40,13 @@ type FieldShellProps = FieldText & {
 /**
  * Label, hint and error around one control; every form field in this folder uses it. It fills its
  * parent; in a row it takes the room the others leave, so a button beside it keeps its whole label, but
- * never less than 8rem (or the whole parent, when that is narrower).
+ * never less than 5rem (or the whole parent, when that is narrower).
  */
 export function FieldShell({ ids, label, labelVisibility, hint, error, className, children }: FieldShellProps) {
   return (
     // One control needs no group around it. `relative` keeps a hidden label inside the field's scroll container.
     // The button beside it may shrink too, and a fraction of a pixel already cuts its label off.
-    <Field role={undefined} className={cn("relative min-w-[min(100%,8rem)] shrink-[9999] gap-(--aidex-space-1-5)", className)}>
+    <Field role={undefined} className={cn("relative min-w-[min(100%,5rem)] shrink-[9999] gap-(--aidex-space-1-5)", className)}>
       <FieldLabel id={ids.labelId} htmlFor={ids.controlId} className={labelClasses(labelVisibility)}>
         {label}
       </FieldLabel>

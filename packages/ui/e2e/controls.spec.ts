@@ -128,17 +128,20 @@ test("a field is named by its label and described by its hint and error", async 
   await expect(gallery.getByRole("textbox", { name: "Filter" })).toHaveAccessibleName("Filter");
 });
 
-test("a field in a narrow row stays wide enough to type in", async ({ gallery }) => {
+test("a field in a narrow row gives way to the others, but never collapses", async ({ gallery }) => {
   const rows = gallery.getByRole("group", { name: "Narrow rows" });
-  const width = async (name: string) => (await rows.getByRole("textbox", { name }).or(rows.getByRole("searchbox", { name })).locator("..").boundingBox())!.width;
-  expect(await width("Search models")).toBeGreaterThanOrEqual(128);
-  expect(await width("Folder")).toBeGreaterThanOrEqual(128);
-  // Where there is room for both, the button keeps its whole label and the field takes the rest.
-  const label = rows.getByRole("button", { name: "Test the server" }).getByText("Test the server");
-  expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  const width = async (name: string) =>
+    (await rows.getByRole("textbox", { name }).or(rows.getByRole("searchbox", { name })).locator("..").boundingBox())!.width;
+  expect(await width("Search models")).toBeGreaterThanOrEqual(80);
+  expect(await width("Folder")).toBeGreaterThanOrEqual(80);
   expect(await width("Server")).toBeGreaterThan(200);
-  // A parent narrower than that holds the field still.
-  expect(await width("Port")).toBe(96);
+  // Buttons and segments beside it keep their whole labels.
+  for (const name of ["Refresh", "Test the server", "Installed", "Available"]) {
+    const label = rows.getByText(name, { exact: true });
+    expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth), name).toBe(true);
+  }
+  // A parent narrower than the least width holds the field still.
+  expect(await width("Port")).toBe(64);
   expect(await rows.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
@@ -211,7 +214,8 @@ test("a tooltip opens on hover after a pause, and the next one at once", async (
 
 test("a tooltip opens when the keyboard reaches its button, and not when a script does", async ({ gallery }) => {
   const remove = gallery.getByRole("button", { name: "Delete" });
-  const tooltip = gallery.getByRole("tooltip");
+  // Without reduced motion, the one just left is still fading out.
+  const tooltip = gallery.locator('[role="tooltip"][data-open]');
   await expect(remove).toHaveAccessibleDescription("Deletes the project");
   await gallery.keyboard.press("Enter");
   await remove.focus();
