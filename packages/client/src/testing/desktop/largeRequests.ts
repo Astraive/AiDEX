@@ -8,7 +8,7 @@ type File = {
   deletions: number;
   unified: string | null;
 };
-const preview = (files: File[]) => ({
+const preview = (files: File[], files_omitted = 0) => ({
   files: files.map((file) => ({
     ...file,
     binary: false,
@@ -16,7 +16,7 @@ const preview = (files: File[]) => ({
     before_sha256: null,
     after_sha256: null,
   })),
-  files_omitted: 0,
+  files_omitted,
 });
 
 const signed = (sign: string, lines: string[]) => lines.map((line) => `${sign}${line}\n`).join("");
@@ -78,19 +78,23 @@ export function fileEdit(count: number, path = "src/routes/orders.ts"): Approval
   };
 }
 
-/** The deletion of a folder with `count` files, which the daemon lists without their contents. */
+/** The most files of a deleted folder that `fs_delete` names (`MAX_PREVIEW_FILES` in `crates/tools`). */
+const MAX_LISTED_FILES = 200;
+
+/** The deletion of a folder with `count` files, listed without their contents; past 200 they are only counted. */
 export function folderDelete(count: number, path = "src/legacy"): ApprovalRequest {
   return {
     tool_name: "fs_delete",
     arguments: { path, recursive: true, expected_sha256: null },
     preview: preview(
-      Array.from({ length: count }, (_, index) => ({
+      Array.from({ length: Math.min(count, MAX_LISTED_FILES) }, (_, index) => ({
         path: `${path}/report-${String(index + 1).padStart(2, "0")}.ts`,
         kind: "deleted",
         additions: 0,
         deletions: 0,
         unified: null,
       })),
+      Math.max(0, count - MAX_LISTED_FILES),
     ),
   };
 }
