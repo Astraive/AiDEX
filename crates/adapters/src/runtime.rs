@@ -32,9 +32,12 @@ const LEASE_WAIT: Duration = Duration::from_secs(30);
 /// How often a running launch's watcher looks for a credential the vendor
 /// refreshed.
 const CREDENTIAL_POLL: Duration = Duration::from_millis(250);
-/// How long a model-list probe may take, start included. A CLI that starts
-/// from a slow drive or on a busy computer needs well over ten seconds.
-const PROBE_LIMIT: Duration = Duration::from_secs(45);
+/// How long a model-list probe may take, start included. The desktop waits for
+/// it before its next call, so only OMP gets more: it needs well over ten
+/// seconds to start from a slow drive or on a busy computer.
+fn probe_limit(driver: Driver) -> Duration {
+    Duration::from_secs(if driver == Driver::Omp { 45 } else { 15 })
+}
 /// Ends a reply whose background work went silent and was stopped.
 const STOPPED_WORK: &str =
     "Work was still running in the background. It sent nothing for too long, so AiDEX stopped it.";
@@ -1252,7 +1255,7 @@ impl ExternalRuntime {
         r: &RuntimeRequest,
     ) -> Result<Vec<crate::RuntimeModel>, RuntimeError> {
         // Start no turn: protocol initialization and model/list cannot invoke model tools.
-        let cancel = CancelToken::new().with_timeout(PROBE_LIMIT);
+        let cancel = CancelToken::new().with_timeout(probe_limit(self.config.driver));
         let mut probe = r.clone();
         probe.messages.clear();
         let mut live = self.launch_probe(&probe, &cancel)?;
@@ -1463,6 +1466,17 @@ fn sanitize_json(v: Value) -> Value {
             Value::Object(m.into_iter().map(|(k, v)| (k, sanitize_json(v))).collect())
         }
         v => v,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_program_that_hangs_holds_a_status_check_no_longer_than_it_needs() {
+        for driver in Driver::ALL {
+            let short = probe_limit(driver) <= Duration::from_secs(15);
+            assert_eq!(short, driver != Driver::Omp, "{driver:?}");
+        }
     }
 }
 
