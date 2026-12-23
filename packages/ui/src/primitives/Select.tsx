@@ -141,7 +141,7 @@ export function Select({
       label={label}
       labelVisibility={labelVisibility}
       hint={hint}
-      className={cn(variant === "ghost" && "w-auto flex-none", className)}
+      className={cn(variant === "ghost" && "w-auto min-w-0 flex-none", className)}
     >
       <BaseSelect
         value={current}

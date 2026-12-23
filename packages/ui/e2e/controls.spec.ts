@@ -128,6 +128,20 @@ test("a secret is hidden, never filled in or logged, and hides again on submit",
   const field = gallery.getByLabel("Passphrase", { exact: true });
   await expect(field).toHaveAttribute("type", "password");
   await expect(field).toHaveAttribute("autocomplete", "off");
+test("a field in a narrow row stays wide enough to type in", async ({ gallery }) => {
+  const rows = gallery.getByRole("group", { name: "Narrow rows" });
+  const width = async (name: string) => (await rows.getByRole("textbox", { name }).or(rows.getByRole("searchbox", { name })).locator("..").boundingBox())!.width;
+  expect(await width("Search models")).toBeGreaterThanOrEqual(128);
+  expect(await width("Folder")).toBeGreaterThanOrEqual(128);
+  // Where there is room for both, the button keeps its whole label and the field takes the rest.
+  const label = rows.getByRole("button", { name: "Test the address" }).getByText("Test the address");
+  expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  expect(await width("Address to test")).toBeGreaterThan(200);
+  // A parent narrower than that holds the field still.
+  expect(await width("Port")).toBe(96);
+  expect(await rows.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
   await expect(field).toHaveAttribute("spellcheck", "false");
   await field.fill("correct horse battery");
   await field.press("Home");

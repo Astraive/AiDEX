@@ -14,6 +14,7 @@ import {
   Kbd,
   PasswordField,
   ScrollArea,
+  SearchField,
   SegmentedControl,
   Select,
   Stack,
@@ -40,6 +41,40 @@ const TABS = ["Overview", "Files", "Changes", "Terminal", "Checkpoints", "Permis
   count: label === "Changes" ? 12 : undefined,
   disabled: label === "Terminal",
 }));
+
+/** Rows too narrow for what they hold: the field gives way first, but stays wide enough to type in. */
+function NarrowRows() {
+  const [filter, setFilter] = useState("all");
+  return (
+    <Stack gap={3} role="group" aria-label="Narrow rows" style={{ width: 420 }}>
+      <Stack direction="row" gap={3} align="center">
+        <SearchField label="Search models" placeholder="Search" />
+        <SegmentedControl
+          label="Shown models"
+          options={[
+            { value: "all", label: "All" },
+            { value: "installed", label: "Installed" },
+            { value: "available", label: "Available" },
+          ]}
+          value={filter}
+          onValueChange={setFilter}
+        />
+        <Button>Refresh list</Button>
+      </Stack>
+      <Stack direction="row" gap={3} align="center">
+        <TextField label="Folder" />
+        <Text>New projects go in this folder, unless you choose another one when you create them.</Text>
+      </Stack>
+      <Stack direction="row" gap={3} align="end">
+        <TextField label="Address to test" />
+        <Button>Test the address</Button>
+      </Stack>
+      <Stack style={{ width: 96 }}>
+        <TextField label="Port" />
+      </Stack>
+    </Stack>
+  );
+}
 
 /** Every control in its variants, sizes and states. The keyboard tests drive this section too. */
 export function Controls() {
@@ -250,6 +285,7 @@ export function Controls() {
           </Card>
         </Stack>
       </Grid>
+      <NarrowRows />
     </Stack>
   );
 }
