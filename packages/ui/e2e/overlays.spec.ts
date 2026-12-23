@@ -332,10 +332,20 @@ test.describe("model picker in a message form", () => {
     await gallery.keyboard.press("F4");
     await expect(search(gallery)).toBeFocused();
     await gallery.keyboard.press("Tab");
-    await expect(picker.getByRole("option", { name: /^Swift/ }).getByRole("button")).toBeFocused();
+    await expect(button(gallery, "Add Swift to favorites")).toBeFocused();
     await gallery.keyboard.press("Tab");
     await expect(button(gallery, "Ask")).toBeFocused();
     await expect(picker).toHaveCount(0);
+  });
+
+  test("opens beside its button without scrolling the page", async ({ gallery }) => {
+    await gallery.setViewportSize({ width: 1280, height: 400 });
+    await trigger(gallery).evaluate((element) => element.scrollIntoView({ block: "end" }));
+    const scrolled = () => gallery.evaluate(() => window.scrollY);
+    const before = await scrolled();
+    await trigger(gallery).click();
+    await expect(search(gallery)).toBeInViewport();
+    expect(await scrolled()).toBe(before);
   });
 
   test("Tab leaves its search when nothing else in it takes focus", async ({ gallery }) => {

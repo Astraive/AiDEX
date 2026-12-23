@@ -168,7 +168,9 @@ export function Popover({
         finalFocus={autoFocus ? () => returnFocusTo(anchorRef.current) : "none"}
         style={SIZES}
         className={cn(
-          "block w-auto max-w-(--available-width) min-w-(--aidex-popover-min-width) gap-0 overflow-auto p-0 max-h-(--available-height)",
+          // On the screen before it is placed too, so content that scrolls itself into view, such as the
+          // chosen row of a list, never scrolls the page to its end, where the popover is rendered.
+          "fixed top-0 left-0 block w-auto max-w-(--available-width) min-w-(--aidex-popover-min-width) gap-0 overflow-auto p-0 max-h-(--available-height)",
           matchAnchorWidth && "w-(--anchor-width)",
           anchorHidden && "invisible",
           className,
