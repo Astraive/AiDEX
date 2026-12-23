@@ -595,6 +595,20 @@ test.describe("floating sidebar", () => {
     await expect(gallery.getByRole("menu")).toHaveCount(0);
     await expect(menuButton).toBeFocused();
 
+  test("the oldest closes for good when there are too many", async ({ gallery }) => {
+    await button(gallery, "Notify an update").click();
+    await button(gallery, "Notify a problem").click();
+    await button(gallery, "Notify").click();
+    await expect(notices(gallery)).toHaveCount(3);
+    await button(gallery, "Notify").click();
+    await expect(notices(gallery).getByText("An update is ready.")).toHaveCount(0);
+    await expect(notices(gallery)).toHaveCount(3);
+    for (const left of [2, 1, 0]) {
+      await gallery.getByRole("button", { name: "Dismiss notification" }).first().click();
+      await expect(notices(gallery)).toHaveCount(left);
+    }
+  });
+
     await gallery.keyboard.press("Enter");
     await gallery.keyboard.press("Enter");
     await expect(gallery.getByRole("dialog").getByLabel("New name")).toBeFocused();

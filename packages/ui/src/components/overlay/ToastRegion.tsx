@@ -34,7 +34,7 @@ export type ToastProviderProps = {
   children?: ReactNode;
   /** Milliseconds a toast stays (default 5000); hovering, focusing or leaving the window pauses it. */
   timeout?: number;
-  /** Toasts shown at once (default 3); the oldest gives way. */
+  /** Toasts shown at once (default 3); one more closes the oldest for good. */
   limit?: number;
   dismissLabel?: string;
 };
@@ -100,11 +100,14 @@ export function ToastProvider({
     () => ({
       notify: (message, tone = "info") => {
         const { type, priority } = TONES[tone];
-        return manager(message, { type, priority, duration: timeout });
+        const id = manager(message, { type, priority, duration: timeout });
+        // UI SDK would hold back the ones over the limit and show them later, after newer ones.
+        for (const old of manager.toasts().slice(limit)) manager.dismiss(old.id);
+        return id;
       },
       dismiss: (id) => manager.dismiss(id),
     }),
-    [manager, timeout],
+    [manager, timeout, limit],
   );
   return (
     <ToastManagerContext.Provider value={api}>
