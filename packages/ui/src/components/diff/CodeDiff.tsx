@@ -40,6 +40,11 @@ export type CodeDiffProps = Omit<ComponentPropsWithRef<"section">, "children"> &
     showLayoutToggle?: boolean;
     /** Header controls, e.g. accept and reject buttons. */
     actions?: ReactNode;
+    /**
+     * Called each time the changed lines were drawn, which is a moment after the diff appears. Never
+     * called for a patch that cannot be read or drawn, so what depends on it needs a way out.
+     */
+    onShown?: () => void;
   };
 
 const LAYOUT_OPTIONS = [
@@ -127,6 +132,7 @@ export function CodeDiff({
   onLayoutChange,
   showLayoutToggle = true,
   actions,
+  onShown,
   className,
   ...props
 }: CodeDiffProps) {
@@ -169,7 +175,7 @@ export function CodeDiff({
     body = (
       <RenderBoundary key={fileName} fallback={<p className={styles.status}>This diff could not be displayed.</p>}>
         <Suspense fallback={placeholder}>
-          <CodeDiffRenderer fileDiff={fileDiff} layout={activeLayout} />
+          <CodeDiffRenderer fileDiff={fileDiff} layout={activeLayout} onShown={onShown} />
         </Suspense>
       </RenderBoundary>
     );

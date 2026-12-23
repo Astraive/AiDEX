@@ -1250,12 +1250,12 @@ export function ConversationPage({
               key={approval.id}
               approval={approval}
               busy={busy}
-              onDecide={(approved) => {
+              onDecide={(approved, shown) => {
                 decisionFocus.begin(approval.id);
                 void act(() =>
                   call(
                     "approval.respond",
-                    approvalDecision(approval, approved, crypto.randomUUID()),
+                    approvalDecision(shown, approved, crypto.randomUUID()),
                   ).catch((caught: unknown) => {
                     decisionFocus.cancel();
                     throw caught;

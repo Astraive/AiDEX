@@ -4,10 +4,13 @@ import { useCallback, useEffect, useRef } from "react";
 export const DECISION_ATTRIBUTE = "data-approval-decision";
 
 /** The first enabled decision button of a pending request's card, if it is shown. */
-function firstAction(id: string): HTMLElement | null {
+export function firstAction(id: string): HTMLElement | null {
   const group = document.querySelector(`[${DECISION_ATTRIBUTE}="${CSS.escape(id)}"]`);
   return group?.querySelector<HTMLElement>("button:not(:disabled)") ?? null;
 }
+
+/** Whether nothing has focus: what had it left the page. */
+export const focusDropped = (): boolean => !document.activeElement || document.activeElement === document.body;
 
 /**
  * Keeps keyboard focus after an approval decision. Deciding takes the request's buttons away (its
@@ -28,8 +31,7 @@ export function useDecisionFocus(pendingIds: readonly string[], fallback: () => 
     const target = decided.current;
     if (!target || pending.current.includes(target.id)) return;
     decided.current = null;
-    const active = document.activeElement;
-    if (active && active !== document.body) return;
+    if (!focusDropped()) return;
     const ids = pending.current;
     const next = ids.length ? firstAction(ids[Math.min(target.index, ids.length - 1)]) : null;
     if (next) next.focus();
