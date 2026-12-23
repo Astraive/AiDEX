@@ -58,10 +58,12 @@ Text under 4.5:1 on any surface it can be on, and charts and focus rings under 3
 
 ## Surfaces that keep the built-in colors
 
-Spread `builtInColors` on an opaque surface that asks for an approval, a secret or trust, or set `builtInColors` on a `Dialog`. It has the colors of the built-in theme with the same base and the default accent, whatever the theme or the user's accent is:
+Approvals, the vault with its passphrase, and the review that trusts a plugin keep them. Spread `builtInColors` on such a surface, which has to be opaque, or set `builtInColors` on a `Dialog`. It has the colors of the built-in theme with the same base and the default accent, whatever the theme or the user's accent is:
 
 ```tsx
 <Card {...builtInColors}>…</Card>
 ```
 
 It works by declaring every color again (`[data-aidex-colors="built-in"]` in `../tokens/tokens.css`, `../styles.css` and `../styles/shadcn.css`); `tokens.test.ts` fails when one is left out. Two things are not covered: what portals out of the surface, such as a tooltip, and code drawn with the `code` theme, so give a code block or diff on such a surface the built-in one.
+
+Every other screen follows the theme. That includes the forms that take a key for a model provider, web search or an MCP server, the list of plugins, and the update screen.

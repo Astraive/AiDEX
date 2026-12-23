@@ -233,21 +233,23 @@ export function VaultPanel({ status }: Props) {
                 meta={list ? `${rows.length} stored` : undefined}
               />
               {secrets.error ? <Notice tone="danger">Cannot list secrets: {secrets.error.message}</Notice> : null}
-              <DataTable
-                ref={tableRef}
-                caption="Vault secrets"
-                hideCaption
-                columns={columns}
-                rows={rows}
-                rowKey={(row) => row.secret_ref.secret_id}
-                emptyText={
-                  secrets.error
-                    ? "Secrets are unavailable."
-                    : secrets.loading || !secrets.data
-                      ? "Reading the vault…"
-                      : "No secrets stored yet."
-                }
-              />
+              <Card padding="md" {...builtInColors}>
+                <DataTable
+                  ref={tableRef}
+                  caption="Vault secrets"
+                  hideCaption
+                  columns={columns}
+                  rows={rows}
+                  rowKey={(row) => row.secret_ref.secret_id}
+                  emptyText={
+                    secrets.error
+                      ? "Secrets are unavailable."
+                      : secrets.loading || !secrets.data
+                        ? "Reading the vault…"
+                        : "No secrets stored yet."
+                  }
+                />
+              </Card>
               <Text tone="secondary">
                 Only names, kinds, times, and consumers are shown; values never leave the vault. Agents receive handles, not
                 values, and only the exact consumers listed can resolve them.
