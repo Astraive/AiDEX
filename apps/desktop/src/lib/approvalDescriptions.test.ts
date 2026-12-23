@@ -207,8 +207,18 @@ test("a folder delete says its files are deleted, never that no lines change", (
     { files: [listed("src/a.ts"), listed("src/b.ts")], files_omitted: 0 },
   );
   assert.equal(view.question, "Allow AiDEX to delete src and everything in it?");
-  for (const diff of view.diffs) assert.equal(diff.note, "This file will be deleted. Its contents are not shown.");
-  assert.deepEqual(view.notes, ["2 files"]);
+  assert.deepEqual(view.sections, [{ title: "Files to delete", text: "src/a.ts\nsrc/b.ts" }]);
+  assert.deepEqual(view.diffs, []);
+  assert.deepEqual(view.notes, ["The contents of these files are not shown.", "2 files"]);
+  assert.equal(view.rawOpen, false);
+
+  const single = request("fs_delete", { path: "src", recursive: true }, { files: [listed("src/a.ts")], files_omitted: 0 });
+  assert.equal(single.diffs[0].note, "This file will be deleted. Its contents are not shown.");
+  assert.deepEqual(single.sections, []);
+
+  const more = request("fs_delete", { path: "src", recursive: true }, { files: [listed("src/a.ts"), listed("src/b.ts")], files_omitted: 3 });
+  assert.ok(more.notes.includes("3 more files not shown here.") && more.notes.includes("5 files"));
+  assert.equal(more.rawOpen, true);
 });
 
 test("only a modified file can have no line changes; an empty new file says so", () => {
@@ -276,9 +286,11 @@ test("a patch that disagrees with the daemon's counts is cut, however short", ()
 test("a trimmed folder delete lists no placeholder files and claims no totals", () => {
   const files = Array.from({ length: 40 }, (_, index) => listed(`src/file${index}.ts`));
   const view = trimmed("fs_delete", { path: "src", recursive: true }, { files, files_omitted: 0 });
-  assert.equal(view.diffs.length, 6);
-  assert.ok(view.diffs.every((diff) => diff.path.startsWith("src/file")));
-  assert.deepEqual(view.notes, ["Some of this change may not be shown here."]);
+  assert.deepEqual(view.sections, [
+    { title: "Files to delete (cut short)", text: files.slice(0, 6).map(({ path }) => path).join("\n") },
+  ]);
+  assert.deepEqual(view.diffs, []);
+  assert.deepEqual(view.notes, ["The contents of these files are not shown.", "Some of this change may not be shown here."]);
   assert.equal(view.rawOpen, true);
   assert.ok(view.raw.includes('"preview"'));
 });
