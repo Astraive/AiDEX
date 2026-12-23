@@ -7,6 +7,7 @@ import { THEME_COLOR_TOKENS, type HexColor, type Theme, type ThemeBase, type The
 import {
   BLACK,
   GRAPHIC_CONTRAST,
+  HUE_LIMIT,
   TEXT_CONTRAST,
   WHITE,
   hex,
@@ -54,13 +55,18 @@ export type ResolvedTheme = {
 /** The strongest share of its own color that a status text may have behind it (../tokens/contrast.test.ts). */
 const STATUS_TINT = 0.15;
 
-/**
- * How far the surfaces and borders are from the background toward the text, measured in the built-in themes.
- * The first light surface goes the other way, toward white.
- */
+/** How much of its color a changed line takes, and the least of it that still shows on a light surface. */
+const ROW_TINT = { dark: 0.12, light: 0.14 } as const;
+const FAINT_ROW_TINT = 0.07;
+
+/** How far the first surface is from the background: in dark themes toward the text, in light ones toward white. */
+const DARK_SURFACE = 0.012;
+const LIGHT_SURFACES = [0.6, 0.7, 0.8, 0.9] as const;
+
+/** How far the other surfaces and the borders are toward the text, measured in the built-in themes. */
 const STEPS = {
-  dark: { surface: 0.012, surfaceRaised: 0.045, surfaceHover: 0.07, surfaceStrong: 0.12, surfaceStronger: 0.18, borderSubtle: 0.1, border: 0.16, borderStrong: 0.23 },
-  light: { surface: 0.6, surfaceRaised: 0.03, surfaceHover: 0.065, surfaceStrong: 0.105, surfaceStronger: 0.17, borderSubtle: 0.09, border: 0.21, borderStrong: 0.35 },
+  dark: { surfaceRaised: 0.045, surfaceHover: 0.07, surfaceStrong: 0.12, surfaceStronger: 0.18, borderSubtle: 0.1, border: 0.16, borderStrong: 0.23 },
+  light: { surfaceRaised: 0.03, surfaceHover: 0.065, surfaceStrong: 0.105, surfaceStronger: 0.17, borderSubtle: 0.09, border: 0.21, borderStrong: 0.35 },
 } as const;
 
 /** Shares of `border-strong` that fields and code blocks are filled with. The light theme uses fewer. */
@@ -78,7 +84,8 @@ const CHARTS = ["chart1", "chart2", "chart3", "chart4", "chart5", "chart6"] as c
  *
  * Only the background and the text are needed. A text color under 4.5:1 on any surface it can be on (3:1 for
  * charts and focus rings) falls back to the built-in color, or, where that does not read either, to the nearest
- * lightness that does. Whatever the theme says, the result passes the checks of ../tokens/contrast.test.ts.
+ * lightness that does. So does a surface that has no room for a status color with a visible hue. Whatever the
+ * theme says, the result passes the checks of ../tokens/contrast.test.ts.
  *
  * `accent` is the user's own accent color. It replaces the one of the theme.
  */
@@ -93,13 +100,22 @@ export function resolveTheme(theme: Theme, { accent: ownAccent }: { accent?: str
   const pick = (key: ThemeColorKey, measure: Choice["measure"], derive: () => Rgba, minimum = TEXT_CONTRAST): Rgba =>
     choose(`colors.${key}`, colors[key], { measure, minimum, derive, builtIn: () => builtInColor(base, key) });
 
-  // A ground is usable when status text can sit on a tint of itself there, so that every search below has an end.
-  const usable = (ground: Rgba) => contrastRatio(extreme, tint(extreme, STATUS_TINT, ground));
+  // A ground is usable when status text can sit on a tint of itself there and still show its hue. This gives
+  // every search below an end.
+  const limit = HUE_LIMIT[base];
+  const usable = (ground: Rgba) => contrastRatio(limit, tint(limit, STATUS_TINT, ground));
   const background = pick("background", usable, () => builtInColor(base, "background"));
-  const foreground = pick("foreground", (color) => contrastRatio(color, background), () => extreme);
+  // A dark status color would gray a light row, so a lighter shade tints it.
+  const lightRowShade = (color: Rgba) => withLightness(color, (lightness) => Math.max(lightness, 0.8));
+  // On a dark surface a changed line can be tinted with a shade as deep as the text needs. On a light one it is
+  // always darker than the surface, so the text needs room for a faint tint. White leaves the most of it.
+  const faintRows = (under: Rgba) => (base === "dark" ? [] : [tint(lightRowShade(limit), FAINT_ROW_TINT, under)]);
+  const foreground = pick("foreground", (color) => lowestContrast(color, [background, ...faintRows(WHITE)]), () => extreme);
   const readsText = (ground: Rgba) => contrastRatio(foreground, ground) >= TEXT_CONTRAST;
 
   const groundContrast = (ground: Rgba) => Math.min(contrastRatio(foreground, ground), usable(ground));
+  /** For grounds that hold status text, but no tint of it. */
+  const fillContrast = (ground: Rgba) => Math.min(contrastRatio(foreground, ground), contrastRatio(limit, ground));
   /** What fields and hovered buttons sit on. Filled with a share of another color, it can read worse than both. */
   const below = [background];
   const hoverFills = (color: Rgba) => below.map((under) => tint(color, HOVER_FILL, under));
@@ -108,11 +124,17 @@ export function resolveTheme(theme: Theme, { accent: ownAccent }: { accent?: str
   // The last two make sure of the background as a fill, which is what the searches below end at.
   const surfaceContrast = (color: Rgba) =>
     Math.min(...[color, ...hoverFills(color), ...fieldFills(background, [color])].map(groundContrast));
-  const towardText = (key: keyof typeof step, passes: (color: Rgba) => boolean) =>
-    strongestMix(base === "light" && key === "surface" ? WHITE : foreground, background, step[key], passes);
-  const ground = (key: "surface" | "surfaceRaised" | "surfaceHover" | "surfaceStrong" | "surfaceStronger") =>
+  const towardText = (key: keyof (typeof STEPS)[ThemeBase], passes: (color: Rgba) => boolean) =>
+    strongestMix(foreground, background, step[key], passes);
+  const ground = (key: "surfaceRaised" | "surfaceHover" | "surfaceStrong" | "surfaceStronger") =>
     pick(key, surfaceContrast, () => towardText(key, (color) => surfaceContrast(color) >= TEXT_CONTRAST));
-  const surface = ground("surface");
+  /** Diffs are drawn on this one. */
+  const diffContrast = (color: Rgba) => Math.min(surfaceContrast(color), lowestContrast(foreground, faintRows(color)));
+  const holdsDiffs = (color: Rgba) => diffContrast(color) >= TEXT_CONTRAST;
+  const surface = pick("surface", diffContrast, () => {
+    if (base === "dark") return strongestMix(foreground, background, DARK_SURFACE, holdsDiffs);
+    return LIGHT_SURFACES.map((share) => rounded(mix(WHITE, background, share))).find(holdsDiffs) ?? WHITE;
+  });
   below.push(surface);
   const surfaceRaised = ground("surfaceRaised");
   below.push(surfaceRaised);
@@ -124,7 +146,7 @@ export function resolveTheme(theme: Theme, { accent: ownAccent }: { accent?: str
   const anything = () => Infinity;
   const borderSubtle = pick("borderSubtle", anything, () => towardText("borderSubtle", () => true));
   const border = pick("border", anything, () => towardText("border", () => true));
-  const fieldContrast = (color: Rgba) => lowestContrast(foreground, fieldFills(color));
+  const fieldContrast = (color: Rgba) => Math.min(...fieldFills(color).map(fillContrast));
   const borderStrong = pick("borderStrong", fieldContrast, () => towardText("borderStrong", (color) => fieldContrast(color) >= TEXT_CONTRAST));
 
   const own = ownAccent === undefined ? null : parseHex(ownAccent);
@@ -132,7 +154,7 @@ export function resolveTheme(theme: Theme, { accent: ownAccent }: { accent?: str
   const onFill = (text: Rgba) => lowestContrast(text, [accent, rounded(accentHover(accent, text))]);
   // The theme's own `onAccent` was made for the theme's own accent.
   const onAccent = own ? textOnAccent(accent) : pick("onAccent", onFill, () => textOnAccent(accent));
-  const accentSoft = strongestMix(accent, background, 0.12, readsText);
+  const accentSoft = strongestMix(accent, background, 0.12, (ground) => fillContrast(ground) >= TEXT_CONTRAST);
 
   const grounds = [...surfaces, accentSoft, ...hoverFills(surfaceHover), ...fieldFills(borderStrong)];
   const onGrounds = (color: Rgba) => lowestContrast(color, grounds);
@@ -145,12 +167,12 @@ export function resolveTheme(theme: Theme, { accent: ownAccent }: { accent?: str
     }
     return foreground;
   };
-  const onEverything = (color: Rgba) => Math.min(onGrounds(color), contrastRatio(color, surfaceStronger));
+  const onEverything = (color: Rgba) => Math.min(onGrounds(color), lowestContrast(color, [surfaceStronger, ...faintRows(surface)]));
   const secondary = pick("foregroundSecondary", onEverything, () => faded(0.8, (color) => onEverything(color) >= TEXT_CONTRAST));
   const muted = pick("foregroundMuted", onGrounds, () => faded(0.66, reads));
 
-  const limit = base === "dark" ? (lightness: number) => Math.max(lightness, 0.74) : (lightness: number) => Math.min(lightness, 0.45);
-  const accentText = moveLightness(rounded(withLightness(accent, limit)), extreme, reads);
+  const asText = base === "dark" ? (lightness: number) => Math.max(lightness, 0.74) : (lightness: number) => Math.min(lightness, 0.45);
+  const accentText = moveLightness(rounded(withLightness(accent, asText)), extreme, reads);
   const link = pick("link", onGrounds, () => accentText);
 
   const onTints = (color: Rgba) =>
@@ -168,11 +190,12 @@ export function resolveTheme(theme: Theme, { accent: ownAccent }: { accent?: str
   const diffModified = pick("diffModified", onGrounds, () => accentText);
   /** A changed line, and the changed words in it. */
   const diffRow = (color: Rgba) => {
-    // A dark status color would gray a light row, so a lighter shade tints it.
-    const shade = base === "dark" ? color : withLightness(color, (lightness) => Math.max(lightness, 0.8));
-    const row = strongestMix(shade, surface, base === "dark" ? 0.12 : 0.14, (mixed) =>
-      [foreground, secondary, color].every((text) => contrastRatio(text, mixed) >= TEXT_CONTRAST),
-    );
+    const readsRow = (mixed: Rgba) => [foreground, secondary, color].every((text) => contrastRatio(text, mixed) >= TEXT_CONTRAST);
+    const tinted = (shade: Rgba) => rounded(mix(shade, surface, ROW_TINT[base]));
+    const row =
+      base === "dark"
+        ? tinted(moveLightness(color, BLACK, (shade) => readsRow(tinted(shade))))
+        : strongestMix(lightRowShade(color), surface, ROW_TINT[base], readsRow);
     let emphasis: Rgba = [color[0], color[1], color[2], 0];
     for (let share = 30; share > 0; share--) {
       const fill = rounded([color[0], color[1], color[2], share / 100]);

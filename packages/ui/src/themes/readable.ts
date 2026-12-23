@@ -1,4 +1,4 @@
-import { composite, contrastRatio, mix, parseHex, toHex, withLightness, type Rgba } from "../tokens/contrast";
+import { composite, contrastRatio, mix, parseHex, toHex, withLightnessInGamut, type Rgba } from "../tokens/contrast";
 import type { HexColor, ThemeBase } from "./format";
 
 /** WCAG AA for text, and for graphics such as charts and focus rings. */
@@ -10,6 +10,12 @@ export const WHITE: Rgba = [255, 255, 255, 1];
 
 /** The color with the most contrast on a background of this base, where every search for a readable color ends. */
 export const strongest = (base: ThemeBase): Rgba => (base === "dark" ? WHITE : BLACK);
+
+/**
+ * About the palest red on dark, and the deepest on light, that nobody takes for plain text. Every ground has to
+ * carry it, or there would be no status, link or code color for that ground that still has a hue.
+ */
+export const HUE_LIMIT: Record<ThemeBase, Rgba> = { dark: parseHex("#ffcccc")!, light: parseHex("#6e0a14")! };
 
 /** Colors are measured as they are written: a hex value has 8 bits per channel. */
 export const rounded = (color: Rgba): Rgba => parseHex(toHex(color))!;
@@ -25,13 +31,15 @@ export const lowestContrast = (color: Rgba, grounds: readonly Rgba[]): number =>
 type Test = (color: Rgba) => boolean;
 
 /**
- * The first color that passes on the way from `color` to `target`. The hue stays: only the lightness moves.
+ * The first color that passes on the way from `color` to `target`. The lightness moves and the hue stays; the
+ * chroma goes down only where a color that light or dark cannot have it.
  * `target` is the answer when nothing before it passes, so give one that is known to.
  */
 export function moveLightness(color: Rgba, target: Rgba, passes: Test): Rgba {
+  if (passes(color)) return color;
   const lighter = target[0] > 0;
-  for (let step = 0; step < 50; step++) {
-    const moved = rounded(withLightness(color, (lightness) => lightness + ((lighter ? 1 : 0) - lightness) * (step / 50)));
+  for (let step = 1; step < 50; step++) {
+    const moved = rounded(withLightnessInGamut(color, (lightness) => lightness + ((lighter ? 1 : 0) - lightness) * (step / 50)));
     if (passes(moved)) return moved;
   }
   return target;

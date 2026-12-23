@@ -3,7 +3,7 @@ import { contrastRatio, mix, toHex, type Rgba } from "../tokens/contrast";
 import type { Choose } from "./adjust";
 import { BUILT_IN_THEMES, TERMINAL_HUES } from "./builtIn";
 import { ANSI_COLOR_KEYS, type AnsiColorKey, type HexColor, type Theme, type ThemeBase } from "./format";
-import { BLACK, GRAPHIC_CONTRAST, TEXT_CONTRAST, WHITE, hex, moveLightness, rounded, strongest, strongestMix } from "./readable";
+import { BLACK, GRAPHIC_CONTRAST, HUE_LIMIT, TEXT_CONTRAST, WHITE, hex, lowestContrast, moveLightness, rounded, strongest, strongestMix } from "./readable";
 import type { ResolvedTheme, ThemeTokens } from "./resolve";
 
 /** The `theme` option of an xterm terminal. */
@@ -28,9 +28,10 @@ export function resolveTerminal(
   const appBackground = hex(tokens["--aidex-color-bg"]);
   const baseOf = (ground: Rgba): ThemeBase => (contrastRatio(WHITE, ground) >= contrastRatio(BLACK, ground) ? "dark" : "light");
   const plainText = (ground: Rgba) => hex(BUILT_IN_THEMES[baseOf(ground)].colors.foreground);
-  // The built-in terminal is on the app's background, so that is also what a background without readable text becomes.
+  // The built-in terminal is on the app's background, so that is also what a background becomes that leaves no
+  // room for readable text and colors.
   const background = choose("terminal.background", given.background, {
-    measure: (color) => contrastRatio(plainText(color), color),
+    measure: (color) => lowestContrast(color, [plainText(color), HUE_LIMIT[baseOf(color)]]),
     builtIn: () => appBackground,
     derive: () => appBackground,
   });

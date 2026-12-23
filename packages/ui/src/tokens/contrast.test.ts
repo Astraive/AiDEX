@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { accentPresets } from "../themes/accents";
-import { composite, contrastRatio, resolveColor, type Rgba } from "./contrast";
+import { composite, contrastRatio, parseHex, resolveColor, toHex, toOklab, withLightnessInGamut, type Rgba } from "./contrast";
 import {
   STATUS_TINT,
   SURFACES,
@@ -61,6 +61,25 @@ describe("text contrast", () => {
     const same = resolveColor("oklch(from #1a8cff min(l, 0.9) c h)", new Map());
     assert.deepEqual(same.map(Math.round), [26, 140, 255, 1]);
     assert.throws(() => resolveColor("rebeccapurple", new Map()), /Unsupported/);
+  });
+
+  test("a color keeps its hue at any lightness, also where sRGB has none that strong", () => {
+    const hue = (color: Rgba) => {
+      const [, a, b] = toOklab(color);
+      return Math.atan2(b, a);
+    };
+    for (const text of ["#ff5555", "#f92672", "#00ff00", "#0000ff", "#ffff00", "#40b4c4"]) {
+      const color = parseHex(text)!;
+      for (let lightness = 0.1; lightness < 0.95; lightness += 0.05) {
+        const moved = withLightnessInGamut(color, () => lightness);
+        const [reached, a, b] = toOklab(moved);
+        assert.ok(Math.abs(reached - lightness) < 0.005, `${text} ${lightness}`);
+        assert.ok(Math.hypot(a, b) > 0.015, `${text} ${lightness}`);
+        const turned = Math.abs(hue(moved) - hue(color));
+        assert.ok(Math.min(turned, 2 * Math.PI - turned) < 0.05, `${text} ${lightness}`);
+      }
+      assert.equal(toHex(withLightnessInGamut(color, (lightness) => lightness)), text);
+    }
   });
 
   test("every text color reads on every surface, with any accent", () => {

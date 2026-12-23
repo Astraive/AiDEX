@@ -37,7 +37,7 @@ A theme is JSON with solid hex colors and nothing else that reaches a stylesheet
 - `terminal`: the `theme` option of an xterm terminal (`terminal.ts`). Set `minimumContrastRatio` to 4.5 too, for programs that color the cells themselves.
 - `adjustments`: the colors of the file that were replaced, with their path, contrast and replacement.
 
-Text under 4.5:1 on any surface it can be on, and charts and focus rings under 3:1, become the built-in color. Where that does not read either, they get the nearest lightness that does. Missing colors derive from the ones that are there, so two are enough. `accent` is the user's own accent; it replaces the one of the theme.
+Text under 4.5:1 on any surface it can be on, and charts and focus rings under 3:1, become the built-in color. Where that does not read either, they get the nearest lightness that does and keep their hue. A surface on which only white or black would read becomes the built-in one, so that a danger still looks like one; `HUE_LIMIT` in `readable.ts` is the color it has to carry. Missing colors derive from the ones that are there, so two are enough. `accent` is the user's own accent; it replaces the one of the theme.
 
 `../tokens/pairs.ts` lists the pairs that are measured. `resolve.test.ts` checks them for random themes, and that no accepted theme emits anything except color values for known tokens.
 

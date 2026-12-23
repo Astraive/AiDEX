@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { composite, contrastRatio, luminance, parseHex, resolveColor, toHex, type Rgba } from "../tokens/contrast";
+import { composite, contrastRatio, luminance, parseHex, resolveColor, toHex, toOklab, type Rgba } from "../tokens/contrast";
 import { onAccentFill, tooClose, unreadablePairs } from "../tokens/pairs";
 import { themeDeclarations } from "../tokens/stylesheets";
 import { applyTheme } from "./applyTheme";
@@ -35,6 +35,12 @@ const theme = (base: ThemeBase, colors: ThemeColors, rest: Partial<Theme> = {}):
 });
 
 const ratio = (a: string, b: string) => contrastRatio(parseHex(a)!, parseHex(b)!);
+/** How different two colors look (OKLab), and how far one is from gray. */
+const difference = (a: string, b: string) => {
+  const [first, second] = [toOklab(parseHex(a)!), toOklab(parseHex(b)!)];
+  return Math.hypot(...first.map((value, index) => value - second[index]));
+};
+const chroma = (color: string) => Math.hypot(...toOklab(parseHex(color)!).slice(1));
 const names = ({ tokens }: ResolvedTheme) => new Map<string, string>(Object.entries(tokens));
 
 /** Any colors at all in a random part of the fields. Only the base is chosen to fit, as the format demands. */
@@ -142,6 +148,65 @@ describe("theme tokens", () => {
     const [red, green, blue] = parseHex(used)!;
     assert.ok(red > green && red > blue && luminance(parseHex(used)!) > luminance(parseHex(BUILT_IN_THEMES.dark.colors.danger!)!), used);
     assert.deepEqual(unreadablePairs(names(resolveTheme(file)), "dark"), []);
+  });
+
+  describe("a status color that has to get lighter or darker", () => {
+    /** A danger is some red and does not look like a success, nor a removed line like an added one. */
+    function assertTold(resolved: ResolvedTheme, context: string) {
+      const { tokens, base } = resolved;
+      const [danger, success] = [tokens["--aidex-color-danger"], tokens["--aidex-color-success"]];
+      const [red, green, blue] = parseHex(danger)!;
+      assert.ok(red > green && red > blue && chroma(danger) > 0.05 && chroma(success) > 0.05, `${danger} ${success} ${context}`);
+      assert.ok(difference(success, danger) > 0.1, `${danger} ${success} ${context}`);
+      const [added, removed] = [tokens["--aidex-color-diff-addition-bg"], tokens["--aidex-color-diff-deletion-bg"]];
+      assert.ok(difference(added, removed) > 0.008 && added !== tokens["--aidex-color-diff-bg"], `${added} ${removed} ${context}`);
+      assert.deepEqual(unreadablePairs(names(resolved), base), [], context);
+    }
+
+    test("keeps its hue with the colors of common themes", () => {
+      const palettes: [ThemeBase, ThemeColors, terminal?: Theme["terminal"]][] = [
+        ["dark", { background: "#282a36", foreground: "#f8f8f2", surface: "#21222c", surfaceHover: "#44475a", success: "#50fa7b", danger: "#ff5555", diffRemoved: "#ff5555" }],
+        ["dark", { background: "#272822", foreground: "#f8f8f2", surface: "#1e1f1c", surfaceHover: "#49483e", success: "#a6e22e", danger: "#f92672", diffRemoved: "#f92672" }],
+        // The hover surface leaves room for nothing but white, so it is what has to change.
+        ["dark", { background: "#27212e", foreground: "#ffffff", surfaceHover: "#5c5565", danger: "#ff3e7b", diffAdded: "#40b4c4", diffRemoved: "#b381c5" }, { red: "#ff3e7b", green: "#40b4c4" }],
+        ["light", { background: "#ffffff", foreground: "#000000", surfaceStrong: "#5899c5", success: "#ecb22e", diffAdded: "#ecb22e", diffRemoved: "#ffffff" }],
+      ];
+      for (const [base, colors, terminal] of palettes) {
+        const resolved = resolveTheme(theme(base, colors, terminal ? { terminal } : {}));
+        const context = colors.background;
+        // Text and the page are what makes a theme; no status color is worth another one.
+        assert.equal(resolved.tokens["--aidex-color-bg"], colors.background, context);
+        assert.equal(resolved.tokens["--aidex-color-text"], colors.foreground, context);
+        assert.ok(difference(resolved.tokens["--aidex-color-danger"], colors.foreground) > 0.05, context);
+        assertTold(resolved, context);
+      }
+      // Two of them keep the hover surface too.
+      for (const [base, colors] of palettes.slice(0, 2)) {
+        assert.equal(resolveTheme(theme(base, colors)).tokens["--aidex-color-surface-hover"], colors.surfaceHover);
+      }
+    });
+
+    test("does not take the text color away from a theme with little contrast", () => {
+      for (const [base, background, foreground] of [["dark", "#002b36", "#839496"], ["dark", "#1f1f1f", "#888888"], ["light", "#fdf6e3", "#5f747c"]] as const) {
+        const resolved = resolveTheme(theme(base, { background, foreground }));
+        assert.equal(resolved.tokens["--aidex-color-text"], foreground);
+        assertTold(resolved, foreground);
+      }
+    });
+
+    test("keeps a hue in any theme", () => {
+      const random = seeded(35);
+      for (let round = 0; round < 200; round++) {
+        const file = randomTheme(random);
+        // A theme may say that all of them are gray. What is left to the engine may not be.
+        const { success, warning, danger, diffAdded, diffRemoved, ...colors } = file.colors;
+        const resolved = resolveTheme({ ...file, colors, terminal: undefined } as Theme);
+        assertTold(resolved, JSON.stringify(colors));
+        for (const key of ["red", "green", "yellow", "blue", "magenta", "cyan"] as const) {
+          assert.ok(chroma(resolved.terminal[key]) > 0.04, `${key} ${resolved.terminal[key]} ${JSON.stringify(colors)}`);
+        }
+      }
+    });
   });
 
   test("unreadable text falls back before the background does", () => {
