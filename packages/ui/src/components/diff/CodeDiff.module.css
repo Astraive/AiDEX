@@ -32,13 +32,12 @@
 .fileName {
   flex: 1 1 12ch;
   min-width: 0;
-  overflow: hidden;
+  padding: var(--aidex-space-1) 0;
   color: var(--aidex-color-text);
   font-family: var(--aidex-font-mono);
   font-variant-ligatures: none;
   font-size: var(--aidex-text-code);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .stats {
