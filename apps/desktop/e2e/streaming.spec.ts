@@ -62,3 +62,22 @@ test("locking the vault outside the app clears what it had decrypted", async ({ 
   await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__?.lockVault());
   await expect(decrypted).toHaveCount(0);
 });
+
+test("the activity list names what a run does, not what it thinks or says", async ({ page }) => {
+  await openRoute(page, { page: "home" });
+  await settled(page);
+  await page.evaluate((run) => {
+    const host = (window as HostWindow).__AIDEX_MOCK_HOST__;
+    const scope = { session_id: "session_AGENT", task_id: run };
+    const thought = { agent_id: run, text: "The user may be wrong here." };
+    host?.emit({ type: "agent.thinking_delta", data: thought }, scope);
+    host?.chat.stream(run, "Both tabs now share one refresh.");
+    // Sent last: once it shows, the others have arrived.
+    host?.emit({ type: "tool.started", data: { tool: "filesystem_read" } }, scope);
+  }, running.run);
+
+  const main = page.getByRole("main");
+  await expect(main.getByText("tool started (tool: filesystem_read)")).toBeVisible();
+  await expect(main.getByText(/The user may be wrong here|Both tabs now share/)).toHaveCount(0);
+  await expect(main.getByText(/thinking delta|agent delta|run delta/)).toHaveCount(0);
+});
