@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import type { ComponentPropsWithRef } from "react";
 import { Switch as BaseSwitch } from "#components/ui/switch";
+import { EASED } from "./touchTarget";
 
 export type SwitchProps = Omit<ComponentPropsWithRef<"button">, "role" | "type" | "value" | "onChange" | "children"> & {
   checked: boolean;
@@ -17,7 +18,7 @@ export function Switch({ checked, onCheckedChange, label, className, ...props }:
       {...props}
       checked={checked}
       onCheckedChange={(next) => onCheckedChange(next)}
-      className={cn("cursor-pointer", className)}
+      className={cn(EASED, "cursor-pointer", className)}
     />
   );
 }

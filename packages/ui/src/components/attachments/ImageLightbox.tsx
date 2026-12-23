@@ -1,6 +1,6 @@
 "use client";
 
-import { Dialog as BaseDialog } from "@base-ui/react/dialog";
+import { Dialog, DialogBackdrop, DialogContent } from "@ui-sdk/react/dialog";
 import {
   useCallback,
   useEffect,
@@ -21,7 +21,7 @@ import {
   ZoomOutIcon,
 } from "../../icons/interface";
 import { IconButton } from "../../primitives/IconButton";
-import { LAYER_ATTRIBUTE, pushLayer } from "../../primitives/layers";
+import { modalContainer } from "../overlay/modalFocus";
 import { containFileDrag } from "./fileDropGuard";
 import { safeImageDataUrl } from "./model";
 import styles from "./ImageLightbox.module.css";
@@ -82,7 +82,6 @@ function clampScale(scale: number): number {
  * out and back to fit. While zoomed, drag or the arrow keys pan. Only `data:` image URLs are shown.
  */
 export function ImageLightbox({ open, images, index, onIndexChange, onClose, label = "Image preview" }: ImageLightboxProps) {
-  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   // Also kept as state: the viewport mounts after the dialog opens, and the wheel listener needs it.
@@ -109,12 +108,6 @@ export function ImageLightbox({ open, images, index, onIndexChange, onClose, lab
   const activeZoom = zoom && zoom.key === imageKey && zoom.scale > 1 ? zoom : null;
   const showImage = src !== undefined && failedSrc !== src;
   const several = count > 1;
-
-  // A modal layer while open: the shell's shortcuts stand down.
-  useLayoutEffect(() => {
-    if (!visible || !popup) return;
-    return pushLayer(popup, { modal: true });
-  }, [visible, popup]);
 
   // Closing (or showing another image) starts the next one at fit.
   useEffect(() => {
@@ -264,114 +257,111 @@ export function ImageLightbox({ open, images, index, onIndexChange, onClose, lab
   };
 
   return (
-    <BaseDialog.Root
+    <Dialog
       open={visible}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
     >
-      <BaseDialog.Portal>
-        <BaseDialog.Backdrop className={styles.backdrop} />
-        <BaseDialog.Popup
-          ref={setPopup}
-          className={styles.dialog}
-          aria-label={label}
-          initialFocus={closeRef}
-          {...{ [LAYER_ATTRIBUTE]: "" }}
-          onKeyDown={onKeyDown}
-          // The viewer is modal: files dragged over it never reach the composer or page behind it.
-          onDragEnter={containFileDrag}
-          onDragOver={containFileDrag}
-          onDrop={containFileDrag}
-          onClick={(event) => {
-            // A drag that ends outside the image is not a click on the backdrop.
-            if (draggedRef.current) return;
-            if (event.target instanceof HTMLElement && event.target.dataset.lightboxBackdrop !== undefined) onClose();
-          }}
-        >
-          {item ? (
-            <div className={styles.frame} data-lightbox-backdrop="">
-              <div className={styles.toolbar} data-lightbox-backdrop="">
-                {showImage ? (
-                  <IconButton
-                    variant="soft"
-                    size="sm"
-                    label={activeZoom ? "Fit image to window" : "Zoom image to 2x"}
-                    aria-pressed={activeZoom !== null}
-                    icon={activeZoom ? <ZoomOutIcon /> : <ZoomInIcon />}
-                    onClick={() => toggleZoom()}
-                  />
-                ) : null}
-                <IconButton ref={closeRef} variant="soft" size="sm" label="Close image preview" icon={<XIcon />} onClick={onClose} />
-              </div>
-              <div className={styles.stage} data-lightbox-backdrop="">
-                {several ? (
-                  <IconButton
-                    variant="soft"
-                    shape="circle"
-                    label="Previous image"
-                    icon={<ChevronLeftIcon />}
-                    onClick={() => navigate(-1)}
-                  />
-                ) : null}
-                <div
-                  ref={setViewport}
-                  className={styles.viewport}
-                  data-lightbox-backdrop=""
-                  data-zoomed={activeZoom ? "true" : undefined}
-                  data-dragging={dragging ? "true" : undefined}
-                  onPointerDown={onPointerDown}
-                  onPointerMove={onPointerMove}
-                  onPointerUp={endDrag}
-                  onPointerCancel={endDrag}
-                  onLostPointerCapture={endDrag}
-                >
-                  {showImage ? (
-                    <img
-                      key={imageKey}
-                      ref={imageRef}
-                      className={styles.image}
-                      src={src}
-                      alt={item.name}
-                      draggable={false}
-                      style={
-                        activeZoom
-                          ? { width: activeZoom.baseWidth * activeZoom.scale, height: activeZoom.baseHeight * activeZoom.scale }
-                          : undefined
-                      }
-                      onClick={onImageClick}
-                      onError={() => setFailedSrc(src)}
-                    />
-                  ) : item.loading && src === undefined ? (
-                    <p className={styles.state} role="status">
-                      <LoaderIcon size={18} className={styles.spinner} />
-                      Loading image…
-                    </p>
-                  ) : (
-                    <p className={styles.state} role="status">
-                      <ImageIcon size={18} />
-                      Image unavailable.
-                    </p>
-                  )}
-                </div>
-                {several ? (
-                  <IconButton
-                    variant="soft"
-                    shape="circle"
-                    label="Next image"
-                    icon={<ChevronRightIcon />}
-                    onClick={() => navigate(1)}
-                  />
-                ) : null}
-              </div>
-              <p className={styles.caption} aria-live="polite" aria-atomic="true" data-lightbox-backdrop="">
-                <span className={styles.captionText}>{item.name}</span>
-                {several ? <span className={styles.captionCount}>{` (${current + 1}/${count})`}</span> : null}
-              </p>
+      <DialogBackdrop className={styles.backdrop} />
+      <DialogContent
+        container={modalContainer()}
+        className={styles.dialog}
+        aria-label={label}
+        initialFocus={() => closeRef.current}
+        onKeyDown={onKeyDown}
+        // The viewer is modal: files dragged over it never reach the composer or page behind it.
+        onDragEnter={containFileDrag}
+        onDragOver={containFileDrag}
+        onDrop={containFileDrag}
+        onClick={(event) => {
+          // A drag that ends outside the image is not a click on the backdrop.
+          if (draggedRef.current) return;
+          if (event.target instanceof HTMLElement && event.target.dataset.lightboxBackdrop !== undefined) onClose();
+        }}
+      >
+        {item ? (
+          <div className={styles.frame} data-lightbox-backdrop="">
+            <div className={styles.toolbar} data-lightbox-backdrop="">
+              {showImage ? (
+                <IconButton
+                  variant="soft"
+                  size="sm"
+                  label={activeZoom ? "Fit image to window" : "Zoom image to 2x"}
+                  aria-pressed={activeZoom !== null}
+                  icon={activeZoom ? <ZoomOutIcon /> : <ZoomInIcon />}
+                  onClick={() => toggleZoom()}
+                />
+              ) : null}
+              <IconButton ref={closeRef} variant="soft" size="sm" label="Close image preview" icon={<XIcon />} onClick={onClose} />
             </div>
-          ) : null}
-        </BaseDialog.Popup>
-      </BaseDialog.Portal>
-    </BaseDialog.Root>
+            <div className={styles.stage} data-lightbox-backdrop="">
+              {several ? (
+                <IconButton
+                  variant="soft"
+                  shape="circle"
+                  label="Previous image"
+                  icon={<ChevronLeftIcon />}
+                  onClick={() => navigate(-1)}
+                />
+              ) : null}
+              <div
+                ref={setViewport}
+                className={styles.viewport}
+                data-lightbox-backdrop=""
+                data-zoomed={activeZoom ? "true" : undefined}
+                data-dragging={dragging ? "true" : undefined}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                onLostPointerCapture={endDrag}
+              >
+                {showImage ? (
+                  <img
+                    key={imageKey}
+                    ref={imageRef}
+                    className={styles.image}
+                    src={src}
+                    alt={item.name}
+                    draggable={false}
+                    style={
+                      activeZoom
+                        ? { width: activeZoom.baseWidth * activeZoom.scale, height: activeZoom.baseHeight * activeZoom.scale }
+                        : undefined
+                    }
+                    onClick={onImageClick}
+                    onError={() => setFailedSrc(src)}
+                  />
+                ) : item.loading && src === undefined ? (
+                  <p className={styles.state} role="status">
+                    <LoaderIcon size={18} className={styles.spinner} />
+                    Loading image…
+                  </p>
+                ) : (
+                  <p className={styles.state} role="status">
+                    <ImageIcon size={18} />
+                    Image unavailable.
+                  </p>
+                )}
+              </div>
+              {several ? (
+                <IconButton
+                  variant="soft"
+                  shape="circle"
+                  label="Next image"
+                  icon={<ChevronRightIcon />}
+                  onClick={() => navigate(1)}
+                />
+              ) : null}
+            </div>
+            <p className={styles.caption} aria-live="polite" aria-atomic="true" data-lightbox-backdrop="">
+              <span className={styles.captionText}>{item.name}</span>
+              {several ? <span className={styles.captionCount}>{` (${current + 1}/${count})`}</span> : null}
+            </p>
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,0 +1,517 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ImageLightbox } from "../../src/components/attachments";
+import {
+  AlertDialog,
+  CommandMenu,
+  commandMenuFieldProps,
+  CommandPalette,
+  Dialog,
+  ToastProvider,
+  ToastRegion,
+  useToastManager,
+  type CommandMenuItem,
+  type CommandMenuSection,
+  type ToastMessage,
+} from "../../src/components/overlay";
+import { AppShell } from "../../src/desktop";
+import { CopyIcon, FolderIcon, LockIcon, PlusIcon, SettingsIcon, TrashIcon } from "../../src/icons";
+import {
+  Button,
+  Card,
+  Grid,
+  hasModalLayer,
+  Heading,
+  IconButton,
+  layerCount,
+  Menu,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
+  MenuTrigger,
+  Popover,
+  Select,
+  Stack,
+  Text,
+  TextArea,
+  TextField,
+  Tooltip,
+} from "../../src/primitives";
+
+const MODELS = [
+  { value: "small", label: "Small" },
+  { value: "medium", label: "Medium" },
+  { value: "large", label: "Large", disabled: true },
+  { value: "local", label: "Local, runs on this computer" },
+];
+const COUNTRIES = Array.from({ length: 40 }, (_, index) => ({ value: String(index), label: `Choice ${index + 1}` }));
+
+const COMMANDS: readonly CommandMenuItem[] = [
+  { id: "export", title: "Export conversation", description: "Not available while a reply is running", disabled: true, badge: "Chat" },
+  { id: "rename", title: "Rename conversation", icon: <FolderIcon />, badge: "Chat" },
+  { id: "open", title: "Open settings", description: "Appearance, shortcuts and updates", icon: <SettingsIcon /> },
+];
+const PIXEL =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MDAiIGhlaWdodD0iMjQwIj48cmVjdCB3aWR0aD0iNDAwIiBoZWlnaHQ9IjI0MCIgZmlsbD0iIzEwYzc3ZSIvPjwvc3ZnPg==";
+
+/** The commands whose title holds `query`, best first, in two groups. */
+function find(query: string): CommandMenuSection[] {
+  const needle = query.trim().toLowerCase();
+  const found = COMMANDS.filter(({ title }) => title.toLowerCase().includes(needle));
+  return [
+    { id: "chat", label: "Conversation", items: found.filter(({ badge }) => badge) },
+    { id: "app", label: "AiDEX", items: found.filter(({ badge }) => !badge) },
+  ];
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Card padding="md">
+      <Stack gap={3}>
+        <Heading level={2}>
+          {title}
+        </Heading>
+        {children}
+      </Stack>
+    </Card>
+  );
+}
+
+/** What a page shortcut asks before it acts, written down when F2 is pressed. */
+function Layers() {
+  const [seen, setSeen] = useState("not asked");
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "F2") setSeen(`${layerCount()} open, ${hasModalLayer() ? "page behind a dialog" : "page free"}`);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+  return <Text tone="muted">Layers: {seen}</Text>;
+}
+
+function Menus() {
+  const [last, setLast] = useState("nothing");
+  const [wrap, setWrap] = useState(true);
+  const [sort, setSort] = useState("name");
+  return (
+    <Section title="Menu and select">
+      <Stack direction="row" gap={3} align="center">
+        <Menu>
+          <MenuTrigger render={<Button>Actions</Button>} />
+          <MenuPopup>
+            <MenuItem icon={<PlusIcon />} shortcut="Ctrl N" onClick={() => setLast("new file")}>
+              New file
+            </MenuItem>
+            <Tooltip content="Choose a folder first." side="right">
+              <MenuItem icon={<CopyIcon />} disabled onClick={() => setLast("duplicate")}>
+                Duplicate
+              </MenuItem>
+            </Tooltip>
+            <MenuSub>
+              <MenuSubTrigger icon={<FolderIcon />}>Move to</MenuSubTrigger>
+              <MenuSubPopup>
+                <MenuItem onClick={() => setLast("archive")}>Archive</MenuItem>
+                <MenuItem onClick={() => setLast("drafts")}>Drafts</MenuItem>
+              </MenuSubPopup>
+            </MenuSub>
+            <MenuSeparator />
+            <MenuCheckboxItem checked={wrap} onCheckedChange={setWrap}>
+              Wrap lines
+            </MenuCheckboxItem>
+            <MenuGroup>
+              <MenuGroupLabel>Sort by</MenuGroupLabel>
+              <MenuRadioGroup value={sort} onValueChange={setSort}>
+                <MenuRadioItem value="name">Name</MenuRadioItem>
+                <MenuRadioItem value="date">Date</MenuRadioItem>
+              </MenuRadioGroup>
+            </MenuGroup>
+            <MenuSeparator />
+            <MenuItem icon={<TrashIcon />} tone="danger" onClick={() => setLast("delete")}>
+              Delete
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
+        <Button onClick={() => setLast("beside the menu")}>Beside the menu</Button>
+      </Stack>
+      <Text tone="muted">
+        Last: {last}, wrap {wrap ? "on" : "off"}, by {sort}
+      </Text>
+      <Selects />
+    </Section>
+  );
+}
+
+function Selects() {
+  const [model, setModel] = useState("small");
+  const [sent, setSent] = useState("");
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSent(new URLSearchParams(new FormData(event.currentTarget) as unknown as Record<string, string>).toString());
+  };
+  return (
+    <form onSubmit={submit}>
+      <Stack gap={3}>
+        <Select label="Model" name="model" hint="Used for new chats." options={MODELS} value={model} onValueChange={setModel} />
+        <Stack direction="row" gap={3} align="center">
+          <Select label="Choice" name="choice" variant="ghost" labelVisibility="hidden" options={COUNTRIES} defaultValue="30" />
+          <Select label="Locked" labelVisibility="hidden" options={MODELS} disabled />
+          <Button type="submit">Send</Button>
+        </Stack>
+        <Text tone="muted">
+          Sent: {sent || "nothing"}
+        </Text>
+      </Stack>
+    </form>
+  );
+}
+
+function Details() {
+  const [open, setOpen] = useState(false);
+  const [more, setMore] = useState(false);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  return (
+    <Section title="Popover">
+      <Stack direction="row" gap={3} align="center">
+        <Button ref={anchorRef} aria-expanded={open} onClick={() => setOpen(!open)}>
+          Details
+        </Button>
+        <Popover open={open} onOpenChange={setOpen} anchorRef={anchorRef} label="Details of the file">
+          <Card padding="md">
+            <Stack gap={3}>
+              <TextField label="File name" defaultValue="notes.md" />
+              <Select label="Format" options={MODELS} />
+              <Button ref={moreRef} aria-expanded={more} onClick={() => setMore(!more)}>
+                More
+              </Button>
+              <Popover open={more} onOpenChange={setMore} anchorRef={moreRef} placement="bottom-end" label="More about the file">
+                <Card padding="md">
+                  <Button>Show in folder</Button>
+                </Card>
+              </Popover>
+            </Stack>
+          </Card>
+        </Popover>
+        <Button>After details</Button>
+      </Stack>
+      <Layers />
+    </Section>
+  );
+}
+
+function Dialogs() {
+  const [open, setOpen] = useState<"edit" | "text" | "locked" | "wide" | null>(null);
+  const [name, setName] = useState("Notes");
+  const [asking, setAsking] = useState(false);
+  const close = () => setOpen(null);
+  return (
+    <Section title="Dialog">
+      <Stack direction="row" gap={3} align="center" wrap>
+        <Button onClick={() => setOpen("edit")}>Edit project</Button>
+        <Button onClick={() => setOpen("text")}>Read terms</Button>
+        <Button onClick={() => setOpen("locked")}>Set up</Button>
+        <Button onClick={() => setOpen("wide")}>Compare</Button>
+        <Menu>
+          <MenuTrigger render={<IconButton label="Project menu" icon={<SettingsIcon />} />} />
+          <MenuPopup>
+            <MenuItem onClick={() => setOpen("edit")}>Edit from menu</MenuItem>
+          </MenuPopup>
+        </Menu>
+      </Stack>
+      <Dialog
+        open={open === "edit"}
+        title={`Edit ${name}`}
+        description="Changes apply to new chats."
+        onClose={close}
+        footer={
+          <>
+            <Button onClick={close}>Cancel</Button>
+            <Button variant="primary" onClick={close}>
+              Save
+            </Button>
+          </>
+        }
+      >
+        <TextField label="Project name" value={name} onChange={(event) => setName(event.target.value)} />
+        <Select label="Project model" options={MODELS} />
+        <Stack direction="row" gap={3} align="center">
+          <IconButton label="Lock project" icon={<LockIcon />} />
+          <Menu>
+            <MenuTrigger render={<Button>Project actions</Button>} />
+            <MenuPopup>
+              <MenuItem tone="danger" onClick={() => setAsking(true)}>
+                Delete project
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+          <NotifyButton />
+        </Stack>
+        <AlertDialog
+          open={asking}
+          title="Delete this project?"
+          description="Its chats are deleted. Files on the drive are kept."
+          confirmLabel="Delete project"
+          onConfirm={() => {
+            setAsking(false);
+            close();
+          }}
+          onClose={() => setAsking(false)}
+        />
+      </Dialog>
+      <Dialog open={open === "text"} title="Terms" onClose={close}>
+        {Array.from({ length: 30 }, (_, index) => (
+          <Text key={index}>Paragraph {index + 1}. Nothing in this text can take focus, so the keyboard scrolls it.</Text>
+        ))}
+      </Dialog>
+      <Dialog open={open === "locked"} title="Set up the drive" onClose={close} dismissible={false}>
+        <Text>Only the Close button ends this.</Text>
+      </Dialog>
+      <Dialog open={open === "wide"} title="Compare" size="xl" onClose={close}>
+        <FocusesItself />
+      </Dialog>
+    </Section>
+  );
+}
+
+/** A field that content focuses in its own effect, as an editor does, and a popover inside the dialog. */
+function FocusesItself() {
+  const ref = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  return (
+    <>
+      <TextField label="First" />
+      <TextField ref={ref} label="Second" />
+      <Stack direction="row">
+        <Button ref={anchorRef} aria-expanded={open} onClick={() => setOpen(!open)}>
+          Filter
+        </Button>
+      </Stack>
+      <Popover open={open} onOpenChange={setOpen} anchorRef={anchorRef} label="Filter the comparison">
+        <Card padding="md">
+          <TextField label="Contains" />
+        </Card>
+      </Popover>
+    </>
+  );
+}
+
+/** Deleting a row: the row that takes its place gets focus. The first try fails, to show the message. */
+function Deleting() {
+  const [rows, setRows] = useState(["Alpha", "Beta", "Gamma"]);
+  const [asked, setAsked] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const nextRef = useRef<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const remove = () => {
+    if (!error) {
+      setBusy(true);
+      setTimeout(() => {
+        setBusy(false);
+        setError("The drive did not answer. Try again.");
+      }, 300);
+      return;
+    }
+    const index = rows.indexOf(asked!);
+    nextRef.current = rows[index + 1] ?? rows[index - 1] ?? null;
+    setRows(rows.filter((row) => row !== asked));
+    setAsked(null);
+  };
+  return (
+    <Section title="Alert dialog">
+      <Stack direction="row" gap={3} align="center" ref={listRef}>
+        {rows.map((row) => (
+          <Button
+            key={row}
+            data-row={row}
+            variant="danger"
+            icon={<TrashIcon />}
+            onClick={() => {
+              setError(undefined);
+              setAsked(row);
+            }}
+          >
+            Delete {row}
+          </Button>
+        ))}
+      </Stack>
+      <AlertDialog
+        open={asked !== null}
+        title={`Delete ${asked}?`}
+        description="This cannot be undone."
+        confirmLabel="Delete"
+        busy={busy}
+        error={error}
+        onConfirm={remove}
+        onClose={() => setAsked(null)}
+        returnFocus={() => listRef.current?.querySelector<HTMLElement>(`[data-row="${nextRef.current}"]`)}
+      />
+    </Section>
+  );
+}
+
+function Searching() {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [ran, setRan] = useState("nothing");
+  const [draft, setDraft] = useState("");
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [closed, setClosed] = useState(false);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const suggesting = draft.startsWith("/") && !closed;
+  return (
+    <Section title="Command palette and menu">
+      <Button onClick={() => setOpen(true)}>Search commands</Button>
+      <CommandPalette
+        open={open}
+        onClose={() => {
+          setOpen(false);
+          setQuery("");
+        }}
+        label="Commands"
+        placeholder="Type a command"
+        query={query}
+        onQueryChange={setQuery}
+        sections={find(query)}
+        onSelect={(item) => {
+          setRan(item.title);
+          setOpen(false);
+        }}
+      />
+      <div ref={anchorRef}>
+        <TextArea
+          ref={fieldRef}
+          label="Message"
+          rows={2}
+          placeholder="Type / for commands"
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setClosed(false);
+          }}
+          {...commandMenuFieldProps({ listId: "suggestions", open: suggesting, activeId })}
+        />
+      </div>
+      <CommandMenu
+        open={suggesting}
+        anchorRef={anchorRef}
+        inputRef={fieldRef}
+        query={draft}
+        sections={find(draft.slice(1))}
+        activeId={activeId}
+        onActiveChange={setActiveId}
+        onSelect={(item) => {
+          setRan(item.title);
+          setDraft("");
+        }}
+        onClose={() => setClosed(true)}
+        id="suggestions"
+        label="Suggestions"
+      />
+      <Text tone="muted">
+        Ran: {ran}
+      </Text>
+    </Section>
+  );
+}
+
+function NotifyButton() {
+  const { notify } = useToastManager();
+  return <Button onClick={() => notify("Saved to the drive.", "success")}>Notify</Button>;
+}
+
+function Notifying() {
+  const { notify } = useToastManager();
+  const [kept, setKept] = useState<ToastMessage[]>([]);
+  const [viewing, setViewing] = useState(false);
+  return (
+    <Section title="Notifications and images">
+      <Stack direction="row" gap={3} align="center" wrap>
+        <NotifyButton />
+        <Button onClick={() => notify("The drive is full. Free some space and try again, or choose another drive.", "danger")}>
+          Notify a problem
+        </Button>
+        <Button onClick={() => notify("An update is ready.")}>Notify an update</Button>
+        <Button onClick={() => setKept([{ id: "kept", message: "Kept by its owner." }])}>Keep a message</Button>
+        <Button onClick={() => setViewing(true)}>View image</Button>
+      </Stack>
+      <Text tone="muted">
+        Kept: {kept.length}
+      </Text>
+      <ToastRegion toasts={kept} onDismiss={(id) => setKept((toasts) => toasts.filter((toast) => toast.id !== id))} />
+      <ImageLightbox
+        open={viewing}
+        images={[{ name: "Green", src: PIXEL }]}
+        index={0}
+        onIndexChange={() => {}}
+        onClose={() => setViewing(false)}
+      />
+    </Section>
+  );
+}
+
+/** Every surface that opens over the page, alone and inside another. The keyboard tests drive this page. */
+export function Overlays() {
+  return (
+    <ToastProvider>
+      <Heading level={1} size="title">
+        Overlays
+      </Heading>
+      <Grid columns={2} gap={4}>
+        <Menus />
+        <Details />
+        <Dialogs />
+        <Deleting />
+        <Searching />
+        <Notifying />
+      </Grid>
+    </ToastProvider>
+  );
+}
+
+/** The desktop frame in a narrow window, with a menu and a dialog opened from its floating sidebar. */
+export function Shell() {
+  const [open, setOpen] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  return (
+    <div style={{ position: "relative", height: 480 }}>
+      <AppShell
+        rail={<nav aria-label="Main" />}
+        sidebarMode="overlay"
+        sidebarOpen={open}
+        onSidebarOpenChange={setOpen}
+        sidebarToggleRef={toggleRef}
+        sidebar={
+          <Stack gap={3}>
+            <Menu>
+              <MenuTrigger render={<Button>Sidebar menu</Button>} />
+              <MenuPopup>
+                <MenuItem onClick={() => setAsking(true)}>Rename</MenuItem>
+              </MenuPopup>
+            </Menu>
+            <Dialog open={asking} title="Rename" onClose={() => setAsking(false)}>
+              <TextField label="New name" />
+            </Dialog>
+          </Stack>
+        }
+      >
+        <Button ref={toggleRef} onClick={() => setOpen(true)}>
+          Show sidebar
+        </Button>
+        <Layers />
+      </AppShell>
+    </div>
+  );
+}

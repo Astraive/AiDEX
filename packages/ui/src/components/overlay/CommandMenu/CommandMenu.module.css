@@ -64,11 +64,6 @@
   user-select: none;
 }
 
-/* The palette's taller rows. */
-.optionMd {
-  min-height: var(--aidex-row-md);
-}
-
 /*
  * The active row is the keyboard focus target (aria-activedescendant). It is tinted like a hovered
  * row, and gets a ring only while the keyboard drives the list (`data-modality` on the menu).

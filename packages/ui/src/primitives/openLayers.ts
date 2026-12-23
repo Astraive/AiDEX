@@ -1,0 +1,29 @@
+/**
+ * What is open over the page, for shortcuts that stand down meanwhile. UI SDK stacks the popups itself
+ * (Escape and outside presses go to the top one); the page only asks about them.
+ */
+
+/** Marks a layer that has no popup role of its own: a popover around a list, or the floating sidebar. */
+export const LAYER_ATTRIBUTE = "data-aidex-layer";
+
+/** UI SDK marks a popup `data-open` until it starts to close. */
+const POPUPS = `:is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [${LAYER_ATTRIBUTE}])[data-open]`;
+const MODALS = '[aria-modal="true"][data-open]';
+
+/** Whether a dialog has the screen; shell shortcuts such as Mod+B stand down meanwhile. Needs a DOM. */
+export function hasModalLayer(): boolean {
+  return document.querySelector(MODALS) !== null;
+}
+
+/** The number of open dialogs, popovers, menus and lists, and the floating sidebar. Needs a DOM. */
+export function layerCount(): number {
+  return document.querySelectorAll(POPUPS).length;
+}
+
+/**
+ * Whether `target` is among the notifications. They show over everything and belong to no layer, so
+ * pressing one or moving focus to it closes nothing.
+ */
+export function inNotifications(target: Node): boolean {
+  return target instanceof Element && target.closest('[data-slot="toast-region"]') !== null;
+}

@@ -3,7 +3,7 @@
 import { cn } from "cn";
 import type { ComponentPropsWithRef, MouseEvent, MouseEventHandler, ReactNode } from "react";
 import { Button as BaseButton } from "#components/ui/button";
-import { TOUCH_TARGET } from "./touchTarget";
+import { EASED, TOUCH_TARGET } from "./touchTarget";
 
 export type ButtonVariant = "primary" | "tonal" | "raised" | "outline" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md" | "lg" | "xl";
@@ -88,6 +88,7 @@ export function Button({
       size={SIZES[size].size}
       className={cn(
         "max-w-full min-w-0 shrink cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+        EASED,
         TOUCH_TARGET,
         VARIANTS[variant].className,
         SIZES[size].className,

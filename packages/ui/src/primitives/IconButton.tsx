@@ -5,7 +5,7 @@ import { useId, type ComponentPropsWithRef, type ReactNode } from "react";
 import { Button as BaseButton } from "#components/ui/button";
 import { pressHandler } from "./Button";
 import { Tooltip, type TooltipSide } from "./Tooltip";
-import { TOUCH_TARGET } from "./touchTarget";
+import { EASED, TOUCH_TARGET } from "./touchTarget";
 
 export type IconButtonVariant = "ghost" | "soft" | "solid" | "primary";
 export type IconButtonSize = "sm" | "md" | "lg" | "xl";
@@ -88,6 +88,7 @@ export function IconButton({
       aria-label={label}
       className={cn(
         "cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+        EASED,
         TOUCH_TARGET,
         VARIANTS[variant].className,
         SIZES[size].className,

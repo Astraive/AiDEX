@@ -1,6 +1,5 @@
 "use client";
 
-import { Toast as BaseToast } from "@base-ui/react/toast";
 import {
   createContext,
   useContext,
@@ -11,11 +10,15 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import {
+  createToaster,
+  Toast,
+  ToastClose,
+  ToastContent,
+  ToastRegion as BaseToastRegion,
+  ToastTitle,
+} from "#components/ui/toast";
 import { CheckCircleIcon, InfoIcon, XCircleIcon, XIcon } from "../../icons";
-import { IconButton } from "../../primitives/IconButton";
-import { LAYER_ATTRIBUTE } from "../../primitives/layers";
-import { cx } from "../../utils/cx";
-import styles from "./ToastRegion.module.css";
 
 export type ToastTone = "info" | "success" | "danger";
 
@@ -45,53 +48,46 @@ export type ToastManager = {
 const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_LIMIT = 3;
 const DEFAULT_DISMISS_LABEL = "Dismiss notification";
-const ICON_BY_TONE = { info: InfoIcon, success: CheckCircleIcon, danger: XCircleIcon } as const;
 
-function toneOf(type: string | undefined): ToastTone {
-  return type === "success" || type === "danger" ? type : "info";
-}
+const TONES = {
+  info: { type: "info", priority: "polite", icon: InfoIcon, color: "text-accent-text" },
+  success: { type: "success", priority: "polite", icon: CheckCircleIcon, color: "text-(--aidex-color-success)" },
+  danger: { type: "error", priority: "assertive", icon: XCircleIcon, color: "text-destructive" },
+} as const;
 
-function priorityOf(tone: ToastTone): "low" | "high" {
-  return tone === "danger" ? "high" : "low";
-}
+const toneOf = (type: string | undefined) =>
+  type === "error" ? TONES.danger : type === "success" ? TONES.success : TONES.info;
 
-/** The rendered stack, newest nearest the corner. F6 moves focus to it. */
-function ToastList({ dismissLabel }: { dismissLabel: string }) {
-  const { toasts } = BaseToast.useToastManager();
+type Manager = ReturnType<typeof createToaster<string>>;
+
+/** The rendered stack, newest nearest the corner and every message in full. F6 moves focus to it. */
+function ToastList({ manager, limit, dismissLabel }: { manager: Manager; limit: number; dismissLabel: string }) {
   return (
-    // `aria-live` keeps the portal out of a modal dialog's aria-hidden pass (it skips live regions),
-    // so the hidden announcer Base UI renders beside the viewport still speaks danger toasts raised
-    // while a dialog is open. "off" adds no announcing: the viewport and the alerts set their own.
-    <BaseToast.Portal aria-live="off">
-      {/* A layer of its own: pressing a toast never counts as a press outside an open popover. */}
-      <BaseToast.Viewport className={styles.region} {...{ [LAYER_ATTRIBUTE]: "" }}>
-        {toasts.map((toast) => {
-          const tone = toneOf(toast.type);
-          const Icon = ICON_BY_TONE[tone];
-          return (
-            <BaseToast.Root
-              key={toast.id}
-              toast={toast}
-              swipeDirection={["right", "down"]}
-              className={cx(styles.toast, styles[tone])}
-            >
-              <Icon className={styles.icon} aria-hidden="true" />
-              <BaseToast.Title render={<p />} className={styles.message} />
-              <BaseToast.Close render={<IconButton size="sm" label={dismissLabel} icon={<XIcon />} />} />
-            </BaseToast.Root>
-          );
-        })}
-      </BaseToast.Viewport>
-    </BaseToast.Portal>
+    <BaseToastRegion toaster={manager} maxVisible={limit} expanded>
+      {({ type }) => {
+        const { icon: Icon, color } = toneOf(type);
+        return (
+          <Toast className="rounded-xl">
+            <ToastContent className="py-(--aidex-space-2) pr-(--aidex-space-2) pl-(--aidex-space-4)">
+              <Icon className={`size-4 shrink-0 ${color}`} aria-hidden="true" />
+              <ToastTitle className="min-w-0 flex-1 font-normal wrap-anywhere" />
+              <ToastClose aria-label={dismissLabel}>
+                <XIcon aria-hidden="true" />
+              </ToastClose>
+            </ToastContent>
+          </Toast>
+        );
+      }}
+    </BaseToastRegion>
   );
 }
 
 const ToastManagerContext = createContext<ToastManager | null>(null);
 
 /**
- * App-wide notifications on Base UI Toast: each stays `timeout` ms, pausing while hovered, focused
- * or while the window is in the background; `danger` ones are announced assertively; F6 jumps to
- * them; a swipe right or down dismisses one. Toasts sit above dialogs. Read `useToastManager()`.
+ * App-wide notifications: each stays `timeout` ms, pausing while hovered, focused or while the window is
+ * in the background; `danger` ones are announced assertively; F6 jumps to them; Escape or a swipe right
+ * or down dismisses one. Toasts sit above dialogs. Read `useToastManager()`.
  */
 export function ToastProvider({
   children,
@@ -99,21 +95,22 @@ export function ToastProvider({
   limit = DEFAULT_LIMIT,
   dismissLabel = DEFAULT_DISMISS_LABEL,
 }: ToastProviderProps) {
-  const [manager] = useState(() => BaseToast.createToastManager());
+  const [manager] = useState(() => createToaster<string>());
   const api = useMemo<ToastManager>(
     () => ({
-      notify: (message, tone = "info") => manager.add({ title: message, type: tone, priority: priorityOf(tone) }),
-      dismiss: (id) => manager.close(id),
+      notify: (message, tone = "info") => {
+        const { type, priority } = TONES[tone];
+        return manager(message, { type, priority, duration: timeout });
+      },
+      dismiss: (id) => manager.dismiss(id),
     }),
-    [manager],
+    [manager, timeout],
   );
   return (
-    <BaseToast.Provider toastManager={manager} timeout={timeout} limit={limit}>
-      <ToastManagerContext.Provider value={api}>
-        {children}
-        <ToastList dismissLabel={dismissLabel} />
-      </ToastManagerContext.Provider>
-    </BaseToast.Provider>
+    <ToastManagerContext.Provider value={api}>
+      {children}
+      <ToastList manager={manager} limit={limit} dismissLabel={dismissLabel} />
+    </ToastManagerContext.Provider>
   );
 }
 
@@ -127,10 +124,10 @@ export function useToastManager(): ToastManager {
 /**
  * Renders a list of toasts the owner keeps (adding, timing and removing them), e.g. the installer's.
  * It looks and behaves like `ToastProvider`'s toasts, but leaves the timing to the owner: closing
- * one (its button or a swipe) calls `onDismiss`.
+ * one (its button, Escape or a swipe) calls `onDismiss`.
  */
 export function ToastRegion({ toasts, onDismiss, dismissLabel = DEFAULT_DISMISS_LABEL }: ToastRegionProps) {
-  const [manager] = useState(() => BaseToast.createToastManager());
+  const [manager] = useState(() => createToaster<string>());
   const shown = useRef(new Set<string>());
   const onDismissRef = useRef(onDismiss);
   useLayoutEffect(() => {
@@ -142,28 +139,24 @@ export function ToastRegion({ toasts, onDismiss, dismissLabel = DEFAULT_DISMISS_
     for (const id of Array.from(shown.current)) {
       if (ids.has(id)) continue;
       shown.current.delete(id);
-      manager.close(id);
+      manager.dismiss(id);
     }
     for (const { id, message, tone = "info" } of toasts) {
       if (shown.current.has(id)) continue;
       shown.current.add(id);
-      manager.add({
+      const { type, priority } = TONES[tone];
+      manager(message, {
         id,
-        title: message,
-        type: tone,
-        priority: priorityOf(tone),
-        timeout: 0,
-        onClose: () => {
-          // Closed here (button or swipe) rather than by the owner dropping it: tell the owner.
+        type,
+        priority,
+        duration: Infinity,
+        onDismiss: () => {
+          // Closed here rather than by the owner dropping it: tell the owner.
           if (shown.current.delete(id)) onDismissRef.current(id);
         },
       });
     }
   }, [toasts, manager]);
 
-  return (
-    <BaseToast.Provider toastManager={manager} timeout={0} limit={Math.max(DEFAULT_LIMIT, toasts.length)}>
-      <ToastList dismissLabel={dismissLabel} />
-    </BaseToast.Provider>
-  );
+  return <ToastList manager={manager} limit={Math.max(DEFAULT_LIMIT, toasts.length)} dismissLabel={dismissLabel} />;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement, type ReactNode, type RefObject } from "react";
 import { LoaderIcon } from "../../../icons/interface";
 import { Badge, type BadgeTone } from "../../../primitives/Badge";
 import { Popover, type PopoverPlacement } from "../../../primitives/Popover";
@@ -9,6 +9,7 @@ import { cx } from "../../../utils/cx";
 import {
   commandMenuKeyAction,
   commandMenuOptionId,
+  commandMenuStatus,
   flattenCommandMenu,
   highlightMatch,
   resolveCommandMenuActive,
@@ -219,12 +220,7 @@ export function CommandMenu({
   };
 
   const empty = items.length === 0;
-  const unavailable = items.filter((item) => item.disabled).length;
-  const status = empty
-    ? loading
-      ? loadingText
-      : emptyText
-    : `${items.length} ${items.length === 1 ? "result" : "results"}${unavailable > 0 ? `, ${unavailable} unavailable` : ""}`;
+  const status = commandMenuStatus(items, { loading, loadingText, emptyText });
   const highlight = query.replace(/^[$/]+/, "").trim();
 
   return (
@@ -295,15 +291,14 @@ export function CommandMenu({
 }
 
 /**
- * One row of a CommandMenu or CommandPalette listbox. Focus stays in the field, so the row is an
- * `aria-activedescendant` target, never focused itself. Shared within this folder only.
+ * One row of the listbox. Focus stays in the field, so the row is an `aria-activedescendant` target,
+ * never focused itself.
  */
-export function CommandMenuOption({
+function CommandMenuOption({
   item,
   domId,
   active,
   highlight,
-  size = "sm",
   onHover,
   onSelect,
 }: {
@@ -311,61 +306,95 @@ export function CommandMenuOption({
   domId: string;
   active: boolean;
   highlight: string;
-  /** `sm` (--aidex-row-sm) in the anchored menu, `md` (--aidex-row-md) in the palette. */
-  size?: "sm" | "md";
   onHover: (event: MouseEvent, item: CommandMenuItem) => void;
   onSelect: (item: CommandMenuItem) => void;
+}) {
+  return (
+    <CommandMenuRow
+      item={item}
+      highlight={highlight}
+      render={(content) => (
+        <div
+          id={domId}
+          role="option"
+          aria-selected={active}
+          aria-disabled={item.disabled || undefined}
+          className={cx(styles.option, active && styles.active, item.disabled && styles.disabled)}
+          onMouseDown={keepFocus}
+          onMouseMove={(event) => onHover(event, item)}
+          onClick={() => {
+            if (!item.disabled) onSelect(item);
+          }}
+        >
+          {content}
+        </div>
+      )}
+    />
+  );
+}
+
+/** Keeps the parts of a row apart where it is read as one name. */
+const PAUSE = <span className={a11y.visuallyHidden}>, </span>;
+
+/**
+ * What a row of a CommandMenu and of a CommandPalette have in common: the icon, title, description and
+ * badge, and the tooltip beside it. `render` puts them in the list's own option element. Shared within
+ * this folder only.
+ */
+export function CommandMenuRow({
+  item,
+  highlight,
+  render,
+}: {
+  item: CommandMenuItem;
+  highlight: string;
+  render: (content: ReactNode) => ReactElement<{ "aria-label"?: string }>;
 }) {
   const badge = typeof item.badge === "string" ? { label: item.badge } : item.badge;
   const [before, match, after] = highlightMatch(item.title, highlight);
   const name = `${item.prefix ?? ""}${item.title}`;
   const tooltip = item.tooltip ?? [name, item.description].filter(Boolean).join(" — ");
   // The default tooltip only repeats the row's text, so it shows only while that text is cut off.
-  const cut = useTextCut(domId, [styles.title, styles.description]);
-  // One spoken string in reading order, so the name does not depend on how a browser joins the parts.
-  const accessibleName = [name, item.description, badge?.label].filter(Boolean).join(", ");
+  const textId = useId();
+  const cut = useTextCut(textId, [styles.title, styles.description]);
   return (
     <Tooltip
       content={tooltip}
       disabled={item.tooltip === undefined && !cut}
       side="right"
       sideOffset={8}
-      // The row's accessible name already holds its full text.
+      // The row's text already names it.
       describe={false}
     >
-      <div
-        id={domId}
-        role="option"
-        aria-selected={active}
-        aria-disabled={item.disabled || undefined}
-        aria-label={accessibleName}
-        className={cx(styles.option, size === "md" && styles.optionMd, active && styles.active, item.disabled && styles.disabled)}
-        onMouseDown={keepFocus}
-        onMouseMove={(event) => onHover(event, item)}
-        onClick={() => {
-          if (!item.disabled) onSelect(item);
-        }}
-      >
-        {item.icon ? (
-          <span className={styles.icon} aria-hidden="true">
-            {item.icon}
+      {render(
+        <>
+          {item.icon ? (
+            <span className={styles.icon} aria-hidden="true">
+              {item.icon}
+            </span>
+          ) : null}
+          <span id={textId} className={styles.text}>
+            <span className={styles.title}>
+              {item.prefix ? <span className={styles.prefix}>{item.prefix}</span> : null}
+              {before}
+              {match ? <mark className={styles.match}>{match}</mark> : null}
+              {after}
+            </span>
+            {item.description ? (
+              <>
+                {PAUSE}
+                <span className={styles.description}>{item.description}</span>
+              </>
+            ) : null}
           </span>
-        ) : null}
-        <span className={styles.text}>
-          <span className={styles.title}>
-            {item.prefix ? <span className={styles.prefix}>{item.prefix}</span> : null}
-            {before}
-            {match ? <mark className={styles.match}>{match}</mark> : null}
-            {after}
-          </span>
-          {item.description ? <span className={styles.description}>{item.description}</span> : null}
-        </span>
-        {badge ? (
-          <Badge tone={badge.tone ?? "neutral"} size="sm" icon={badge.icon} className={styles.badge}>
-            {badge.label}
-          </Badge>
-        ) : null}
-      </div>
+          {badge ? PAUSE : null}
+          {badge ? (
+            <Badge tone={badge.tone ?? "neutral"} size="sm" icon={badge.icon} className={styles.badge}>
+              {badge.label}
+            </Badge>
+          ) : null}
+        </>,
+      )}
     </Tooltip>
   );
 }

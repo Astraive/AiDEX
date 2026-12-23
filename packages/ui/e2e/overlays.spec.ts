@@ -1,0 +1,625 @@
+import path from "node:path";
+import type { Page } from "@playwright/test";
+import { accessibilityProblems, expect, pick, test } from "./gallery";
+
+test.use({ section: "overlays" });
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+/** The notifications on screen; what was announced stays in a hidden text for screen readers. */
+const notices = (page: Page) => page.locator('[data-slot="toast"]');
+
+/** Presses the middle of what the page shows at a button, whatever lies over it. */
+async function pressAt(page: Page, name: string) {
+  const box = await button(page, name).boundingBox();
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+}
+
+test.describe("menu", () => {
+  test("opens from the keyboard, moves with arrows, letters, Home and End, and gives focus back", async ({ gallery }) => {
+    const trigger = button(gallery, "Actions");
+    await trigger.focus();
+    await gallery.keyboard.press("ArrowDown");
+    const menu = gallery.getByRole("menu", { name: "Actions" });
+    await expect(menu.getByRole("menuitem", { name: /^New file/ })).toBeFocused();
+    await gallery.keyboard.press("End");
+    await expect(menu.getByRole("menuitem", { name: "Delete" })).toBeFocused();
+    await gallery.keyboard.press("Home");
+    await gallery.keyboard.press("w");
+    await expect(menu.getByRole("menuitemcheckbox", { name: "Wrap lines" })).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
+  test("runs the picked item once, from Enter and from a press", async ({ gallery }) => {
+    await button(gallery, "Actions").press("Enter");
+    await gallery.keyboard.press("Enter");
+    await expect(gallery.getByText(/^Last: new file/)).toBeVisible();
+    await expect(button(gallery, "Actions")).toBeFocused();
+    await button(gallery, "Actions").click();
+    await gallery.getByRole("menuitem", { name: "Delete" }).click();
+    await expect(gallery.getByText(/^Last: delete/)).toBeVisible();
+    await expect(gallery.getByRole("menu")).toHaveCount(0);
+  });
+
+  test("a disabled item can be reached and says why, but never runs", async ({ gallery }) => {
+    await button(gallery, "Actions").press("ArrowDown");
+    const duplicate = gallery.getByRole("menuitem", { name: "Duplicate" });
+    await gallery.keyboard.press("ArrowDown");
+    await expect(duplicate).toBeFocused();
+    await expect(duplicate).toBeDisabled();
+    await expect(duplicate).toHaveAccessibleDescription("Choose a folder first.");
+    await expect(gallery.getByRole("tooltip")).toBeVisible();
+    await gallery.keyboard.press("Enter");
+    await duplicate.click({ force: true });
+    await expect(duplicate).toBeVisible();
+    await expect(gallery.getByText(/^Last: nothing/)).toBeVisible();
+  });
+
+  test("checks and choices stay open and show their state", async ({ gallery }) => {
+    await button(gallery, "Actions").click();
+    await gallery.getByRole("menuitemcheckbox", { name: "Wrap lines" }).click();
+    await expect(gallery.getByRole("menuitemcheckbox", { name: "Wrap lines" })).not.toBeChecked();
+    await gallery.getByRole("menuitemradio", { name: "Date" }).click();
+    await expect(gallery.getByRole("menuitemradio", { name: "Date" })).toBeChecked();
+    await expect(gallery.getByText("Last: nothing, wrap off, by date")).toBeVisible();
+  });
+
+  test("a submenu opens with ArrowRight and closes before its menu", async ({ gallery }) => {
+    await button(gallery, "Actions").press("ArrowDown");
+    await gallery.keyboard.press("m");
+    const move = gallery.getByRole("menuitem", { name: "Move to" });
+    await expect(move).toBeFocused();
+    await gallery.keyboard.press("ArrowRight");
+    await expect(gallery.getByRole("menuitem", { name: "Archive" })).toBeFocused();
+    await gallery.keyboard.press("ArrowLeft");
+    await expect(gallery.getByRole("menuitem", { name: "Archive" })).toHaveCount(0);
+    await expect(move).toBeFocused();
+    await gallery.keyboard.press("Enter");
+    await gallery.keyboard.press("ArrowDown");
+    await gallery.keyboard.press("Enter");
+    await expect(gallery.getByText(/^Last: drafts/)).toBeVisible();
+    await expect(gallery.getByRole("menu")).toHaveCount(0);
+  });
+
+  test("a press outside only closes it", async ({ gallery }) => {
+    await button(gallery, "Actions").click();
+    await expect(gallery.getByRole("menu")).toBeVisible();
+    await pressAt(gallery, "Beside the menu");
+    await expect(gallery.getByRole("menu")).toHaveCount(0);
+    await expect(gallery.getByText(/^Last: nothing/)).toBeVisible();
+    await pressAt(gallery, "Beside the menu");
+    await expect(gallery.getByText(/^Last: beside the menu/)).toBeVisible();
+  });
+});
+
+test.describe("select", () => {
+  test("picks with the keyboard, skips a disabled option and submits with its form", async ({ gallery }) => {
+    const model = gallery.getByRole("combobox", { name: "Model", exact: true });
+    await expect(model).toHaveText("Small");
+    await expect(model).toHaveAccessibleDescription("Used for new chats.");
+    await model.focus();
+    await gallery.keyboard.press("ArrowDown");
+    await expect(gallery.getByRole("listbox", { name: "Model" })).toBeVisible();
+    await expect(gallery.getByRole("option", { name: "Small" })).toHaveAttribute("aria-selected", "true");
+    await gallery.keyboard.press("ArrowDown");
+    await gallery.keyboard.press("ArrowDown");
+    await gallery.keyboard.press("Enter");
+    await expect(model).toHaveText("Local, runs on this computer");
+    await expect(model).toBeFocused();
+    await button(gallery, "Send").click();
+    await expect(gallery.getByText("Sent: model=local&choice=30")).toBeVisible();
+  });
+
+  test("opens at the chosen option, finds by typing, and Escape keeps the choice", async ({ gallery }) => {
+    const choice = gallery.getByRole("combobox", { name: "Choice" });
+    await choice.click();
+    await expect(gallery.getByRole("option", { name: "Choice 31" })).toBeInViewport();
+    await gallery.keyboard.type("choice 7");
+    await expect(gallery.getByRole("option", { name: "Choice 7" })).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(gallery.getByRole("listbox")).toHaveCount(0);
+    await expect(choice).toHaveText("Choice 31");
+    await expect(choice).toBeFocused();
+  });
+
+  test("leaves the button beside it room for its whole label", async ({ gallery }) => {
+    const label = button(gallery, "Send").getByText("Send");
+    expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    const [outer, form] = await Promise.all([button(gallery, "Send").boundingBox(), gallery.locator("form").boundingBox()]);
+    expect(outer!.x + outer!.width).toBeLessThanOrEqual(form!.x + form!.width + 1);
+  });
+
+  test("a press on its label focuses it without opening, and a disabled one stays shut", async ({ gallery }) => {
+    await gallery.getByText("Model", { exact: true }).click();
+    await expect(gallery.getByRole("combobox", { name: "Model", exact: true })).toBeFocused();
+    await expect(gallery.getByRole("listbox")).toHaveCount(0);
+    await expect(gallery.getByRole("combobox", { name: "Locked" })).toBeDisabled();
+  });
+});
+
+test.describe("popover", () => {
+  test("takes focus, and Escape gives it back to the button", async ({ gallery }) => {
+    const anchor = button(gallery, "Details");
+    await anchor.press("Enter");
+    const details = gallery.getByRole("dialog", { name: "Details of the file" });
+    await expect(details.getByLabel("File name")).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(details).toHaveCount(0);
+    await expect(anchor).toBeFocused();
+  });
+
+  test("its button toggles it, and a press elsewhere closes it and counts", async ({ gallery }) => {
+    const details = gallery.getByRole("dialog", { name: "Details of the file" });
+    await button(gallery, "Details").click();
+    await expect(details).toBeVisible();
+    await button(gallery, "Details").click();
+    await expect(details).toHaveCount(0);
+    await button(gallery, "Details").click();
+    await expect(details).toBeVisible();
+    await pressAt(gallery, "Beside the menu");
+    await expect(details).toHaveCount(0);
+    await expect(gallery.getByText(/^Last: beside the menu/)).toBeVisible();
+  });
+
+  test("Tab past its end closes it and moves on from the button", async ({ gallery }) => {
+    await button(gallery, "Details").press("Enter");
+    const details = gallery.getByRole("dialog", { name: "Details of the file" });
+    await expect(details.getByLabel("File name")).toBeFocused();
+    await gallery.keyboard.press("Shift+Tab");
+    await expect(button(gallery, "Details")).toBeFocused();
+    await expect(details).toBeVisible();
+    await gallery.keyboard.press("Tab");
+    await expect(details.getByLabel("File name")).toBeFocused();
+    for (let step = 0; step < 3; step += 1) await gallery.keyboard.press("Tab");
+    await expect(button(gallery, "After details")).toBeFocused();
+    await expect(details).toHaveCount(0);
+  });
+
+  test("what opens inside closes first, one per Escape", async ({ gallery }) => {
+    await button(gallery, "Details").press("Enter");
+    const details = gallery.getByRole("dialog", { name: "Details of the file" });
+    const more = gallery.getByRole("dialog", { name: "More about the file" });
+
+    await details.getByRole("combobox", { name: "Format" }).click();
+    await expect(gallery.getByRole("listbox")).toBeVisible();
+    await gallery.keyboard.press("Escape");
+    await expect(gallery.getByRole("listbox")).toHaveCount(0);
+    await expect(details).toBeVisible();
+
+    await button(gallery, "More").click();
+    await expect(more.getByRole("button", { name: "Show in folder" })).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(more).toHaveCount(0);
+    await expect(button(gallery, "More")).toBeFocused();
+    await expect(details).toBeVisible();
+    await gallery.keyboard.press("Escape");
+    await expect(details).toHaveCount(0);
+  });
+
+  test("a press inside a nested one keeps both, and one outside closes both", async ({ gallery }) => {
+    await button(gallery, "Details").click();
+    await button(gallery, "More").click();
+    const more = gallery.getByRole("dialog", { name: "More about the file" });
+    await more.getByRole("button", { name: "Show in folder" }).click();
+    await expect(more).toBeVisible();
+    await pressAt(gallery, "Send");
+    await expect(gallery.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("a dialog that opens over it closes it", async ({ gallery }) => {
+    await button(gallery, "Details").click();
+    await expect(gallery.getByRole("dialog", { name: "Details of the file" })).toBeVisible();
+    // Opened without a press, as a shortcut does.
+    await button(gallery, "Read terms").evaluate((element: HTMLElement) => element.click());
+    await expect(gallery.getByRole("dialog", { name: "Terms" })).toBeVisible();
+    await expect(gallery.getByRole("dialog", { name: "Details of the file" })).toHaveCount(0);
+
+    await gallery.keyboard.press("Escape");
+    await gallery.getByLabel("Message").pressSequentially("/");
+    await expect(gallery.getByRole("listbox", { name: "Suggestions" })).toBeVisible();
+    await button(gallery, "Read terms").evaluate((element: HTMLElement) => element.click());
+    await expect(gallery.getByRole("dialog", { name: "Terms" })).toBeVisible();
+    await expect(gallery.getByRole("listbox")).toHaveCount(0);
+  });
+});
+
+test.describe("dialog", () => {
+  test("starts in the body, keeps Tab inside, and Escape returns to the button", async ({ gallery }) => {
+    await button(gallery, "Edit project").press("Enter");
+    const dialog = gallery.getByRole("dialog", { name: "Edit Notes" });
+    await expect(dialog).toHaveAccessibleDescription("Changes apply to new chats.");
+    await expect(dialog.getByLabel("Project name")).toBeFocused();
+    const inside = () => dialog.evaluate((element) => element.contains(document.activeElement));
+    for (let step = 0; step < 12; step += 1) {
+      await gallery.keyboard.press("Tab");
+      expect(await inside()).toBe(true);
+    }
+    await dialog.getByLabel("Project name").focus();
+    await gallery.keyboard.press("Shift+Tab");
+    await expect(dialog.getByRole("button", { name: "Close dialog" })).toBeFocused();
+    await gallery.keyboard.press("Tab");
+    await gallery.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(button(gallery, "Edit project")).toBeFocused();
+  });
+
+  test("text that scrolls takes focus, so the keyboard can read it", async ({ gallery }) => {
+    await button(gallery, "Read terms").click();
+    const last = gallery.getByText(/^Paragraph 30\./);
+    await expect(last).not.toBeInViewport();
+    await gallery.keyboard.press("End");
+    await expect(last).toBeInViewport();
+    await expect(gallery.getByRole("button", { name: "Close dialog" })).toBeInViewport();
+  });
+
+  test("leaves focus where the content put it", async ({ gallery }) => {
+    await button(gallery, "Compare").click();
+    await expect(gallery.getByRole("dialog").getByLabel("Second")).toBeFocused();
+  });
+
+  test("closes on the backdrop, unless it may not be dismissed", async ({ gallery }) => {
+    await button(gallery, "Edit project").click();
+    await gallery.mouse.click(8, 300);
+    await expect(gallery.getByRole("dialog")).toHaveCount(0);
+
+    await button(gallery, "Set up").click();
+    const setUp = gallery.getByRole("dialog", { name: "Set up the drive" });
+    await gallery.mouse.click(8, 300);
+    await gallery.keyboard.press("Escape");
+    await expect(setUp).toBeVisible();
+    await setUp.getByRole("button", { name: "Close dialog" }).click();
+    await expect(setUp).toHaveCount(0);
+  });
+
+  test("the page behind takes neither focus nor presses", async ({ gallery }) => {
+    await button(gallery, "Set up").click();
+    await expect(gallery.getByRole("dialog")).toBeVisible();
+    await pressAt(gallery, "Beside the menu");
+    await expect(gallery.getByText(/^Last: nothing/)).toBeVisible();
+    await expect
+      .poll(() =>
+        button(gallery, "Beside the menu").evaluate((behind) => {
+          behind.focus();
+          return document.activeElement === behind;
+        }),
+      )
+      .toBe(false);
+  });
+
+  test("select, tooltip, menu and question inside answer Escape before it", async ({ gallery }) => {
+    await button(gallery, "Edit project").click();
+    const dialog = gallery.getByRole("dialog", { name: "Edit Notes" });
+
+    await dialog.getByRole("combobox", { name: "Project model" }).click();
+    await expect(gallery.getByRole("listbox")).toBeVisible();
+    await gallery.keyboard.press("Escape");
+    await expect(gallery.getByRole("listbox")).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+
+    await gallery.keyboard.press("Tab");
+    await expect(gallery.getByRole("tooltip", { name: "Lock project" })).toBeVisible();
+    await gallery.keyboard.press("Escape");
+    await expect(gallery.getByRole("tooltip")).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+
+    await button(gallery, "Project actions").click();
+    await gallery.keyboard.press("Escape");
+    await expect(gallery.getByRole("menu")).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+
+    await button(gallery, "Project actions").click();
+    await gallery.getByRole("menuitem", { name: "Delete project" }).click();
+    const question = gallery.getByRole("alertdialog", { name: "Delete this project?" });
+    await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(question).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await expect(button(gallery, "Project actions")).toBeFocused();
+
+    await gallery.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(button(gallery, "Edit project")).toBeFocused();
+  });
+
+  test("a popover inside closes on its own, from Escape and from a press on the dialog", async ({ gallery }) => {
+    await button(gallery, "Compare").click();
+    const dialog = gallery.getByRole("dialog", { name: "Compare" });
+    const filter = gallery.getByRole("dialog", { name: "Filter the comparison" });
+    await button(gallery, "Filter").click();
+    await expect(filter.getByLabel("Contains")).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(filter).toHaveCount(0);
+    await expect(button(gallery, "Filter")).toBeFocused();
+    await expect(dialog).toBeVisible();
+
+    await button(gallery, "Filter").click();
+    await expect(filter).toBeVisible();
+    await dialog.getByRole("heading", { name: "Compare" }).click();
+    await expect(filter).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+  });
+
+  test("opened from a menu, it returns to the menu's button", async ({ gallery }) => {
+    await button(gallery, "Project menu").press("Enter");
+    await gallery.keyboard.press("Enter");
+    await expect(gallery.getByRole("dialog").getByLabel("Project name")).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(button(gallery, "Project menu")).toBeFocused();
+  });
+});
+
+test.describe("alert dialog", () => {
+  test("starts on Cancel and ignores a press outside", async ({ gallery }) => {
+    await button(gallery, "Delete Alpha").click();
+    const question = gallery.getByRole("alertdialog", { name: "Delete Alpha?" });
+    await expect(question).toHaveAccessibleDescription("This cannot be undone.");
+    await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await gallery.mouse.click(8, 300);
+    await expect(question).toBeVisible();
+    await gallery.keyboard.press("Enter");
+    await expect(question).toHaveCount(0);
+    await expect(button(gallery, "Delete Alpha")).toBeFocused();
+  });
+
+  test("waits while the action runs, says why it failed, and focus goes to the next row", async ({ gallery }) => {
+    await button(gallery, "Delete Beta").click();
+    const question = gallery.getByRole("alertdialog");
+    const confirm = question.getByRole("button", { name: "Delete", exact: true });
+    await confirm.click();
+    await expect(confirm).toBeDisabled();
+    await expect(confirm).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(question.getByRole("alert")).toHaveText("The drive did not answer. Try again.");
+    await confirm.click();
+    await expect(question).toHaveCount(0);
+    await expect(button(gallery, "Delete Beta")).toHaveCount(0);
+    await expect(button(gallery, "Delete Gamma")).toBeFocused();
+  });
+});
+
+test.describe("command palette and menu", () => {
+  test("filters, runs with Enter and closes on the first Escape", async ({ gallery }) => {
+    await button(gallery, "Search commands").press("Enter");
+    const palette = gallery.getByRole("dialog", { name: "Commands" });
+    const field = palette.getByRole("combobox", { name: "Commands" });
+    await expect(field).toBeFocused();
+    await field.fill("open");
+    await expect(palette.getByRole("option")).toHaveCount(1);
+    await gallery.keyboard.press("Enter");
+    await expect(gallery.getByText("Ran: Open settings")).toBeVisible();
+    await expect(palette).toHaveCount(0);
+    await expect(button(gallery, "Search commands")).toBeFocused();
+
+    await gallery.keyboard.press("Enter");
+    await field.fill("nothing like this");
+    await expect(palette.getByText("No results.")).toBeVisible();
+    await gallery.keyboard.press("Escape");
+    await expect(palette).toHaveCount(0);
+  });
+
+  test("the best match is highlighted even when it cannot run", async ({ gallery }) => {
+    await button(gallery, "Search commands").click();
+    const palette = gallery.getByRole("dialog", { name: "Commands" });
+    const field = palette.getByRole("combobox");
+    const highlighted = async () => {
+      const id = await field.getAttribute("aria-activedescendant");
+      return id && (await gallery.locator(`[id="${id}"]`).innerText());
+    };
+    await expect.poll(highlighted).toMatch(/^Export conversation/);
+    await gallery.keyboard.press("Enter");
+    await palette.getByRole("option", { name: /^Export/ }).click({ force: true });
+    await expect(palette).toBeVisible();
+    await expect(gallery.getByText("Ran: nothing")).toBeAttached();
+    await gallery.keyboard.press("ArrowDown");
+    await expect.poll(highlighted).toMatch(/^Rename conversation/);
+    await gallery.keyboard.press("ArrowUp");
+    await expect.poll(highlighted).toMatch(/^Export conversation/);
+    await gallery.keyboard.press("ArrowUp");
+    await expect.poll(highlighted).toMatch(/^Open settings/);
+    await field.fill("con");
+    await expect.poll(highlighted).toMatch(/^Export conversation/);
+    await palette.getByRole("option", { name: /^Rename/ }).click();
+    await expect(gallery.getByText("Ran: Rename conversation")).toBeVisible();
+  });
+
+  test("the menu follows a text field that keeps focus", async ({ gallery }) => {
+    const message = gallery.getByLabel("Message");
+    await message.click();
+    await gallery.keyboard.type("/");
+    const list = gallery.getByRole("listbox", { name: "Suggestions" });
+    await expect(list).toBeVisible();
+    await expect(message).toBeFocused();
+    const [menu, field] = await Promise.all([list.boundingBox(), message.boundingBox()]);
+    expect(menu!.y + menu!.height).toBeLessThan(field!.y);
+    expect(Math.abs(menu!.width - field!.width)).toBeLessThan(4);
+    await gallery.keyboard.press("ArrowDown");
+    await gallery.keyboard.press("Enter");
+    await expect(gallery.getByText("Ran: Rename conversation")).toBeVisible();
+    await expect(message).toHaveValue("");
+
+    await gallery.keyboard.type("/");
+    await expect(list).toBeVisible();
+    await message.click();
+    await expect(list).toBeVisible();
+    await gallery.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await expect(message).toBeFocused();
+    await expect(message).toHaveValue("/");
+    await gallery.keyboard.type("o");
+    await expect(list).toBeVisible();
+    await button(gallery, "Send").click();
+    await expect(list).toHaveCount(0);
+  });
+});
+
+test("page shortcuts can tell what is open", async ({ gallery }) => {
+  const asked = async (answer: string) => {
+    await gallery.keyboard.press("F2");
+    await expect(gallery.getByText(/^Layers:/)).toHaveText(`Layers: ${answer}`);
+  };
+  await asked("0 open, page free");
+  await button(gallery, "Actions").click();
+  await expect(gallery.getByRole("menu")).toBeVisible();
+  await asked("1 open, page free");
+  await gallery.keyboard.press("Escape");
+  await button(gallery, "Details").click();
+  await gallery.getByRole("combobox", { name: "Format" }).click();
+  await expect(gallery.getByRole("listbox")).toBeVisible();
+  await asked("2 open, page free");
+  await gallery.keyboard.press("Escape");
+  await gallery.keyboard.press("Escape");
+  await asked("0 open, page free");
+  for (const opener of ["Edit project", "Delete Alpha", "View image", "Search commands"]) {
+    await button(gallery, opener).click();
+    await expect(gallery.getByRole("dialog").or(gallery.getByRole("alertdialog"))).toBeVisible();
+    await gallery.keyboard.press("F2");
+    await expect(gallery.getByText(/^Layers:/)).toHaveText(/page behind a dialog$/);
+    await gallery.keyboard.press("Escape");
+    await expect(gallery.getByRole("dialog").or(gallery.getByRole("alertdialog"))).toHaveCount(0);
+    await asked("0 open, page free");
+  }
+});
+
+test.describe("notifications", () => {
+  test("show over a dialog, and pressing one leaves the dialog open", async ({ gallery }) => {
+    await button(gallery, "Edit project").click();
+    const dialog = gallery.getByRole("dialog", { name: "Edit Notes" });
+    await dialog.getByRole("button", { name: "Notify" }).click();
+    await expect(notices(gallery)).toHaveText("Saved to the drive.");
+    await gallery.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect(notices(gallery)).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+  });
+
+  test("pressing one, or going to it with F6, keeps a popover open, and Escape dismisses it first", async ({ gallery }) => {
+    await button(gallery, "Notify a problem").click();
+    await button(gallery, "Details").click();
+    const details = gallery.getByRole("dialog", { name: "Details of the file" });
+    const field = details.getByLabel("File name");
+    await expect(field).toBeFocused();
+    await notices(gallery).getByText(/^The drive is full/).click();
+    await expect(notices(gallery)).toBeFocused();
+    await gallery.keyboard.press("F6");
+    await expect(field).toBeFocused();
+    await gallery.keyboard.press("F6");
+    await expect(notices(gallery)).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(notices(gallery)).toHaveCount(0);
+    await expect(field).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(details).toHaveCount(0);
+  });
+
+  test("a message its owner keeps goes only when it is closed", async ({ gallery }) => {
+    await button(gallery, "Keep a message").click();
+    await expect(notices(gallery)).toHaveText("Kept by its owner.");
+    await gallery.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect(gallery.getByText("Kept: 0")).toBeVisible();
+    await expect(notices(gallery)).toHaveCount(0);
+  });
+});
+
+test("the image viewer fills the window, and Escape returns to its button", async ({ gallery }) => {
+  await button(gallery, "View image").click();
+  const viewer = gallery.getByRole("dialog", { name: "Image preview" });
+  await expect(viewer.getByRole("img", { name: "Green" })).toBeVisible();
+  await expect(viewer.getByRole("button", { name: "Close image preview" })).toBeFocused();
+  const { width, height } = gallery.viewportSize()!;
+  expect(await viewer.boundingBox()).toEqual({ x: 0, y: 0, width, height });
+  await gallery.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  await expect(button(gallery, "View image")).toBeFocused();
+});
+
+test.describe("floating sidebar", () => {
+  test.use({ section: "shell" });
+
+  test("Escape closes what its menu and dialog opened before it", async ({ gallery }) => {
+    await button(gallery, "Show sidebar").click();
+    const menuButton = button(gallery, "Sidebar menu");
+    await expect(menuButton).toBeFocused();
+    await gallery.keyboard.press("F2");
+    await expect(gallery.getByText(/^Layers:/)).toHaveText("Layers: 1 open, page free");
+    await gallery.keyboard.press("Enter");
+    await expect(gallery.getByRole("menu")).toBeVisible();
+    await gallery.keyboard.press("Escape");
+    await expect(gallery.getByRole("menu")).toHaveCount(0);
+    await expect(menuButton).toBeFocused();
+
+    await gallery.keyboard.press("Enter");
+    await gallery.keyboard.press("Enter");
+    await expect(gallery.getByRole("dialog").getByLabel("New name")).toBeFocused();
+    await gallery.keyboard.press("Escape");
+    await expect(gallery.getByRole("dialog")).toHaveCount(0);
+    await expect(menuButton).toBeFocused();
+
+    await gallery.keyboard.press("Escape");
+    await expect(menuButton).not.toBeInViewport();
+    await expect(button(gallery, "Show sidebar")).toBeFocused();
+  });
+});
+
+test.describe("appearance", () => {
+  const surfaces: Record<string, (page: Page) => Promise<void>> = {
+    closed: async () => {},
+    menu: async (page) => {
+      await button(page, "Actions").click();
+      await page.getByRole("menuitem", { name: "Move to" }).hover();
+      await expect(page.getByRole("menuitem", { name: "Archive" })).toBeVisible();
+    },
+    select: async (page) => {
+      await page.getByRole("combobox", { name: "Model", exact: true }).click();
+      await expect(page.getByRole("listbox")).toBeVisible();
+    },
+    popover: async (page) => {
+      await button(page, "Details").click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    },
+    dialog: async (page) => {
+      await button(page, "Edit project").click();
+      await page.getByRole("dialog").getByRole("button", { name: "Notify" }).click();
+      await expect(notices(page)).toBeVisible();
+    },
+    terms: async (page) => {
+      await button(page, "Read terms").click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    },
+    question: async (page) => {
+      await button(page, "Delete Beta").click();
+      await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
+      await expect(page.getByRole("alert")).toBeVisible();
+    },
+    palette: async (page) => {
+      await button(page, "Search commands").click();
+      await expect(page.getByRole("option")).toHaveCount(3);
+    },
+    suggestions: async (page) => {
+      await page.getByLabel("Message").pressSequentially("/con");
+      await expect(page.getByRole("option")).toHaveCount(2);
+    },
+    notifications: async (page) => {
+      await button(page, "Notify an update").click();
+      await button(page, "Notify a problem").click();
+      await expect(notices(page)).toHaveCount(2);
+    },
+    image: async (page) => {
+      await button(page, "View image").click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    },
+  };
+
+  for (const theme of ["Dark", "Light"]) {
+    for (const [name, show] of Object.entries(surfaces)) {
+      test(`${name}, ${theme.toLowerCase()}`, async ({ gallery }) => {
+        await pick(gallery, theme);
+        await show(gallery);
+        // Fades end before the colors are measured.
+        await gallery.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+        await gallery.screenshot({ path: path.join(__dirname, "..", "dist", "e2e", "shots", `overlays-${name}-${theme.toLowerCase()}.png`) });
+        expect(await accessibilityProblems(gallery)).toEqual([]);
+      });
+    }
+  }
+});
