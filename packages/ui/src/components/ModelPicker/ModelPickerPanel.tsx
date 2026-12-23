@@ -283,8 +283,9 @@ export function ModelPickerPanel({
         railRef.current?.focus();
         return;
       }
-      // Keep plain typing keys from reaching app-level shortcuts; modified chords still pass through.
-      event.stopPropagation();
+      // Keep plain typing keys from reaching app-level shortcuts; modified chords still pass through, and
+      // so do Escape and Tab, which the popover around the panel answers.
+      if (event.key !== "Escape" && event.key !== "Tab") event.stopPropagation();
     }
   };
 
