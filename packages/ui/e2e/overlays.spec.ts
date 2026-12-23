@@ -377,6 +377,14 @@ test.describe("while the choice is saved, with every control off", () => {
         await expect(page.getByLabel("Saved name")).toBeFocused();
       },
     },
+    "menu that opened a dialog": {
+      control: (page) => button(page, "Saved actions"),
+      open: async (page) => {
+        await button(page, "Saved actions").click();
+        await page.getByRole("menuitem", { name: "Rename from menu" }).click();
+        await expect(page.getByLabel("Saved name")).toBeFocused();
+      },
+    },
     "alert dialog": {
       control: (page) => button(page, "Reset saved"),
       open: async (page) => {

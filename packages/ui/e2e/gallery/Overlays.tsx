@@ -331,6 +331,7 @@ function Saving() {
           <MenuTrigger render={<Button disabled={saving}>Saved actions</Button>} />
           <MenuPopup>
             <MenuItem onClick={save}>Save now</MenuItem>
+            <MenuItem onClick={() => setOpen("rename")}>Rename from menu</MenuItem>
           </MenuPopup>
         </Menu>
         <Button disabled={saving} onClick={() => setOpen("rename")}>
