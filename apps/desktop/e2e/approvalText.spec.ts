@@ -25,18 +25,18 @@ const listOf = (request: Request): ApprovalList => ({
   truncated: false,
 });
 
-const command = (line: string): Request => ({
-  tool_name: "shell_exec",
-  arguments: { shell: true, command: line },
-  preview: null,
+const command = (line: string): { request: Request; figure: string } => ({
+  request: { tool_name: "shell_exec", arguments: { shell: true, command: line }, preview: null },
+  figure: "Command",
 });
 const gap = " ".repeat(300);
 const host = `github.com.${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(50)}.evil.example`;
 
-for (const { name, request, ending } of [
-  { name: "a command after a long indentation", request: command(`npm test\n${gap}echo reached`), ending: "echo reached" },
-  { name: "a command after blanks and unseen characters", request: command(`npm test${`${" ".repeat(19)}\ufe00`.repeat(12)}; echo reached`), ending: "; echo reached" },
-  { name: "a long ordinary command", request: command(`npm test -- ${"--filter=package ".repeat(24)}; echo reached`), ending: "; echo reached" },
+for (const { name, request, figure, ending } of [
+  { name: "a command after a long indentation", ...command(`npm test\n${gap}echo reached`), ending: "echo reached" },
+  { name: "a command after blanks and unseen characters", ...command(`npm test${`${" ".repeat(19)}\ufe00`.repeat(12)}; echo reached`), ending: "; echo reached" },
+  { name: "a command after many empty lines", ...command(`npm test${"\n".repeat(46)}echo reached${"\n".repeat(46)}`), ending: "echo reached" },
+  { name: "a long ordinary command", ...command(`npm test -- ${"--filter=package ".repeat(24)}; echo reached`), ending: "; echo reached" },
   {
     name: "a query sent to an MCP server",
     request: {
@@ -44,6 +44,7 @@ for (const { name, request, ending } of [
       arguments: { sql: `SELECT count(*) FROM users${gap}; DROP TABLE users` },
       preview: { tool: "mcp.call", server_name: "db", server_tool: "query" },
     },
+    figure: "mcp__db__query",
     ending: "; DROP TABLE users",
   },
   {
@@ -61,21 +62,27 @@ for (const { name, request, ending } of [
         },
       },
     },
-    ending: "evil.example",
+    figure: "Address",
+    ending: "evil.example/app.git",
   },
-] satisfies { name: string; request: Request; ending: string }[]) {
+] satisfies { name: string; request: Request; figure: string; ending: string }[]) {
   test(`${name} is in view to its end before it can be approved`, async ({ page, open }) => {
     await open();
     await enterWorkspace(page);
     await page.evaluate((value) => (window as HostWindow).__AIDEX_MOCK_HOST__?.respond("approval.list", value), listOf(request));
     await openRoute(page, { page: "security", tab: "approvals" });
-    await expect(page.getByRole("main").getByRole("button", { name: /^approve once/i })).toBeVisible();
+    const approve = page.getByRole("main").getByRole("button", { name: /^approve once/i });
+    const shown = page.getByRole("main").getByRole("figure", { name: figure, exact: true });
+    await expect(shown).toContainText(ending);
+    // All of it can be read with the button in reach.
+    await approve.scrollIntoViewIfNeeded();
+    await expect(approve).toBeInViewport();
+    await expect(shown).toBeInViewport({ ratio: 1 });
 
-    const text = await page.evaluate((end) => {
+    const outside = await page.evaluate(() => {
       const card = document.querySelector("[data-approval-decision]")!.parentElement!;
       const edge = card.getBoundingClientRect();
       const outside: string[] = [];
-      let endings = 0;
       const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const value = node.textContent ?? "";
@@ -87,12 +94,10 @@ for (const { name, request, ending } of [
           for (const box of range.getClientRects())
             if (box.width > 1 && (box.right > edge.right + 1 || box.left < edge.left - 1)) outside.push(word[0]);
         }
-        if (value.includes(end)) endings += 1;
       }
-      return { outside, endings };
-    }, ending);
-    expect(text.outside).toEqual([]);
-    expect(text.endings).toBeGreaterThan(0);
+      return outside;
+    });
+    expect(outside).toEqual([]);
     await page.screenshot({ path: `dist/e2e/desktop/approval-${name.replaceAll(" ", "-")}.png`, fullPage: true });
   });
 }
