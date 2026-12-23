@@ -2,9 +2,9 @@
 
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, type ReactNode } from "react";
 import { LoaderIcon } from "../icons";
-import { visibleName, visiblePatch, visibleText } from "../utils/visibleText";
+import { countedLines, visibleName, visiblePatch } from "../utils/visibleText";
 import { drawableChange, type DrawableChange } from "./approval";
-import { EXACT_TEXT } from "./ApprovalText";
+import { EXACT_TEXT, shownName, shownText } from "./ApprovalText";
 
 export type ApprovalFile = {
   path: string;
@@ -40,18 +40,18 @@ function Shown({ onShown }: { onShown: () => void }) {
 function Patch({ patch, onShown }: { patch: string; onShown: () => void }) {
   return (
     <pre className={`${EXACT_TEXT} px-3 py-2`}>
-      {patch}
+      {countedLines(patch)}
       <Shown onShown={onShown} />
     </pre>
   );
 }
 
 function ChangedFile({ file, onShown }: { file: ApprovalFile; onShown: () => void }) {
-  const path = visibleName(file.path);
+  const path = shownName(file.path);
   const patch = file.patch ? visiblePatch(file.patch) : null;
-  const change = patch === null ? null : drawableChange(patch, path);
+  const change = patch === null ? null : drawableChange(patch, visibleName(file.path));
   const text = patch === null ? null : <Patch patch={patch} onShown={onShown} />;
-  const note = file.note ?? (patch === null ? "There is no text to show for this file." : change ? undefined : "Shown as text, exactly as it was sent.");
+  const note = file.note ?? (patch === null ? "There is no text to show for this file." : change ? undefined : "Shown as text, because a diff would not show all of it.");
   return (
     <div role="group" aria-label={`Changes to ${path}`} className="min-w-0 overflow-hidden rounded-lg border bg-card">
       <div className="flex min-w-0 items-start gap-3 bg-popover px-3 py-1.5 text-xs not-last:border-b">
@@ -68,7 +68,7 @@ function ChangedFile({ file, onShown }: { file: ApprovalFile; onShown: () => voi
           </p>
         ) : null}
       </div>
-      {note !== undefined ? <p className="px-3 py-2 text-sm wrap-anywhere text-muted-foreground not-last:pb-0">{visibleText(note)}</p> : null}
+      {note !== undefined ? <p className="px-3 py-2 text-sm wrap-anywhere text-muted-foreground not-last:pb-0">{shownText(note)}</p> : null}
       {change && patch !== null ? (
         <TextOnError text={text}>
           <Suspense

@@ -252,6 +252,10 @@ test("a request is shown whole: lines wrap, names are not cut, and unseen charac
   await expect(hidden).toContainText("echo safe [U+202E]txt.exe");
   // Two spaces in a name take up the room of two.
   await expect(hidden.getByText("~/projects/my  aidex")).toHaveCSS("white-space", /break-spaces/);
+  // Empty lines cannot push the end of a text out of sight.
+  await hidden.getByRole("button", { name: "Raw request" }).click();
+  await expect(hidden.getByRole("group", { name: "As it was sent" })).toContainText('"shell_exec"\n[40 empty lines]\n}');
+  await expect(cards.getByRole("group", { name: "Changes to run.sh" })).toContainText("+echo yes\n[6 empty lines]\n exit 0");
 });
 
 test("a long request says that it goes on and can be shown at once", async ({ gallery: page }) => {
@@ -270,6 +274,28 @@ test("a long request says that it goes on and can be shown at once", async ({ ga
   await expect(long).not.toContainText("This request goes on below.");
   expect(await body.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(1);
   await expect(last).toBeVisible();
+});
+
+test("warnings stay beside the decision, however long the request is", async ({ gallery: page }) => {
+  const long = section(page, "Approvals").locator('[data-slot="approval-card"]').filter({ hasText: "node -e" });
+  const body = long.getByRole("group", { name: "Request details" });
+  const warning = long.getByText("It deletes the build folder.");
+  const yes = long.getByRole("button", { name: /^Approve/ });
+  await expect(yes).toHaveAccessibleDescription(/It deletes the build folder\./);
+  await expect(body.getByText("It deletes the build folder.")).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 400 });
+  for (const all of [false, true]) {
+    if (all) await long.getByRole("button", { name: "Show all of it" }).click();
+    await yes.scrollIntoViewIfNeeded();
+    await expect(warning).toBeInViewport({ ratio: 1 });
+    await expect(long.getByRole("button", { name: /^Deny/ })).toBeInViewport({ ratio: 1 });
+    const gap = await long.evaluate((element) => {
+      const top = (selector: string) => element.querySelector(selector)!.getBoundingClientRect().top;
+      return top('button[aria-label^="Approve"]') - top("[id]:has(> p > svg)");
+    });
+    expect(gap).toBeGreaterThan(0);
+    expect(gap).toBeLessThan(60);
+  }
 });
 
 test("a change that a diff view would not show whole is text, and a file without text says why", async ({ gallery: page }) => {

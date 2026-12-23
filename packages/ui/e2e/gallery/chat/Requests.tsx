@@ -16,7 +16,7 @@ const PATCH = `diff --git a/src/limit.ts b/src/limit.ts
 `;
 
 const LONG_COMMAND = `node -e '\n${Array.from({ length: 40 }, (_, index) => `  console.log("step ${index + 1}");`).join("\n")}\n'\nrm -rf build`;
-const PATCH_WITH_MODE = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n--- a/run.sh\n+++ b/run.sh\n@@ -1 +1 @@\n-echo no\n+echo yes\n";
+const PATCH_WITH_MODE = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n--- a/run.sh\n+++ b/run.sh\n@@ -1,8 +1,8 @@\n-echo no\n+echo yes\n \n \n \n \n \n \n exit 0\n";
 const PATCH_TWICE =
   "--- a/src/list.ts\n+++ b/src/list.ts\n@@ -3,2 +3,2 @@ export class List {\n-  size = 10;\n+  size = LIMIT;\n   items = [];\n@@ -40 +40 @@ export class List {\n-  // old\n+  // new\n";
 const PATCH_NEW = "--- /dev/null\n+++ b/src/a-file-with-a-name-that-is-a-good-deal-longer-than-the-line-of-the-card-it-is-shown-in/limits.ts\n@@ -0,0 +1,2 @@\n+export const LIMIT = 10;\n+// A line that is long enough to need a second line in the card, because nothing of a request may end outside of it.\n\\ No newline at end of file\n";
@@ -182,9 +182,9 @@ export function Requests() {
           workspace={{ name: "aidex", path: "~/projects/my  aidex" }}
           sections={[{ title: "Command", text: "echo safe \u202Etxt.exe" }]}
           warnings={["This address can be mistaken for another one. It leads to g[U+0456]thub.com."]}
-          raw={{ text: '{\n  "tool": "shell_exec"\n}' }}
+          raw={{ text: `{\n  "tool": "shell_exec"${"\n".repeat(41)}}` }}
         />
-        <ApprovalCard {...run} requestId="long" sections={[{ title: "Command", text: LONG_COMMAND }]} />
+        <ApprovalCard {...run} requestId="long" sections={[{ title: "Command", text: LONG_COMMAND }]} warnings={["It deletes the build folder."]} />
         <ApprovalCard
           {...edit}
           requestId="files"

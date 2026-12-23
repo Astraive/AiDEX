@@ -5,10 +5,9 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { Button } from "#components/ui/button";
 import { AlertTriangleIcon, CheckIcon, HistoryIcon, LoaderIcon, ShieldIcon, XCircleIcon } from "../icons";
 import { formatDateTime, toDate } from "../utils/format";
-import { countedLines, visibleName, visibleText } from "../utils/visibleText";
 import { approvalBlock, pressCounts, sameContent, SCOPE, type ApprovalScope, type ApprovalStatus } from "./approval";
 import { ApprovalFiles, type ApprovalFile } from "./ApprovalFiles";
-import { ExactText, RequestBody } from "./ApprovalText";
+import { ExactText, RequestBody, shownName, shownText } from "./ApprovalText";
 import colors from "./builtInColors.module.css";
 import { formatCountdown } from "./format";
 import { ToolTrace } from "./ToolTrace";
@@ -51,7 +50,7 @@ export type ApprovalCardProps = {
   files?: readonly ApprovalFile[];
   /** Short facts, e.g. "Network" and "Can reach the internet". */
   details?: readonly { label: string; value: string }[];
-  /** What makes the request riskier than it reads. */
+  /** What makes the request riskier than it reads. They stay right above the buttons, however long the request is. */
   warnings?: readonly string[];
   /** The whole request as it was sent, behind "Raw request". Open it when the rest leaves something out. */
   raw?: { text: string; open?: boolean };
@@ -131,7 +130,7 @@ function isWriting(): boolean {
 
 /**
  * A request that needs a person's decision: what would happen, where, how far the approval reaches and
- * until when, with the command and the changes in full. Deny comes first and takes the focus. Presses that
+ * until when, with the command and the changes in full and the warnings above the buttons. Deny comes first and takes the focus. Presses that
  * start in the first 300 ms are ignored, so a key meant for something else decides nothing, and Approve waits
  * again when the request says something new. The card always has the colors AiDEX ships, whatever theme is on.
  */
@@ -163,6 +162,7 @@ function Request({
   const titleId = useId();
   const effectId = useId();
   const blockId = useId();
+  const warningId = useId();
   const denyRef = useRef<HTMLButtonElement>(null);
   const filesVersion = useVersion(files);
   const [shownVersion, setShownVersion] = useState<number>();
@@ -207,16 +207,16 @@ function Request({
     else startPress();
   };
 
-  const title = visibleText(action);
+  const title = shownText(action);
   const facts = [
     ...(workspace
       ? [
-          { label: "Project", value: visibleName(workspace.name) },
-          ...(workspace.path ? [{ label: "Folder", value: visibleName(workspace.path) }] : []),
+          { label: "Project", value: shownName(workspace.name) },
+          ...(workspace.path ? [{ label: "Folder", value: shownName(workspace.path) }] : []),
         ]
       : []),
     { label: "Applies to", value: SCOPE[scope].reach },
-    ...details.map(({ label, value }) => ({ label: visibleText(label), value: visibleText(value) })),
+    ...details.map(({ label, value }) => ({ label: shownText(label), value: shownText(value) })),
   ];
 
   const request = (
@@ -229,30 +229,36 @@ function Request({
           </div>
         ))}
       </dl>
-      {warnings.map((warning, index) => (
-        <p key={index} className="flex min-w-0 items-start gap-2 text-warning">
-          <AlertTriangleIcon size={16} className="mt-0.5 shrink-0" />
-          <span className="min-w-0 wrap-anywhere">
-            <span className="sr-only">Warning: </span>
-            {visibleText(warning)}
-          </span>
-        </p>
-      ))}
       {sections.map((section, index) => (
         <ExactText
           key={index}
-          title={visibleText(section.title)}
-          text={countedLines(section.prose ? visibleText(section.text) : visibleName(section.text))}
+          title={shownText(section.title)}
+          text={section.prose ? shownText(section.text) : shownName(section.text)}
         />
       ))}
       <ApprovalFiles key={filesVersion} files={files} onAllShown={markShown} />
       {raw !== undefined ? (
         <ToolTrace label="Raw request" defaultExpanded={raw.open}>
-          <ExactText title="As it was sent" text={visibleText(raw.text)} />
+          <ExactText title="As it was sent" text={shownText(raw.text)} />
         </ToolTrace>
       ) : null}
     </>
   );
+
+  const warned =
+    warnings.length > 0 ? (
+      <div id={warningId} className="flex min-w-0 flex-col gap-2 text-warning">
+        {warnings.map((warning, index) => (
+          <p key={index} className="flex min-w-0 items-start gap-2">
+            <AlertTriangleIcon size={16} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 wrap-anywhere">
+              <span className="sr-only">Warning: </span>
+              {shownText(warning)}
+            </span>
+          </p>
+        ))}
+      </div>
+    ) : null;
 
   if (status !== "pending") {
     const approved = status === "approved";
@@ -268,7 +274,10 @@ function Request({
             </span>
           }
         >
-          <div className="flex min-w-0 flex-col gap-3">{request}</div>
+          <div className="flex min-w-0 flex-col gap-3">
+            {request}
+            {warned}
+          </div>
         </ToolTrace>
       </div>
     );
@@ -301,8 +310,8 @@ function Request({
             {title}
           </h3>
           <p id={effectId} className="mt-0.5 wrap-anywhere text-muted-foreground">
-            {requester ? `${visibleText(requester)} asks for this. ` : null}
-            {visibleText(effect)}
+            {requester ? `${shownText(requester)} asks for this. ` : null}
+            {shownText(effect)}
           </p>
         </div>
         {end !== undefined && left !== null ? (
@@ -312,14 +321,15 @@ function Request({
         ) : null}
       </div>
       <RequestBody>{request}</RequestBody>
+      {warned}
       {error !== undefined ? (
         <p role="alert" className="wrap-anywhere text-destructive">
-          {visibleText(error)}
+          {shownText(error)}
         </p>
       ) : null}
       {unavailable !== undefined ? (
         <p role="status" className="wrap-anywhere text-muted-foreground">
-          {visibleText(unavailable)}
+          {shownText(unavailable)}
         </p>
       ) : (
         <div
@@ -345,7 +355,7 @@ function Request({
           </Button>
           <Button
             aria-label={`${SCOPE[scope].approve}: ${title}`}
-            aria-describedby={blockText ? blockId : undefined}
+            aria-describedby={[blockText && blockId, warned && warningId].filter(Boolean).join(" ") || undefined}
             disabled={!canApprove}
             focusableWhenDisabled
             className="aria-disabled:opacity-50"

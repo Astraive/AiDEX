@@ -3,6 +3,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "#components/ui/button";
 import { overflowEdges, type OverflowEdges } from "../utils/useOverflowEdges";
+import { countedLines, visibleName, visibleText } from "../utils/visibleText";
+
+/** Text of a request as the card shows it: unseen characters as codes, and long runs of empty lines counted. */
+export const shownText = (text: string): string => countedLines(visibleText(text));
+/** Like `shownText`, for commands, paths and names: spaces other than the ordinary one are codes too. */
+export const shownName = (text: string): string => countedLines(visibleName(text));
 
 /** Text of a request: long lines wrap, and every space takes up its room, also at the end of a line. */
 export const EXACT_TEXT =
