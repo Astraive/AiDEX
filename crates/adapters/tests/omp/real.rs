@@ -253,9 +253,9 @@ fn real_omp_finishes_a_long_command_that_prints() {
     let requests = server.requests.lock().unwrap();
     assert!(requests.last().unwrap().1.to_string().contains("step 23"));
 }
-/// A program that adds to `beats.txt` until it is stopped.
+/// A program that adds to `beats.txt` for a minute.
 #[cfg(unix)]
-const BEATS: &str = "sh -c 'while :; do echo x >> beats.txt; sleep 0.1; done'";
+const BEATS: &str = "sh -c 'seq 600 | while read n; do echo x >> beats.txt; sleep 0.1; done'";
 #[cfg(unix)]
 #[test]
 #[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
