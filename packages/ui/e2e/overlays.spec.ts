@@ -128,7 +128,8 @@ test.describe("select", () => {
   test("leaves the button beside it room for its whole label", async ({ gallery }) => {
     const label = button(gallery, "Send").getByText("Send");
     expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-    const [outer, form] = await Promise.all([button(gallery, "Send").boundingBox(), gallery.locator("form").boundingBox()]);
+    const around = gallery.locator("form", { has: button(gallery, "Send") });
+    const [outer, form] = await Promise.all([button(gallery, "Send").boundingBox(), around.boundingBox()]);
     expect(outer!.x + outer!.width).toBeLessThanOrEqual(form!.x + form!.width + 1);
   });
 
@@ -176,6 +177,32 @@ test.describe("popover", () => {
     for (let step = 0; step < 3; step += 1) await gallery.keyboard.press("Tab");
     await expect(button(gallery, "After details")).toBeFocused();
     await expect(details).toHaveCount(0);
+  });
+
+  test("Tab leaves it from its button, wherever focus was when it opened", async ({ gallery }) => {
+    const details = gallery.getByRole("dialog", { name: "Details of the file" });
+    await gallery.getByLabel("Message").focus();
+    // Opened without a press, as a shortcut does, so focus was never on the button.
+    await button(gallery, "Details").evaluate((element: HTMLElement) => element.click());
+    await expect(details.getByLabel("File name")).toBeFocused();
+    await gallery.keyboard.press("Shift+Tab");
+    await expect(button(gallery, "Details")).toBeFocused();
+    for (let step = 0; step < 4; step += 1) await gallery.keyboard.press("Tab");
+    await expect(button(gallery, "After details")).toBeFocused();
+    await expect(details).toHaveCount(0);
+  });
+
+  test("Tab past its end returns to its button when nothing follows that one", async ({ gallery }) => {
+    const more = gallery.getByRole("dialog", { name: "More about the file" });
+    await button(gallery, "Details").press("Enter");
+    await button(gallery, "More").press("Enter");
+    await expect(more.getByRole("button", { name: "Show in folder" })).toBeFocused();
+    await gallery.keyboard.press("Tab");
+    await expect(more).toHaveCount(0);
+    await expect(button(gallery, "More")).toBeFocused();
+    await gallery.keyboard.press("Tab");
+    await expect(button(gallery, "After details")).toBeFocused();
+    await expect(gallery.getByRole("dialog")).toHaveCount(0);
   });
 
   test("follows its button as a list scrolls, and hides while the button is out of view", async ({ gallery }) => {
@@ -243,6 +270,80 @@ test.describe("popover", () => {
     await button(gallery, "Read terms").evaluate((element: HTMLElement) => element.click());
     await expect(gallery.getByRole("dialog", { name: "Terms" })).toBeVisible();
     await expect(gallery.getByRole("listbox")).toHaveCount(0);
+  });
+});
+
+test.describe("model picker in a message form", () => {
+  const search = (page: Page) => page.getByRole("combobox", { name: "Search models" });
+  const trigger = (page: Page) => page.getByRole("button", { name: /^Model: / });
+
+  /**
+   * Presses Enter as a real key does: it carries a carriage return whatever is held with it, which is
+   * what submits a form. `keyboard.press` sends none with Control, Alt or Meta.
+   */
+  async function pressEnter(page: Page, modifiers: number) {
+    const session = await page.context().newCDPSession(page);
+    const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers };
+    await session.send("Input.dispatchKeyEvent", { type: "keyDown", ...key, text: "\r", unmodifiedText: "\r" });
+    await session.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+    await session.detach();
+  }
+
+  for (const [name, modifiers] of Object.entries({ Alt: 1, Control: 2, Meta: 4 })) {
+    test(`Enter held with ${name} in its search keeps the draft`, async ({ gallery }) => {
+      const prompt = gallery.getByLabel("Prompt");
+      await prompt.fill("Half a thought");
+      await trigger(gallery).click();
+      await expect(search(gallery)).toBeFocused();
+      await pressEnter(gallery, modifiers);
+      await gallery.keyboard.press("Escape");
+      await expect(gallery.getByText("Asked: nothing")).toBeVisible();
+      await expect(prompt).toHaveValue("Half a thought");
+    });
+  }
+
+  test("Enter picks the first match and keeps the draft", async ({ gallery }) => {
+    const prompt = gallery.getByLabel("Prompt");
+    await prompt.fill("Half a thought");
+    await trigger(gallery).click();
+    await search(gallery).pressSequentially("pock");
+    await pressEnter(gallery, 0);
+    await expect(search(gallery)).toHaveCount(0);
+    await expect(trigger(gallery)).toHaveAccessibleName(/Pocket/);
+    await expect(trigger(gallery)).toBeFocused();
+    await expect(gallery.getByText("Asked: nothing")).toBeVisible();
+    await expect(prompt).toHaveValue("Half a thought");
+  });
+
+  test("Escape closes it, with and without a search, and returns to its button", async ({ gallery }) => {
+    for (const text of ["", "st"]) {
+      await trigger(gallery).press("Enter");
+      await expect(search(gallery)).toBeFocused();
+      await gallery.keyboard.type(text);
+      await gallery.keyboard.press("Escape");
+      await expect(search(gallery)).toHaveCount(0);
+      await expect(trigger(gallery)).toBeFocused();
+    }
+  });
+
+  test("opened from the draft, Tab goes through it and on from its button", async ({ gallery }) => {
+    const picker = gallery.getByRole("dialog", { name: "Choose a model" });
+    await gallery.getByLabel("Prompt").fill("Half a thought");
+    await gallery.keyboard.press("F4");
+    await expect(search(gallery)).toBeFocused();
+    await gallery.keyboard.press("Tab");
+    await expect(picker.getByRole("option", { name: /^Swift/ }).getByRole("button")).toBeFocused();
+    await gallery.keyboard.press("Tab");
+    await expect(button(gallery, "Ask")).toBeFocused();
+    await expect(picker).toHaveCount(0);
+  });
+
+  test("Tab leaves its search when nothing else in it takes focus", async ({ gallery }) => {
+    await trigger(gallery).press("Enter");
+    await search(gallery).fill("no such model");
+    await gallery.keyboard.press("Tab");
+    await expect(search(gallery)).toHaveCount(0);
+    await expect(button(gallery, "Notify")).toBeFocused();
   });
 });
 
@@ -360,6 +461,21 @@ test.describe("dialog", () => {
     await dialog.getByRole("heading", { name: "Compare" }).click();
     await expect(filter).toHaveCount(0);
     await expect(dialog).toBeVisible();
+  });
+
+  test("Tab goes through a popover inside and on to the rest of the dialog", async ({ gallery }) => {
+    await button(gallery, "Compare").click();
+    const filter = gallery.getByRole("dialog", { name: "Filter the comparison" });
+    await button(gallery, "Filter").press("Enter");
+    await expect(filter.getByLabel("Contains")).toBeFocused();
+    await gallery.keyboard.press("Shift+Tab");
+    await expect(button(gallery, "Filter")).toBeFocused();
+    await gallery.keyboard.press("Tab");
+    await expect(filter.getByLabel("Contains")).toBeFocused();
+    await gallery.keyboard.press("Tab");
+    await expect(button(gallery, "Close dialog")).toBeFocused();
+    await expect(filter).toHaveCount(0);
+    await expect(gallery.getByRole("dialog", { name: "Compare" })).toBeVisible();
   });
 
   test("opened from a menu, it returns to the menu's button", async ({ gallery }) => {

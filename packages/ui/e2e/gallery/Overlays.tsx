@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ImageLightbox } from "../../src/components/attachments";
+import { Composer } from "../../src/components/composer";
+import { ModelPicker, ModelPickerTrigger, type ModelPickerModel, type ModelPickerProvider } from "../../src/components/ModelPicker";
 import {
   AlertDialog,
   CommandMenu,
@@ -52,6 +54,16 @@ const MODELS = [
   { value: "local", label: "Local, runs on this computer" },
 ];
 const COUNTRIES = Array.from({ length: 40 }, (_, index) => ({ value: String(index), label: `Choice ${index + 1}` }));
+
+const PROVIDERS: readonly ModelPickerProvider[] = [
+  { id: "cloud", name: "Example Cloud", brand: "example", status: "ready" },
+  { id: "drive", name: "Local models", brand: "local", status: "ready", kind: "local" },
+];
+const PICKABLE: readonly ModelPickerModel[] = [
+  { key: "cloud/swift", providerId: "cloud", name: "Swift" },
+  { key: "cloud/steady", providerId: "cloud", name: "Steady" },
+  { key: "drive/pocket", providerId: "drive", name: "Pocket" },
+];
 
 const COMMANDS: readonly CommandMenuItem[] = [
   { id: "export", title: "Export conversation", description: "Not available while a reply is running", disabled: true, badge: "Chat" },
@@ -204,6 +216,63 @@ function Details() {
       </Stack>
       <Layers />
       <InScroller />
+    </Section>
+  );
+}
+
+/** The model picker of a message form: nothing pressed in the picker may send the draft. */
+function Composing() {
+  const [draft, setDraft] = useState("");
+  const [sent, setSent] = useState("nothing");
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("cloud/swift");
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const model = PICKABLE.find(({ key }) => key === value);
+  // Opens it with focus still in the draft, as the app's shortcut does.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "F4") setOpen(true);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+  return (
+    <Section title="Message form">
+      <Composer
+        label="Prompt"
+        submitLabel="Ask"
+        value={draft}
+        onValueChange={setDraft}
+        onSubmit={(text) => {
+          setSent(text);
+          setDraft("");
+        }}
+        toolbarEnd={
+          <>
+            <ModelPickerTrigger
+              ref={anchorRef}
+              provider={PROVIDERS.find(({ id }) => id === model?.providerId)}
+              model={model}
+              open={open}
+              onToggle={() => setOpen(!open)}
+            />
+            <ModelPicker
+              open={open}
+              onOpenChange={setOpen}
+              anchorRef={anchorRef}
+              providers={PROVIDERS}
+              models={PICKABLE}
+              value={value}
+              onValueChange={setValue}
+              favorites={new Set()}
+              onToggleFavorite={() => {}}
+            />
+          </>
+        }
+      />
+      <Text tone="muted">
+        Asked: {sent}
+      </Text>
     </Section>
   );
 }
@@ -520,6 +589,7 @@ export function Overlays() {
         <Dialogs />
         <Deleting />
         <Searching />
+        <Composing />
         <Notifying />
       </Grid>
     </ToastProvider>

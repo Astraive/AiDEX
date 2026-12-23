@@ -83,7 +83,7 @@ export type CommandMenuProps = {
   placement?: PopoverPlacement;
   /** Size the menu to the anchor's width (default true). */
   matchAnchorWidth?: boolean;
-  /** Portal target; pass the open `<dialog>` when the field is inside a modal. */
+  /** Element to render the menu into; by default it stays where it is used, also in a dialog. */
   container?: HTMLElement | null;
   className?: string;
 };

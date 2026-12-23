@@ -1,9 +1,10 @@
 "use client";
 
 import { cn } from "cn";
-import { useEffect, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Popover as BasePopover, PopoverContent } from "#components/ui/popover";
 import { inNotifications, LAYER_ATTRIBUTE } from "./openLayers";
+import { tabbableAfter, tabbablesIn } from "./tabbable";
 
 export type PopoverPlacement = "bottom-start" | "bottom-end" | "top-start" | "top-end";
 
@@ -32,8 +33,9 @@ export type PopoverProps = {
   /** Sizes the popover to the anchor's width, e.g. a suggestion list under a composer. */
   matchAnchorWidth?: boolean;
   /**
-   * Renders the popover into this element. By default it stays where it is in the page, so Tab reaches
-   * it after what comes before it, and it is shown above everything either way.
+   * Element to render the popover into. By default that is `document.body`, so its fields never belong to
+   * a form around the anchor, which Enter in one of them would submit; Tab still reaches it right after
+   * its anchor. One that focus never enters (`autoFocus={false}`) stays where it is used.
    */
   container?: HTMLElement | null;
   /** Id of the popover surface, e.g. for the trigger's `aria-controls`. */
@@ -65,6 +67,22 @@ function useAnchorHidden(open: boolean, anchorRef: RefObject<HTMLElement | null>
   return hidden;
 }
 
+/** Tab from the anchor goes into the open popover, which is elsewhere in the page. */
+function useTabFromAnchor(active: boolean, anchorRef: RefObject<HTMLElement | null>, contentRef: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const anchor = anchorRef.current;
+    if (!active || !anchor) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const content = contentRef.current;
+      if (event.key !== "Tab" || event.shiftKey || event.defaultPrevented || event.target !== anchor || !content) return;
+      event.preventDefault();
+      (tabbablesIn(content)[0] ?? content).focus({ preventScroll: true });
+    };
+    anchor.addEventListener("keydown", onKeyDown);
+    return () => anchor.removeEventListener("keydown", onKeyDown);
+  }, [active, anchorRef, contentRef]);
+}
+
 /**
  * Non-modal floating surface anchored to an element. It shows above everything, flips to stay on
  * screen, follows the anchor as it moves and hides while the anchor is out of view. It moves focus
@@ -92,7 +110,27 @@ export function Popover({
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const anchorHidden = useAnchorHidden(open && mounted, anchorRef);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useTabFromAnchor(open && mounted && autoFocus, anchorRef, contentRef);
   if (!mounted) return null;
+
+  // Tab past either end leaves the popover as if it sat right after its anchor. UI SDK goes by what had
+  // focus before, which is not the anchor when a shortcut or a press in WebKit opened the popover.
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const [content, anchor, from] = [event.currentTarget, anchorRef.current, event.target as HTMLElement];
+    if (event.key !== "Tab" || event.defaultPrevented || !autoFocus || !anchor || !content.contains(from)) return;
+    const stops = tabbablesIn(content);
+    if (event.shiftKey ? from !== content && from !== stops[0] : stops.length > 0 && from !== stops.at(-1)) return;
+    event.preventDefault();
+    if (event.shiftKey) anchor.focus({ preventScroll: true });
+    else {
+      const next = tabbableAfter(anchor, content);
+      // With nothing after the anchor, closing returns focus to it.
+      if (next) next.focus();
+      else onOpenChange(false);
+    }
+  };
+
   const [side, align] = placement.split("-") as ["top" | "bottom", "start" | "end"];
   return (
     <BasePopover
@@ -117,12 +155,14 @@ export function Popover({
         render={({ "aria-labelledby": _trigger, ...part }) => (
           <div {...part} role={role} aria-label={label} aria-labelledby={labelledBy} />
         )}
+        ref={contentRef}
         id={id}
+        onKeyDown={onKeyDown}
         side={side}
         align={align}
         sideOffset={offset}
         anchor={anchorRef.current}
-        container={container}
+        container={container ?? (autoFocus ? document.body : undefined)}
         initialFocus={autoFocus ? (initialFocusRef ? () => initialFocusRef.current : "auto") : "none"}
         finalFocus={autoFocus ? () => anchorRef.current : "none"}
         style={SIZES}
