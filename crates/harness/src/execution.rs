@@ -63,6 +63,25 @@ impl NativeEngine {
             Ok(())
         })
     }
+    /// The whole result of the call `call_id` of a run: for a workspace tool
+    /// the output it produced, not the view of it a model reads.
+    pub fn tool_output(&self, run_id: &str, call_id: &str) -> Result<String, String> {
+        let run = self.store.run(run_id)?;
+        let stored = run
+            .transcript
+            .iter()
+            .rev()
+            .find(|m| m.tool_call_id.as_deref() == Some(call_id))
+            .ok_or("tool result not found")?;
+        // A provider may repeat call ids across turns: take the output whose
+        // model view is the latest result.
+        let full = run.tool_outputs.iter().rev().find(|record| {
+            record.call_id == call_id
+                && crate::tool_view::model_tool_result(&record.output).as_deref()
+                    == Some(stored.content.as_str())
+        });
+        Ok(full.map_or_else(|| stored.content.clone(), |record| record.output.clone()))
+    }
     /// Park the run until the user decides on `request`.
     ///
     /// The run keeps its live entry until its thread ends, marked no longer
