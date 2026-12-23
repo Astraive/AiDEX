@@ -1,0 +1,180 @@
+// One tool call as a message part, from what is saved of it and what its run says while it works.
+import type { DynamicToolUIPart } from "ai";
+import type { Approval, Message, ToolCall } from "../dto/sessions";
+import { UNKNOWN_TOOL, type CallState, type ToolDetails } from "./messages";
+
+/** A call in a saved answer, with its result and the request made for it. */
+export type SavedCall = {
+  id: string;
+  /** The message that made the call, and the call's place in it. */
+  index: number;
+  position: number;
+  call?: ToolCall;
+  result?: Message;
+  approval?: Approval;
+};
+
+/** What the events of a run said about one call. */
+export type FollowedCall = {
+  state: CallState;
+  duration_ms?: number;
+  tool_id?: string;
+  /** Why it failed, without the private part. */
+  message?: string;
+  arguments?: LiveDetail;
+  output?: LiveDetail;
+  result?: LiveDetail;
+};
+/** The whole text each time, unless the sender left some of it out. */
+type LiveDetail = { text: string; truncated: boolean };
+
+export const hasEnded = (state: CallState): boolean => state !== "requested" && state !== "running";
+/** The live text that stands for the output: what the call came to, once it ended. */
+const liveOutput = ({ state, output, result }: FollowedCall): LiveDetail | undefined =>
+  hasEnded(state) ? (result ?? output) : output;
+
+const DENIED = "Tool execution denied by user.";
+/** Results the harness writes in place of a tool's output (crates/harness/src/execution.rs). */
+const FAILURES = [
+  "Tool refused:",
+  "Tool failed:",
+  "The MCP tool reported an error:",
+  "Tool execution did not complete successfully.",
+  "Tool interrupted or approval expired",
+];
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The arguments as an object; as text while they are cut off or not valid. */
+const inputOf = (text: string): unknown => parseJson(text) ?? text;
+
+function outcomeOf(result: string): "output-available" | "output-error" | "output-denied" {
+  const text = result.trimStart();
+  if (text.startsWith(DENIED)) return "output-denied";
+  if (FAILURES.some((failure) => text.startsWith(failure))) return "output-error";
+  const value = text.startsWith("{") ? (parseJson(text) as { is_error?: unknown }) : undefined;
+  return value?.is_error === true ? "output-error" : "output-available";
+}
+
+const answers: Record<Approval["status"], { approved: boolean; reason?: string } | undefined> = {
+  pending: undefined,
+  approved: { approved: true },
+  denied: { approved: false },
+  expired: { approved: false, reason: "expired" },
+};
+/** The request as a part shows it, with the saved record and the answer it got. */
+const requestOf = (approval: Approval) => ({
+  id: approval.id,
+  descriptor: approval,
+  ...answers[approval.status],
+});
+
+/** A part's state with the fields only that state has. */
+type State = { state: DynamicToolUIPart["state"]; output?: unknown; errorText?: string; preliminary?: true };
+
+function ended(outcome: ReturnType<typeof outcomeOf>, text: string): State {
+  if (outcome === "output-available") return { state: outcome, output: text };
+  return outcome === "output-error" ? { state: outcome, errorText: text } : { state: outcome };
+}
+
+function stateOf(
+  { result, approval }: Pick<SavedCall, "result" | "approval">,
+  followed: FollowedCall | undefined,
+  saved: boolean,
+): State {
+  if (result) return ended(outcomeOf(result.content), result.content);
+  // A saved call has ended once its result is saved. The calls of another program never are.
+  if (!saved && followed?.state === "completed")
+    return ended("output-available", liveOutput(followed)?.text ?? "");
+  if (!saved && followed?.state === "failed")
+    return ended("output-error", followed.result?.text ?? followed.message ?? "");
+  if (!saved && followed?.state === "denied") return ended("output-denied", "");
+  if (followed?.output !== undefined)
+    return { ...ended("output-available", followed.output.text), preliminary: true };
+  if (!approval) return { state: "input-available" };
+  return { state: approval.status === "pending" ? "approval-requested" : "approval-responded" };
+}
+
+function partOf(
+  id: string,
+  toolName: string,
+  input: unknown,
+  { state, ...fields }: State,
+  details: ToolDetails,
+  approval?: Approval,
+): DynamicToolUIPart {
+  return {
+    type: "dynamic-tool",
+    toolCallId: id,
+    toolName,
+    // The daemon runs the tool: nothing here has to.
+    providerExecuted: true,
+    toolMetadata: details,
+    input,
+    state,
+    ...fields,
+    ...(approval ? { approval: requestOf(approval) } : {}),
+  } as DynamicToolUIPart;
+}
+
+/** `output`: the live text the part shows as its output. */
+function detailsOf(followed: FollowedCall | undefined, output?: LiveDetail): ToolDetails {
+  if (!followed) return {};
+  const { state, duration_ms } = followed;
+  return {
+    progress: { state, ...(duration_ms === undefined ? {} : { duration_ms }) },
+    ...(output?.truncated ? { output_truncated: true } : {}),
+  };
+}
+
+/** The part of a call the conversation holds. */
+export function savedCallPart(saved: SavedCall, followed?: FollowedCall): DynamicToolUIPart {
+  const { id, index, position, call, result, approval } = saved;
+  const cut = !call || call.arguments_truncated;
+  const text = cut ? (followed?.arguments?.text ?? call?.arguments ?? "") : call.arguments;
+  const details = detailsOf(followed, result ? undefined : followed?.output);
+  if (call)
+    details.arguments = {
+      index,
+      position,
+      bytes: call.arguments_bytes,
+      truncated: call.arguments_truncated,
+    };
+  if (result)
+    details.result = {
+      index: result.original_index,
+      bytes: result.content_bytes,
+      truncated: result.content_truncated,
+    };
+  const state = stateOf(saved, followed, true);
+  return partOf(id, call?.name ?? UNKNOWN_TOOL, inputOf(text), state, details, approval);
+}
+
+/** A tool id the harness made from a name it did not pass on (crates/harness/src/runtimes.rs). */
+const HASHED = /^tool_[0-9a-f]{16,}$/;
+
+/** The part of a call another program ran: the conversation holds no record of it. */
+export function followedCallPart(id: string, followed: FollowedCall): DynamicToolUIPart {
+  const { tool_id, arguments: input } = followed;
+  const name = !tool_id || HASHED.test(tool_id) ? UNKNOWN_TOOL : tool_id;
+  return partOf(
+    id,
+    name,
+    input === undefined ? null : inputOf(input.text),
+    stateOf({}, followed, false),
+    detailsOf(followed, liveOutput(followed)),
+  );
+}
+
+/** A request that belongs to no call shown, as a call of its own. */
+export function approvalPart(approval: Approval): DynamicToolUIPart {
+  const { id, tool_name, arguments: input, status } = approval;
+  const state = status === "pending" ? "approval-requested" : "approval-responded";
+  return partOf(`approval:${id}`, tool_name, input, { state }, {}, approval);
+}
