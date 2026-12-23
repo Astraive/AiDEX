@@ -12,10 +12,11 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
+use aidex_core::EntityId;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use win32job::{ExtendedLimitInfo, Job};
 
-use super::WATCHDOG_INTERVAL;
+use super::{Reach, WATCHDOG_INTERVAL};
 use crate::{
     BackendCapabilities, BackendKind, Capability, Enforcement, EnforcementPlan, HelperStatus,
     Mount, Requirement, SandboxError, helper::protocol::HelperPlan,
@@ -111,7 +112,7 @@ pub(crate) fn check_program(_plan: &EnforcementPlan, _program: &Path) -> Result<
     Ok(())
 }
 
-pub(crate) fn configure(command: &mut Command) {
+pub(crate) fn configure(command: &mut Command, _id: &EntityId) {
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
@@ -122,7 +123,7 @@ pub(crate) fn configure(command: &mut Command) {
 /// with the tree. A program the user goes on using (a browser a CLI opens for a sign-in)
 /// must therefore not be started inside a tree; the official runtime login asks the CLI
 /// for its authorization page and the client opens it outside.
-pub(crate) fn contain(child: &Child) -> Result<TreeHandle, SandboxError> {
+pub(crate) fn contain(child: &Child, _id: &EntityId) -> Result<TreeHandle, SandboxError> {
     let mut info = ExtendedLimitInfo::new();
     info.limit_kill_on_job_close();
     let job = Job::create_with_limit_info(&info)
@@ -142,8 +143,9 @@ pub(crate) struct TreeHandle {
 }
 
 impl TreeHandle {
-    /// Terminate every job member by closing the job (KILL_ON_JOB_CLOSE).
-    pub(crate) fn kill(&self) -> Result<(), SandboxError> {
+    /// Terminate every job member by closing the job (KILL_ON_JOB_CLOSE). No process can
+    /// leave the job, so every reach is the whole tree.
+    pub(crate) fn kill(&self, _reach: Reach) -> Result<(), SandboxError> {
         let job = self
             .job
             .lock()
