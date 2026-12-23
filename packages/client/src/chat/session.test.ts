@@ -6,7 +6,7 @@ import { commandCall } from "../testing/desktop/approvalRecords";
 import { call } from "../testing/desktop/nativeView";
 import { toMessages } from "./history";
 import { approvalOf, toolDetails } from "./messages";
-import { openChats, outline, settle, textOf, toolsOf, until, wait } from "./openChats";
+import { assertEmpty, openChats, outline, settle, textOf, toolsOf, until, wait } from "./openChats";
 import type { ChatSession } from "./session";
 
 const free = (id: string, name: string, args: unknown = {}) => ({ call: call(id, name, args) });
@@ -528,15 +528,11 @@ describe("a vault that locks while an answer is written", () => {
     script.stream(run, " text");
     host.lockVault();
     await answered;
-    for (const { state, chat } of [session, other]) {
-      assert.deepEqual(state, { ...state, phase: "locked", conversation: undefined });
-      assert.deepEqual(chat.messages, []);
-      assert.notEqual(chat.status, "streaming");
-    }
+    [session, other].forEach(assertEmpty);
     const { length } = host.calls;
     script.stream(run, " more");
     await settle();
-    assert.deepEqual(session.chat.messages, []);
+    assertEmpty(session);
     assert.deepEqual(host.calls.slice(length), []);
     await assert.rejects(session.send("Still there?"), /locked/);
     await session.reconnect();
@@ -566,9 +562,7 @@ describe("a vault that locks while an answer is written", () => {
       assert.equal(session.state.phase, "locked");
       assert.ok(host.calls.slice(length).includes(method));
       await settle();
-      assert.deepEqual(session.chat.messages, []);
-      assert.equal(session.state.conversation, undefined);
-      assert.equal(session.state.unsent, undefined);
+      assertEmpty(session);
       await assert.rejects(session.stop(), /locked/);
     }
   });

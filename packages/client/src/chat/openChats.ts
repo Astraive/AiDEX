@@ -16,6 +16,7 @@ import type { DesktopScenario } from "../testing/desktop/options";
 import type { ChatDaemon } from "./daemon";
 import type { AidexMessage, AidexPart } from "./messages";
 import { createChatRegistry } from "./registry";
+import type { ChatSession } from "./session";
 
 /** Everything that changes what the daemon does. Reading and following a conversation do not. */
 const ACTS = /^(message\.send|agent\.start|run\.(cancel|resume)|approval\.respond)$/;
@@ -130,6 +131,24 @@ export async function until(isSo: () => unknown, what = "it happens"): Promise<v
 
 /** Long enough for a chat to do anything it would do by itself. */
 export const settle = () => wait(250);
+
+/** Nothing of the conversation is left to read, after the vault locked. */
+export function assertEmpty({ chat, state }: ChatSession): void {
+  assert.deepEqual(chat.messages, []);
+  assert.equal(chat.error, undefined);
+  assert.equal(chat.status, "ready");
+  assert.deepEqual(
+    { ...state, conversation: state.conversation, unsent: state.unsent, error: state.error },
+    {
+      phase: "locked",
+      older: "none",
+      isFollowing: false,
+      conversation: undefined,
+      unsent: undefined,
+      error: undefined,
+    },
+  );
+}
 
 export const textOf = (message: AidexMessage | undefined): string =>
   (message?.parts ?? []).map((part) => (part.type === "text" ? part.text : "")).join("");

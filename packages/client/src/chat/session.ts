@@ -351,12 +351,15 @@ export class ChatSession {
     this.#older = [];
     const nothing = { conversation: undefined, unsent: undefined, error: undefined };
     this.#set({ ...INITIAL, ...nothing, phase: "locked" });
+    const empty = () => {
+      this.chat.messages = [];
+      // Why a run failed is as private as what it wrote.
+      this.chat.clearError();
+    };
     // Stopped first: a chunk that is on its way must not bring the answer back.
     const stopped = this.chat.stop();
-    this.chat.messages = [];
-    void stopped.then(() => {
-      this.chat.messages = [];
-    });
+    empty();
+    void stopped.then(empty);
   }
 
   /** Let go of the conversation. */

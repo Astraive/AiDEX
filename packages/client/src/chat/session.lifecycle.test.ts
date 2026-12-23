@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { commandCall } from "../testing/desktop/approvalRecords";
 import {
+  assertEmpty,
   interposed,
   openChats,
   openDaemon,
@@ -237,9 +238,7 @@ describe("sending", () => {
     await until(() => session.state.phase === "ready");
     await session.send("Go on");
     await settle();
-    assert.equal(session.state.phase, "locked");
-    assert.deepEqual(session.chat.messages, []);
-    assert.equal(session.state.unsent, undefined);
+    assertEmpty(session);
   });
 });
 

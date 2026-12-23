@@ -2,17 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { message } from "../testing/desktop/nativeView";
 import { withTexts, type ChatDaemon } from "./daemon";
-import { interposed, openChats, settle, textOf, until } from "./openChats";
+import { assertEmpty, interposed, openChats, settle, textOf, until } from "./openChats";
 import { vaultLocked } from "./runFollower";
 import type { ChatSession } from "./session";
-
-const isEmpty = ({ chat, state }: ChatSession) => {
-  assert.equal(state.phase, "locked");
-  assert.deepEqual(chat.messages, []);
-  assert.equal(state.conversation, undefined);
-  assert.equal(state.unsent, undefined);
-  assert.equal(state.isFollowing, false);
-};
 
 describe("a vault that locked while nothing was heard", () => {
   /** `at`: the call before which the connection is lost and the vault locks. */
@@ -39,7 +31,7 @@ describe("a vault that locked while nothing was heard", () => {
     arm();
     await session.load();
     await settle();
-    isEmpty(session);
+    assertEmpty(session);
   });
 
   it("ends the reading of long texts, which any other failure leaves as excerpts", async () => {
@@ -69,7 +61,7 @@ describe("a vault that locked while nothing was heard", () => {
     const answered = session.send("Go on");
     await session.chat.stop();
     await answered;
-    isEmpty(session);
+    assertEmpty(session);
   });
 
   it("is locked for every chat once one of them is told", async () => {
@@ -88,7 +80,7 @@ describe("a vault that locked while nothing was heard", () => {
         assert.ok(chat.messages.length);
       }
       await act(sessions[0]).catch((error) => assert.match(String(error), /locked/));
-      sessions.forEach(isEmpty);
+      sessions.forEach(assertEmpty);
     }
   });
 
@@ -104,7 +96,9 @@ describe("a vault that locked while nothing was heard", () => {
     const old = registry.open("session_AGENT");
     await until(() => old.chat.status === "streaming");
     host.lockVault();
-    isEmpty(old);
+    assert.deepEqual(old.chat.messages, []);
+    await until(() => old.chat.status === "ready");
+    assertEmpty(old);
     await daemon.call("vault.unlock", { passphrase: "correct horse" });
     const next = registry.open("session_AGENT");
     assert.notEqual(next, old);
@@ -119,5 +113,72 @@ describe("a vault that locked while nothing was heard", () => {
     assert.equal(next.state.phase, "ready");
     assert.equal(next.state.conversation, conversation);
     assert.ok(textOf(next.chat.messages[0]));
+  });
+});
+
+describe("a chat that says what went wrong when the vault locks", () => {
+  type Chats = ReturnType<typeof openChats>;
+  /** What tells the chats that the vault is locked. */
+  const locks: [string, (chats: Chats) => void][] = [
+    ["an event", ({ host }) => host.lockVault()],
+    ["the app", ({ registry }) => registry.lock()],
+  ];
+
+  /** A chat with the answer to a message that was just sent. */
+  async function sent() {
+    const chats = openChats();
+    const session = chats.registry.open("session_CHAT");
+    await until(() => session.state.phase === "ready");
+    const answered = session.send("Go on");
+    await until(() => session.chat.lastMessage?.role === "assistant");
+    return { ...chats, session, answered, run: session.chat.lastMessage?.id as string };
+  }
+
+  for (const [teller, lock] of locks) {
+    it(`takes the error of a failed run with it, told by ${teller}`, async () => {
+      const chats = await sent();
+      const { session, script, run, answered } = chats;
+      script.finish(run, { status: "failed", error: "project Falcon is over its quota" });
+      await answered;
+      assert.equal(session.chat.error?.message, "project Falcon is over its quota");
+      lock(chats);
+      assertEmpty(session);
+      await settle();
+      assertEmpty(session);
+    });
+
+    it(`takes the error of a run that fails just then with it, told by ${teller}`, async () => {
+      const chats = await sent();
+      const { session, script, run, answered } = chats;
+      const seen: unknown[] = [];
+      session.chat["~registerErrorCallback"](() => seen.push(session.chat.error));
+      script.finish(run, { status: "failed", error: "project Falcon is over its quota" });
+      lock(chats);
+      await answered;
+      await settle();
+      assertEmpty(session);
+      assert.deepEqual(seen.filter(Boolean), []);
+    });
+  }
+
+  it("takes a refused message and a conversation that could not be read with it", async () => {
+    let isBroken = false;
+    const chats = interposed((method) => {
+      if (isBroken && /^(message\.send|conversation\.get)$/.test(method))
+        throw new Error(`${method} of project Falcon was refused`);
+    });
+    const { registry } = chats;
+    const session = registry.open("session_CHAT");
+    await until(() => session.state.phase === "ready");
+    isBroken = true;
+    await session.send("Go on");
+    assert.match(session.chat.error?.message ?? "", /Falcon/);
+    assert.equal(textOf(session.state.unsent), "Go on");
+    const unread = registry.open("session_PLAN");
+    await until(() => unread.state.phase === "failed");
+    registry.lock();
+    [session, unread].forEach(assertEmpty);
+    await settle();
+    [session, unread].forEach(assertEmpty);
   });
 });
