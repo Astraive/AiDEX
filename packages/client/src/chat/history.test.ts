@@ -120,6 +120,38 @@ describe("a saved conversation", () => {
     );
   });
 
+  it("tells the requests of two edits apart by what they change", () => {
+    const edit = (path: string, more = {}) => ({ path, edits: [{ old: "1", new: "2", ...more }] });
+    // Defaults are added to each edit, too.
+    const request = (id: string, path: string) =>
+      approval(id, "run_1", "fs_patch", edit(path, { expected_occurrences: null }), null);
+    const calls = [call("t1", "fs_patch", edit("a.ts")), call("t2", "fs_patch", edit("b.ts"))];
+    const [, answer] = toMessages(
+      saved(
+        [
+          message(0, "user", "Fix both"),
+          message(1, "assistant", "", { calls }),
+          message(2, "tool", "Patched a.ts", { answers: "t1" }),
+          message(3, "tool", "Tool execution denied by user.", { answers: "t2" }),
+        ],
+        {
+          runs: [run("run_1", session, "completed", 1, { message_index: 0 })],
+          approvals: [
+            { ...request("a2", "b.ts"), status: "denied" },
+            { ...request("a1", "a.ts"), status: "approved" },
+          ],
+        },
+      ),
+    );
+    assert.deepEqual(
+      toolsOf(answer).map((part) => [part.toolCallId, part.state, approvalOf(part)?.id]),
+      [
+        ["t1", "output-available", "a1"],
+        ["t2", "output-denied", "a2"],
+      ],
+    );
+  });
+
   it("shows a request on its own when no call is known for it", () => {
     const pending = approval("a1", "run_1", "bash", { command: "ls" }, null);
     const [, answer] = toMessages(

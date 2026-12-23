@@ -89,6 +89,8 @@ function stateOf(
   saved: boolean,
 ): State {
   if (result) return ended(outcomeOf(result.content), result.content);
+  // Nothing a call said hides that its run waits for an answer.
+  if (approval?.status === "pending") return { state: "approval-requested" };
   // A saved call has ended once its result is saved. The calls of another program never are.
   if (!saved && followed?.state === "completed")
     return ended("output-available", liveOutput(followed)?.text ?? "");
@@ -97,8 +99,7 @@ function stateOf(
   if (!saved && followed?.state === "denied") return ended("output-denied", "");
   if (followed?.output !== undefined)
     return { ...ended("output-available", followed.output.text), preliminary: true };
-  if (!approval) return { state: "input-available" };
-  return { state: approval.status === "pending" ? "approval-requested" : "approval-responded" };
+  return { state: approval ? "approval-responded" : "input-available" };
 }
 
 function partOf(
@@ -159,16 +160,21 @@ export function savedCallPart(saved: SavedCall, followed?: FollowedCall): Dynami
 /** A tool id the harness made from a name it did not pass on (crates/harness/src/runtimes.rs). */
 const HASHED = /^tool_[0-9a-f]{16,}$/;
 
-/** The part of a call another program ran: the conversation holds no record of it. */
-export function followedCallPart(id: string, followed: FollowedCall): DynamicToolUIPart {
+/** The part of a call another program ran: the conversation holds only the request made for it. */
+export function followedCallPart(
+  id: string,
+  followed: FollowedCall,
+  approval?: Approval,
+): DynamicToolUIPart {
   const { tool_id, arguments: input } = followed;
-  const name = !tool_id || HASHED.test(tool_id) ? UNKNOWN_TOOL : tool_id;
+  const name = !tool_id || HASHED.test(tool_id) ? (approval?.tool_name ?? UNKNOWN_TOOL) : tool_id;
   return partOf(
     id,
     name,
-    input === undefined ? null : inputOf(input.text),
-    stateOf({}, followed, false),
+    input === undefined ? (approval?.arguments ?? null) : inputOf(input.text),
+    stateOf({ approval }, followed, false),
     detailsOf(followed, liveOutput(followed)),
+    approval,
   );
 }
 

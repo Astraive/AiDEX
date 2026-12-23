@@ -10,36 +10,50 @@ export type SavedItem =
   | { kind: "call"; saved: SavedCall }
   | { kind: "approval"; approval: Approval };
 
-/** Whether every argument the model gave is in the request, which also has the defaults. */
-function isRequestOf(approval: Approval, call: ToolCall): boolean {
-  if (approval.tool_name !== call.name) return false;
-  if (approval.arguments_truncated || call.arguments_truncated) return false;
-  const asked = approval.arguments as Record<string, unknown> | null;
-  try {
-    const given = JSON.parse(call.arguments) as Record<string, unknown>;
-    return Object.entries(given).every(
-      ([key, value]) => JSON.stringify(asked?.[key]) === JSON.stringify(value),
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Whether `asked` has everything `given` says. The daemon adds the defaults and changes nothing. */
+function holds(asked: unknown, given: unknown): boolean {
+  if (Array.isArray(given))
+    return (
+      Array.isArray(asked) &&
+      asked.length === given.length &&
+      given.every((value, at) => holds(asked[at], value))
     );
+  if (isRecord(given))
+    return isRecord(asked) && Object.entries(given).every(([key, value]) => holds(asked[key], value));
+  return (asked ?? null) === given;
+}
+
+/** Whether a request is for what a call does. `undefined`: not all of the arguments are known. */
+function isFor(approval: Approval, call: ToolCall | undefined): boolean | undefined {
+  if (!call) return undefined;
+  if (approval.tool_name !== call.name) return false;
+  if (approval.arguments_truncated || call.arguments_truncated) return undefined;
+  try {
+    return holds(approval.arguments, JSON.parse(call.arguments));
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 /**
- * The call a request was made for. The request does not name it: a run handles its calls in order
- * and waits on the first without a result, so that one has the open request. An answered request
- * belongs to the first call with the same arguments, or, when those were cut, to the only call of
- * its tool.
+ * The call a request was made for, when no event named it. A run handles its calls in order and
+ * waits on the first without a result, so that one has the open request, unless it does something
+ * else than what was asked. An answered request belongs to the first call with the same arguments,
+ * or, when those were cut, to the only call it can be for.
  */
 function callOf(approval: Approval, calls: readonly SavedCall[]): SavedCall | undefined {
   if (approval.status === "pending") {
-    const open = calls.find(({ result }) => !result);
-    return open?.call?.name === approval.tool_name ? open : undefined;
+    const open = calls.filter((saved) => !saved.result && !saved.approval);
+    if (open.length && isFor(approval, open[0].call) !== false) return open[0];
+    return open.find(({ call }) => isFor(approval, call));
   }
-  const same = calls.find((saved) => !saved.approval && saved.call && isRequestOf(approval, saved.call));
+  const same = calls.find((saved) => !saved.approval && isFor(approval, saved.call));
   if (same) return same;
-  const named = calls.filter(({ call }) => !call || call.name === approval.tool_name);
-  return named.length === 1 && named[0].call && !named[0].approval ? named[0] : undefined;
+  const [only, ...others] = calls.filter(({ call }) => isFor(approval, call) !== false);
+  return only?.call && !only.approval && !others.length ? only : undefined;
 }
 
 /** Gives each call the request made for it, and returns the requests that belong to none. */
@@ -49,9 +63,15 @@ function matchApprovals(
   known: ReadonlyMap<string, string>,
 ): Approval[] {
   const unmatched: Approval[] = [];
-  for (const approval of approvals) {
+  // Those whose call is known come first: no other request can be for it.
+  const isKnown = ({ id }: Approval) => known.has(id);
+  const sorted = [...approvals.filter(isKnown), ...approvals.filter((one) => !isKnown(one))];
+  for (const approval of sorted) {
     const id = known.get(approval.id);
-    const match = id === undefined ? callOf(approval, calls) : calls.find((saved) => saved.id === id);
+    // Never shown on a call that does something else than what is asked for.
+    const match = isKnown(approval)
+      ? calls.find((saved) => saved.id === id && isFor(approval, saved.call) !== false)
+      : callOf(approval, calls);
     if (match) match.approval = approval;
     else unmatched.push(approval);
   }

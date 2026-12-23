@@ -58,7 +58,7 @@ export class RunModel {
   /** The calls in `#items`. */
   #calls: SavedCall[] = [];
   readonly #approvals = new Map<string, Approval>();
-  /** The call each request was made for, by their ids. */
+  /** The saved id of the call each request was made for: as its events say, or else as it was found. */
   readonly #asked = new Map<string, string>();
   #text: LiveText;
   #end?: RunEnd;
@@ -74,7 +74,7 @@ export class RunModel {
   readonly #taken = new Set<string>();
   /** Tool events so far: reasoning on either side of one is not one thought. */
   #tools = 0;
-  /** Calls whose part changes only with an event, kept so that text alone costs little. */
+  /** The parts of calls, which change only with an event or a read: text alone costs little. */
   readonly #parts = new Map<string, AidexPart>();
   readonly #isNew: boolean;
 
@@ -293,8 +293,13 @@ export class RunModel {
       case "approval.denied":
       case "approval.revoked":
       case "approval.expired":
-      case "approval.cancelled":
+      case "approval.cancelled": {
+        const { approval_id, stored_call_id } = event.data;
+        if (stored_call_id !== undefined) this.#asked.set(approval_id, stored_call_id);
+        // It moves to that call from wherever it was shown.
+        this.#parts.clear();
         return { read: true };
+      }
       default:
         return {};
     }
@@ -365,6 +370,8 @@ export class RunModel {
     const next = { ...(known ?? { state: "requested" as const }), ...said };
     this.#followed.set(id, isOld ? { ...next, state: known.state } : next);
     this.#pair();
+    // Its part is kept under its saved id, or under this one when the call is not saved.
+    this.#parts.delete(id);
     this.#parts.delete(this.#savedIds.get(id) ?? id);
     if (this.#external) return {};
     const hasNews = !this.#savedCall(id) || (said.state !== undefined && hasEnded(said.state));
@@ -434,6 +441,25 @@ export class RunModel {
     return part;
   }
 
+  /** Whether a call is only known from its events, as those of another program are. */
+  #isUnsaved(event: string): boolean {
+    return this.#external === true && this.#followed.has(event) && !this.#savedCall(event);
+  }
+
+  /** The newest request made for a call, by the id the events of the call use. */
+  #requestFor(event: string): Approval | undefined {
+    const call = this.#savedIds.get(event);
+    if (call === undefined) return undefined;
+    return [...this.#approvals.values()].findLast(({ id }) => this.#asked.get(id) === call);
+  }
+
+  /** Whether a request is shown with the call it was made for. */
+  #isOnCall({ id }: Approval): boolean {
+    if (this.#calls.some(({ approval }) => approval?.id === id)) return true;
+    const call = this.#asked.get(id);
+    return [...this.#savedIds].some(([event, saved]) => saved === call && this.#isUnsaved(event));
+  }
+
   #entryOf(mark: Mark): PartEntry | undefined {
     switch (mark.kind) {
       case "reasoning":
@@ -441,12 +467,14 @@ export class RunModel {
       case "call": {
         // A call that is saved is shown in its place there.
         const followed = this.#followed.get(mark.id);
-        if (!this.#external || !followed || this.#savedCall(mark.id)) return undefined;
-        return { part: this.#partOf(mark.id, () => followedCallPart(mark.id, followed)) };
+        if (!followed || !this.#isUnsaved(mark.id)) return undefined;
+        const make = () => followedCallPart(mark.id, followed, this.#requestFor(mark.id));
+        return { part: this.#partOf(mark.id, make) };
       }
       case "approval": {
         const approval = this.#approvals.get(mark.id);
-        return approval && { part: approvalPart(approval) };
+        if (!approval || this.#isOnCall(approval)) return undefined;
+        return { part: approvalPart(approval) };
       }
       case "notice":
         return { part: { type: "data-notice", id: mark.id, data: mark.notice }, aside: true };
