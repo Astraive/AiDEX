@@ -144,7 +144,7 @@ export class RunFollower implements Follower {
       messages.push(isWhole ? message : { ...message, content, content_truncated: false });
     }
     if (this.#isClosed) return;
-    model.save(session, messages);
+    model.save(session, messages, this.#queue);
     this.#on.onRead?.(session);
   }
 

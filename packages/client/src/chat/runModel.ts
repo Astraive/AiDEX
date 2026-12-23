@@ -102,6 +102,7 @@ export class RunModel {
 
   end(status: RunEnd): void {
     this.#end = status;
+    this.#text.end(status === "completed");
     if (this.#live.questions) this.#live = { ...this.#live, questions: [] };
     if (this.#live.queue) this.#live = { ...this.#live, queue: { steering: [], queued: [] } };
   }
@@ -129,8 +130,15 @@ export class RunModel {
     };
   }
 
-  /** Take what was read. `messages` are all of the run's, with their whole text. */
-  save(session: Pick<SessionDetail, "runs" | "approvals" | "runtime_id">, messages: Message[]) {
+  /**
+   * Take what was read. `messages` are all of the run's, with their whole text. `waiting` are the
+   * events that came before the read was done and were not applied yet.
+   */
+  save(
+    session: Pick<SessionDetail, "runs" | "approvals" | "runtime_id">,
+    messages: Message[],
+    waiting: readonly EventEnvelope[] = [],
+  ) {
     const isFirst = this.#external === undefined;
     this.#run = { ...this.#run, ...session.runs.find(({ id }) => id === this.#run.id) };
     this.#external = Boolean(session.runtime_id);
@@ -152,7 +160,10 @@ export class RunModel {
       .join("");
     const isResting =
       this.#run.status === "waiting_approval" || this.#calls.some(({ result }) => !result);
-    this.#text.save(written, isResting);
+    const hasOutput = waiting.some(
+      ({ event }) => event.type === "agent.run_delta" && event.data?.agent_id === this.#run.id,
+    );
+    this.#text.save(written, isResting && !hasOutput);
     for (const item of this.#items)
       if (item.kind === "approval" && !this.#hasMark("approval", item.approval.id))
         this.#mark({ kind: "approval", id: item.approval.id });

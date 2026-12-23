@@ -246,6 +246,58 @@ describe("following", () => {
     assert.equal(session.state.isFollowing, false);
   });
 
+  it("shows repeated lines as often as they were written", async () => {
+    const line = "| pending |\n";
+    let during = () => {};
+    const chats = interposed((method) => {
+      if (method === "conversation.get") during();
+    });
+    const { session, run, answered } = await sent(chats);
+    const text = () => textOf(session.chat.lastMessage);
+    chats.script.stream(run, line.repeat(3));
+    chats.script.save(run, line.repeat(3));
+    await until(() => text() === line.repeat(3));
+    chats.host.endSubscriptions("closed");
+    await answered;
+    // Three more come after it is followed again and before the conversation is read.
+    during = () => {
+      during = () => {};
+      for (let written = 4; written <= 6; written += 1) chats.script.stream(run, line);
+      chats.script.save(run, line.repeat(6));
+    };
+    void session.reconnect();
+    await until(() => session.chat.status === "streaming");
+    await settle();
+    assert.equal(text(), line.repeat(6));
+    chats.script.finish(run, { reply: line.repeat(6) });
+    await until(() => session.chat.status === "ready");
+    assert.equal(text(), line.repeat(6));
+    await session.load();
+    assert.equal(text(), line.repeat(6));
+  });
+
+  it("says nothing twice that was written just before a request", async () => {
+    let during = () => {};
+    const chats = interposed((method) => {
+      if (method === "conversation.get") during();
+    });
+    const { session, run, answered } = await sent(chats);
+    chats.host.endSubscriptions("closed");
+    await answered;
+    during = () => {
+      during = () => {};
+      chats.script.stream(run, "I'll run the tests.");
+      chats.script.ask(run, [commandCall(run)], "I'll run the tests.");
+    };
+    void session.reconnect();
+    await until(() => toolsOf(session.chat.lastMessage)[0]?.state === "approval-requested");
+    await settle();
+    assert.deepEqual(outline(session.chat.lastMessage), [
+      "text: I'll run the tests.",
+      "shell_exec: approval-requested",
+    ]);
+  });
+
   it("keeps what was heard just before the connection was lost", async () => {
     let lose = () => {};
     const chats = interposed((method) => {
