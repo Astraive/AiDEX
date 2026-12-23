@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "mode": "light",
+  "terminal": {
+    "background": "#f4f1ea",
+    "foreground": "#2b2f33",
+    "cursor": "#1f5f5b",
+    "selectionBackground": "#1f5f5b33",
+    "red": "#a3243b",
+    "green": "#22653a",
+    "bold": "#000000"
+  }
+}

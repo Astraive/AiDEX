@@ -92,7 +92,8 @@ export const THEME_LIMITS = {
   nameLength: 64,
   rules: 2000,
   scopesPerRule: 256,
-  scopeLength: 512,
+  /** Themes that color JSON keys by depth spell out every level. */
+  scopeLength: 2048,
 } as const;
 
 export type ThemeProblem = {
@@ -108,8 +109,10 @@ export class Problems {
   static readonly LIMIT = 20;
   readonly list: ThemeProblem[] = [];
 
+  /** Notes a problem once, since a field can be read for more than one color. */
   add(path: string, message: string): void {
-    if (this.list.length < Problems.LIMIT) this.list.push({ path, message });
+    if (this.list.length >= Problems.LIMIT || this.list.some((known) => known.path === path && known.message === message)) return;
+    this.list.push({ path, message });
   }
 
   get failed(): boolean {
@@ -132,6 +135,9 @@ export function joinPath(parent: string, key: string): string {
 
 export const HEX_MESSAGE = 'Use a hex color such as "#1a8cff".';
 const SOLID_MESSAGE = "Use a solid color, without transparency.";
+export const REQUIRED_MESSAGE = "This color is required.";
+export const SCOPE_MESSAGE = 'Use a scope such as "comment" or "entity.name.function".';
+export const LIST_MESSAGE = "Must be a list.";
 
 /** Reads one solid color, or reports it and returns undefined. */
 function solidColor(value: unknown, path: string, problems: Problems): HexColor | undefined {
@@ -166,7 +172,7 @@ function colorsAt<Key extends string>(
   if (!source) return colors;
   for (const key of keys) {
     if (source[key] === undefined) {
-      if (required.includes(key)) problems.add(joinPath(path, key), "This color is required.");
+      if (required.includes(key)) problems.add(joinPath(path, key), REQUIRED_MESSAGE);
       continue;
     }
     const color = solidColor(source[key], joinPath(path, key), problems);
@@ -190,7 +196,7 @@ export const isThemeName = (value: string): boolean =>
 
 function rulesAt(value: unknown, problems: Problems): TokenColorRule[] {
   if (!Array.isArray(value)) {
-    problems.add("tokenColors", "Must be a list.");
+    problems.add("tokenColors", LIST_MESSAGE);
     return [];
   }
   if (value.length > THEME_LIMITS.rules) {
@@ -222,6 +228,10 @@ function rulesAt(value: unknown, problems: Problems): TokenColorRule[] {
   return rules;
 }
 
+/** A TextMate scope selector: printable ASCII with no space at either end. */
+export const isScope = (value: string): boolean =>
+  value.length <= THEME_LIMITS.scopeLength && /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(value);
+
 function scopesAt(value: unknown, path: string, problems: Problems): string[] {
   const scopes: unknown[] = Array.isArray(value) ? value : [value];
   if (scopes.length === 0 || scopes.length > THEME_LIMITS.scopesPerRule) {
@@ -229,10 +239,8 @@ function scopesAt(value: unknown, path: string, problems: Problems): string[] {
     return [];
   }
   return scopes.flatMap((scope, index) => {
-    if (typeof scope === "string" && scope.length <= THEME_LIMITS.scopeLength && /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(scope)) {
-      return [scope];
-    }
-    problems.add(Array.isArray(value) ? `${path}[${index}]` : path, 'Use a scope such as "comment" or "entity.name.function".');
+    if (typeof scope === "string" && isScope(scope)) return [scope];
+    problems.add(Array.isArray(value) ? `${path}[${index}]` : path, SCOPE_MESSAGE);
     return [];
   });
 }
@@ -308,5 +316,8 @@ export function parseTheme(text: string): ThemeResult {
   return problems.failed ? { ok: false, problems: problems.list } : validateTheme(value);
 }
 
-/** The text of a theme file. Reading it back gives the same theme. */
-export const serializeTheme = (theme: Theme): string => `${JSON.stringify(theme, null, 2)}\n`;
+/** The text of a theme file. Reading it back gives the same theme, so one that indents past the limit stays on one line. */
+export function serializeTheme(theme: Theme): string {
+  const text = `${JSON.stringify(theme, null, 2)}\n`;
+  return new TextEncoder().encode(text).length > THEME_LIMITS.fileBytes ? JSON.stringify(theme) : text;
+}

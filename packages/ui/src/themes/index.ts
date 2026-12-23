@@ -37,6 +37,7 @@ export type {
   ThemeResult,
   TokenColorRule,
 } from "./format";
+export { importTheme } from "./import/importTheme";
 export { resolveTheme } from "./resolve";
 export type { ResolvedTheme, ThemeToken, ThemeTokens } from "./resolve";
 export type { TerminalPalette } from "./terminal";

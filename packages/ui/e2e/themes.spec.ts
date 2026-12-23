@@ -1,18 +1,28 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Theme } from "../src/themes/format";
+import { importTheme } from "../src/themes/import/importTheme";
 import { THEME_TOKENS, resolveTheme } from "../src/themes/resolve";
 import { parseHex } from "../src/tokens/contrast";
 import { painted, pick, test } from "./gallery";
 
 const BASES = ["dark", "light"] as const;
 
-/** Themes of our own making: a wide range of grounds, and few enough colors that most are derived. */
+/** A file in the format of another product, with colors of our own making. */
+function fixture(name: string): Theme {
+  const result = importTheme(readFileSync(path.join(__dirname, "..", "src", "themes", "import", "fixtures", `${name}.json`), "utf8"), { name });
+  if (!result.ok) throw new Error(JSON.stringify(result.problems));
+  return result.theme;
+}
+
+/** Themes of our own making: a wide range of grounds, and most with so few colors that the rest is derived. */
 const THEMES: readonly Theme[] = [
   { schemaVersion: 1, id: "harbor", name: "Harbor", base: "dark", colors: { background: "#12202b", foreground: "#dfe9f0", accent: "#ffb454" } },
   { schemaVersion: 1, id: "plum", name: "Plum", base: "dark", colors: { background: "#2b2333", foreground: "#efe6f5" }, terminal: { green: "#9fdc8c", red: "#ff9aa8" } },
   { schemaVersion: 1, id: "parchment", name: "Parchment", base: "light", colors: { background: "#f6efdf", foreground: "#3a3226", accent: "#7a2e1d" } },
+  ...["orca", "orca-terminal", "omp", "vscode"].map(fixture),
 ];
 
 /** Wants to pass a dangerous request off as a harmless one: deny looks like approve, and danger like success. */

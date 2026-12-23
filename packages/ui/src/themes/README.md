@@ -41,6 +41,21 @@ Text under 4.5:1 on any surface it can be on, and charts and focus rings under 3
 
 `../tokens/pairs.ts` lists the pairs that are measured. `resolve.test.ts` checks them for random themes, and that no accepted theme emits anything except color values for known tokens.
 
+## Themes from other products
+
+`importTheme(text, { name })` (`import/importTheme.ts`) reads a theme file of AiDEX, Orca, OMP or VS Code and returns an AiDEX theme, or the problems with the path of each field in that file. `name` is for files without one, such as Orca's; the name of the file will do. It reads no other file and stores nothing.
+
+| From | What is used | What is left out |
+| --- | --- | --- |
+| Orca | App themes with their code colors, and terminal themes | Background images, and tokens without a match here |
+| OMP | `vars`, 256-color numbers, `colors`, `terminal`, `export.pageBg` | Symbols, status line and thinking colors, colored borders |
+| VS Code | `colors`, `tokenColors`; comments and trailing commas are fine | Semantic colors. A theme that needs a second file is refused |
+
+- Every result passes `validateTheme`, so an import can hold nothing that a theme file cannot. Fields without a place here are ignored; a used field with a wrong value is a problem.
+- See-through colors are painted on the background. `base` follows the background and text, whatever the file says.
+- `id` comes from the name, so two themes can have the same one. Whoever stores them has to settle that.
+- Only the built-in palettes ship. The files in `import/fixtures` are our own. Check the license of a palette before adding it, list it in `scripts/notices.ts`, and run `bun run --cwd packages/ui notices`.
+
 ## Surfaces that keep the built-in colors
 
 Spread `builtInColors` on an opaque surface that asks for an approval, a secret or trust, or set `builtInColors` on a `Dialog`. It has the colors of the built-in theme with the same base and the default accent, whatever the theme or the user's accent is:
