@@ -180,7 +180,8 @@ handlers without sockets.
   login. Nor do the reads clients poll: methods registered with
   `Router::register_passive` (`vault.status`, `vault.secret.list`,
   `conversation.list|get`, `run.get`, `approval.list`, `execution.status`,
-  `checkpoint.list`, `history.list`, `runtime.list|health|account.status|login.status`)
+  `checkpoint.list`, `history.list`,
+  `runtime.list|health|account.status|login.status|workspace_trust.get`)
   run inside `VaultService::passively`, so what they read through the vault
   leaves the idle period running; every other method that uses the vault counts
   as use. Once the vault locks they answer as for any locked vault: `vault.status`
@@ -287,7 +288,9 @@ Code, Cursor, Grok, OpenCode, Antigravity, Pi, Oh My Pi, Muse, and ACP drivers) 
 why it failed to open; a failure never stops the daemon, and `runtime.*` then
 reports `unavailable` (`data.reason = "runtime_unavailable"`). `methods/runtime.rs`
 serves `runtime.catalog|list|add|update|config.save|remove|config.get|health|models|install`,
-`runtime.auth.start|status|cancel`, and the managed accounts
+`runtime.auth.start|status|cancel`, `runtime.workspace_trust.get|set` (OMP
+only: what a workspace would run and the decision about it, by the workspace's
+exact id), and the managed accounts
 `runtime.account.status`, `runtime.profile.import`, and
 `runtime.login.start|status|cancel|logout` (Codex only; errors carry the adapter's
 code as `data.reason`, and results never carry credential bytes, file contents, or

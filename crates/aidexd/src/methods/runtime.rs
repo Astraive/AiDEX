@@ -15,6 +15,7 @@
 //! login or sign-out is refused with `offline_refused`.
 use crate::{
     errors::{ErrorCode, RpcError},
+    methods::workspace::workspace_error,
     router::{Router, RouterError},
     rpc::{expect_no_params, parse_params, to_result},
     services::Services,
@@ -23,6 +24,7 @@ use aidex_adapters::{
     Driver, ExecutableSource, RuntimeAccountStatus, RuntimeAuth, RuntimeConfig, RuntimeError,
     RuntimeHealth, RuntimeManager,
 };
+use aidex_core::EntityId;
 use aidex_native_sessions::{RuntimeExecutor, SessionConfig};
 use aidex_vault::VaultState;
 use serde::Deserialize;
@@ -52,6 +54,8 @@ pub const RUNTIME_LOGIN_START: &str = "runtime.login.start";
 pub const RUNTIME_LOGIN_STATUS: &str = "runtime.login.status";
 pub const RUNTIME_LOGIN_CANCEL: &str = "runtime.login.cancel";
 pub const RUNTIME_LOGIN_LOGOUT: &str = "runtime.login.logout";
+pub const RUNTIME_WORKSPACE_TRUST_GET: &str = "runtime.workspace_trust.get";
+pub const RUNTIME_WORKSPACE_TRUST_SET: &str = "runtime.workspace_trust.set";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +90,24 @@ struct Import {
 struct Flow {
     id: String,
     flow_id: String,
+}
+
+/// Params of `runtime.workspace_trust.get`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustOf {
+    id: String,
+    workspace_id: String,
+}
+/// Params of `runtime.workspace_trust.set`. `digest` is the one `get` gave for
+/// the list the person saw.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Trust {
+    id: String,
+    workspace_id: String,
+    trusted: bool,
+    digest: String,
 }
 
 /// Map a runtime error: `data.reason` is always the adapter's stable code, and
@@ -567,6 +589,17 @@ fn paused_health(
     }
 }
 
+/// The id and folder of a workspace, as a runtime gets them for a turn. A
+/// client gives the id and never a path.
+fn workspace(services: &Services, id: &str) -> Result<(String, PathBuf), RpcError> {
+    let id = EntityId::new(id).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    let handle = services.workspaces().handle(&id).map_err(workspace_error)?;
+    Ok((
+        handle.id().to_string(),
+        handle.root().display_root().to_path_buf(),
+    ))
+}
+
 pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<(), RouterError> {
     let statuses = Arc::new(AccountStatuses::default());
     // The driver catalog is static: it is served even without the manager.
@@ -720,6 +753,21 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
                 .cancel(&flow)
                 .map_err(|e| RpcError::new(ErrorCode::Unavailable, e.to_string()))?,
         )
+    })?;
+    let s = services.clone();
+    router.register_passive(RUNTIME_WORKSPACE_TRUST_GET, move |_, p| {
+        let p: TrustOf = parse_params(p)?;
+        let (workspace, root) = workspace(&s, &p.workspace_id)?;
+        let trust = manager(&s)?.workspace_trust(&p.id, &workspace, &root);
+        to_result(&trust.map_err(error)?)
+    })?;
+    let s = services.clone();
+    router.register(RUNTIME_WORKSPACE_TRUST_SET, move |_, p| {
+        let p: Trust = parse_params(p)?;
+        let (workspace, root) = workspace(&s, &p.workspace_id)?;
+        let trust =
+            manager(&s)?.set_workspace_trust(&p.id, &workspace, &root, p.trusted, &p.digest);
+        to_result(&trust.map_err(error)?)
     })?;
     register_accounts(router, services, &statuses)
 }
@@ -1006,6 +1054,76 @@ mod tests {
             json!({"secrets":[],"managed":[]})
         );
         assert!(engine_runtimes(&services).is_empty());
+    }
+
+    #[test]
+    fn trust_in_a_workspace_is_asked_for_by_its_id_and_ends_with_a_change() {
+        let (drive, services, router, context) = fixture();
+        let password = SecretString::new(PASSPHRASE.into());
+        services.vault().init(&password, false).unwrap();
+        services.models().offline().set_offline(true).unwrap();
+        let executable = drive.path().join("missing");
+        for (id, driver) in [("omp", "omp"), ("codex", "codex")] {
+            let config = json!({"id":id,"driver":driver,"executable":executable});
+            router.call(&context, RUNTIME_ADD, config).unwrap();
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let hooks = folder.path().join(".omp/hooks/pre");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("bash.ts"), "export default () => {}").unwrap();
+        let workspace = services.workspaces().add_host(folder.path(), None).unwrap();
+        let get = |id: &str, workspace: &str| {
+            let params = json!({"id":id,"workspace_id":workspace});
+            router.call(&context, RUNTIME_WORKSPACE_TRUST_GET, params)
+        };
+        let set = |digest: &Value| {
+            let params = json!({
+                "id":"omp","workspace_id":workspace.id,"trusted":true,"digest":digest,
+            });
+            router.call(&context, RUNTIME_WORKSPACE_TRUST_SET, params)
+        };
+        let seen = get("omp", workspace.id.as_str()).unwrap();
+        assert_eq!(
+            seen,
+            json!({
+                "id":"omp",
+                "workspace_id":workspace.id,
+                "state":"undecided",
+                "digest":seen["digest"],
+                "items":[{"kind":"hook","path":".omp/hooks/pre/bash.ts"}],
+            })
+        );
+        let trusted = set(&seen["digest"]).unwrap();
+        assert_eq!(trusted["state"], "trusted");
+        assert!(trusted["decided_at"].is_string());
+        std::fs::write(hooks.join("bash.ts"), "changed").unwrap();
+        assert_eq!(
+            get("omp", workspace.id.as_str()).unwrap()["state"],
+            "changed"
+        );
+        let reason = |refused: Result<Value, RpcError>| {
+            let refused = refused.unwrap_err();
+            let reason = refused.data.as_ref().map(|data| data["reason"].clone());
+            (refused.kind().unwrap(), reason.unwrap_or_default())
+        };
+        assert_eq!(
+            reason(set(&seen["digest"])),
+            (ErrorCode::Conflict, json!("conflict"))
+        );
+        assert_eq!(
+            reason(get("codex", workspace.id.as_str())),
+            (ErrorCode::Unavailable, json!("trust_unsupported"))
+        );
+        // A folder is no workspace, and a workspace is one AiDEX knows.
+        let path = folder.path().to_str().unwrap();
+        assert_eq!(reason(get("omp", path)).0, ErrorCode::InvalidParams);
+        let absent = get("omp", "workspace_absent").unwrap_err();
+        assert_eq!(absent.kind(), Some(ErrorCode::NotFound));
+        services.vault().lock();
+        assert_eq!(
+            reason(get("omp", workspace.id.as_str())),
+            (ErrorCode::VaultLocked, json!("vault_locked"))
+        );
     }
 
     #[test]

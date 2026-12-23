@@ -8,6 +8,7 @@ import type {
   RuntimeInstallResult,
   RuntimeLoginStatus,
   RuntimeModel,
+  WorkspaceTrust,
 } from "../dto/runtime";
 
 /** External agent runtimes, their models, and their accounts. */
@@ -57,4 +58,17 @@ export type RuntimeMethods = {
   };
   /** Signs out and removes the runtime's encrypted account profile and session snapshots. */
   "runtime.login.logout": { params: { id: string }; result: RuntimeAccountStatus };
+  /** What the workspace would have OMP run, and whether the person trusts it. */
+  "runtime.workspace_trust.get": {
+    params: { id: string; workspace_id: string };
+    result: WorkspaceTrust;
+  };
+  /**
+   * Saves a decision about what `get` listed. `digest` is the one from that answer; `conflict` when
+   * the workspace has something else by now, so the list has to be shown again.
+   */
+  "runtime.workspace_trust.set": {
+    params: { id: string; workspace_id: string; trusted: boolean; digest: string };
+    result: WorkspaceTrust;
+  };
 };
