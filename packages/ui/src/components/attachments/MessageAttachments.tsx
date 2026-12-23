@@ -1,12 +1,20 @@
 "use client";
 
+import { cn } from "cn";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Attachment,
+  AttachmentActions,
+  AttachmentContent,
+  AttachmentDescription,
+  AttachmentMedia,
+  AttachmentTitle,
+} from "#components/ui/attachment";
 import { FileCodeIcon, FileIcon } from "../../icons/development";
 import { DownloadIcon, ImageIcon, LoaderIcon } from "../../icons/interface";
 import { FileTextIcon } from "../../icons/objects";
 import { IconButton } from "../../primitives/IconButton";
 import { Tooltip } from "../../primitives/Tooltip";
-import { cx } from "../../utils/cx";
 import { formatAttachmentSize } from "../../utils/format";
 import { ImageLightbox } from "./ImageLightbox";
 import {
@@ -16,7 +24,6 @@ import {
   safeImageDataUrl,
   type AttachmentKind,
 } from "./model";
-import styles from "./MessageAttachments.module.css";
 
 export type MessageAttachmentItem = {
   id: string;
@@ -59,16 +66,17 @@ export type MessageAttachmentsProps = {
   className?: string;
 };
 
-const ROW_ICON: Record<AttachmentKind, ReactNode> = {
+const KIND_ICON: Record<AttachmentKind, ReactNode> = {
   image: <ImageIcon />,
   pdf: <FileTextIcon />,
   text: <FileCodeIcon />,
   file: <FileIcon />,
 };
 
+const SPINNER = "size-4 animate-spin motion-reduce:animate-none";
+
 /**
- * Attachments of a sent message, for a transcript bubble: images in a two-column grid of 4:3 tiles
- * (at most 210px wide; a placeholder with the name while loading or after a failure; a click opens
+ * Attachments of a sent message, for a transcript bubble: images in a two-column grid of 4:3 tiles (a placeholder with the name while loading or after a failure; a click opens
  * the image viewer), other files as rows with kind, name, size, and a Download button.
  */
 export function MessageAttachments({
@@ -202,15 +210,17 @@ export function MessageAttachments({
   if (items.length === 0) return null;
 
   return (
-    <div className={cx(styles.attachments, className)} role="group" aria-label={label}>
+    // Usually the first part of a user's bubble, which keeps the line breaks of its text.
+    <div className={cn("flex min-w-0 flex-col gap-2 whitespace-normal not-last:mb-2", className)} role="group" aria-label={label}>
       {images.length > 0 ? (
-        <ul className={cx(styles.grid, images.length === 1 && styles.single)}>
+        <ul className="grid w-52 max-w-full grid-cols-2 gap-2">
           {images.map((item, index) => {
             const src = safeImageDataUrl(item.src);
             return (
               <li
                 key={item.id}
-                className={styles.tile}
+                // One image takes the whole width instead of half of it.
+                className="aspect-4/3 min-w-0 only:col-span-2"
                 data-attachment-id={item.id}
                 ref={(node) => {
                   if (node) tileRefs.current.set(item.id, node);
@@ -223,20 +233,17 @@ export function MessageAttachments({
                 >
                   <button
                     type="button"
-                    className={styles.tileButton}
-                    aria-label={`Preview ${item.name}`}
+                    className="block size-full cursor-zoom-in overflow-hidden rounded-lg border bg-card outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
                     onClick={() => setViewerIndex(index)}
                   >
+                    <span className="sr-only">Preview {src ? item.name : null}</span>
                     {src ? (
-                      <img className={styles.image} src={src} alt="" draggable={false} />
+                      <img className="block size-full object-cover" src={src} alt="" draggable={false} />
                     ) : (
-                      <span className={styles.placeholder}>
-                        {item.status === "loading" ? (
-                          <LoaderIcon size={16} className={styles.spinner} />
-                        ) : (
-                          <ImageIcon size={16} />
-                        )}
-                        <span className={styles.placeholderName}>{item.name}</span>
+                      <span className="flex size-full flex-col items-center justify-center gap-1 p-2 text-center text-xs text-muted-foreground">
+                        {item.status === "loading" ? <LoaderIcon className={SPINNER} /> : <ImageIcon className="size-4" />}
+                        <span className={cn("max-w-full wrap-anywhere", item.status === "error" ? "line-clamp-1" : "line-clamp-2")}>{item.name}</span>
+                        {item.status === "error" ? <span>Not available</span> : null}
                       </span>
                     )}
                   </button>
@@ -247,7 +254,7 @@ export function MessageAttachments({
         </ul>
       ) : null}
       {files.length > 0 ? (
-        <ul className={styles.rows}>
+        <ul className="flex min-w-0 flex-col gap-1">
           {files.map((item) => {
             const kind = normalizeAttachmentKind(item.kind);
             const facts = [
@@ -257,29 +264,31 @@ export function MessageAttachments({
             ].filter(Boolean);
             const downloading = item.status === "loading";
             return (
-              <li key={item.id} className={styles.row}>
-                <span className={styles.rowIcon} aria-hidden="true">
-                  {ROW_ICON[kind]}
-                </span>
-                <span className={styles.rowText}>
-                  <Tooltip content={item.name} describe={false}>
-                    <span className={styles.rowName}>{item.name}</span>
-                  </Tooltip>
-                  <span className={styles.rowMeta}>
-                    {facts.join(" · ")}
-                    {item.note ? <span className={styles.note}>{` · ${item.note}`}</span> : null}
-                  </span>
-                </span>
-                {onDownload ? (
-                  <IconButton
-                    size="sm"
-                    label={downloading ? `Downloading ${item.name}` : `Download ${item.name}`}
-                    icon={downloading ? <LoaderIcon className={styles.spinner} /> : <DownloadIcon />}
-                    aria-busy={downloading || undefined}
-                    disabled={downloading}
-                    onClick={() => onDownload(item.id)}
-                  />
-                ) : null}
+              <li key={item.id} className="min-w-0">
+                <Attachment size="sm" className="w-90 flex-nowrap focus-within:ring-0">
+                  <AttachmentMedia aria-hidden="true">{KIND_ICON[kind]}</AttachmentMedia>
+                  <AttachmentContent>
+                    <Tooltip content={item.name} describe={false}>
+                      <AttachmentTitle>{item.name}</AttachmentTitle>
+                    </Tooltip>
+                    <AttachmentDescription>
+                      {facts.join(" · ")}
+                      {item.note ? ` · ${item.note}` : null}
+                    </AttachmentDescription>
+                  </AttachmentContent>
+                  {onDownload ? (
+                    <AttachmentActions>
+                      <IconButton
+                        size="sm"
+                        label={downloading ? `Downloading ${item.name}` : `Download ${item.name}`}
+                        icon={downloading ? <LoaderIcon className={SPINNER} /> : <DownloadIcon />}
+                        aria-busy={downloading || undefined}
+                        disabled={downloading}
+                        onClick={() => onDownload(item.id)}
+                      />
+                    </AttachmentActions>
+                  ) : null}
+                </Attachment>
               </li>
             );
           })}
