@@ -371,8 +371,12 @@ test.describe("dialog", () => {
     await button(gallery, "Read terms").click();
     const last = gallery.getByText(/^Paragraph 30\./);
     await expect(last).not.toBeInViewport();
-    await gallery.keyboard.press("End");
-    await expect(last).toBeInViewport();
+    await expect(gallery.getByRole("dialog").locator(":focus").filter({ has: last })).toHaveCount(1);
+    // On a busy machine the browser can drop a key pressed just after the text got focus.
+    await expect(async () => {
+      await gallery.keyboard.press("End");
+      await expect(last).toBeInViewport({ timeout: 500 });
+    }).toPass();
     await expect(gallery.getByRole("button", { name: "Close dialog" })).toBeInViewport();
   });
 
