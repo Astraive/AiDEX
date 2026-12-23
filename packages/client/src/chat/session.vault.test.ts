@@ -100,6 +100,7 @@ describe("a vault that locked while nothing was heard", () => {
     await until(() => old.chat.status === "ready");
     assertEmpty(old);
     await daemon.call("vault.unlock", { passphrase: "correct horse" });
+    registry.unlock();
     const next = registry.open("session_AGENT");
     assert.notEqual(next, old);
     await until(() => next.state.phase === "ready");
@@ -180,5 +181,70 @@ describe("a chat that says what went wrong when the vault locks", () => {
     [session, unread].forEach(assertEmpty);
     await settle();
     [session, unread].forEach(assertEmpty);
+  });
+});
+
+describe("a screen that opens its conversation each time it is drawn", () => {
+  /** Draws again, in a turn of its own, whenever what it shows changed. */
+  function drawn(registry: ReturnType<typeof openChats>["registry"], id: string) {
+    const shown: ChatSession[] = [];
+    let isShown = true;
+    const draw = () => {
+      if (!isShown) return;
+      const session = registry.open(id);
+      if (session === shown.at(-1)) return;
+      shown.push(session);
+      session.subscribe(() => setTimeout(draw));
+    };
+    draw();
+    return { shown, draw, leave: () => void (isShown = false) };
+  }
+
+  it("asks a locked vault once, and reads the conversation once it is unlocked", async () => {
+    const { registry, host, daemon } = openChats("locked");
+    const screen = drawn(registry, "session_CHAT");
+    try {
+      await until(() => screen.shown[0].state.phase === "locked");
+      const { length } = host.calls;
+      await settle();
+      screen.draw();
+      assert.equal(screen.shown.length, 1);
+      assert.equal(host.calls.length, length);
+      assertEmpty(screen.shown[0]);
+
+      await daemon.call("vault.unlock", { passphrase: "correct horse" });
+      registry.unlock();
+      screen.draw();
+      assert.equal(screen.shown.length, 2);
+      await until(() => screen.shown[1].state.phase === "ready");
+      assert.ok(screen.shown[1].chat.messages.length);
+      // Only what the lock emptied is read anew.
+      registry.unlock();
+      screen.draw();
+      assert.equal(screen.shown.length, 2);
+    } finally {
+      screen.leave();
+    }
+  });
+
+  it("stays with the chat it shows when the vault locks", async () => {
+    const { registry, host } = openChats();
+    const screens = ["session_CHAT", "session_PLAN"].map((id) => drawn(registry, id));
+    try {
+      const shown = () => screens.map((screen) => screen.shown.at(-1) as ChatSession);
+      await until(() => shown().every(({ state }) => state.phase === "ready"));
+      host.lockVault();
+      const { length } = host.calls;
+      await settle();
+      assert.deepEqual(screens.map((screen) => screen.shown.length), [1, 1]);
+      // The end of their subscription.
+      assert.ok(host.calls.slice(length).every((name) => name === "rpc_unsubscribe"));
+      shown().forEach(assertEmpty);
+      // Another drive has other conversations.
+      registry.closeAll();
+      assert.notEqual(registry.open("session_CHAT"), shown()[0]);
+    } finally {
+      screens.forEach((screen) => screen.leave());
+    }
   });
 });

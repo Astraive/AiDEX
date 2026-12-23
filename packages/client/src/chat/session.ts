@@ -16,7 +16,7 @@ import { sendParams, type AidexChatTransport } from "./transport";
 export type Conversation = Omit<SessionDetail, "messages" | "messages_offset">;
 
 export type ChatSessionState = {
-  /** `locked` is final: open the conversation again once the vault is unlocked. */
+  /** `locked` is final. `ChatRegistry.unlock` lets the conversation be opened anew. */
   phase: "loading" | "ready" | "failed" | "locked";
   /** Why the conversation could not be read. */
   error?: AidexError;

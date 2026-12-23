@@ -571,6 +571,7 @@ describe("a vault that locks while an answer is written", () => {
     const { registry, daemon, host, session, run, script } = await sent();
     host.lockVault();
     await daemon.call("vault.unlock", { passphrase: "correct horse" });
+    registry.unlock();
     const again = registry.open("session_CHAT");
     assert.notEqual(again, session);
     await until(() => again.state.phase === "ready" && again.chat.status !== "ready");
