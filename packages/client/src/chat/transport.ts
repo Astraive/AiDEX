@@ -61,14 +61,14 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
     this.hub = new EventHub(daemon);
   }
 
-  /**
-   * The run a chat follows, or followed when it stopped listening or lost its connection. For a
-   * message on its way, once the daemon accepted it.
-   */
+  /** The run a chat follows, or followed when it stopped listening or lost its connection. */
+  followed(chatId: string): Run | undefined {
+    return (this.#following.get(chatId)?.model ?? this.#cutOff.get(chatId))?.run;
+  }
+
+  /** `followed`, or the run of a message on its way, once the daemon accepted it. */
   async runOf(chatId: string): Promise<Run | undefined> {
-    const following = this.#following.get(chatId);
-    const run = following?.model?.run ?? (await following?.run);
-    return run ?? this.#cutOff.get(chatId)?.run;
+    return this.followed(chatId) ?? (await this.#following.get(chatId)?.run);
   }
 
   isCutOff(chatId: string): boolean {

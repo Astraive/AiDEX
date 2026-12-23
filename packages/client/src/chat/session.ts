@@ -59,8 +59,10 @@ export class ChatSession {
   readonly #sentIds = new Map<number, string>();
   /** How many messages there were when the unsent one was sent. */
   #unsentAfter = 0;
-  /** Runs that started and were not read since. */
+  /** Runs that started, and were neither read nor followed since. */
   readonly #started = new Set<string>();
+  /** Someone asked for the read in progress, or for the next one. */
+  #isAsked = false;
 
   constructor(id: string, transport: AidexChatTransport) {
     this.id = id;
@@ -72,8 +74,11 @@ export class ChatSession {
       generateId: () => crypto.randomUUID(),
       onFinish: ({ isDisconnect }) => {
         this.#isResuming = false;
+        // The start of the run this was about is no news, however that ended or was left.
+        const run = this.#transport.followed(id) ?? this.chat.lastMessage?.metadata?.run;
+        if (run) this.#started.delete(run.id);
         // A lost connection stays lost until `reconnect`.
-        if (!isDisconnect && this.#hasOtherRun()) void this.load();
+        if (!isDisconnect && this.#started.size) void this.#read();
       },
     });
   }
@@ -101,16 +106,23 @@ export class ChatSession {
   /** More can have happened than is shown: the last answer, or the conversation, is not followed. */
   get #isBehind(): boolean {
     const { phase, isFollowing } = this.#state;
-    const run = this.chat.lastMessage?.metadata?.run;
-    const isOpen = run !== undefined && isActive(run);
+    const { role, metadata } = this.chat.lastMessage ?? {};
+    const isOpen = metadata?.run ? isActive(metadata.run) : role === "user";
     return phase === "ready" && !this.#isBusy && (isOpen || !isFollowing);
   }
 
   /** Read the newest messages, and follow the run that is working on them, if any. */
   load(): Promise<void> {
+    this.#isAsked = true;
+    return this.#read();
+  }
+
+  /** `load`, but a run that was left on purpose stays left unless someone asked for it. */
+  #read(): Promise<void> {
     this.#loading ??= this.#load().finally(() => {
       this.#loading = undefined;
-      if (this.#started.size && !this.#isBusy && !this.#isOver) void this.load();
+      this.#isAsked = false;
+      if (this.#started.size && !this.#isBusy && !this.#isOver) void this.#read();
     });
     return this.#loading;
   }
@@ -124,13 +136,18 @@ export class ChatSession {
     const forgetHeard = () => heard.forEach((run) => this.#started.delete(run));
     try {
       const session = await readNewest(this.#daemon, this.id, this.#newestFrom);
+      const active = activeOf(session);
+      if (active && !this.#isAsked && active.id === this.#transport.followed(this.id)?.id)
+        return forgetHeard();
       const messages = await withTexts(this.#daemon, this.id, session.messages);
       // Something newer happened meanwhile: a message was sent, or a lost run is followed again.
       if (read !== this.#reads || this.#isBusy) return;
       forgetHeard();
+      const last = this.chat.lastMessage?.id;
       this.#take(session, messages);
-      if (!this.#state.unsent) this.chat.clearError();
-      const active = activeOf(session);
+      // What went wrong last stays said until someone asks again, or something newer is shown.
+      const isNew = this.#isAsked || this.chat.lastMessage?.id !== last;
+      if (isNew && !this.#state.unsent) this.chat.clearError();
       // A run that ended since is not what there is to go on with.
       this.#transport.forget(this.id, active?.id);
       if (active) void this.#resume();
@@ -147,13 +164,16 @@ export class ChatSession {
     await this.#listen();
     if (!this.#isOver) await this.chat.resumeStream();
     if (!this.#isResuming) return;
-    // There was nothing to follow any more: the run ended just before.
     this.#isResuming = false;
-    if (this.chat.status === "ready") await this.load();
+    // There was nothing to follow any more: the run ended just before. Or it was left right away.
+    const wasLeft = this.#transport.followed(this.id) !== undefined;
+    if (this.chat.status === "ready" && !wasLeft) await this.load();
   }
 
   /** Take what a read says about the conversation besides its messages. */
   update({ messages: _, messages_offset: __, ...conversation }: SessionDetail): void {
+    // The children of a run are part of its answer.
+    for (const run of conversation.runs) if (!isRoot(run)) this.#started.delete(run.id);
     this.#set({ conversation });
   }
 
@@ -364,16 +384,7 @@ export class ChatSession {
   #hear({ event }: EventEnvelope): void {
     if (event.type !== "task.started") return;
     this.#started.add(String(event.data?.task_id));
-    if (!this.#isBusy && !this.#loading) void this.load();
-  }
-
-  /** Whether another run than the one shown last began meanwhile. A run's own children do not count. */
-  #hasOtherRun(): boolean {
-    const answered = this.chat.lastMessage?.metadata?.run?.id;
-    const children = this.#state.conversation?.runs.filter((run) => !isRoot(run)) ?? [];
-    return [...this.#started].some(
-      (started) => started !== answered && !children.some(({ id }) => id === started),
-    );
+    if (!this.#isBusy && !this.#loading) void this.#read();
   }
 }
 
