@@ -5,18 +5,23 @@ use aidex_adapters::*;
 use aidex_auth::AuthService;
 use aidex_core::CancelToken;
 use aidex_native_sessions::*;
-use aidex_sandbox::Sandbox;
+use aidex_sandbox::{Sandbox, StopReason};
 use aidex_vault::{SecretString, VaultService, VaultServiceConfig};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 struct Fixture {
     root: tempfile::TempDir,
     workspace: PathBuf,
     vault: Arc<VaultService>,
+    /// The gate that going offline, a vault lock and an emergency stop close.
+    open: Arc<AtomicBool>,
     manager: RuntimeManager,
 }
 /// A runtime of `executable` and `argv`, and an empty workspace.
@@ -40,12 +45,14 @@ fn runtime(executable: String, argv: Vec<String>) -> Fixture {
             false,
         )
         .unwrap();
+    let open = Arc::new(AtomicBool::new(true));
+    let gate = open.clone();
     let manager = RuntimeManager::open(
         root.path().to_path_buf(),
         vault.clone(),
         Arc::new(AuthService::new(vault.clone()).unwrap()),
         Sandbox::new(aidex_sandbox::default_helper_path()),
-        Arc::new(|| true),
+        Arc::new(move || gate.load(Ordering::SeqCst)),
     )
     .unwrap();
     manager
@@ -63,6 +70,7 @@ fn runtime(executable: String, argv: Vec<String>) -> Fixture {
         root,
         workspace,
         vault,
+        open,
         manager,
     }
 }
@@ -113,6 +121,13 @@ impl Fixture {
     }
     /// Run a turn: its final message and the text streamed on the way.
     fn run(&self, request: &RuntimeRequest) -> Result<(String, String), RuntimeError> {
+        self.run_until(request, &CancelToken::new())
+    }
+    fn run_until(
+        &self,
+        request: &RuntimeRequest,
+        cancel: &CancelToken,
+    ) -> Result<(String, String), RuntimeError> {
         let mut streamed = String::new();
         let done = self.manager.executors().unwrap().remove(0).execute(
             request,
@@ -122,7 +137,7 @@ impl Fixture {
                 }
                 RuntimeControl::Continue
             },
-            &CancelToken::new(),
+            cancel,
         )?;
         assert_eq!(done.status, RuntimeStatus::Completed);
         Ok((done.message.unwrap().content, streamed))
@@ -132,6 +147,55 @@ impl Fixture {
             assert_eq!(message, streamed);
             message
         })
+    }
+    /// How much the command of the turn has written; it adds something all the
+    /// time.
+    fn beats(&self) -> u64 {
+        std::fs::metadata(self.workspace.join("beats.txt")).map_or(0, |file| file.len())
+    }
+    /// Check that the command ran and has ended.
+    fn command_ended(&self, how: &str) {
+        std::thread::sleep(Duration::from_millis(300));
+        let beats = self.beats();
+        assert!(beats > 0, "{how}");
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(self.beats(), beats, "{how}");
+    }
+    /// Run a turn with a command that only ends when it is stopped, and stop
+    /// the turn in each way there is.
+    fn stop_a_running_command(&self, request: &RuntimeRequest) {
+        for how in ["cancel", "closed gate", "emergency stop", "idle limit"] {
+            let _ = std::fs::remove_file(self.workspace.join("beats.txt"));
+            self.open.store(true, Ordering::SeqCst);
+            let cancel = CancelToken::new();
+            let ended = std::thread::scope(|scope| {
+                let turn = scope.spawn(|| self.run_until(request, &cancel));
+                while self.beats() == 0 && !turn.is_finished() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                match how {
+                    "cancel" => cancel.cancel(),
+                    "closed gate" => self.open.store(false, Ordering::SeqCst),
+                    // What the daemon does to every vendor process.
+                    "emergency stop" => {
+                        let processes = self.manager.process_registry();
+                        let report = processes.terminate_all(StopReason::EmergencyStop);
+                        assert_eq!(report.terminated.len(), 1, "{report:?}");
+                    }
+                    _ => {}
+                }
+                turn.join().unwrap()
+            });
+            let e = ended.unwrap_err();
+            println!("{how}: {e}");
+            match how {
+                "cancel" => assert_eq!(e.code, "cancelled"),
+                "idle limit" => assert_eq!(e.code, "idle_timeout"),
+                _ => {}
+            }
+            self.command_ended(how);
+            assert!(self.manager.process_registry().is_empty(), "{how}");
+        }
     }
     /// Every line the peer read.
     fn received(&self) -> Vec<Value> {
@@ -169,10 +233,23 @@ fn a_recorded_start_and_a_turn_get_only_omp_commands() {
     }
 }
 #[test]
-fn a_finished_omp_ends_by_itself() {
-    let omp = peer("normal");
-    omp.turn().unwrap();
-    assert!(omp.workspace.join("omp-ended.txt").is_file());
+fn stopping_a_turn_also_ends_the_command_it_runs() {
+    let omp = peer("command").idle_after(Duration::from_secs(5));
+    omp.stop_a_running_command(&omp.request("hello"));
+}
+#[test]
+fn a_finished_turn_leaves_no_program_running() {
+    let omp = peer("leftover");
+    assert_eq!(omp.turn().unwrap(), "hello world");
+    omp.command_ended("finished");
+}
+/// macOS does not tell who started a program once its starter has ended.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn an_omp_that_ends_by_itself_leaves_no_command_running() {
+    let omp = peer("crash");
+    assert_eq!(omp.turn().unwrap_err().code, "process_closed");
+    omp.command_ended("crash");
 }
 #[test]
 fn a_projects_extensions_stay_off() {
@@ -222,6 +299,12 @@ fn an_omp_that_is_not_in_the_workspace_gets_no_prompt() {
     assert_eq!(omp.turn().unwrap_err().code, "launch_failed");
     assert!(omp.received().iter().all(|line| line["type"] != "prompt"));
     assert!(omp.manager.process_registry().is_empty());
+}
+#[test]
+fn a_settings_file_omp_cannot_read_is_named_as_the_problem() {
+    let e = peer("settings").turn().unwrap_err();
+    assert_eq!(e.code, "launch_failed");
+    assert!(e.message.contains(".omp/config.yml"), "{e}");
 }
 #[test]
 fn an_omp_without_protocol_version_2_completes_turns_too() {
@@ -301,12 +384,6 @@ fn a_run_lasts_as_long_as_it_shows_activity() {
 }
 #[test]
 fn a_silent_run_ends_with_its_own_error() {
-fn a_settings_file_omp_cannot_read_is_named_as_the_problem() {
-    let e = peer("settings").turn().unwrap_err();
-    assert_eq!(e.code, "launch_failed");
-    assert!(e.message.contains(".omp/config.yml"), "{e}");
-}
-#[test]
     let omp = peer("silent").idle_after(Duration::from_secs(5));
     let started = Instant::now();
     assert_eq!(omp.turn().unwrap_err().code, "idle_timeout");

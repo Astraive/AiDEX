@@ -1,5 +1,5 @@
 """Protocol peers: stdin assertions plus real side effects only after exact approval."""
-import base64, hashlib, json, os, sys, time, uuid
+import base64, hashlib, json, os, subprocess, sys, time, uuid
 driver, scenario = sys.argv[1:3]
 # Every process start is recorded, so a refusal can prove none happened.
 with open('launches.txt','a',newline='') as f: f.write('launch\n')
@@ -48,9 +48,7 @@ if driver=='omp':
         json.dump({'args':sys.argv[3:],'settings':settings,'conversation':conversation,'config_dir':os.environ['PI_CONFIG_DIR'],'starts_beside_home':os.path.samefile(os.path.dirname(os.getcwd()),os.path.dirname(os.environ['HOME'])),'start_files':[n for n in os.listdir() if n!='launches.txt']},f)
     def command():
         line=sys.stdin.readline()
-        if not line:
-            # OMP stops what its commands left running, then ends.
-            open(os.path.join(workspace,'omp-ended.txt'),'w').close(); sys.exit(0)
+        if not line: sys.exit(0)
         # Every line received is kept for the test to check.
         with open(os.path.join(workspace,'omp-received.jsonl'),'a',newline='') as f: f.write(line)
         return json.loads(line)
@@ -65,10 +63,10 @@ if driver=='omp':
         for index,part in enumerate((whole[:half],whole[half:])):
             send({'type':'rpc_chunk','chunkId':'chunk-1','index':index,'count':2,'byteLength':len(whole),'data':base64.b64encode(part).decode()})
     def dialog(id):
-    # A real OMP that cannot read the project's settings says so in plain text.
-    if scenario=='settings': print('Could not switch to resumed project %s; staying in %s.'%(workspace,os.getcwd()),flush=True)
         send({'type':'extension_ui_request','id':id,'method':'confirm','title':'Continue?','message':'An extension asks'})
         assert command()=={'type':'extension_ui_response','id':id,'cancelled':True}
+    # A real OMP that cannot read the project's settings says so in plain text.
+    if scenario=='settings': print('Could not switch to resumed project %s; staying in %s.'%(workspace,os.getcwd()),flush=True)
     for frame in recorded:
         if frame['type']=='response': break
         send(frame)
@@ -110,7 +108,14 @@ if driver=='omp':
             if scenario=='chunks':
                 chunks({'type':'message_update','assistantMessageEvent':{'type':'text_delta','contentIndex':0,'delta':'hello'},'message':{'role':'assistant'},'messageId':'msg-2'})
             else: text('hello')
-            if scenario=='silent': time.sleep(60)
+            if scenario in('command','leftover','crash'):
+                # OMP runs every command in a session of its own.
+                beats=os.path.join(workspace,'beats.txt')
+                program='import sys,time\nfor _ in range(600):\n open(sys.argv[1],"a").write("x"); time.sleep(.1)'
+                subprocess.Popen([sys.executable,'-c',program,beats],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                while not os.path.exists(beats): time.sleep(.01)
+            if scenario=='crash': os._exit(1)
+            if scenario in('silent','command'): time.sleep(60)
             if scenario.startswith('active-'):
                 # A command that prints now and then for this many seconds.
                 end=time.monotonic()+float(scenario[7:]); step=min(5,float(scenario[7:])/20)

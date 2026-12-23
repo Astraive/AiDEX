@@ -253,37 +253,51 @@ fn real_omp_finishes_a_long_command_that_prints() {
     let requests = server.requests.lock().unwrap();
     assert!(requests.last().unwrap().1.to_string().contains("step 23"));
 }
-/// OMP from npm stops what its commands left running when it ends. OMP's
-/// standalone executable does not, so there the test only says what it saw.
-#[cfg(target_os = "linux")]
+/// A program that adds to `beats.txt` until it is stopped.
+#[cfg(unix)]
+const BEATS: &str = "sh -c 'while :; do echo x >> beats.txt; sleep 0.1; done'";
+#[cfg(unix)]
 #[test]
-#[ignore = "needs AIDEX_TEST_OMP, the npm package of OMP 18.8.7"]
-fn real_omp_from_npm_leaves_no_program_running() {
-    let command = "sh -c 'echo $$ > pid.txt; exec sleep 300' > /dev/null 2>&1 &";
-    let server = serve(vec![
-        ("bash", json!({"command":command,"i":"Serve"})),
-        ("bash", json!({"command":"sleep 1","i":"Wait"})),
-    ]);
-    let omp = real(&server);
-    let mut request = omp.request("Serve it");
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn stopping_a_real_omp_also_ends_the_command_it_runs() {
+    let server = serve(vec![(
+        "bash",
+        json!({"command":BEATS,"timeout":0,"i":"Watch"}),
+    )]);
+    let omp = real(&server).idle_after(Duration::from_secs(20));
+    let mut request = omp.request("Watch it");
     request.model = Some("local/local-1".into());
-    let started = Instant::now();
-    assert_eq!(
-        omp.run(&request).unwrap().0,
-        "Working.\n\nWorking.\n\nAnswer 1."
+    omp.stop_a_running_command(&request);
+}
+/// A program a command starts with `&` ends with the turn and does not keep
+/// it open. On Linux so does one whose own starter has already ended.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_leaves_no_program_running() {
+    let started = format!("{BEATS} > /dev/null 2>&1 &");
+    let orphaned = format!(
+        "sh -c '(sleep 0.2; exec {}) > /dev/null 2>&1 &'",
+        BEATS.replace('\'', "\"")
     );
-    // It did not keep the finished turn open either.
-    assert!(started.elapsed() < Duration::from_secs(60));
-    let pid = std::fs::read_to_string(omp.workspace.join("pid.txt")).unwrap();
-    let pid: u32 = pid.trim().parse().unwrap();
-    let program = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-    let runs = program.starts_with(b"sleep");
-    println!("still running after the turn: {runs}");
-    if runs {
-        let _ = Command::new("kill").arg(pid.to_string()).status();
+    let commands = [started, orphaned];
+    let count = if cfg!(target_os = "linux") { 2 } else { 1 };
+    for command in &commands[..count] {
+        let server = serve(vec![
+            ("bash", json!({"command":command,"i":"Serve"})),
+            ("bash", json!({"command":"sleep 1","i":"Wait"})),
+        ]);
+        let omp = real(&server);
+        let mut request = omp.request("Serve it");
+        request.model = Some("local/local-1".into());
+        let started = Instant::now();
+        assert_eq!(
+            omp.run(&request).unwrap().0,
+            "Working.\n\nWorking.\n\nAnswer 1."
+        );
+        assert!(started.elapsed() < Duration::from_secs(60));
+        omp.command_ended(command);
     }
-    let npm = !omp_command().1.is_empty();
-    assert!(!(npm && runs), "{pid} still runs");
 }
 #[cfg(unix)]
 fn write(workspace: &Path, path: &str, text: String) -> PathBuf {

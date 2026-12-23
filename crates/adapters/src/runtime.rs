@@ -1230,9 +1230,6 @@ impl ExternalRuntime {
     }
     /// End a completed turn: stop its tree and keep what it leaves.
     fn finish(&self, live: &mut Live) -> RuntimeResponse {
-        if self.config.driver == Driver::Omp {
-            live.transport.close();
-        }
         live.transport.stop();
         // The vendor's work already ran: a snapshot that cannot be saved
         // leaves the turn completed with a reference that is not resumable.

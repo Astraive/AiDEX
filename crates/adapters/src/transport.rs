@@ -223,12 +223,9 @@ impl Transport {
         }
         Ok(false)
     }
-    /// Close the vendor's input and give it a moment to end by itself, so it
-    /// can stop what its commands left running outside its own process tree.
-    pub fn close(&self) {
-        self.process.close_stdin();
-        let _ = self.process.wait_timeout(Duration::from_secs(2));
-    }
+    /// Stop the vendor and everything it started, also a command it runs in a
+    /// session of its own. After the vendor ended by itself, this stops what
+    /// it left running.
     pub fn stop(&self) {
         let _ = self.process.kill_tree();
         let _ = self.process.wait_timeout(Duration::from_secs(5));
