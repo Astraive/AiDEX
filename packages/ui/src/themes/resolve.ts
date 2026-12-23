@@ -100,10 +100,14 @@ export function resolveTheme(theme: Theme, { accent: ownAccent }: { accent?: str
   const readsText = (ground: Rgba) => contrastRatio(foreground, ground) >= TEXT_CONTRAST;
 
   const groundContrast = (ground: Rgba) => Math.min(contrastRatio(foreground, ground), usable(ground));
-  /** Surfaces are also drawn half over each other, and a mix can read worse than both of its colors. */
+  /** What fields and hovered buttons sit on. Filled with a share of another color, it can read worse than both. */
   const below = [background];
   const hoverFills = (color: Rgba) => below.map((under) => tint(color, HOVER_FILL, under));
-  const surfaceContrast = (color: Rgba) => Math.min(...[color, ...hoverFills(color)].map(groundContrast));
+  const fieldFills = (color: Rgba, on: readonly Rgba[] = below) =>
+    on.flatMap((under) => FIELD_FILLS[base].map((share) => tint(color, share, under)));
+  // The last two make sure of the background as a fill, which is what the searches below end at.
+  const surfaceContrast = (color: Rgba) =>
+    Math.min(...[color, ...hoverFills(color), ...fieldFills(background, [color])].map(groundContrast));
   const towardText = (key: keyof typeof step, passes: (color: Rgba) => boolean) =>
     strongestMix(base === "light" && key === "surface" ? WHITE : foreground, background, step[key], passes);
   const ground = (key: "surface" | "surfaceRaised" | "surfaceHover" | "surfaceStrong" | "surfaceStronger") =>
@@ -120,8 +124,6 @@ export function resolveTheme(theme: Theme, { accent: ownAccent }: { accent?: str
   const anything = () => Infinity;
   const borderSubtle = pick("borderSubtle", anything, () => towardText("borderSubtle", () => true));
   const border = pick("border", anything, () => towardText("border", () => true));
-  const fieldFills = (color: Rgba) =>
-    below.flatMap((under) => FIELD_FILLS[base].map((share) => tint(color, share, under)));
   const fieldContrast = (color: Rgba) => lowestContrast(foreground, fieldFills(color));
   const borderStrong = pick("borderStrong", fieldContrast, () => towardText("borderStrong", (color) => fieldContrast(color) >= TEXT_CONTRAST));
 
