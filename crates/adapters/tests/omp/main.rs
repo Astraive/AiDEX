@@ -40,17 +40,11 @@ fn runtime(executable: String, argv: Vec<String>) -> Fixture {
             false,
         )
         .unwrap();
-    let mut helper = std::env::current_exe().unwrap();
-    helper.pop();
-    helper.set_file_name(format!(
-        "aidex-sandbox-exec{}",
-        std::env::consts::EXE_SUFFIX
-    ));
     let manager = RuntimeManager::open(
         root.path().to_path_buf(),
         vault.clone(),
         Arc::new(AuthService::new(vault.clone()).unwrap()),
-        Sandbox::new(helper),
+        Sandbox::new(aidex_sandbox::default_helper_path()),
         Arc::new(|| true),
     )
     .unwrap();
