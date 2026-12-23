@@ -280,24 +280,30 @@ export function validateTheme(value: unknown): ThemeResult {
   const terminal = source.terminal === undefined ? undefined : colorsAt(source.terminal, "terminal", TERMINAL_COLOR_KEYS, [], problems);
 
   if (problems.failed) return { ok: false, problems: problems.list };
-  return {
-    ok: true,
-    theme: {
-      schemaVersion: 1,
-      id: id as string,
-      name: name as string,
-      base: base as ThemeBase,
-      colors: colors as ThemeColors,
-      ...(tokenColors ? { tokenColors } : {}),
-      ...(terminal ? { terminal } : {}),
-    },
+  const theme: Theme = {
+    schemaVersion: 1,
+    id: id as string,
+    name: name as string,
+    base: base as ThemeBase,
+    colors: colors as ThemeColors,
+    ...(tokenColors ? { tokenColors } : {}),
+    ...(terminal ? { terminal } : {}),
   };
+  // The checked form can be longer than the file it came from, and what gets saved has to be readable again.
+  if (isTooLarge(JSON.stringify(theme))) {
+    problems.add("", `The theme is larger than ${THEME_LIMITS.fileBytes / 1024} KB once it is saved.`);
+    return { ok: false, problems: problems.list };
+  }
+  return { ok: true, theme };
 }
+
+/** The first test is cheap and stops a huge text before it is encoded. */
+const isTooLarge = (text: string): boolean =>
+  text.length > THEME_LIMITS.fileBytes || new TextEncoder().encode(text).length > THEME_LIMITS.fileBytes;
 
 /** Reads JSON of at most 256 KB, with or without a byte order mark, or reports why it cannot. */
 export function readThemeJson(text: string, problems: Problems, prepare: (json: string) => string = (json) => json): unknown {
-  // The first test is cheap and stops a huge text before it is encoded.
-  if (text.length > THEME_LIMITS.fileBytes || new TextEncoder().encode(text).length > THEME_LIMITS.fileBytes) {
+  if (isTooLarge(text)) {
     problems.add("", `The file is larger than ${THEME_LIMITS.fileBytes / 1024} KB.`);
     return undefined;
   }
@@ -316,8 +322,8 @@ export function parseTheme(text: string): ThemeResult {
   return problems.failed ? { ok: false, problems: problems.list } : validateTheme(value);
 }
 
-/** The text of a theme file. Reading it back gives the same theme, so one that indents past the limit stays on one line. */
+/** The text of a theme file. Reading it back gives the same theme, so one that would indent past the limit stays on one line. */
 export function serializeTheme(theme: Theme): string {
   const text = `${JSON.stringify(theme, null, 2)}\n`;
-  return new TextEncoder().encode(text).length > THEME_LIMITS.fileBytes ? JSON.stringify(theme) : text;
+  return isTooLarge(text) ? JSON.stringify(theme) : text;
 }

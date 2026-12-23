@@ -28,7 +28,7 @@ A theme is JSON with solid hex colors and nothing else that reaches a stylesheet
 
 - Only `colors.background` and `colors.foreground` are required. `THEME_COLOR_KEYS` lists the other colors and `THEME_COLOR_TOKENS` the token each one becomes.
 - `tokenColors` colors code by TextMate scope. `terminal` takes `background`, `foreground`, `cursor`, `selection` and the 16 ANSI colors.
-- `parseTheme(text)` reads a file and `validateTheme(value)` a parsed one. Both return the theme, or the problems with the path of each field, e.g. `tokenColors[3].settings.foreground`. Unknown fields, CSS such as `url()` or `var()`, system colors, see-through colors and files over 256 KB are refused.
+- `parseTheme(text)` reads a file and `validateTheme(value)` a parsed one. Both return the theme, or the problems with the path of each field, e.g. `tokenColors[3].settings.foreground`. Unknown fields, CSS such as `url()` or `var()`, system colors, see-through colors, files over 256 KB and themes that would be larger than that once saved are refused.
 
 `resolveTheme(theme, { accent })` (`resolve.ts`) turns one theme into all that is drawn from it:
 

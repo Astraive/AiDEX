@@ -210,6 +210,23 @@ describe("a file that cannot be imported", () => {
     assert.ok(!importTheme(`${text("omp")}${" ".repeat(THEME_LIMITS.fileBytes)}`).ok);
   });
 
+  test("a file that would be too large once it is saved is refused, and any other reads back the same", () => {
+    // One text with commas takes half the room of the list that is saved.
+    const file = (scopes: number) =>
+      JSON.stringify({
+        colors: { "editor.background": "#101418", "editor.foreground": "#e6e9ee" },
+        tokenColors: [{ scope: Array(scopes).fill("a").join(","), settings: { foreground: "#a9b4c2" } }],
+      });
+    assert.ok(file(100_000).length < THEME_LIMITS.fileBytes);
+    assert.deepEqual(importTheme(file(100_000)), {
+      ok: false,
+      problems: [{ path: "", message: "The theme is larger than 256 KB once it is saved." }],
+    });
+    const theme = accepted(importTheme(file(60_000)));
+    assert.ok(JSON.stringify(theme).length > THEME_LIMITS.fileBytes * 0.9);
+    assert.deepEqual(accepted(parseTheme(serializeTheme(theme))), theme);
+  });
+
   test("a file made to be slow is read or refused at once", () => {
     const fill = (piece: string) => piece.repeat(Math.floor((THEME_LIMITS.fileBytes - 8) / piece.length));
     const started = performance.now();
