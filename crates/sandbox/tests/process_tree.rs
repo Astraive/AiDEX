@@ -184,7 +184,82 @@ fn leftover_descendants_die_when_the_program_exits() {
     );
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+/// Job control gives each program a process group of its own, as a CLI does that runs
+/// every command in its own session.
+#[cfg(unix)]
+fn with_own_groups(script: &str) -> aidex_sandbox::CommandSpec {
+    aidex_sandbox::CommandSpec::new("/bin/bash").args(["-c", &format!("set -m; {script}")])
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_reaches_programs_outside_the_process_group() {
+    let workspace = workspace();
+    let sandbox = sandbox();
+    let plan = sandbox
+        .negotiate(&request(SandboxLevel::Brokered, &workspace))
+        .expect("plan");
+    let stops: [fn(&Sandbox, ManagedProcess); 3] = [
+        |_, process| process.kill_tree().expect("kill"),
+        |_, process| drop(process),
+        |sandbox, _process| {
+            let report = sandbox.registry().terminate_all(StopReason::EmergencyStop);
+            assert!(report.is_clean(), "{report:?}");
+        },
+    ];
+    for (stop, index) in stops.into_iter().zip(10..) {
+        let marker = marker(index);
+        // On Linux also one whose own starter has ended.
+        let orphan = if cfg!(target_os = "linux") {
+            format!("(sleep {marker} &); ")
+        } else {
+            String::new()
+        };
+        let script = format!("{orphan}sleep {marker} & wait");
+        let process = sandbox
+            .spawn(&plan, with_own_groups(&script))
+            .expect("spawn");
+        let programs = 2 + usize::from(!orphan.is_empty());
+        assert!(
+            eventually(Duration::from_secs(20), || {
+                processes_with_marker(&marker).len() == programs
+                    && process.member_pids().expect("members") == [process.pid()]
+            }),
+            "{index}: {:?}",
+            processes_with_marker(&marker)
+        );
+        stop(&sandbox, process);
+        assert!(
+            marker_gone(&marker),
+            "{index}: survivors {:?}",
+            processes_with_marker(&marker)
+        );
+    }
+}
+
+/// A program that detached itself is left alone when its starter ends by itself, and a
+/// stop still finds it then.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_detached_program_goes_on_until_a_stop() {
+    let workspace = workspace();
+    let sandbox = sandbox();
+    let plan = sandbox
+        .negotiate(&request(SandboxLevel::Brokered, &workspace))
+        .expect("plan");
+    let marker = marker(13);
+    let script = format!("(sleep {marker} > /dev/null 2>&1 &); exit 0");
+    let process = sandbox
+        .spawn(&plan, with_own_groups(&script))
+        .expect("spawn");
+    assert!(finish(&process).success());
+    let left = processes_with_marker(&marker);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(common::alive(left[0]));
+    process.kill_tree().expect("kill");
+    assert!(marker_gone(&marker));
+}
+
 #[test]
 fn member_pids_lists_the_running_tree() {
     let workspace = workspace();

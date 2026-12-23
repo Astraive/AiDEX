@@ -5,6 +5,9 @@ use std::{
     process::{Child, Command},
 };
 
+use aidex_core::EntityId;
+
+use super::Reach;
 use crate::{
     BackendCapabilities, BackendKind, Capability, Enforcement, EnforcementPlan, HelperStatus,
     Mount, Requirement, SandboxError, helper::protocol::HelperPlan,
@@ -42,16 +45,16 @@ pub(crate) fn check_program(_plan: &EnforcementPlan, _program: &Path) -> Result<
     Err(SandboxError::NotSupported("sandboxed launch"))
 }
 
-pub(crate) fn configure(_command: &mut Command) {}
+pub(crate) fn configure(_command: &mut Command, _id: &EntityId) {}
 
-pub(crate) fn contain(_child: &Child) -> Result<TreeHandle, SandboxError> {
+pub(crate) fn contain(_child: &Child, _id: &EntityId) -> Result<TreeHandle, SandboxError> {
     Err(SandboxError::NotSupported("process containment"))
 }
 
 pub(crate) struct TreeHandle;
 
 impl TreeHandle {
-    pub(crate) fn kill(&self) -> Result<(), SandboxError> {
+    pub(crate) fn kill(&self, _reach: Reach) -> Result<(), SandboxError> {
         Err(SandboxError::NotSupported("process tree termination"))
     }
 

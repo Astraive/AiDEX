@@ -28,6 +28,7 @@ use std::{
     time::Duration,
 };
 
+use aidex_core::EntityId;
 pub(crate) use platform::{TreeHandle, Watchdog};
 
 use crate::{
@@ -39,6 +40,19 @@ use crate::{
 
 /// Sampling interval of watchdog-enforced limits.
 pub(crate) const WATCHDOG_INTERVAL: Duration = Duration::from_millis(25);
+
+/// What a kill reaches on Unix. A Windows job always ends as a whole.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Reach {
+    /// What a target that ended by itself left in its process group. A program that
+    /// detached itself from the group goes on.
+    Group,
+    /// A stop: the group and every descendant outside it.
+    Tree,
+    /// A stop after the target ended: only the descendants outside the group, whose id
+    /// may name another group by now.
+    Strays,
+}
 
 /// Probe this host's backend.
 pub(crate) fn probe(helper: HelperStatus) -> BackendCapabilities {
@@ -86,7 +100,7 @@ pub(crate) struct Launched {
 
 /// Start the helper with the plan's environment and working directory, then place it in
 /// the platform container before it receives its plan.
-pub(crate) fn launch(plan: &EnforcementPlan) -> Result<Launched, SandboxError> {
+pub(crate) fn launch(plan: &EnforcementPlan, id: &EntityId) -> Result<Launched, SandboxError> {
     let mut command = Command::new(&plan.helper);
     command
         .arg("--exec")
@@ -96,11 +110,11 @@ pub(crate) fn launch(plan: &EnforcementPlan) -> Result<Launched, SandboxError> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    platform::configure(&mut command);
+    platform::configure(&mut command, id);
     let mut child = command
         .spawn()
         .map_err(|error| SandboxError::Spawn(error.to_string()))?;
-    match platform::contain(&child) {
+    match platform::contain(&child, id) {
         Ok(tree) => Ok(Launched { child, tree }),
         Err(error) => {
             // The helper blocks on its plan, so it has not started anything yet.

@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "cn";
 import {
   useCallback,
   useEffect,
@@ -12,9 +13,10 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { Button } from "#components/ui/button";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "#components/ui/input-group";
 import { SearchIcon } from "../../icons/actions";
-import { LoaderIcon, SlidersIcon } from "../../icons/interface";
-import { cx } from "../../utils/cx";
+import { LoaderIcon, SlidersIcon, StarFilledIcon, StarIcon } from "../../icons/interface";
 import { ModelPickerList } from "./ModelPickerList";
 import { ModelPickerRail, type ModelPickerRailHandle } from "./ModelPickerRail";
 import type { ModelPickerModel, ModelPickerProvider } from "./types";
@@ -24,11 +26,11 @@ import {
   initialExpandedLegacy,
   initialRailSelection,
   isRowEnabled,
+  modelDisplayName,
   modelRowId,
   providerStatusMessage,
   type RailSelection,
 } from "./view";
-import styles from "./ModelPicker.module.css";
 
 export type ModelPickerPanelProps = {
   providers: readonly ModelPickerProvider[];
@@ -135,6 +137,8 @@ export function ModelPickerPanel({
     return enabledIds[0] ?? null;
   }, [activeId, enabledIds, searching, value]);
 
+  const activeRow = rows.find((row) => row.id === effectiveActiveId);
+  const activeModel = activeRow?.type === "model" ? activeRow : null;
   const showRail = !searching;
   const railProvider = rail === null ? undefined : providers.find((provider) => provider.id === rail);
   const railHasModels = rail !== null && models.some((model) => model.providerId === rail);
@@ -306,7 +310,8 @@ export function ModelPickerPanel({
   return (
     <div
       ref={panelRef}
-      className={styles.panel}
+      // Fits inside the border of the popover.
+      className="flex max-h-[min(400px,calc(var(--aidex-popover-available-height,402px)-2px))] min-h-0 w-[min(380px,calc(100vw-var(--spacing)*4))] flex-col text-foreground"
       style={frozenHeight !== null ? { height: frozenHeight } : undefined}
       data-model-picker-content=""
       onMouseDown={(event) => {
@@ -315,7 +320,7 @@ export function ModelPickerPanel({
         if (!target.closest("button, input, a[href], [tabindex]:not([tabindex='-1'])")) event.preventDefault();
       }}
     >
-      <div className={styles.body}>
+      <div className="flex min-h-0 flex-auto">
         {showRail ? (
           <ModelPickerRail
             ref={railRef}
@@ -325,28 +330,35 @@ export function ModelPickerPanel({
             onFocusSearch={focusSearch}
           />
         ) : null}
-        <div className={cx(styles.main, showRail && styles.withRail)}>
-          <div className={styles.search}>
-            <SearchIcon size={16} className={styles.searchIcon} />
-            <input
-              ref={searchRef}
-              type="text"
-              role="combobox"
-              aria-label="Search models"
-              aria-expanded="true"
-              aria-controls={listId}
-              aria-autocomplete="list"
-              aria-activedescendant={effectiveActiveId ? optionId(effectiveActiveId) : undefined}
-              placeholder="Search models…"
-              autoComplete="off"
-              autoCorrect="off"
-              spellCheck={false}
-              className={styles.searchInput}
-              value={query}
-              onChange={handleQueryChange}
-              onKeyDown={handleSearchKeyDown}
-            />
-            {loading ? <LoaderIcon size={16} className={styles.spinner} /> : null}
+        <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", showRail && "border-l")}>
+          <div className="shrink-0 p-1 pb-0.5">
+            <InputGroup>
+              <InputGroupAddon>
+                <SearchIcon />
+              </InputGroupAddon>
+              <InputGroupInput
+                ref={searchRef}
+                type="text"
+                role="combobox"
+                aria-label="Search models"
+                aria-expanded="true"
+                aria-controls={listId}
+                aria-autocomplete="list"
+                aria-activedescendant={effectiveActiveId ? optionId(effectiveActiveId) : undefined}
+                placeholder="Search models"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                value={query}
+                onChange={handleQueryChange}
+                onKeyDown={handleSearchKeyDown}
+              />
+              {loading ? (
+                <InputGroupAddon align="inline-end">
+                  <LoaderIcon className="size-4 animate-spin motion-reduce:animate-none" />
+                </InputGroupAddon>
+              ) : null}
+            </InputGroup>
           </div>
           <ModelPickerList
             id={listId}
@@ -370,33 +382,52 @@ export function ModelPickerPanel({
             onToggleFavorite={handleToggleFavorite}
           />
           {footerMessage && railProvider ? (
-            <div className={styles.footer}>
-              <p className={styles.footerText}>{footerMessage}</p>
+            <div className="flex max-h-44 shrink-0 flex-col items-start gap-1 overflow-y-auto border-t px-3 py-2">
+              <p className="text-xs wrap-anywhere text-muted-foreground">{footerMessage}</p>
               {onOpenProviderSetup ? (
-                <button type="button" className={styles.inlineButton} onClick={() => openSetup(railProvider.id)}>
+                <Button variant="link" size="xs" className="px-0" onClick={() => openSetup(railProvider.id)}>
                   {railProvider.setupLabel ?? "Open provider setup"}
-                </button>
+                </Button>
               ) : null}
             </div>
           ) : null}
         </div>
       </div>
-      {onManageProviders ? (
-        <div className={styles.bar}>
-          <button
-            type="button"
-            className={styles.barButton}
-            onClick={() => {
-              onClose();
-              onManageProviders();
-            }}
-          >
-            <SlidersIcon size={16} />
-            Manage providers
-          </button>
+      {activeModel || onManageProviders ? (
+        <div className={cn("flex min-w-0 shrink-0 justify-end gap-1 border-t bg-card/60 p-1", !onManageProviders && "not-focus-within:sr-only")}>
+          {activeModel ? (
+            // Tab from the search leads here. It shows once it has the focus; the pointer has the star in the row.
+            <Button
+              variant="ghost"
+              size="sm"
+              className="mr-auto min-w-0 shrink not-focus:sr-only"
+              onClick={() => handleToggleFavorite(activeModel.model.key, !searching && rail === null && activeModel.favorite)}
+            >
+              {activeModel.favorite ? <StarFilledIcon className="text-warning" /> : <StarIcon />}
+              <span className="truncate">
+                {activeModel.favorite
+                  ? `Remove ${modelDisplayName(activeModel.model)} from favorites`
+                  : `Add ${modelDisplayName(activeModel.model)} to favorites`}
+              </span>
+            </Button>
+          ) : null}
+          {onManageProviders ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground"
+              onClick={() => {
+                onClose();
+                onManageProviders();
+              }}
+            >
+              <SlidersIcon />
+              Manage providers
+            </Button>
+          ) : null}
         </div>
       ) : null}
-      <div className={styles.visuallyHidden} role="status" aria-live="polite">
+      <div className="sr-only" role="status" aria-live="polite">
         {loading ? "Loading models" : resultsText}
       </div>
     </div>
