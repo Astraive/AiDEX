@@ -2,14 +2,15 @@
 import { Chat } from "@ai-sdk/react";
 import { ATTACHMENT_ONLY_CONTENT } from "../dto/attachments";
 import type { EventEnvelope } from "../dto/daemon";
-import type { Approval, SessionDetail } from "../dto/sessions";
+import type { Approval, Run, SessionDetail } from "../dto/sessions";
 import { ErrorKind, toAidexError, type AidexError } from "../errors";
+import type { RpcMethod, RpcParams, RpcResult } from "../rpc";
 import { readNewest, readOlder, withTexts, type ChatDaemon } from "./daemon";
 import type { Follower } from "./eventHub";
 import { toMessages } from "./history";
 import type { AidexMessage, SentWith } from "./messages";
 import { vaultLocked } from "./runFollower";
-import { isActive, isRoot } from "./runModel";
+import { activeOf, isActive, isRoot } from "./runModel";
 import { sendParams, type AidexChatTransport } from "./transport";
 
 /** The conversation without its messages, which are in the chat. */
@@ -70,6 +71,7 @@ export class ChatSession {
       id,
       transport,
       generateId: () => crypto.randomUUID(),
+      onError: (error) => void this.#errorOf(error),
       onFinish: ({ isDisconnect }) => {
         this.#isResuming = false;
         // A lost connection stays lost until `reconnect`.
@@ -122,7 +124,10 @@ export class ChatSession {
       forgetHeard();
       this.#take(session, messages);
       if (!this.#state.unsent) this.chat.clearError();
-      if (session.runs.some((run) => isRoot(run) && isActive(run))) void this.#resume();
+      const active = activeOf(session);
+      // A run that ended since is not what there is to go on with.
+      this.#transport.forget(this.id, active?.id);
+      if (active) void this.#resume();
     } catch (caught) {
       if (read !== this.#reads) return;
       forgetHeard();
@@ -265,13 +270,31 @@ export class ChatSession {
     this.#set({ unsent: message });
   }
 
-  /** Stop the run. Its answer ends when the daemon says that it was cancelled. */
+  /**
+   * Stop the run, whether it is followed or not. Its answer ends when the daemon says that it was
+   * cancelled.
+   */
   async stop(): Promise<void> {
     if (this.#loading) await this.#loading;
-    const run =
-      (await this.#transport.runOf(this.id)) ??
-      this.#state.conversation?.runs.findLast((saved) => isRoot(saved) && isActive(saved));
-    if (run) await this.#daemon.call("run.cancel", { id: run.id });
+    const run = (await this.#transport.runOf(this.id)) ?? (await this.#activeRun());
+    if (run) await this.#ask("run.cancel", { id: run.id });
+    const shown = this.chat.lastMessage?.metadata?.run;
+    const isShown = shown && !isActive(shown) && (!run || run.id === shown.id);
+    if (!isShown) await this.reconnect();
+  }
+
+  /** The run that works on the conversation now, by what the daemon says. */
+  async #activeRun(): Promise<Run | undefined> {
+    return activeOf(await this.#ask("conversation.get", { id: this.id, message_limit: 1 }));
+  }
+
+  /** Call the daemon for something a person did. */
+  async #ask<M extends RpcMethod>(method: M, params: RpcParams<M>): Promise<RpcResult<M>> {
+    try {
+      return await this.#daemon.call(method, params);
+    } catch (caught) {
+      throw this.#errorOf(caught);
+    }
   }
 
   /**
@@ -287,11 +310,13 @@ export class ChatSession {
   /** Answer the request a run waits for, as it was shown. */
   async respond({ id, fingerprint }: Approval, approved: boolean): Promise<void> {
     const command_id = crypto.randomUUID();
-    await this.#daemon.call("approval.respond", { id, fingerprint, approved, command_id });
+    await this.#ask("approval.respond", { id, fingerprint, approved, command_id });
+    await this.reconnect();
   }
 
   /** Take back everything that was decrypted. */
   lock(): void {
+    if (this.#state.phase === "locked") return;
     this.#leave();
     this.#older = [];
     const nothing = { conversation: undefined, unsent: undefined, error: undefined };

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { EventEnvelope } from "../dto/daemon";
-import type { SessionDetail } from "../dto/sessions";
+import type { Approval, SessionDetail } from "../dto/sessions";
 import { commandCall } from "../testing/desktop/approvalRecords";
 import { call } from "../testing/desktop/nativeView";
 import { toMessages } from "./history";
@@ -33,6 +33,12 @@ async function sent(id = "session_CHAT") {
   await until(() => runOf(session), "the run is known");
   return { ...chats, answered, run: runOf(session) as string };
 }
+
+/** The drive has another request with the id `commandCall` gives. */
+const newCommand = (run: string) => {
+  const { approval, ...asked } = commandCall(run);
+  return { ...asked, approval: { ...approval, id: "approval_NEW" } };
+};
 
 const progressOf = (message: Parameters<typeof toolsOf>[0]) =>
   toolsOf(message).map((part) => toolDetails(part).progress);
@@ -291,9 +297,7 @@ describe("events that come twice or late", () => {
 describe("a run that asks for approval", () => {
   it("waits for a person, whose answer is sent once and shows when the daemon has it", async () => {
     const { session, script, run, answer, answered, acts, saved } = await sent();
-    const asked = commandCall(run);
-    asked.approval.id = "approval_NEW";
-    script.ask(run, [asked], "I'll run the tests.");
+    script.ask(run, [newCommand(run)], "I'll run the tests.");
     await until(() => toolsOf(answer())[0]?.state === "approval-requested");
     const [part] = toolsOf(answer());
     const [waiting] = (await saved()).approvals.slice(-1);
@@ -323,6 +327,25 @@ describe("a run that asks for approval", () => {
       approved: false,
     });
     assert.deepEqual(lasting(session), lastingOf(await saved()));
+  });
+
+  it("shows what came of an answer that was given while nothing was followed", async () => {
+    for (const isLost of [true, false]) {
+      const { session, script, run, answer, answered, acts, host } = await sent();
+      script.ask(run, [newCommand(run)], "I'll run the tests.");
+      await until(() => toolsOf(answer())[0]?.state === "approval-requested");
+      const asked = approvalOf(toolsOf(answer())[0]);
+      if (isLost) host.endSubscriptions("closed");
+      else await session.chat.stop();
+      await answered;
+      await session.respond(asked as Approval, false);
+      await until(() => toolsOf(answer())[0].state === "output-denied");
+      await until(() => session.chat.status === "streaming");
+      assert.deepEqual(
+        acts().map(({ method }) => method),
+        ["message.send", "approval.respond"],
+      );
+    }
   });
 
   it("still waits when the conversation is opened or followed again", async () => {
@@ -365,6 +388,71 @@ describe("stopping", () => {
       acts().map(({ method }) => method),
       ["message.send", "run.cancel"],
     );
+  });
+
+  it("cancels a run that is not followed any more, and shows that it did", async () => {
+    for (const isLost of [true, false]) {
+      const { session, script, run, answer, answered, acts, saved, host } = await sent();
+      script.stream(run, "One");
+      script.save(run, "One");
+      await until(() => textOf(answer()) === "One");
+      // Nothing was read since the message was sent, so only its answer tells which run it is.
+      assert.ok(!session.state.conversation?.runs.some(({ id }) => id === run));
+      if (isLost) host.endSubscriptions("closed");
+      else await session.chat.stop();
+      await answered;
+      assert.equal(answer()?.metadata?.run?.status, "running");
+
+      await session.stop();
+      assert.equal((await saved()).runs.at(-1)?.status, "cancelled");
+      await until(() => answer()?.metadata?.run?.status === "cancelled");
+      assert.equal(textOf(answer()), "One");
+      await until(() => session.chat.status === "ready");
+      assert.equal(session.chat.error, undefined);
+      assert.deepEqual(acts().slice(1), [{ method: "run.cancel", params: { id: run } }]);
+      assert.deepEqual(lasting(session), lastingOf(await saved()));
+    }
+  });
+
+  it("takes an open request with it, whether the run is followed or not", async () => {
+    for (const isLost of [true, false]) {
+      const { session, script, run, answer, answered, host } = await sent();
+      script.ask(run, [newCommand(run)], "I'll run the tests.");
+      await until(() => toolsOf(answer())[0]?.state === "approval-requested");
+      if (isLost) host.endSubscriptions("closed");
+      else await session.chat.stop();
+      await answered;
+      assert.equal(toolsOf(answer())[0].state, "approval-requested");
+      await session.stop();
+      await until(() => answer()?.metadata?.run?.status === "cancelled");
+      assert.equal(toolsOf(answer())[0].state, "output-error");
+    }
+  });
+
+  it("works for a message on its way that is not followed any more", async () => {
+    const { session, answer, acts } = await opened("session_CHAT");
+    const answered = session.send("Go on");
+    void session.chat.stop();
+    await session.stop();
+    await answered;
+    assert.equal(answer()?.metadata?.run?.status, "cancelled");
+    assert.deepEqual(
+      acts().map(({ method }) => method),
+      ["message.send", "run.cancel"],
+    );
+  });
+
+  it("does nothing to a run that is over, and shows how it ended", async () => {
+    const { session, script, run, answer, answered, acts, host } = await sent();
+    host.endSubscriptions("closed");
+    await answered;
+    script.finish(run, { reply: "All of it." });
+    await session.stop();
+    await until(() => answer()?.metadata?.run?.status === "completed");
+    assert.equal(textOf(answer()), "All of it.");
+    const { length } = acts();
+    await session.stop();
+    assert.equal(acts().length, length);
   });
 
   it("only what is shown leaves the run alone", async () => {
@@ -453,6 +541,36 @@ describe("a vault that locks while an answer is written", () => {
     await assert.rejects(session.send("Still there?"), /locked/);
     await session.reconnect();
     assert.equal(acts().length, 1);
+  });
+
+  it("takes them too when it locked while the connection was lost and something is asked", async () => {
+    type Act = (session: ChatSession, asked: Approval) => Promise<unknown>;
+    // Following again tells it before a message is sent. The daemon refuses the others.
+    const acts: [string, Act][] = [
+      ["rpc_subscribe", (session) => session.send("And now?")],
+      ["run.cancel", (session) => session.stop()],
+      ["approval.respond", (session, asked) => session.respond(asked, true)],
+    ];
+    for (const [method, act] of acts) {
+      const { session, script, run, answer, answered, host } = await sent();
+      script.ask(run, [newCommand(run)], "I'll run the tests.");
+      await until(() => toolsOf(answer())[0]?.state === "approval-requested");
+      const asked = approvalOf(toolsOf(answer())[0]) as Approval;
+      host.endSubscriptions("closed");
+      await answered;
+      host.lockVault();
+      await settle();
+      assert.equal(session.state.phase, "ready");
+      const { length } = host.calls;
+      await act(session, asked).catch((error) => assert.match(String(error), /locked/));
+      assert.equal(session.state.phase, "locked");
+      assert.ok(host.calls.slice(length).includes(method));
+      await settle();
+      assert.deepEqual(session.chat.messages, []);
+      assert.equal(session.state.conversation, undefined);
+      assert.equal(session.state.unsent, undefined);
+      await assert.rejects(session.stop(), /locked/);
+    }
   });
 
   it("opens the conversation anew once it is unlocked", async () => {

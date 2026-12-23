@@ -25,6 +25,9 @@ export type RunEnd = Extract<RunStatus, "completed" | "failed" | "cancelled" | "
 export const isActive = ({ status }: Run): boolean =>
   status === "pending" || status === "running" || status === "waiting_approval";
 export const isRoot = ({ parent_run_id }: Run): boolean => parent_run_id === null;
+/** The run that works on a conversation, by what was read. */
+export const activeOf = ({ runs }: Pick<SessionDetail, "runs">): Run | undefined =>
+  runs.findLast((run) => isRoot(run) && isActive(run));
 
 /** What an event asks of the follower: to read the conversation, or to end the answer. */
 export type Effect = { read?: true; end?: RunEnd };

@@ -46,12 +46,12 @@ const { messages, status, error } = useChat({ chat: session.chat, throttle: CHAT
 const state = useSyncExternalStore(session.subscribe, () => session.state);
 ```
 
-- **Acting** goes through `ChatSession`, once per call: `send`, `resend`, `respond` (an approval, with its fingerprint) and `stop`. Do not use `regenerate`, `addToolApprovalResponse` or `sendAutomaticallyWhen` of the SDK: the transport refuses what they ask for, because the daemon goes on by itself. `chat.stop()` only stops following; the run goes on.
-- **A message** is a user message, or the one answer of a root run, with the run's id. `metadata.run.status` says how an answer ended. Tool calls are `dynamic-tool` parts: `approvalOf(part)` is the request to answer, and `toolDetails(part)` says where the whole arguments and result are saved (`history.read`) and what the run said about the call.
-- **What is saved wins.** Events bring text early, and tell when to read the conversation. Live details (reasoning, usage, todos, questions, output of other programs) are shown while the app is open and are gone afterwards.
+- **Acting** goes through `ChatSession`, once per call: `send`, `resend`, `respond` (an approval, with its fingerprint) and `stop`. Do not use `regenerate`, `addToolApprovalResponse` or `sendAutomaticallyWhen` of the SDK: the transport refuses what they ask for, because the daemon goes on by itself. `chat.stop()` only stops following; the run goes on. `stop` and `respond` work without a connection to the run, too, and follow it again to show what came of them.
+- **A message** is a user message, or the one answer of a root run, with the run's id. `metadata.run.status` says how an answer ended. Tool calls are `dynamic-tool` parts: `approvalOf(part)` is the request to answer, and `toolDetails(part)` says where the whole arguments and result are saved (`history.read`) and what the run said about the call. A request is shown on the call its events name (`stored_call_id`). Without that name the order and the arguments tell, and a request that fits no call stands on its own.
+- **What is saved wins.** Events bring text early, and tell when to read the conversation; a completed answer is only what is saved of it. Live details (reasoning, usage, todos, questions, output of other programs) are shown while the app is open and are gone afterwards.
 - **An answer ends** only when the daemon says that the run completed, failed, was cancelled or was interrupted. A lost connection is an error with `isFollowing: false`; `reconnect()` goes on from there. Nothing reconnects by itself.
 - **A refused message** is `state.unsent`: `resend()` sends it again under the same command id, and `takeBack()` returns it to the composer.
-- **A locked vault** takes every message with it. Call `chats.lock()` as well when the app learns of it another way, and open the conversation again after unlocking.
+- **A locked vault** takes every message with it, whether an event tells or the daemon refuses something. Call `chats.lock()` as well when the app learns of it another way, and open the conversation again after unlocking.
 - Every chat shares one subscription (the app can hold 16), and `loadOlder()` puts one more page in front.
 
 Unit tests run chats against the mock desktop host (`src/chat/openChats.ts`).

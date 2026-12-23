@@ -8,7 +8,7 @@ import { rpcDaemon, type ChatDaemon } from "./daemon";
 import { EventHub } from "./eventHub";
 import type { AidexChunk, AidexMessage } from "./messages";
 import { RunFollower, type Leaving } from "./runFollower";
-import { isActive, isRoot, RunModel, type RunEnd } from "./runModel";
+import { activeOf, isActive, RunModel, type RunEnd } from "./runModel";
 
 type SendOptions = Parameters<ChatTransport<AidexMessage>["sendMessages"]>[0];
 type ReconnectOptions = Parameters<ChatTransport<AidexMessage>["reconnectToStream"]>[0];
@@ -48,6 +48,7 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
   readonly hub: EventHub;
   readonly #daemon: ChatDaemon;
   readonly #onRead?: (session: SessionDetail) => void;
+  /** What each chat follows, or followed last if it stopped before the run ended. */
   readonly #following = new Map<string, Following>();
   /** Runs whose connection was lost, with what is known of them. */
   readonly #cutOff = new Map<string, RunModel>();
@@ -60,18 +61,27 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
     this.hub = new EventHub(daemon);
   }
 
-  /** The run a chat follows. For a message on its way, once the daemon accepted it. */
+  /**
+   * The run a chat follows, or followed when it stopped listening or lost its connection. For a
+   * message on its way, once the daemon accepted it.
+   */
   async runOf(chatId: string): Promise<Run | undefined> {
     const following = this.#following.get(chatId);
-    return following?.model?.run ?? following?.run;
+    const run = following?.model?.run ?? (await following?.run);
+    return run ?? this.#cutOff.get(chatId)?.run;
   }
 
   isCutOff(chatId: string): boolean {
     return this.#cutOff.has(chatId);
   }
 
-  /** Drop what is known of a conversation's run. */
-  forget(chatId: string): void {
+  /** Stop following a conversation's run, and drop what is known of it, unless it is `kept`. */
+  forget(chatId: string, kept?: string): void {
+    const following = this.#following.get(chatId);
+    const known = following?.model ?? this.#cutOff.get(chatId);
+    if (kept !== undefined && known?.run.id === kept) return;
+    following?.follower.leave();
+    this.#following.delete(chatId);
     this.#cutOff.delete(chatId);
   }
 
@@ -142,7 +152,8 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
     // One answer at a time: whatever followed this conversation before makes way.
     this.#following.get(chatId)?.follower.leave();
     const onClose = (how: Leaving) => {
-      if (this.#following.get(chatId) === following) this.#following.delete(chatId);
+      const isKnown = how === "left" || how === "dropped";
+      if (!isKnown && this.#following.get(chatId) === following) this.#following.delete(chatId);
       if (how === "dropped" && following.model) this.#cutOff.set(chatId, following.model);
       if (how === "locked") this.#cutOff.delete(chatId);
     };
@@ -168,8 +179,9 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
   }
 
   async #activeRun(chatId: string): Promise<RunModel | undefined> {
-    const { runs } = await this.#daemon.call("conversation.get", { id: chatId, message_limit: 1 });
-    const run = runs.findLast((candidate) => isRoot(candidate) && isActive(candidate));
+    const run = activeOf(
+      await this.#daemon.call("conversation.get", { id: chatId, message_limit: 1 }),
+    );
     return run && new RunModel(await this.#placed(run), false);
   }
 

@@ -34,6 +34,27 @@ async function sent({ registry }: Pick<ReturnType<typeof openChats>, "registry">
   return { session, answered, run: session.chat.lastMessage?.id as string };
 }
 
+/** The daemon takes the message and cannot say so. `deaf`: its events do not arrive either. */
+async function unanswered({ deaf = false } = {}) {
+  let isLost = false;
+  const chats = interposed(
+    (method) => {
+      if (method === "message.send" && deaf && !isLost) chats.host.endSubscriptions("closed");
+    },
+    (method) => {
+      if (method !== "message.send" || isLost) return;
+      isLost = true;
+      throw new Error("the connection was closed");
+    },
+  );
+  const session = chats.registry.open("session_CHAT");
+  await until(() => session.state.phase === "ready");
+  await session.send("Go on");
+  const { runs } = await chats.daemon.call("conversation.get", { id: "session_CHAT" });
+  const sent = () => session.chat.messages.filter((message) => textOf(message) === "Go on");
+  return { ...chats, session, sent, run: runs.at(-1)?.id as string };
+}
+
 describe("a conversation that is let go of", () => {
   it("is not read or followed again, whatever was on its way", async () => {
     let close = () => {};
@@ -135,27 +156,6 @@ describe("a run that changes while its conversation is opened", () => {
 });
 
 describe("a message whose answer from the daemon was lost", () => {
-  /** The daemon takes the message and cannot say so. `deaf`: its events do not arrive either. */
-  async function unanswered({ deaf = false } = {}) {
-    let isLost = false;
-    const chats = interposed(
-      (method) => {
-        if (method === "message.send" && deaf && !isLost) chats.host.endSubscriptions("closed");
-      },
-      (method) => {
-        if (method !== "message.send" || isLost) return;
-        isLost = true;
-        throw new Error("the connection was closed");
-      },
-    );
-    const session = chats.registry.open("session_CHAT");
-    await until(() => session.state.phase === "ready");
-    await session.send("Go on");
-    const { runs } = await chats.daemon.call("conversation.get", { id: "session_CHAT" });
-    const sent = () => session.chat.messages.filter((message) => textOf(message) === "Go on");
-    return { ...chats, session, sent, run: runs.at(-1)?.id as string };
-  }
-
   it("is not kept as unsent once the conversation has it", async () => {
     const { session, sent, script, run, acts } = await unanswered();
     await until(() => session.chat.lastMessage?.id === run);
@@ -184,6 +184,35 @@ describe("a message whose answer from the daemon was lost", () => {
     assert.equal(sent().length, 1);
     const { runs } = await daemon.call("conversation.get", { id: "session_CHAT" });
     assert.equal(runs.at(-1)?.id, run);
+  });
+});
+
+describe("stopping", () => {
+  it("finds a run that only the daemon knows of", async () => {
+    const { session, run, daemon, acts } = await unanswered({ deaf: true });
+    assert.equal(session.chat.status, "error");
+    await session.stop();
+    const { runs } = await daemon.call("conversation.get", { id: "session_CHAT" });
+    assert.deepEqual([runs.at(-1)?.id, runs.at(-1)?.status], [run, "cancelled"]);
+    assert.deepEqual(acts().at(-1), { method: "run.cancel", params: { id: run } });
+    assert.equal(session.chat.lastMessage?.metadata?.run?.status, "cancelled");
+    assert.equal(session.state.unsent, undefined);
+  });
+
+  it("says so when it was not done, and can be tried again", async () => {
+    let isBroken = true;
+    const chats = interposed((method) => {
+      if (method === "run.cancel" && isBroken) throw new Error("the drive was busy");
+    });
+    const { session, answered } = await sent(chats);
+    await session.chat.stop();
+    await answered;
+    await assert.rejects(session.stop(), /busy/);
+    const shown = () => session.chat.lastMessage?.metadata?.run?.status;
+    assert.equal(shown(), "running");
+    isBroken = false;
+    await session.stop();
+    assert.equal(shown(), "cancelled");
   });
 });
 
@@ -230,6 +259,23 @@ describe("following", () => {
     isBroken = false;
     void session.reconnect();
     await until(() => toolsOf(session.chat.lastMessage)[0]?.state === "approval-requested");
+    assert.equal(session.chat.status, "streaming");
+  });
+
+  it("goes on with the run that works now, not with one that ended", async () => {
+    const chats = openChats();
+    const { session, answered, run } = await sent(chats);
+    chats.host.endSubscriptions("closed");
+    await answered;
+    chats.script.finish(run, { reply: "All of it." });
+    // Another program sends the next message.
+    const params = { session_id: "session_CHAT", command_id: "other", content: "And now?" };
+    const next = await chats.daemon.call("message.send", params);
+    await session.load();
+    chats.script.save(next.id, "This.");
+    chats.script.stream(next.id, "This.");
+    await until(() => textOf(session.chat.lastMessage) === "This.");
+    assert.equal(session.chat.lastMessage?.id, next.id);
     assert.equal(session.chat.status, "streaming");
   });
 
