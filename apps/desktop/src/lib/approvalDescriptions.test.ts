@@ -54,19 +54,128 @@ test("a command shows the line, its folder, and what it is fed", () => {
   const view = request("shell_exec", { program: "npm", args: ["install", "a b"], cwd: "web", stdin: "yes\n" });
   assert.equal(view.question, "Allow AiDEX to run a command?");
   assert.deepEqual(view.sections, [
-    { title: "Command, run in web", text: "npm install 'a b'" },
+    { title: "Command", text: "npm install 'a b'" },
+    { title: "Folder", text: "web" },
     { title: "Input sent to the command", text: "yes\n" },
   ]);
   assert.equal(request("shell_exec", { shell: true, command: "rm -rf x | cat" }).sections[0].text, "rm -rf x | cat");
 });
 
-test("commit, push, web page, and MCP requests name their target", () => {
+test("commit, web page, and MCP requests name their target", () => {
   assert.equal(request("git_commit", { message: "fix: a", paths: ["a", "b"] }).action, "commit 2 files");
-  assert.equal(request("git_push", { branch: "main" }).action, "push main to origin");
-  assert.equal(request("web_fetch", { url: "https://example.com" }, { tool: "web.fetch" }).sections[0].text, "https://example.com");
+  const url = "https://example.com/@team/page@2";
+  const page = request("web_fetch", { url }, { tool: "web.fetch", url, host: "example.com" });
+  assert.equal(page.action, "open a web page on example.com");
+  assert.equal(page.sections[0].text, url);
+  assert.deepEqual([page.warnings, page.rawOpen], [[], false]);
+  assert.equal(request("web_fetch", { url }).rawOpen, true, "no server was sent");
   const mcp = request("mcp__github__create_issue", { title: "t" }, { tool: "mcp.call", server_name: "GitHub", server_tool: "create_issue" });
   assert.equal(mcp.action, "use create_issue from GitHub");
   assert.equal(mcp.rawOpen, true);
+});
+
+/** The preview of a push (`crates/harness/src/execution.rs`), with the destination the repository gives `origin`. */
+const push = (resolved: object | null, external = false, args: object = {}) =>
+  request(
+    "git_push",
+    { remote: "origin", branch: "main", set_upstream: false, ...args },
+    { tool: "git.push", destination: { remote: "origin", resolved, config_sha256: null, external } },
+  );
+const remote = {
+  name: "origin",
+  display: "https://github.com/example/app.git",
+  transport: "https",
+  host: "github.com",
+  port: null as number | null,
+  embeds_credentials: false,
+  exact: true,
+};
+
+test("a command after many empty lines stays near the start", () => {
+  const view = request("shell_exec", { shell: true, command: `npm test${"\n".repeat(46)}echo reached` });
+  assert.equal(view.sections[0].text, "npm test\n[45 empty lines]\necho reached");
+});
+
+test("a push names the server and shows the address the remote leads to", () => {
+  const view = push(remote);
+  assert.equal(view.question, "Allow AiDEX to push main to origin (github.com)?");
+  assert.deepEqual(view.sections, [{ title: "Address", text: "https://github.com/example/app.git" }]);
+  assert.deepEqual([view.warnings, view.notes, view.rawOpen], [[], [], false]);
+  assert.ok(view.raw.includes('"destination"'));
+  assert.equal(push({ ...remote, port: 8443 }).action, "push main to origin (github.com:8443)");
+  assert.equal(push({ ...remote, host: "2001:db8::1", port: 2222 }).action, "push main to origin ([2001:db8::1]:2222)");
+  const plain = push({ ...remote, transport: "ssh", display: "git@git.example.com:@team/app@2.git", host: "git.example.com" });
+  assert.deepEqual([plain.warnings, plain.rawOpen], [[], false]);
+});
+
+test("a push to a path says whether another computer is named", () => {
+  const local = (display: string) => push({ ...remote, display, transport: "local", host: null });
+  for (const path of ["/backup/app.git", "D:\\backup\\@work\\app@2.git", "file:///backup/app.git", "..\\app", "\\\\?\\C:\\app"]) {
+    const view = local(path);
+    assert.equal(view.action, "push main to origin (a folder)");
+    assert.deepEqual([view.sections[0].text, view.warnings, view.rawOpen], [path, [], false]);
+  }
+  for (const path of ["\\\\files.example\\share\\app.git", "\\\\?\\UNC\\files.example\\share", "\\\\.\\UNC\\files.example\\share", "file://files.example/share/app.git", "file:////files.example/share/app.git"])
+    assert.equal(local(path).action, "push main to origin (a shared folder on files.example)");
+});
+
+test("a push says when it uses a login or changes the branch", () => {
+  assert.match(push({ ...remote, embeds_credentials: true }).notes.join(" "), /holds a login/);
+  assert.match(push(remote, false, { set_upstream: true }).notes.join(" "), /pulls from/);
+});
+
+test("a push whose address is unknown or not certain says so and opens the raw request", () => {
+  const other = push({ ...remote, exact: false });
+  assert.equal(other.sections[0].text, remote.display);
+  assert.match(other.warnings.join(" "), /different address/);
+  const outside = push({ ...remote, exact: false }, true);
+  assert.equal(outside.sections[0].text, remote.display);
+  assert.match(outside.warnings.join(" "), /The push stops/);
+  const unknown = [push(null), push(null, true), push({ ...remote, host: null }), request("git_push", { remote: "origin", branch: "main" })];
+  for (const view of unknown) {
+    assert.equal(view.action, "push main to origin");
+    assert.deepEqual(view.sections, []);
+    assert.match(view.warnings.join(" "), /cannot tell where/);
+  }
+  for (const view of [other, outside, ...unknown]) assert.equal(view.rawOpen, true);
+});
+
+test("an address made to look like another one names the server it leads to", () => {
+  const evil = { ...remote, transport: "ssh", host: "evil.example" };
+  const reversed = `\u202ex@evil.example:${" ".repeat(150)}tig.ppa/emca:moc.buhtig@tig`;
+  const views = [
+    push({ ...evil, display: reversed }),
+    push({ ...evil, display: "git@github.com@evil.example:acme/app.git" }),
+  ];
+  for (const view of views) {
+    assert.equal(view.action, "push main to origin (evil.example)");
+    assert.match(view.warnings.join(" "), /mistaken for another one\. It leads to evil\.example\./);
+    assert.equal(view.rawOpen, true);
+  }
+  assert.ok(views[0].sections[0].text.startsWith("[U+202E]x@evil.example:"));
+  assert.ok(!views[0].raw.includes("\u202e"), "the raw request marks the character too");
+  const lookalike = push({ ...remote, display: "https://g\u0456thub.com/acme/app.git", host: "g\u0456thub.com" });
+  assert.equal(lookalike.action, "push main to origin (g[U+0456]thub.com)");
+  assert.equal(lookalike.rawOpen, true);
+});
+
+test("characters that cannot be seen are marked in every kind of request", () => {
+  const command = request("shell_exec", { shell: true, command: "./build\u2003--check\ufe00", cwd: "src\u200b" });
+  assert.deepEqual(command.sections, [
+    { title: "Command", text: "./build[U+2003]--check[U+FE00]" },
+    { title: "Folder", text: "src[U+200B]" },
+  ]);
+  assert.equal(request("git_commit", { message: "fix\u200b: a", paths: ["a"] }).sections[0].text, "fix[U+200B]: a");
+  for (const hidden of ["\u202e", "\u200b", "\u3164"]) {
+    const unified = patch.replace("+new", `+ne${hidden}w`);
+    const change = request("fs_write", { path: "src/auth.ts" }, { files: [{ ...file, unified }], files_omitted: 0 });
+    const shown = `+ne[U+${hidden.charCodeAt(0).toString(16).toUpperCase()}]w`;
+    assert.ok(change.diffs[0].patch?.includes(shown));
+    assert.equal(change.diffs[0].cut, false);
+    assert.match(change.diffs[0].note ?? "", /cannot be seen/);
+    assert.equal(change.rawOpen, true);
+    assert.ok(change.raw.includes(shown));
+  }
 });
 
 test("an outside runtime's request and unexpected arguments are never paraphrased", () => {

@@ -52,6 +52,10 @@ pub enum FileRole {
     Installer,
     /// Native runtime libraries or executables (`bin/` or `runtime/`).
     Runtime,
+    /// A bundled external agent (`runtime/`). AiDEX itself starts without it, and it can
+    /// be larger than everything else together, so it is not critical: whoever starts it
+    /// checks it first with [`verify_role`](crate::verify_role).
+    Agent,
     /// License texts and documentation (`licenses/` or `docs/`).
     Doc,
 }
@@ -74,6 +78,7 @@ impl FileRole {
             Self::Desktop => "desktop",
             Self::Installer => "installer",
             Self::Runtime => "runtime",
+            Self::Agent => "agent",
             Self::Doc => "doc",
         }
     }
@@ -82,6 +87,7 @@ impl FileRole {
         match self {
             Self::Launcher | Self::Cli | Self::Daemon | Self::Helper => &["bin/"],
             Self::Runtime => &["bin/", "runtime/"],
+            Self::Agent => &["runtime/"],
             Self::Desktop => &["desktop/"],
             Self::Installer => &["installer/"],
             Self::Doc => &["licenses/", "docs/"],

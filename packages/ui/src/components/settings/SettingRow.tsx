@@ -4,7 +4,7 @@ import { useRef, type ComponentPropsWithRef, type MouseEvent, type ReactNode } f
 import { RotateCcwIcon } from "../../icons/actions";
 import { IconButton } from "../../primitives/IconButton";
 import { cx } from "../../utils/cx";
-import styles from "./SettingRow.module.css";
+import { FieldContent, FieldDescription, FieldLabel, FieldTitle } from "../ui/field";
 
 export type SettingRowReset = {
   /** Accessible name and tooltip, e.g. "Reset density". */
@@ -76,27 +76,43 @@ export function SettingRow({ title, description, control, controlId, reset, clas
     });
   };
 
+  const titleClass = "w-full min-w-0 text-sm leading-snug font-medium wrap-anywhere select-text";
+
   return (
-    <div className={cx(styles.row, className)} {...props}>
-      <div className={styles.layout}>
-        <div className={styles.text}>
+    // The row is the size container; the grid lives one level down so the container query can change it.
+    // A lone row (e.g. one setting in a Card) has no neighbour to rule off; its container closes it.
+    <div
+      className={cx("@container min-w-0 border-b border-border px-(--aidex-space-1) py-(--aidex-space-3) only:border-b-0", className)}
+      {...props}
+    >
+      {/* The control column never drops below 160px, so short controls do not squeeze long text. */}
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(160px,auto)] items-center gap-(--aidex-space-8) @max-[512px]:grid-cols-[minmax(0,1fr)] @max-[512px]:gap-(--aidex-space-3)">
+        <FieldContent className="min-w-0 gap-(--aidex-space-1)">
           {controlId ? (
-            <label className={styles.title} htmlFor={controlId}>
+            <FieldLabel className={titleClass} htmlFor={controlId}>
               {title}
-            </label>
+            </FieldLabel>
           ) : (
-            <span className={styles.title}>{title}</span>
+            <FieldTitle className={titleClass}>{title}</FieldTitle>
           )}
           {description ? (
-            <p id={controlId ? `${controlId}-description` : undefined} className={styles.description}>
+            <FieldDescription
+              id={controlId ? `${controlId}-description` : undefined}
+              className="m-0! text-xs wrap-anywhere"
+            >
               {description}
-            </p>
+            </FieldDescription>
           ) : null}
-        </div>
-        <div ref={controlRef} className={styles.control}>
+        </FieldContent>
+        {/* In a narrow row the control goes under the text and fills the width (switches keep their size). */}
+        <div
+          ref={controlRef}
+          className="inline-flex max-w-full min-w-0 items-center gap-(--aidex-space-2) justify-self-end @max-[512px]:flex @max-[512px]:justify-self-stretch @max-[512px]:[&>:not([data-reset],[role=switch])]:min-w-0 @max-[512px]:[&>:not([data-reset],[role=switch])]:flex-auto"
+        >
           {reset ? (
             <IconButton
-              className={styles.reset}
+              data-reset=""
+              className="shrink-0"
               variant="ghost"
               size="sm"
               label={reset.label}

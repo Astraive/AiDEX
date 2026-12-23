@@ -5,6 +5,10 @@ use std::path::PathBuf;
 use aidex_bundle::Target;
 use clap::{Args, Parser, Subcommand};
 
+/// Default `fetch-runtime --cache` and `build --runtime-cache`, below the working
+/// directory like the default output directory.
+const DEFAULT_RUNTIME_CACHE: &str = "target/runtime-cache";
+
 #[derive(Debug, Parser)]
 #[command(
     name = "aidex-packager",
@@ -25,6 +29,8 @@ pub enum Command {
     /// Build release binaries for a target and package them as a verified bundle,
     /// a deterministic archive, and a SHA256SUMS entry.
     Build(BuildArgs),
+    /// Download the locked Oh My Pi release into a local cache for `build --omp`.
+    FetchRuntime(FetchRuntimeArgs),
     /// Install a bundle (archive or directory) onto an initialized AiDEX drive.
     Install(InstallArgs),
     /// Install an archive into a fresh developer drive and exercise the launcher,
@@ -61,10 +67,35 @@ pub struct BuildArgs {
     /// Prebuilt installer app (file or directory) to include under `installer/`.
     #[arg(long, value_name = "PATH")]
     pub installer: Option<PathBuf>,
+    /// Include the locked Oh My Pi release under `runtime/omp/`. It is taken from the
+    /// runtime cache; `build` never downloads it (see `fetch-runtime`).
+    #[arg(long)]
+    pub omp: bool,
+    /// Cache that `fetch-runtime` filled.
+    #[arg(long, value_name = "DIR", default_value = DEFAULT_RUNTIME_CACHE, requires = "omp")]
+    pub runtime_cache: PathBuf,
     /// Public key file (`<name>.pub.json`) the built binaries trust in addition to the
     /// release keys (CI's ephemeral key or a developer key). Repeatable.
     #[arg(long, value_name = "PUBLIC_KEY_FILE")]
     pub trust_key: Vec<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct FetchRuntimeArgs {
+    /// Platform to fetch the executable for (a bundle target, or windows-arm64).
+    /// Repeatable.
+    #[arg(
+        long = "target",
+        value_name = "PLATFORM",
+        required_unless_present = "all"
+    )]
+    pub platform: Vec<String>,
+    /// Fetch the executables for every locked platform (about 1.3 GB).
+    #[arg(long, conflicts_with = "platform")]
+    pub all: bool,
+    /// Cache directory. Files that already match the lock are not downloaded again.
+    #[arg(long, default_value = DEFAULT_RUNTIME_CACHE)]
+    pub cache: PathBuf,
 }
 
 #[derive(Debug, Args)]

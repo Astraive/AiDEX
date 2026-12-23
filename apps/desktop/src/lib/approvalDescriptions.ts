@@ -2,11 +2,12 @@
 // daemon's request (tool name, arguments, preview); anything it cannot show this way is marked so the
 // card opens the raw request.
 import type { Approval } from "@aidex/client/dto/sessions";
+import { countedLines, visibleHost, visibleName, visiblePatch, visibleText } from "@aidex/ui/visible-text";
 import { commandLine, count, lineStats, type ToolSection } from "./toolDescriptions";
 
 export type ApprovalDiff = {
   path: string;
-  /** Unified diff of the file; null when there is no text to show. */
+  /** Unified diff of the file, with unseen characters as codes; null when there is no text to show. */
   patch: string | null;
   additions: number;
   deletions: number;
@@ -21,10 +22,12 @@ export type ApprovalDescription = {
   question: string;
   /** "edit auth.ts", for button names and confirmations. */
   action: string;
-  /** Input the decision depends on: the command, its input, a commit message. */
+  /** Input the decision depends on: the command, its input, a commit message, where a push goes. */
   sections: ToolSection[];
   diffs: ApprovalDiff[];
   notes: string[];
+  /** What makes the request riskier than it reads. */
+  warnings: string[];
   /** The complete request as the daemon sent it, for the disclosure. */
   raw: string;
   /** The summary above does not show everything, so the raw request starts open. */
@@ -38,7 +41,7 @@ const asObject = (value: unknown): Fields | null =>
 const asString = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
 const asNumber = (value: unknown): number => (typeof value === "number" ? value : 0);
 
-const baseName = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+const baseName = (path: string): string => visibleName(path.split(/[\\/]/).filter(Boolean).at(-1) ?? path);
 
 /** What the daemon puts where a request is too large to send (`bounded_value` in its native view). */
 const PLACEHOLDER = "[truncated]";
@@ -83,29 +86,112 @@ function readDiffs(preview: unknown, trimmed: boolean): { diffs: ApprovalDiff[];
       complete = false;
       return [];
     }
-    const patch = asString(file.unified);
+    const sentPatch = asString(file.unified);
+    const patch = sentPatch && visiblePatch(sentPatch);
     const additions = asNumber(file.additions);
     const deletions = asNumber(file.deletions);
     const cut =
-      patch !== null &&
+      sentPatch !== null &&
       (file.truncated === true ||
-        (trimmed && new TextEncoder().encode(patch).length >= CUT_STRING_BYTES) ||
-        !patchMatches(patch, additions, deletions));
+        (trimmed && new TextEncoder().encode(sentPatch).length >= CUT_STRING_BYTES) ||
+        !patchMatches(sentPatch, additions, deletions));
     const missing = patch ? null : withoutPatch(file);
+    const unseen = patch !== sentPatch;
     const note = cut
       ? "This diff is cut short."
-      : (missing?.note ?? (file.binary === true ? "Binary file, so there is no text to compare." : undefined));
-    if (cut || file.binary === true || missing?.complete === false) complete = false;
-    return [{ path, patch, additions, deletions, cut, note }];
+      : unseen
+        ? "This file has characters that cannot be seen. They are written as codes, such as [U+200B]."
+        : (missing?.note ?? (file.binary === true ? "Binary file, so there is no text to compare." : undefined));
+    if (cut || unseen || file.binary === true || missing?.complete === false) complete = false;
+    return [{ path: visibleName(path), patch, additions, deletions, cut, note }];
   });
   const omitted = asNumber(value?.files_omitted);
   return { diffs, omitted, complete: complete && omitted === 0 };
 }
 
-type Plan = { action: string; sections?: ToolSection[]; needsDiff?: boolean; complete?: boolean };
+type Plan = {
+  action: string;
+  sections?: ToolSection[];
+  notes?: string[];
+  warnings?: string[];
+  needsDiff?: boolean;
+  complete?: boolean;
+};
+
+/** An address the request reaches, with a warning when it can be mistaken for another one. */
+function readAddress(text: string, host: string | null, trimmed: boolean): { section: ToolSection; warnings: string[] } {
+  const shown = visibleName(text);
+  // `git@github.com@other.example:app` names a user "git@github.com" on other.example.
+  const [, scheme, rest] = text.match(/^([a-z][a-z\d+.-]*:\/\/)?([^]*)$/i)!;
+  const users = host === null ? 0 : rest.split(scheme ? "/" : ":")[0].split("@").length - 1;
+  const misleading = shown !== text || /\s{2}/.test(text) || users > 1 || (host !== null && !/^[\w.:-]+$/.test(host));
+  const target = host === null ? "" : ` It leads to ${visibleHost(host)}.`;
+  return {
+    section: { title: trimmed ? "Address (cut short)" : "Address", text: shown },
+    warnings: misleading ? [`This address can be mistaken for another one.${target}`] : [],
+  };
+}
+
+/** Where a push without a server goes: a path, which on Windows can name a computer on the network. */
+function localPlace(address: string): string {
+  const server = address.match(/^(?:file:(?:[\\/]{2})?)?[\\/]{2}(?:[?.][\\/]UNC[\\/])?([^\\/?.][^\\/]*)/i)?.[1];
+  return server ? `a shared folder on ${visibleHost(server)}` : "a folder";
+}
+
+/**
+ * A push, with where it goes (`PushDestination` in `crates/tools/src/git/remote.rs`). The call names only a
+ * remote and the repository decides where that leads, so the server is part of the question.
+ */
+function planPush(args: Fields, preview: Fields | null, trimmed: boolean): Plan | null {
+  const branch = asString(args.branch);
+  if (!branch) return null;
+  const remote = asString(args.remote) ?? "origin";
+  const push = `push ${visibleName(branch)} to ${visibleName(remote)}`;
+  const upstream = args.set_upstream === true ? [`${remote} also becomes the place this branch pulls from.`] : [];
+
+  const destination = asObject(preview?.destination);
+  const resolved = asObject(destination?.resolved);
+  const display = asString(resolved?.display);
+  const local = resolved?.transport === "local";
+  const name = asString(resolved?.host);
+  if (!display || (!name && !local))
+    return {
+      action: push,
+      notes: upstream,
+      warnings: [
+        destination?.external === true
+          ? "AiDEX cannot tell where this push goes, so it will not run. Set the remote's address in the repository's config file, or push yourself."
+          : "AiDEX cannot tell where this push goes.",
+      ],
+      complete: false,
+    };
+
+  const port = asNumber(resolved?.port);
+  const host = name && port && name.includes(":") ? `[${name}]` : name;
+  const address = readAddress(display, name, trimmed);
+  const login = resolved?.embeds_credentials === true ? ["The address holds a login, which is not shown here."] : [];
+  const warnings = [...address.warnings];
+  if (destination?.external !== false)
+    warnings.push("Git settings outside this repository's config file may also apply. The push stops if they lead to another address.");
+  else if (resolved?.exact !== true)
+    warnings.push("This repository's Git settings can send the push to a different address, or to more than one. AiDEX does not stop that.");
+  return {
+    action: `${push} (${host ? `${visibleHost(host)}${port ? `:${port}` : ""}` : localPlace(display)})`,
+    sections: [address.section],
+    notes: [...login, ...upstream],
+    warnings,
+    complete: warnings.length === 0,
+  };
+}
 
 /** The plain action for a built-in tool's arguments; null when they are not what the tool expects. */
-function planNative(tool: string, args: Fields, preview: Fields | null, argsCut: boolean): Plan | null {
+function planNative(
+  tool: string,
+  args: Fields,
+  preview: Fields | null,
+  argsCut: boolean,
+  previewCut: boolean,
+): Plan | null {
   // The daemon trimmed the arguments: what is shown of them may be only the start.
   const title = (text: string) => (argsCut ? `${text} (cut short)` : text);
   const path = asString(args.path);
@@ -119,7 +205,7 @@ function planNative(tool: string, args: Fields, preview: Fields | null, argsCut:
     case "fs_delete":
       if (!path) return null;
       return {
-        action: args.recursive === true ? `delete ${path} and everything in it` : `delete ${baseName(path)}`,
+        action: args.recursive === true ? `delete ${visibleName(path)} and everything in it` : `delete ${baseName(path)}`,
         needsDiff: true,
       };
     case "shell_exec": {
@@ -131,8 +217,9 @@ function planNative(tool: string, args: Fields, preview: Fields | null, argsCut:
         action: "run a command",
         complete: true,
         sections: [
-          { title: title(folder ? `Command, run in ${folder}` : "Command"), text: line },
-          ...(stdin ? [{ title: title("Input sent to the command"), text: stdin }] : []),
+          { title: title("Command"), text: visibleName(line) },
+          ...(folder ? [{ title: title("Folder"), text: visibleName(folder) }] : []),
+          ...(stdin ? [{ title: title("Input sent to the command"), text: visibleName(stdin) }] : []),
         ],
       };
     }
@@ -145,18 +232,23 @@ function planNative(tool: string, args: Fields, preview: Fields | null, argsCut:
         complete: true,
         sections: [
           { title: title("Message"), text: message },
-          { title: title("Files"), text: paths.join("\n") },
+          { title: title("Files"), text: paths.map(visibleName).join("\n") },
         ],
       };
     }
-    case "git_push": {
-      const branch = asString(args.branch);
-      if (!branch) return null;
-      return { action: `push ${branch} to ${asString(args.remote) ?? "origin"}`, complete: true };
-    }
+    case "git_push":
+      return planPush(args, preview, previewCut);
     case "web_fetch": {
       const url = asString(args.url);
-      return url ? { action: "open a web page", complete: true, sections: [{ title: title("Address"), text: url }] } : null;
+      if (!url) return null;
+      const host = asString(preview?.host);
+      const address = readAddress(url, host, argsCut);
+      return {
+        action: host ? `open a web page on ${visibleHost(host)}` : "open a web page",
+        sections: [address.section],
+        warnings: address.warnings,
+        complete: host !== null && !address.warnings.length,
+      };
     }
     default:
       return null;
@@ -173,7 +265,9 @@ export function describeApproval(
   const args = asObject(approval.arguments) ?? {};
   const preview = asObject(approval.preview);
   // An outside runtime's tools have their own argument shapes: never guess what they mean.
-  const native = approval.runtime_id ? null : planNative(approval.tool_name, args, preview, approval.arguments_truncated);
+  const native = approval.runtime_id
+    ? null
+    : planNative(approval.tool_name, args, preview, approval.arguments_truncated, approval.preview_truncated);
   const mcp = !approval.runtime_id && preview?.tool === "mcp.call" ? preview : null;
   const plan: Plan = native ?? {
     action: mcp
@@ -193,22 +287,30 @@ export function describeApproval(
   const counted = !trimmed && diffs.length > 1;
   const lines = diffs.some((diff) => diff.patch) ? `, ${lineStats(totals.additions, totals.deletions)}` : "";
   const notes = [
+    ...(plan.notes ?? []),
     ...(plan.needsDiff && trimmed && diffs.length ? ["Some of this change may not be shown here."] : []),
     ...(!trimmed && omitted ? [`${count(omitted, "more file")} not shown here.`] : []),
     ...(counted ? [`${count(diffs.length + omitted, "file")}${lines}`] : []),
     ...(plan.needsDiff && !diffs.length ? ["No diff is available. Check the raw request before you decide."] : []),
   ];
+  const action = visibleText(plan.action);
   return {
-    question: `Allow ${actor} to ${plan.action}?`,
-    action: plan.action,
-    sections: plan.sections ?? [],
+    question: `Allow ${actor} to ${action}?`,
+    action,
+    sections: (plan.sections ?? []).map((section) => ({
+      ...section,
+      text: countedLines(visibleText(section.text)),
+    })),
     diffs,
-    notes,
-    raw: JSON.stringify(
-      // The preview is left out only when the diffs above show all of it.
-      { tool: approval.tool_name, arguments: approval.arguments, ...(complete ? {} : { preview: approval.preview }) },
-      null,
-      2,
+    notes: notes.map(visibleText),
+    warnings: plan.warnings ?? [],
+    raw: visibleText(
+      JSON.stringify(
+        // The preview is left out only when the diffs above show all of it.
+        { tool: approval.tool_name, arguments: approval.arguments, ...(complete ? {} : { preview: approval.preview }) },
+        null,
+        2,
+      ),
     ),
     rawOpen,
   };
