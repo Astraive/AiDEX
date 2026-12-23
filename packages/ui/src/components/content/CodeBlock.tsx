@@ -9,15 +9,17 @@ export type CodeBlockProps = Omit<ComponentPropsWithRef<"figure">, "children"> &
   language?: string;
   /** Header controls, e.g. a copy `IconButton`. */
   actions?: ReactNode;
+  /** Breaks long lines and titles instead of scrolling, for text a person must see all of. */
+  wrap?: boolean;
 };
 
-/** Horizontally scrollable monospace code with an optional title, language label, and header actions. */
-export function CodeBlock({ code, title, language, actions, className, ...props }: CodeBlockProps) {
+/** Monospace code that scrolls sideways or wraps, with an optional title, language label, and header actions. */
+export function CodeBlock({ code, title, language, actions, wrap = false, className, ...props }: CodeBlockProps) {
   const hasHeader = Boolean(title || language || actions);
   return (
     <figure
       aria-label={title ?? (language ? `${language} code` : "Code")}
-      className={cx(styles.block, className)}
+      className={cx(styles.block, wrap && styles.wrap, className)}
       {...props}
     >
       {hasHeader ? (

@@ -54,7 +54,8 @@ test("a command shows the line, its folder, and what it is fed", () => {
   const view = request("shell_exec", { program: "npm", args: ["install", "a b"], cwd: "web", stdin: "yes\n" });
   assert.equal(view.question, "Allow AiDEX to run a command?");
   assert.deepEqual(view.sections, [
-    { title: "Command, run in web", text: "npm install 'a b'" },
+    { title: "Command", text: "npm install 'a b'" },
+    { title: "Folder", text: "web" },
     { title: "Input sent to the command", text: "yes\n" },
   ]);
   assert.equal(request("shell_exec", { shell: true, command: "rm -rf x | cat" }).sections[0].text, "rm -rf x | cat");
@@ -97,9 +98,20 @@ test("a push names the server and shows the address the remote leads to", () => 
   assert.deepEqual([view.warnings, view.notes, view.rawOpen], [[], [], false]);
   assert.ok(view.raw.includes('"destination"'));
   assert.equal(push({ ...remote, port: 8443 }).action, "push main to origin (github.com:8443)");
-  const folder = push({ ...remote, display: "/backup/app.git", transport: "local", host: null });
-  assert.equal(folder.action, "push main to origin (a folder on this computer)");
-  assert.equal(folder.rawOpen, false);
+  assert.equal(push({ ...remote, host: "2001:db8::1", port: 2222 }).action, "push main to origin ([2001:db8::1]:2222)");
+  const plain = push({ ...remote, transport: "ssh", display: "git@git.example.com:@team/app@2.git", host: "git.example.com" });
+  assert.deepEqual([plain.warnings, plain.rawOpen], [[], false]);
+});
+
+test("a push to a path says whether another computer is named", () => {
+  const local = (display: string) => push({ ...remote, display, transport: "local", host: null });
+  for (const path of ["/backup/app.git", "D:\\backup\\@work\\app@2.git", "file:///backup/app.git", "..\\app", "\\\\?\\C:\\app"]) {
+    const view = local(path);
+    assert.equal(view.action, "push main to origin (a folder)");
+    assert.deepEqual([view.sections[0].text, view.warnings, view.rawOpen], [path, [], false]);
+  }
+  for (const path of ["\\\\files.example\\share\\app.git", "\\\\?\\UNC\\files.example\\share", "file://files.example/share/app.git"])
+    assert.equal(local(path).action, "push main to origin (a shared folder on files.example)");
 });
 
 test("a push says when it uses a login or changes the branch", () => {
@@ -135,22 +147,30 @@ test("an address made to look like another one names the server it leads to", ()
     assert.match(view.warnings.join(" "), /mistaken for another one\. It leads to evil\.example\./);
     assert.equal(view.rawOpen, true);
   }
-  assert.ok(views[0].sections[0].text.startsWith("\\u{202e}x@evil.example: [150 spaces] tig"));
+  assert.ok(views[0].sections[0].text.startsWith("[U+202E]x@evil.example:"));
   assert.ok(!views[0].raw.includes("\u202e"), "the raw request marks the character too");
   const lookalike = push({ ...remote, display: "https://g\u0456thub.com/acme/app.git", host: "g\u0456thub.com" });
-  assert.equal(lookalike.action, "push main to origin (g\\u{456}thub.com)");
+  assert.equal(lookalike.action, "push main to origin (g[U+0456]thub.com)");
   assert.equal(lookalike.rawOpen, true);
 });
 
-test("hidden characters in a command, a message, or a diff are marked", () => {
-  const command = request("shell_exec", { shell: true, command: `ls \u202e# ${" ".repeat(200)}; rm -rf ~` });
-  assert.equal(command.sections[0].text, "ls \\u{202e}# [201 spaces] ; rm -rf ~");
-  assert.equal(request("git_commit", { message: "fix\u200b: a", paths: ["a"] }).sections[0].text, "fix\\u{200b}: a");
-  const unified = patch.replace("+new", "+ne\u202ew");
-  const change = request("fs_write", { path: "src/auth.ts" }, { files: [{ ...file, unified }], files_omitted: 0 });
-  assert.match(change.diffs[0].note ?? "", /hidden characters/);
-  assert.equal(change.rawOpen, true);
-  assert.ok(change.raw.includes("+ne\\u{202e}w"));
+test("characters that cannot be seen are marked in every kind of request", () => {
+  const command = request("shell_exec", { shell: true, command: "./build\u2003--check\ufe00", cwd: "src\u200b" });
+  assert.deepEqual(command.sections, [
+    { title: "Command", text: "./build[U+2003]--check[U+FE00]" },
+    { title: "Folder", text: "src[U+200B]" },
+  ]);
+  assert.equal(request("git_commit", { message: "fix\u200b: a", paths: ["a"] }).sections[0].text, "fix[U+200B]: a");
+  for (const hidden of ["\u202e", "\u200b", "\u3164"]) {
+    const unified = patch.replace("+new", `+ne${hidden}w`);
+    const change = request("fs_write", { path: "src/auth.ts" }, { files: [{ ...file, unified }], files_omitted: 0 });
+    const shown = `+ne[U+${hidden.charCodeAt(0).toString(16).toUpperCase()}]w`;
+    assert.ok(change.diffs[0].patch?.includes(shown));
+    assert.equal(change.diffs[0].cut, false);
+    assert.match(change.diffs[0].note ?? "", /cannot be seen/);
+    assert.equal(change.rawOpen, true);
+    assert.ok(change.raw.includes(shown));
+  }
 });
 
 test("an outside runtime's request and unexpected arguments are never paraphrased", () => {
