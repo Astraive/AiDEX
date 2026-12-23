@@ -1,6 +1,7 @@
 import { useId, type ComponentPropsWithRef, type ReactNode } from "react";
 import { cx } from "../../utils/cx";
-import styles from "./SettingsSection.module.css";
+import { CARD_SURFACE } from "../data/surface";
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "../ui/card";
 
 export type SettingsSectionProps = Omit<ComponentPropsWithRef<"section">, "title" | "children"> & {
   title: ReactNode;
@@ -28,22 +29,30 @@ export function SettingsSection({
   const titleId = useId();
   const Title = `h${titleLevel}` as const;
   return (
-    <section aria-labelledby={titleId} className={cx(styles.section, className)} {...props}>
-      <div className={styles.header}>
-        <div className={styles.heading}>
-          {icon ? (
-            <span className={styles.icon} aria-hidden="true">
-              {icon}
-            </span>
+    <section aria-labelledby={titleId} className={cx("min-w-0", className)} {...props}>
+      <Card className={cx(CARD_SURFACE, "gap-(--aidex-space-3) [--card-spacing:var(--aidex-space-4)] py-(--aidex-space-3) has-data-[slot=card-footer]:pb-(--aidex-space-3)")}>
+        <CardHeader className="flex min-w-0 flex-col gap-(--aidex-space-2)">
+          <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-(--aidex-space-3)">
+            <CardTitle className="flex min-w-0 flex-auto items-center gap-(--aidex-space-2)">
+              {icon ? (
+                <span className="inline-flex shrink-0 text-(--aidex-color-text-secondary) [&_svg]:size-4" aria-hidden="true">
+                  {icon}
+                </span>
+              ) : null}
+              <Title id={titleId} className="min-w-0 text-sm leading-snug font-semibold wrap-anywhere">
+                {title}
+              </Title>
+            </CardTitle>
+            {actions ? <CardAction className="flex flex-wrap items-center gap-(--aidex-space-2) self-center">{actions}</CardAction> : null}
+          </div>
+          {description ? (
+            <CardDescription className="text-(length:--aidex-text-label) wrap-anywhere">{description}</CardDescription>
           ) : null}
-          <Title id={titleId} className={styles.title}>
-            {title}
-          </Title>
-        </div>
-        {actions ? <div className={styles.actions}>{actions}</div> : null}
-      </div>
-      {description ? <div className={styles.description}>{description}</div> : null}
-      {children != null && children !== false ? <div className={styles.body}>{children}</div> : null}
+        </CardHeader>
+        {children != null && children !== false ? (
+          <CardContent className="flex min-w-0 flex-col gap-(--aidex-space-3)">{children}</CardContent>
+        ) : null}
+      </Card>
     </section>
   );
 }
