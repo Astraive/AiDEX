@@ -53,6 +53,18 @@ test("the reason a message cannot be sent is shown and read out", async ({ galle
   await expect(button).toBeFocused();
 });
 
+test("during a run the button that stops it stays clear", async ({ gallery: page }) => {
+  const stop = composer(page, "Busy message").getByRole("button", { name: "Stop" });
+  await expect(stop).toBeEnabled();
+  await expect(field(page, "Busy message")).toBeDisabled();
+  const opacity = await stop.evaluate((element) => {
+    let product = 1;
+    for (let part: Element | null = element; part; part = part.parentElement) product *= Number(getComputedStyle(part).opacity);
+    return product;
+  });
+  expect(opacity).toBe(1);
+});
+
 test("the field grows with its text and then scrolls", async ({ gallery: page }) => {
   const height = () => field(page, "Short message").evaluate((element) => element.clientHeight);
   const one = await height();

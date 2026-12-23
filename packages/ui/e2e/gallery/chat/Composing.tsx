@@ -4,7 +4,7 @@ import { AttachmentTray, type AttachmentTrayItem } from "../../../src/components
 import { Composer } from "../../../src/components/composer/Composer";
 import { useTriggerMenu, type TriggerMenuSource } from "../../../src/components/composer/useTriggerMenu";
 import { ModelPicker, ModelPickerTrigger, type ModelPickerModel, type ModelPickerProvider } from "../../../src/components/ModelPicker";
-import { ChatIcon, ClipboardCheckIcon, FileIcon, GlobeIcon, SparklesIcon } from "../../../src/icons";
+import { ChatIcon, ClipboardCheckIcon, FileIcon, GlobeIcon, SparklesIcon, StopIcon } from "../../../src/icons";
 import { IconButton, Stack, Text } from "../../../src/primitives";
 import { Section } from "./Section";
 
@@ -195,7 +195,7 @@ export function Composing() {
       <Everything />
       <Field label="Short message" size="compact" placeholder="Ask anything" onFiles={nothing} />
       <Field label="Blocked message" size="compact" value="Read the report" submitBlockedReason="Wait until the files are uploaded, or remove them." onFiles={nothing} attachDisabledReason="This agent cannot read files." />
-      <Field label="Busy message" size="compact" value="Working on it" disabled />
+      <Field label="Busy message" size="compact" value="Working on it" disabled toolbarEnd={<IconButton size="sm" label="Stop" icon={<StopIcon />} onClick={nothing} />} />
       <MessageAttachments
         onDownload={nothing}
         items={[

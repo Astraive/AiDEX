@@ -36,13 +36,11 @@ export type ComposerFileSource = FileIntakeSource;
 const PLAIN_PASTE_WINDOW_MS = 1000;
 
 /**
- * The input group dims as soon as a button in it is disabled. Here Send is, until there is something to send,
- * so only the composer as a whole dims.
+ * The input group dims as soon as a control in it is disabled. Here Send is, until there is something to send,
+ * and during a run everything is except the button that stops it. So each part shows its own state instead.
  */
 const SURFACE =
-  "bg-popover dark:bg-popover has-disabled:[&:not(:has([popover]_:disabled))]:bg-popover dark:has-disabled:[&:not(:has([popover]_:disabled))]:bg-popover";
-const CLEAR = "has-disabled:[&:not(:has([popover]_:disabled))]:opacity-100";
-const DIMMED = "cursor-default has-disabled:[&:not(:has([popover]_:disabled))]:opacity-60";
+  "bg-popover dark:bg-popover has-disabled:[&:not(:has([popover]_:disabled))]:bg-popover has-disabled:[&:not(:has([popover]_:disabled))]:opacity-100 dark:has-disabled:[&:not(:has([popover]_:disabled))]:bg-popover";
 
 /**
  * The controls at the start take the room that is left. Text among them gives way first, and is only spoken in
@@ -304,9 +302,9 @@ export function Composer({
     <form ref={ref} data-slot="composer" className={cn("@container/composer relative w-full min-w-0", className)} onSubmit={handleSubmit} {...drop.handlers}>
       <InputGroup
         className={cn(
-          "h-auto cursor-text flex-col items-stretch rounded-3xl",
+          "h-auto flex-col items-stretch rounded-3xl",
+          disabled ? "cursor-default" : "cursor-text",
           SURFACE,
-          disabled ? DIMMED : CLEAR,
         )}
         onMouseDown={focusField}
       >
@@ -318,7 +316,7 @@ export function Composer({
         <InputGroupTextarea
           ref={textareaRef}
           className={cn(
-            "max-h-(--aidex-composer-editor-max) flex-none px-4 text-(length:--aidex-text-chat) leading-relaxed text-foreground disabled:opacity-100 md:text-(length:--aidex-text-chat)",
+            "max-h-(--aidex-composer-editor-max) flex-none px-4 text-(length:--aidex-text-chat) leading-relaxed text-foreground disabled:opacity-60 md:text-(length:--aidex-text-chat)",
             size === "compact" ? "min-h-0 pt-2.5 pb-0.5" : "min-h-22 pt-3.5 pb-1",
           )}
           value={value}
