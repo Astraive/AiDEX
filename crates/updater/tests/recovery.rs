@@ -7,7 +7,7 @@ mod common;
 
 use std::fs;
 
-use aidex_bundle::{JournalState, UpdateJournal, journal_path, layout};
+use aidex_bundle::{InstallSource, InstallStep, JournalState, UpdateJournal, journal_path, layout};
 use aidex_updater::{
     ApplyOptions, Checkpoint, Interrupted, RecoveryOutcome, RollbackOptions, UpdateError,
     UpdateSource,
@@ -373,4 +373,77 @@ fn a_switch_whose_new_version_was_damaged_meanwhile_rolls_back() {
     assert_eq!(report.outcome, RecoveryOutcome::RolledBack);
     assert_eq!(report.interrupted_state, Some(JournalState::Switching));
     assert_recovered(&fixture, "0.1.0", "damaged new version");
+}
+
+/// A staging folder as a killed installer leaves it, beside entries that only
+/// look similar and are not AiDEX's to remove.
+fn leave_install_staging(fixture: &Fixture) {
+    let staging = fixture.root().join("app").join("staging");
+    for name in [
+        "stage_01J9Z3N5Q7R9T1V3X5Z7B9D1F3",
+        "stage_notes",
+        "stage_01j9z3n5q7r9t1v3x5z7b9d1f3",
+    ] {
+        let bundle = staging.join(name).join("bundle");
+        fs::create_dir_all(&bundle).unwrap();
+        fs::write(bundle.join("aidex.part"), b"partial").unwrap();
+    }
+}
+
+fn assert_only_unknown_entries_remain(fixture: &Fixture) {
+    let mut left = fixture.staging_entries();
+    left.sort();
+    assert_eq!(left, ["stage_01j9z3n5q7r9t1v3x5z7b9d1f3", "stage_notes"]);
+}
+
+#[test]
+fn a_killed_installers_staging_folder_is_removed_at_the_next_start() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    leave_install_staging(&fixture);
+    let report = fixture.updater().recover().unwrap();
+    assert_only_unknown_entries_remain(&fixture);
+    assert_eq!(report.removed, ["staging/stage_01J9Z3N5Q7R9T1V3X5Z7B9D1F3"]);
+}
+
+/// A start or an update beside a running install must leave its files alone.
+#[test]
+fn a_running_installs_staging_folder_is_not_removed() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let v2 = fixture.package("v2", &Spec::new("0.2.0"));
+    let report =
+        aidex_bundle::install_with(&InstallSource::Archive(v2), fixture.root(), &mut |step| {
+            if step == InstallStep::Verify {
+                let report = fixture.updater().recover().unwrap();
+                assert!(report.removed.is_empty(), "{:?}", report.removed);
+                assert_eq!(fixture.staging_entries().len(), 1);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.version.as_str(), "0.2.0");
+    assert!(fixture.staging_entries().is_empty());
+}
+
+#[test]
+fn an_update_removes_leftover_staging_whether_it_succeeds_or_fails() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let v2 = UpdateSource::LocalFile(fixture.package("v2", &Spec::new("0.2.0")));
+
+    leave_install_staging(&fixture);
+    let broken = UpdateSource::LocalFile(fixture.root().join("no-such-package.zip"));
+    fixture
+        .updater()
+        .apply(&broken, &ApplyOptions::default())
+        .unwrap_err();
+    assert_only_unknown_entries_remain(&fixture);
+
+    leave_install_staging(&fixture);
+    fixture
+        .updater()
+        .apply(&v2, &ApplyOptions::default())
+        .unwrap();
+    assert_only_unknown_entries_remain(&fixture);
 }

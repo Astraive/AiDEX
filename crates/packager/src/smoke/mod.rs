@@ -187,7 +187,7 @@ pub fn run(args: &SmokeArgs) -> Result<SmokeReport, PackagerError> {
             report.version
         )));
     }
-    // doctor exits 1 when Oh My Pi is missing or the folder is not removable media;
+    // doctor exits 1 when the folder is not removable media;
     // the smoke requires a well-formed report from the bundled CLI, not a healthy host.
     let doctor_json = expect(doctor, &[0, 1])?.json()?;
     if doctor_json["cli_version"] != report.version.as_str() {

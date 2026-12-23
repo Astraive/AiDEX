@@ -6,12 +6,18 @@
 use crate::exit::{CliError, Exit};
 use clap::Args;
 use std::{
-    env,
+    env, fs,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-const CHAT_TOOLS: &str = "read,grep,glob,find,write,edit,bash";
+const CHAT_TOOLS: &str = "read,grep,glob,write,edit,bash";
+/// Settings laid over the user's for `aidex chat`. Oh My Pi has no option that
+/// turns MCP off, so this keeps it from starting the servers a project's own
+/// files name.
+const CHAT_SETTINGS: &str = "mcp:\n  enableProjectConfig: false\n";
 /// Conventional exit status of a process interrupted by Ctrl-C.
 const INTERRUPTED: i32 = 130;
 
@@ -61,17 +67,101 @@ fn validate_cwd(cwd: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+const SETTINGS_PREFIX: &str = "aidex-omp-";
+
+/// [`CHAT_SETTINGS`] as a file for `--config`, removed when dropped. A shared
+/// lock marks it as in use: a signal can end a chat before it removes its file,
+/// and the next chat then removes it.
+struct ChatSettings {
+    path: PathBuf,
+    _lock: fs::File,
+}
+
+impl ChatSettings {
+    fn create() -> std::io::Result<Self> {
+        // Absolute, because `--cwd` moves Oh My Pi elsewhere.
+        let folder = std::path::absolute(env::temp_dir())?;
+        remove_abandoned_settings(&folder);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let mut attempt = 0;
+        loop {
+            let name = format!(
+                "{SETTINGS_PREFIX}{}-{nanos}-{attempt}.yml",
+                std::process::id()
+            );
+            let path = folder.join(name);
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            // Written before it is locked: Windows refuses writes to a file
+            // with a shared lock. A file system without locks leaves it
+            // unmarked, and then no chat removes another's.
+            let written = file.write_all(CHAT_SETTINGS.as_bytes());
+            let _ = fs2::FileExt::lock_shared(&file);
+            // Another chat may have taken the file before it was locked.
+            if written.is_ok() && path.exists() {
+                return Ok(Self { path, _lock: file });
+            }
+            let _ = fs::remove_file(&path);
+            attempt += 1;
+            if attempt == 3 {
+                written?;
+                return Err(std::io::Error::other("the file keeps disappearing"));
+            }
+        }
+    }
+}
+
+impl Drop for ChatSettings {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Remove the settings files of chats that ended without removing them.
+fn remove_abandoned_settings(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // Only plain files; nothing else is opened.
+        if !name.starts_with(SETTINGS_PREFIX)
+            || !name.ends_with(".yml")
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            continue;
+        }
+        if let Ok(file) = fs::File::open(entry.path())
+            && fs2::FileExt::try_lock_exclusive(&file).is_ok()
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// `aidex` / `aidex chat`: Oh My Pi's interactive TUI with approval prompts.
 pub fn chat(options: &SessionOptions, prompt: &[String]) -> Result<Exit, CliError> {
     if let Some(cwd) = options.cwd.as_deref() {
         validate_cwd(cwd)?;
     }
+    let settings = ChatSettings::create().map_err(|error| {
+        CliError::new(
+            Exit::Failure,
+            format!("cannot write the settings for Oh My Pi: {error}"),
+        )
+    })?;
     let mut command = omp_command();
+    command.arg("--config").arg(&settings.path);
     command.args([
         "--no-session",
         "--no-title",
         "--no-extensions",
-        "--no-mcp",
         "--no-lsp",
         "--no-skills",
         "--approval-mode",
@@ -100,6 +190,18 @@ pub fn chat(options: &SessionOptions, prompt: &[String]) -> Result<Exit, CliErro
     }
 }
 
+/// The runner in the source tree this development build was compiled from.
+#[cfg(debug_assertions)]
+fn source_runner() -> Option<PathBuf> {
+    Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/run.ts"))
+}
+
+/// Release builds are copied to other computers and carry no build paths.
+#[cfg(not(debug_assertions))]
+fn source_runner() -> Option<PathBuf> {
+    None
+}
+
 /// `aidex run`: headless, read-only Oh My Pi SDK session.
 pub fn run(options: &SessionOptions, prompt: &[String]) -> Result<Exit, CliError> {
     if let Some(cwd) = options.cwd.as_deref() {
@@ -107,7 +209,11 @@ pub fn run(options: &SessionOptions, prompt: &[String]) -> Result<Exit, CliError
     }
     let runner = env::var_os("AIDEX_RUNNER")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/run.ts"));
+        .or_else(source_runner)
+        .ok_or_else(|| {
+            CliError::new(Exit::Failure, "`aidex run` is not included in this build")
+                .with_hint("Set AIDEX_RUNNER to the Oh My Pi runner script, or use `aidex chat`.")
+        })?;
     if !runner.is_file() {
         return Err(CliError::new(
             Exit::Failure,

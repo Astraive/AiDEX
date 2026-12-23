@@ -20,6 +20,7 @@
 
 mod place;
 mod stage;
+mod staging_lock;
 pub mod steps;
 
 use std::{
@@ -32,6 +33,7 @@ use aidex_drive::{CURRENT_SCHEMA_VERSION, DrivePaths};
 use serde::Serialize;
 
 pub use place::{LauncherPlacement, PlacementAction};
+pub use staging_lock::{StagingLock, lock_staging_for_cleanup};
 
 use crate::{
     BundleError, CurrentPointer, SignaturePolicy, SignatureState, Target, VerifyScope, VersionRef,
@@ -176,6 +178,8 @@ fn install_inner(
         )
     })?;
     let staging = staging_root.join(id.as_str());
+    // Held while the folder exists, so that no cleaner takes it from under us.
+    let _lock = staging_lock::for_install(&paths);
     fs::create_dir(&staging).map_err(|error| {
         BundleError::io(format!("cannot create `{}`", staging.display()), error)
     })?;

@@ -144,7 +144,9 @@ impl Updater {
         let mut switched = false;
         let result = self.run_apply(&mut op, source, options, before, &mut switched);
         match result {
-            Ok(report) => {
+            Ok(mut report) => {
+                // Also what an earlier, killed install left behind.
+                self.clean_staging(&mut report.warnings);
                 lock.release();
                 Ok(report)
             }
@@ -155,6 +157,8 @@ impl Updater {
             Err(error) => {
                 let stage = op.journal.state.as_str();
                 self.abort_apply(&mut op, &error, switched);
+                // What cannot be removed now is tried again at the next start.
+                self.clean_staging(&mut Vec::new());
                 self.emit_failed(Some(&id), stage, &error);
                 lock.release();
                 Err(error)

@@ -4,7 +4,6 @@ import { useRef, type RefObject } from "react";
 import { Popover, type PopoverPlacement } from "../../primitives/Popover";
 import { ModelPickerPanel } from "./ModelPickerPanel";
 import type { ModelPickerModel, ModelPickerProvider } from "./types";
-import styles from "./ModelPicker.module.css";
 
 export type ModelPickerProps = {
   providers: readonly ModelPickerProvider[];
@@ -65,7 +64,8 @@ export function ModelPicker({
       initialFocusRef={searchRef}
       container={container}
       id={id}
-      className={styles.popover}
+      // The panel scrolls its own parts.
+      className="overflow-hidden!"
     >
       <ModelPickerPanel {...panelProps} searchRef={searchRef} onClose={() => onOpenChange(false)} />
     </Popover>
