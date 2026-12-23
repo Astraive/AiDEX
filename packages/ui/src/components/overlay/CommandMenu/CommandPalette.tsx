@@ -43,7 +43,7 @@ export type CommandPaletteProps = {
 
 /**
  * A search dialog for jumping somewhere: a search field that keeps focus, and a list of results.
- * ArrowUp/ArrowDown move the highlight, Enter runs it, Escape or a press outside closes and returns
+ * ArrowUp/ArrowDown move the highlight, Enter on its own runs it, Escape or a press outside closes and returns
  * focus to where it was. Fully controlled: the caller owns the query and filters `sections` from it.
  */
 export function CommandPalette({
@@ -120,6 +120,12 @@ export function CommandPalette({
               autoComplete="off"
               autoCorrect="off"
               spellCheck={false}
+              // With a modifier held, Enter is another shortcut, such as the composer's, not a pick.
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)) {
+                  event.preventDefault();
+                }
+              }}
             />
             {loading ? (
               <LoaderIcon

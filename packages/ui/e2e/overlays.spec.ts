@@ -447,6 +447,18 @@ test.describe("command palette and menu", () => {
   });
 
   test("the best match is highlighted even when it cannot run", async ({ gallery }) => {
+  test("Enter held with another key is left alone", async ({ gallery }) => {
+    await button(gallery, "Search commands").click();
+    const palette = gallery.getByRole("dialog", { name: "Commands" });
+    await palette.getByRole("combobox").fill("open");
+    await expect(palette.getByRole("option")).toHaveCount(1);
+    for (const key of ["Control", "Meta", "Alt", "Shift"]) await gallery.keyboard.press(`${key}+Enter`);
+    await expect(palette).toBeVisible();
+    await expect(gallery.getByText("Ran: nothing")).toBeAttached();
+    await gallery.keyboard.press("Enter");
+    await expect(gallery.getByText("Ran: Open settings")).toBeVisible();
+  });
+
     await button(gallery, "Search commands").click();
     const palette = gallery.getByRole("dialog", { name: "Commands" });
     const field = palette.getByRole("combobox");
