@@ -177,3 +177,32 @@ fn required_binaries_must_use_target_names() {
         Err(DocumentError::Invalid(_))
     ));
 }
+
+#[test]
+fn an_agent_payload_is_optional_not_critical_and_lives_under_runtime() {
+    let (temp, manifest) = sample();
+    assert!(manifest.file(FileRole::Agent).is_none());
+    common::add_file(
+        temp.path(),
+        "runtime/omp/omp.exe",
+        FileRole::Agent,
+        b"agent",
+    );
+    let (manifest, _) = aidex_bundle::read_manifest(temp.path()).unwrap();
+    assert_eq!(manifest.critical_files().count(), 4);
+    let value = as_value(&manifest);
+    let index = manifest
+        .files
+        .iter()
+        .position(|file| file.role == FileRole::Agent)
+        .unwrap();
+    assert_eq!(value["files"][index]["role"], "agent");
+    for elsewhere in ["bin/omp.exe", "desktop/omp.exe", "licenses/omp"] {
+        let mut value = value.clone();
+        value["files"][index]["path"] = elsewhere.into();
+        assert!(
+            matches!(parse(&value), Err(DocumentError::Invalid(_))),
+            "{elsewhere}"
+        );
+    }
+}

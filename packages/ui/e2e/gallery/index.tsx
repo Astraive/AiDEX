@@ -2,6 +2,7 @@ import { lazy, Suspense, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { Container, Grid, Stack } from "../../src/primitives";
 import { Current } from "./Current";
+import { Data } from "./Data";
 import { Settings } from "./Settings";
 import { Vendored } from "./Vendored";
 
@@ -24,10 +25,13 @@ createRoot(document.getElementById("root")!, {
           <Page />
         </Suspense>
       ) : (
-        <Grid columns={2} gap={6}>
-          <Current />
-          <Vendored />
-        </Grid>
+        <>
+          <Grid columns={2} gap={6}>
+            <Current />
+            <Vendored />
+          </Grid>
+          <Data />
+        </>
       )}
     </Stack>
   </Container>,

@@ -28,7 +28,7 @@ test("the theme reaches current and vendored components", async ({ gallery }) =>
     const at = (name: string) => token(name, theme);
     await expectColor(gallery.locator("body"), "backgroundColor", at("color-bg"), `${theme} page`);
     await expectColor(gallery.locator("body"), "color", at("color-text"), `${theme} text`);
-    await expectColor(gallery.locator('[data-slot="card"]'), "backgroundColor", at("color-surface"), `${theme} card`);
+    await expectColor(gallery.locator('[data-slot="card"]').filter({ hasText: "Files stay on this drive." }).first(), "backgroundColor", at("color-surface"), `${theme} card`);
     // This button's border differs between the themes only through a `dark:` class.
     const outline = gallery.getByRole("button", { name: "Outline", exact: true });
     await expectColor(outline, "borderTopColor", at(theme === "dark" ? "color-border-strong" : "color-border"), `${theme} outline`);

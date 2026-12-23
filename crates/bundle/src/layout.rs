@@ -17,6 +17,8 @@ pub const STAGING_DIR: &str = "staging";
 pub const LAUNCHER_DIR: &str = "launcher";
 /// Executables inside a bundle directory.
 pub const BIN_DIR: &str = "bin";
+/// Runtime files and external agents inside a bundle directory, one directory each.
+pub const RUNTIME_DIR: &str = "runtime";
 /// Third-party and AiDEX license texts inside a bundle directory.
 pub const LICENSES_DIR: &str = "licenses";
 
@@ -41,6 +43,11 @@ pub const PREVIOUS_SUFFIX: &str = ".previous";
 /// `bin/<stem><suffix>` for `target`.
 pub fn bin_path(stem: &str, target: Target) -> String {
     format!("{BIN_DIR}/{}", target.executable_name(stem))
+}
+
+/// `runtime/<name>/<name><suffix>`: the executable of the bundled external agent `name`.
+pub fn agent_path(name: &str, target: Target) -> String {
+    format!("{RUNTIME_DIR}/{name}/{}", target.executable_name(name))
 }
 
 /// Where the launcher for `target` lives on a drive: `AiDEX.exe` at the root on

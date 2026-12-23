@@ -5,7 +5,7 @@ import { FileTextIcon, LayersIcon } from "../../icons/objects";
 import { Badge } from "../../primitives/Badge";
 import { cx } from "../../utils/cx";
 import { formatByteSize, formatDateTime, toDate } from "../../utils/format";
-import styles from "./ArtifactCard.module.css";
+import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from "../ui/item";
 
 export type ArtifactKind = "document" | "code" | "data" | "diagram" | "plan" | "web_page" | "other";
 
@@ -101,44 +101,60 @@ export function ArtifactCard({
   }
 
   return (
-    <article aria-labelledby={titleId} className={cx(styles.card, className)} {...props}>
-      <span className={styles.media} aria-hidden="true">
+    <Item
+      variant="outline"
+      render={<article aria-labelledby={titleId} />}
+      className={cx(
+        "min-w-0 gap-(--aidex-space-3) rounded-(--aidex-radius-lg) border-(--aidex-color-border-subtle) bg-card p-(--aidex-space-3)",
+        className,
+      )}
+      {...(props as ComponentPropsWithRef<"div">)}
+    >
+      <ItemMedia
+        aria-hidden="true"
+        className="size-(--aidex-control-md) translate-y-0! self-center! rounded-(--aidex-radius-md) border border-border bg-(--aidex-color-surface-raised) text-(--aidex-color-text-secondary) [&_svg]:size-4"
+      >
         {icon ?? KIND_ICON[known]}
-      </span>
-      <div className={styles.main}>
-        <Title id={titleId} className={styles.name}>
-          {onOpen ? (
-            <button type="button" className={styles.nameButton} title={name} onClick={onOpen}>
-              {name}
-            </button>
-          ) : (
-            <span className={styles.nameText} title={name}>
-              {name}
-            </span>
-          )}
-        </Title>
-        <div className={styles.meta}>
+      </ItemMedia>
+      <ItemContent className="min-w-0 flex-[1_1_10rem] gap-(--aidex-space-1)">
+        <ItemTitle className="line-clamp-none block w-full min-w-0">
+          <Title id={titleId} className="flex min-w-0 text-sm leading-snug font-semibold">
+            {onOpen ? (
+              <button
+                type="button"
+                className="max-w-full min-w-0 cursor-pointer truncate rounded-(--aidex-radius-xs) text-left hover:text-link hover:underline hover:underline-offset-2"
+                title={name}
+                onClick={onOpen}
+              >
+                {name}
+              </button>
+            ) : (
+              <span className="min-w-0 truncate" title={name}>
+                {name}
+              </span>
+            )}
+          </Title>
+        </ItemTitle>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-(--aidex-space-2) gap-y-(--aidex-space-1) text-xs text-muted-foreground">
           <Badge tone="neutral" size="sm">
             {kindLabel ?? KIND_LABEL[known]}
           </Badge>
           {facts.map((fact, index) =>
             index > 0 ? (
               // A separator wraps with the fact it introduces, so no line ends in an orphan "·".
-              <span key={index} className={styles.group}>
-                <span className={styles.separator} aria-hidden="true">
-                  ·
-                </span>
-                <span className={styles.fact}>{fact}</span>
+              <span key={index} className="inline-flex max-w-full min-w-0 items-center gap-(--aidex-space-2)">
+                <span aria-hidden="true">·</span>
+                <span className="min-w-0 wrap-anywhere">{fact}</span>
               </span>
             ) : (
-              <span key={index} className={styles.fact}>
+              <span key={index} className="min-w-0 wrap-anywhere">
                 {fact}
               </span>
             ),
           )}
         </div>
-      </div>
-      {actions ? <div className={styles.actions}>{actions}</div> : null}
-    </article>
+      </ItemContent>
+      {actions ? <ItemActions className="ml-auto flex-wrap justify-end gap-(--aidex-space-1)">{actions}</ItemActions> : null}
+    </Item>
   );
 }

@@ -1,6 +1,6 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
 import { cx } from "../../utils/cx";
-import styles from "./EmptyState.module.css";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 
 export type EmptyStateProps = Omit<ComponentPropsWithRef<"div">, "title" | "children"> & {
   /** Decorative icon above the title. */
@@ -17,15 +17,22 @@ export type EmptyStateProps = Omit<ComponentPropsWithRef<"div">, "title" | "chil
 export function EmptyState({ icon, title, description, actions, titleLevel, className, ...props }: EmptyStateProps) {
   const Title = titleLevel ? (`h${titleLevel}` as const) : "p";
   return (
-    <div className={cx(styles.empty, className)} {...props}>
-      {icon ? (
-        <span className={styles.icon} aria-hidden="true">
-          {icon}
-        </span>
-      ) : null}
-      <Title className={styles.title}>{title}</Title>
-      {description ? <p className={styles.description}>{description}</p> : null}
-      {actions ? <div className={styles.actions}>{actions}</div> : null}
-    </div>
+    <Empty
+      className={cx("mx-auto max-w-[430px] flex-none gap-(--aidex-space-5) px-(--aidex-space-4) py-(--aidex-space-8) wrap-anywhere", className)}
+      {...props}
+    >
+      <EmptyHeader className="max-w-full gap-(--aidex-space-2)">
+        {icon ? (
+          <EmptyMedia aria-hidden="true" className="text-(--aidex-color-text-secondary) [&_svg]:size-7">
+            {icon}
+          </EmptyMedia>
+        ) : null}
+        <EmptyTitle className="tracking-normal">
+          <Title className="text-base leading-snug font-semibold text-balance">{title}</Title>
+        </EmptyTitle>
+        {description ? <EmptyDescription className="text-pretty">{description}</EmptyDescription> : null}
+      </EmptyHeader>
+      {actions ? <EmptyContent className="max-w-full flex-row flex-wrap justify-center gap-(--aidex-space-3)">{actions}</EmptyContent> : null}
+    </Empty>
   );
 }

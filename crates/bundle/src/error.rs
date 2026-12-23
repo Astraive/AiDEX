@@ -5,7 +5,7 @@ use std::{error::Error, fmt, io, path::PathBuf};
 use aidex_core::ServiceErrorCode;
 use aidex_drive::DriveError;
 
-use crate::{InstallStep, Target};
+use crate::{FileRole, InstallStep, Target};
 
 /// Why a JSON document (`bundle.json` or `current.json`) was rejected.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -235,6 +235,10 @@ pub enum BundleError {
     },
     /// The bundle declares that it must be extracted to the host, which is unsupported.
     HostExtractionUnsupported,
+    /// The bundle is intact but was built without any file of this role.
+    RoleNotIncluded {
+        role: FileRole,
+    },
     Integrity {
         bundle: PathBuf,
         path: String,
@@ -289,9 +293,9 @@ impl BundleError {
     pub fn kind(&self) -> BundleErrorKind {
         match self {
             Self::Drive(_) => BundleErrorKind::Drive,
-            Self::NotInstalled { .. } | Self::TargetNotInstalled { .. } => {
-                BundleErrorKind::NotInstalled
-            }
+            Self::NotInstalled { .. }
+            | Self::TargetNotInstalled { .. }
+            | Self::RoleNotIncluded { .. } => BundleErrorKind::NotInstalled,
             Self::Manifest {
                 error: DocumentError::UnsupportedSchema { .. },
                 ..
@@ -384,6 +388,11 @@ impl fmt::Display for BundleError {
             ),
             Self::HostExtractionUnsupported => f.write_str(
                 "the bundle requires extraction to the host, which this launcher does not support",
+            ),
+            Self::RoleNotIncluded { role } => write!(
+                f,
+                "the installed AiDEX bundle does not include any {} files",
+                role.as_str()
             ),
             Self::Integrity {
                 bundle,
