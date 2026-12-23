@@ -1,11 +1,17 @@
 import type { ApprovalsMethods } from "../../methods/approvals";
 import { find, pageOf, refuse, type Handlers } from "../handlers";
 import { requireReadable } from "./conversation";
-import { bytesOf } from "./nativeView";
+import { approvalContent, bytesOf } from "./nativeView";
 import { answerCall, scopeOf } from "./runs";
 import { whileUnlocked, type DesktopState } from "./state";
 
 export function approvalsHandlers(state: DesktopState): Handlers<ApprovalsMethods> {
+  const stored = (id: string) =>
+    find(
+      state.conversations.flatMap((session) => session.approvals),
+      (approval) => approval.id === id,
+      "approval",
+    );
   return {
     "approval.list": (params) => {
       requireReadable(state);
@@ -27,6 +33,8 @@ export function approvalsHandlers(state: DesktopState): Handlers<ApprovalsMethod
       };
     },
     ...whileUnlocked<Handlers<ApprovalsMethods>>(state, {
+      "approval.arguments": ({ id, ...page }) => approvalContent(stored(id), "arguments", page),
+      "approval.preview": ({ id, ...page }) => approvalContent(stored(id), "preview", page),
       // The answer itself, as `respond` of crates/harness/src/engine.rs gives it. What the run does
       // next comes from the chat script.
       "approval.respond": ({ id, fingerprint, approved, command_id }) => {
