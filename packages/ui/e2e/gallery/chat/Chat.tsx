@@ -1,6 +1,7 @@
 import { Grid, Heading, Stack } from "../../../src/primitives";
 import { Messages } from "./Messages";
 import { Progress } from "./Progress";
+import { Requests } from "./Requests";
 
 /** Every chat part in the states it can have. */
 export default function Chat() {
@@ -13,6 +14,7 @@ export default function Chat() {
           <Progress />
         </Stack>
         <Stack gap={6}>
+          <Requests />
         </Stack>
       </Grid>
     </Stack>

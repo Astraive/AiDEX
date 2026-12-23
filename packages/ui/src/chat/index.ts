@@ -1,4 +1,6 @@
 // Transcript parts: messages, tool traces, approvals and questions. Plain props, no calls to the core.
+export { ApprovalCard, type ApprovalCardProps, type ApprovalFile, type ApprovalSection } from "./ApprovalCard";
+export { type ApprovalScope, type ApprovalStatus } from "./approval";
 export { ContextMeter, type ContextMeterProps } from "./ContextMeter";
 export { formatCost, formatDuration, formatTokens } from "./format";
 export { Message, type MessageProps, type MessageRole } from "./Message";
@@ -8,6 +10,7 @@ export {
   type MessageScrollerProps,
   type OlderMessages,
 } from "./MessageScroller";
+export { QuestionCard, type Question, type QuestionAnswers, type QuestionCardProps } from "./QuestionCard";
 export { QueueList, type QueuedMessage, type QueueListProps } from "./QueueList";
 export { Reasoning, type ReasoningProps } from "./Reasoning";
 export { SubagentList, type Subagent, type SubagentListProps, type SubagentStatus } from "./SubagentList";
