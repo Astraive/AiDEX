@@ -19,6 +19,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use zeroize::Zeroizing;
 pub struct RuntimeManager {
@@ -28,6 +29,7 @@ pub struct RuntimeManager {
     auth: Arc<AuthService>,
     sandbox: Sandbox,
     network: NetworkGate,
+    idle_limit: Duration,
     executors: Mutex<BTreeMap<String, (String, Arc<ExternalRuntime>)>>,
     /// Every executor this manager made, also those a configuration change
     /// replaced but the engine may still hold: their parked launches are
@@ -168,12 +170,18 @@ impl RuntimeManager {
             auth,
             sandbox,
             network: network_gate,
+            idle_limit: crate::transport::IDLE_LIMIT,
             executors: Mutex::new(BTreeMap::new()),
             made: Mutex::new(Vec::new()),
             probes: Mutex::new(BTreeMap::new()),
             swept,
             accounts,
         })
+    }
+    /// Stop a launch that stays silent for `limit` instead of ten minutes.
+    pub fn with_idle_limit(mut self, limit: Duration) -> Self {
+        self.idle_limit = limit;
+        self
     }
     /// How many stale temporary roots (each holding the homes of a crashed
     /// daemon's launches and account commands) the sweep at `open` removed.
@@ -347,6 +355,7 @@ impl RuntimeManager {
             self.auth.clone(),
             self.sandbox.clone(),
             self.network.clone(),
+            self.idle_limit,
         ));
         let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
         made.retain(|executor| executor.strong_count() > 0);

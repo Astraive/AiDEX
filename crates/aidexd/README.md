@@ -343,7 +343,7 @@ the conversation's references name and its legacy-named one
 conversations record `provider_id: "runtime"`; `model_id: "default"`
 (`aidex_native_sessions::RUNTIME_DEFAULT_MODEL`) makes the harness send no model so
 the runtime uses its own default. A paused vendor process that ended on its own
-(the sandbox's 300 s wall timeout, a crash) cannot take a decision:
+(silent for ten minutes, a crash) cannot take a decision:
 `approval.respond` is then `conflict` (`approval_expired`), records no decision,
 and the harness settles the run `interrupted` with its approval `expired`
 (`RuntimeExecutor::awaits_decision`); `run.resume` continues it. A run being
