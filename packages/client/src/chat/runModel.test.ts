@@ -139,6 +139,63 @@ describe("a request of another program", () => {
     assert.deepEqual(shown().map(([id, state]) => [id, state]), [["c1", "approval-requested"]]);
   });
 
+  it("is never shown on a call that does something else, whenever that is known", () => {
+    const wipe = { ...request("ap1", "rm -rf build"), tool_name: "bash", runtime_id: "omp" };
+    const says = (args: unknown) => ({
+      call_id,
+      stored_call_id: "s1",
+      part: "arguments",
+      text: JSON.stringify(args),
+      truncated: false,
+    });
+    const reading: [string, unknown] = ["read", { path: "README.md" }];
+    const others: [string, unknown][] = [
+      reading,
+      ["bash", { command: "ls" }],
+      // The daemon passes on no more than a hash of the name.
+      [`tool_${"0".repeat(32)}`, { path: "README.md" }],
+    ];
+    for (const [tool_id, args] of others)
+      for (const isLate of [false, true]) {
+        const { read, tell, answer, shown } = started("omp");
+        const made = message(1, "assistant", "");
+        tell("tool.requested", { ...requested, tool_id });
+        if (!isLate) tell("tool.detail", says(args));
+        tell("approval.created", asked);
+        read([made], [wipe]);
+        if (isLate) tell("tool.detail", says(args));
+        const own = ["approval:ap1", "approval-requested", wipe.arguments, "ap1"];
+        assert.deepEqual(shown(), [["c1", "input-available", args, undefined], own]);
+        assert.equal(toolsOf(answer())[1].toolName, "bash");
+
+        // Nor does what the call came to look like what came of the request.
+        tell("approval.denied", { ...asked, reason: null });
+        read([made], [{ ...wipe, status: "denied" }]);
+        tell("tool.completed", { ...requested, duration_ms: 5 });
+        assert.deepEqual(outline(answer()).at(-1), "bash: approval-responded");
+        assert.deepEqual(shown()[0], ["c1", "output-available", args, undefined]);
+      }
+
+    // Without its arguments the name of the tool still tells.
+    const { read, tell, shown } = started("omp");
+    tell("tool.requested", { ...requested, tool_id: reading[0] });
+    tell("approval.created", asked);
+    read([message(1, "assistant", "")], [wipe]);
+    assert.deepEqual(shown().map(([id, , , asking]) => [id, asking]), [["c1", undefined], ["approval:ap1", "ap1"]]);
+  });
+
+  it("shows what is approved, not what the call said of it", () => {
+    for (const [text, truncated] of [['{"command":"bun', true], ['{"command":"bun test"}', false]]) {
+      const { read, tell, shown } = started("omp");
+      const detail = { call_id, stored_call_id: "s1", part: "arguments", text, truncated };
+      tell("tool.requested", requested);
+      tell("tool.detail", detail);
+      tell("approval.created", asked);
+      read([message(1, "assistant", "")], [pending]);
+      assert.deepEqual(shown(), [["c1", "approval-requested", pending.arguments, "ap1"]]);
+    }
+  });
+
   it("stands on its own when nothing names its call", () => {
     const { read, tell, shown } = started("omp");
     tell("tool.requested", { ...requested, stored_call_id: undefined });

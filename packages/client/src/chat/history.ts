@@ -27,7 +27,10 @@ function holds(asked: unknown, given: unknown): boolean {
 }
 
 /** Whether a request is for what a call does. `undefined`: not all of the arguments are known. */
-function isFor(approval: Approval, call: ToolCall | undefined): boolean | undefined {
+export function isFor(
+  approval: Approval,
+  call: Pick<ToolCall, "name" | "arguments" | "arguments_truncated"> | undefined,
+): boolean | undefined {
   if (!call) return undefined;
   if (approval.tool_name !== call.name) return false;
   if (approval.arguments_truncated || call.arguments_truncated) return undefined;

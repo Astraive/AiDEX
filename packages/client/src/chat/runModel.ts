@@ -3,7 +3,7 @@
 import type { EventEnvelope } from "../dto/daemon";
 import type { KnownEvent, Subagent } from "../dto/events";
 import type { Approval, Message, Run, RunStatus, SessionDetail } from "../dto/sessions";
-import { savedItems, type SavedItem } from "./history";
+import { isFor, savedItems, type SavedItem } from "./history";
 import { LiveText, type Place } from "./liveText";
 import type {
   AidexMetadata,
@@ -17,6 +17,7 @@ import {
   followedCallPart,
   hasEnded,
   savedCallPart,
+  toolOf,
   type FollowedCall,
   type SavedCall,
 } from "./toolParts";
@@ -451,16 +452,26 @@ export class RunModel {
 
   /** The newest request made for a call, by the id the events of the call use. */
   #requestFor(event: string): Approval | undefined {
+    return [...this.#approvals.values()].findLast((approval) => this.#isAbout(approval, event));
+  }
+
+  /** Whether a request names this call, and does not ask for something else than the call does. */
+  #isAbout(approval: Approval, event: string): boolean {
     const call = this.#savedIds.get(event);
-    if (call === undefined) return undefined;
-    return [...this.#approvals.values()].findLast(({ id }) => this.#asked.get(id) === call);
+    const followed = this.#followed.get(event);
+    if (call === undefined || this.#asked.get(approval.id) !== call || !followed) return false;
+    if (!isTool(toolOf(followed), approval.tool_name)) return false;
+    const { text, truncated } = followed.arguments ?? { text: "", truncated: true };
+    const does = { name: approval.tool_name, arguments: text, arguments_truncated: truncated };
+    return isFor(approval, does) !== false;
   }
 
   /** Whether a request is shown with the call it was made for. */
-  #isOnCall({ id }: Approval): boolean {
-    if (this.#calls.some(({ approval }) => approval?.id === id)) return true;
-    const call = this.#asked.get(id);
-    return [...this.#savedIds].some(([event, saved]) => saved === call && this.#isUnsaved(event));
+  #isOnCall(approval: Approval): boolean {
+    if (this.#calls.some((saved) => saved.approval?.id === approval.id)) return true;
+    return [...this.#followed.keys()].some(
+      (event) => this.#isUnsaved(event) && this.#isAbout(approval, event),
+    );
   }
 
   #entryOf(mark: Mark): PartEntry | undefined {
@@ -489,9 +500,9 @@ export class RunModel {
   }
 }
 
-/** Whether a saved call of `name` can be the one an event names `tool_id` (`fs.write`: `fs_write`). */
+/** Whether `name` can be the tool an event names `tool_id` (`fs.write`: `fs_write`). */
 function isTool(tool_id: string | undefined, name: string | undefined): boolean {
-  if (tool_id === undefined || name === undefined) return true;
+  if (tool_id === undefined || name === undefined || tool_id === name) return true;
   return tool_id === "mcp.call" ? name.startsWith("mcp__") : tool_id.replaceAll(".", "_") === name;
 }
 

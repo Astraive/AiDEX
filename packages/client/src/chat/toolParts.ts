@@ -159,19 +159,24 @@ export function savedCallPart(saved: SavedCall, followed?: FollowedCall): Dynami
 
 /** A tool id the harness made from a name it did not pass on (crates/harness/src/runtimes.rs). */
 const HASHED = /^tool_[0-9a-f]{16,}$/;
+/** The tool of a call another program ran, if its events name it. */
+export const toolOf = ({ tool_id }: FollowedCall): string | undefined =>
+  tool_id && !HASHED.test(tool_id) ? tool_id : undefined;
 
-/** The part of a call another program ran: the conversation holds only the request made for it. */
+/**
+ * The part of a call another program ran: the conversation holds only the request made for it. A
+ * part with a request shows what the request asks for, because that is what a person approves.
+ */
 export function followedCallPart(
   id: string,
   followed: FollowedCall,
   approval?: Approval,
 ): DynamicToolUIPart {
-  const { tool_id, arguments: input } = followed;
-  const name = !tool_id || HASHED.test(tool_id) ? (approval?.tool_name ?? UNKNOWN_TOOL) : tool_id;
+  const input = followed.arguments;
   return partOf(
     id,
-    name,
-    input === undefined ? (approval?.arguments ?? null) : inputOf(input.text),
+    approval?.tool_name ?? toolOf(followed) ?? UNKNOWN_TOOL,
+    approval ? approval.arguments : input ? inputOf(input.text) : null,
     stateOf({ approval }, followed, false),
     detailsOf(followed, liveOutput(followed)),
     approval,
