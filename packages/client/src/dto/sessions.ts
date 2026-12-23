@@ -294,6 +294,8 @@ export type CheckpointList = PageInfo & {
 };
 /** Params of `approval.list`: one run's approvals or all of them, optionally of one status. */
 export type ApprovalListParams = PageParams & { run_id?: string; status?: ApprovalStatus };
+/** Params of `approval.arguments` and `approval.preview`; `offset` counts bytes. */
+export type ApprovalContentParams = { id: string; offset?: number; limit?: number };
 /**
  * Result of `approval.list`: approvals oldest first by creation time, across conversations (ties
  * keep conversation and request order). Without `offset` the last page, holding the newest

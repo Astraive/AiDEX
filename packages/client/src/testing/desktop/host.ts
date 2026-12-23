@@ -57,6 +57,8 @@ export type DesktopHost = {
   lockVault: () => void;
   /** Answer `method` with `result` from now on. */
   respond: <M extends RpcMethod>(method: M, result: RpcResult<M>) => void;
+  /** Fail the next `times` calls of `method` (default 1), after `answered` more were answered. */
+  fail: (method: RpcMethod, options?: { times?: number; answered?: number }) => void;
   /** Move runs along: stream their output, go on after an approval, and end them. */
   chat: ChatScript;
 };
@@ -114,11 +116,17 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
   } as HandlerTable;
   const commands = driveCommands(state) as HandlerTable;
   const replies = new Map<string, unknown>();
+  const failures = new Map<string, { times: number; answered: number }>();
   const calls: string[] = [];
   let pending = 0;
 
   const rpc = (method: string, params: unknown): unknown => {
     requireDaemon(state);
+    const failure = failures.get(method);
+    if (failure && failure.answered-- <= 0) {
+      if (--failure.times <= 0) failures.delete(method);
+      return refuse("internal", "database disk image is malformed");
+    }
     if (replies.has(method)) return replies.get(method);
     const handler = methods[method];
     if (!handler) {
@@ -171,6 +179,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     endSubscriptions: (reason) => state.events.endSubscriptions(reason),
     lockVault: () => void lockVault(state),
     respond: (method, result) => void replies.set(method, result),
+    fail: (method, { times = 1, answered = 0 } = {}) => void failures.set(method, { times, answered }),
     chat: chat.script,
   };
 }
