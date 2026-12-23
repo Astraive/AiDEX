@@ -4,11 +4,18 @@ mod common;
 
 use aidex_events::{
     Cursor, ENVELOPE_VERSION, EVENT_NAMES, EventEnvelope, EventError, EventFilter, EventKind,
-    EventScope, MAX_EVENT_BYTES, MessageRole, RetentionPolicy, redact,
+    EventScope, MAX_EVENT_BYTES, MessageRole, RetentionPolicy, Subscription, redact,
 };
 use common::{id, samples, session_scope, temp_log, ws};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 #[test]
 fn every_variant_has_a_unique_dotted_name_matching_its_wire_type() {
@@ -34,7 +41,19 @@ fn every_variant_has_a_unique_dotted_name_matching_its_wire_type() {
         .collect();
     assert_eq!(
         ephemeral,
-        ["agent.delta", "agent.run_delta", "process.output"]
+        [
+            "agent.delta",
+            "agent.run_delta",
+            "agent.thinking_delta",
+            "agent.usage",
+            "agent.todos",
+            "agent.subagent",
+            "agent.queue",
+            "agent.question",
+            "agent.notice",
+            "tool.detail",
+            "process.output",
+        ]
     );
     assert_eq!(
         EventKind::AgentSubagentCreated {
@@ -55,6 +74,10 @@ fn the_catalog_is_closed_to_unknown_types_and_fields() {
         json!({"type": "task.started"}),
         json!({"type": "task.started", "data": {"task_id": "has space"}}),
         json!({"type": "task_started", "task_id": "t"}),
+        json!({"type": "agent.usage", "data": {"agent_id": "r", "usage": {"tokens": 1}}}),
+        json!({"type": "agent.todos", "data": {"agent_id": "r", "phases": [
+            {"name": "n", "items": [{"text": "t", "status": "done"}]}
+        ]}}),
     ] {
         assert!(
             serde_json::from_value::<EventKind>(wire.clone()).is_err(),
@@ -149,7 +172,8 @@ fn every_text_bearing_kind_is_redacted_before_storage_and_delivery() {
     let mut subscription = fixture
         .log
         .subscribe(EventFilter::all(), Cursor::ZERO)
-        .unwrap();
+        .unwrap()
+        .with_live_details(|| true);
     let marker = "TEXTFIELD";
     let mut text_bearing = 0;
     let secrets = secrets();
@@ -159,7 +183,7 @@ fn every_text_bearing_kind_is_redacted_before_storage_and_delivery() {
             let has_text = serde_json::to_string(&kind).unwrap().contains(marker);
             let returned = fixture.log.append(session_scope(), kind).unwrap();
             let delivered = subscription
-                .next_timeout(std::time::Duration::from_secs(5))
+                .next_timeout(Duration::from_secs(5))
                 .unwrap()
                 .unwrap();
             assert_eq!(delivered.cursor, returned.cursor);
@@ -323,7 +347,7 @@ fn run_deltas_are_live_only_and_reach_agent_filtered_subscribers() {
     assert_eq!(appended.cursor, Cursor::new(1));
     let delivered = loop {
         let item = agents
-            .next_timeout(std::time::Duration::from_secs(5))
+            .next_timeout(Duration::from_secs(5))
             .unwrap()
             .expect("a delivery within the timeout");
         if let Some(event) = item.event {
@@ -340,4 +364,143 @@ fn run_deltas_are_live_only_and_reach_agent_filtered_subscribers() {
     assert_eq!(page.events.len(), 1);
     assert_eq!(page.events[0].name(), "task.started");
     assert_eq!(fixture.log.latest_cursor().unwrap(), Cursor::new(1));
+}
+
+/// The live details of a run in catalog order, all holding `text`.
+fn live_details(text: &str) -> Vec<EventKind> {
+    let details: Vec<_> = samples(text)
+        .into_iter()
+        .filter(EventKind::is_live_detail)
+        .collect();
+    assert_eq!(details.len(), 8);
+    details
+}
+
+/// Names of everything `subscription` delivers until it falls quiet.
+fn delivered(subscription: &mut Subscription) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    while let Some(item) = subscription
+        .next_timeout(Duration::from_millis(50))
+        .unwrap()
+    {
+        names.extend(item.event.map(|envelope| envelope.name()));
+    }
+    names
+}
+
+#[test]
+fn live_details_are_never_stored() {
+    let fixture = temp_log(RetentionPolicy::UNBOUNDED);
+    fixture
+        .log
+        .append(session_scope(), common::task_started("task_1"))
+        .unwrap();
+    for kind in live_details("PRIVATEDETAIL") {
+        assert!(!kind.is_durable(), "{}", kind.name());
+        // It takes no cursor of its own: it follows the latest durable event.
+        let appended = fixture.log.append(session_scope(), kind).unwrap();
+        assert_eq!(appended.cursor, Cursor::new(1));
+    }
+    assert_eq!(fixture.log.latest_cursor().unwrap(), Cursor::new(1));
+    let page = fixture
+        .log
+        .replay(&EventFilter::all(), Cursor::ZERO, 256)
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+    // The text is in none of the database's files, its write-ahead log included.
+    let mut files = 0;
+    for entry in std::fs::read_dir(fixture.dir.path()).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATEDETAIL"));
+        files += 1;
+    }
+    assert!(files > 0);
+}
+
+#[test]
+fn live_details_reach_a_subscriber_only_while_it_may_read_them() {
+    let fixture = temp_log(RetentionPolicy::UNBOUNDED);
+    let subscribe = || {
+        fixture
+            .log
+            .subscribe(EventFilter::for_session(id("ses_one")), Cursor::ZERO)
+            .unwrap()
+    };
+    let readable = Arc::new(AtomicBool::new(true));
+    let mut plain = subscribe();
+    let mut gated = subscribe().with_live_details({
+        let readable = Arc::clone(&readable);
+        move || readable.load(Ordering::SeqCst)
+    });
+    let emit = |task: &str| {
+        for kind in live_details("text") {
+            fixture.log.append(session_scope(), kind).unwrap();
+        }
+        let durable = common::task_started(task);
+        fixture.log.append(session_scope(), durable).unwrap();
+    };
+    let mut everything: Vec<_> = live_details("text").iter().map(EventKind::name).collect();
+    everything.push("task.started");
+
+    emit("task_1");
+    assert_eq!(delivered(&mut gated), everything);
+    // Without a rule nothing is delivered, and the durable events still are.
+    assert_eq!(delivered(&mut plain), ["task.started"]);
+
+    // Queued while readable, but asked for too late.
+    emit("task_2");
+    readable.store(false, Ordering::SeqCst);
+    assert_eq!(delivered(&mut gated), ["task.started"]);
+    emit("task_3");
+    assert_eq!(delivered(&mut gated), ["task.started"]);
+
+    readable.store(true, Ordering::SeqCst);
+    // What was withheld is gone; only new details arrive.
+    assert!(delivered(&mut gated).is_empty());
+    emit("task_4");
+    assert_eq!(delivered(&mut gated), everything);
+}
+
+#[test]
+fn tool_events_name_the_stored_call_only_when_it_is_known() {
+    // The shape written before the field existed.
+    let old = json!({"type": "tool.started", "data": {"call_id": "call_1"}});
+    let kind: EventKind = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(
+        kind,
+        EventKind::ToolStarted {
+            call_id: id("call_1"),
+            stored_call_id: None,
+        }
+    );
+    assert_eq!(serde_json::to_value(&kind).unwrap(), old);
+    // Providers choose the stored id, which need not be an `EntityId`.
+    let kind = EventKind::ApprovalExpired {
+        approval_id: id("apr_1"),
+        stored_call_id: Some("call_9|fc_2".into()),
+    };
+    let wire = serde_json::to_value(&kind).unwrap();
+    assert_eq!(
+        wire,
+        json!({"type": "approval.expired", "data": {
+            "approval_id": "apr_1", "stored_call_id": "call_9|fc_2"
+        }})
+    );
+    assert_eq!(serde_json::from_value::<EventKind>(wire).unwrap(), kind);
+}
+
+#[test]
+fn interrupted_runs_are_recorded_and_replayed() {
+    let fixture = temp_log(RetentionPolicy::UNBOUNDED);
+    let kind = EventKind::RunInterrupted {
+        run_id: id("run_1"),
+        reason: "the daemon stopped".into(),
+    };
+    fixture.log.append(session_scope(), kind.clone()).unwrap();
+    let page = fixture
+        .log
+        .replay(&EventFilter::all().with_kind("run"), Cursor::ZERO, 10)
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].event, kind);
 }

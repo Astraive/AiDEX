@@ -6,17 +6,42 @@
 
 | Import | Contents |
 | --- | --- |
-| `@aidex/ui/styles.css` | Design tokens, base element styles, the light theme, density blocks (`html[data-ui-density]`, legacy `html[data-density="compact"]`), the `data-chat-width` / `data-message-spacing` blocks, thin 6px scrollbars, and `html, body { overflow: hidden }`. Import once in the app root layout. |
+| `@aidex/ui/styles.css` | Design tokens, bundled fonts, Tailwind, base element styles, the light theme, density blocks (`html[data-ui-density]`, legacy `html[data-density="compact"]`), the `data-chat-width` / `data-message-spacing` blocks, thin 6px scrollbars, and `html, body { overflow: hidden }`. Import once in the app root layout. |
 | `@aidex/ui/themes` | `accentPresets`, `DEFAULT_ACCENT`, and `applyAccent(color)` for runtime accent changes; `applyAppearance(tokens, root?)`, `appearanceAttributes`, `appearanceVariables`, `codeLineHeight`, `DEFAULT_APPEARANCE_TOKENS`, the `*_RANGE` constants (chat text 12–20, code text 10–18, sidebar 208–480px), and the `AppearanceTokens` / `UiDensity` / `ChatWidth` / `MessageSpacing` types (plus the `AppearanceAttributes` / `AppearanceVariables` / `AppearanceRoot` result types) for the sizing and layout options. Interface scale is not here: the desktop host sets it as webview zoom. |
+| `@aidex/ui/visible-text` | `visibleText`, `visibleName` (commands, paths, names), `visibleHost`, and `visiblePatch`: untrusted text with every character that cannot be seen written as a code such as `[U+202E]`. `countedLines` counts long runs of empty lines instead of drawing them. Use them wherever a person decides on such text |
 | `@aidex/ui/icons` | Project-owned 24×24 stroke icons, the AiDEX `LogoMark`, and `BrandIcon` provider logos. |
 | `@aidex/ui/primitives` | Controls, form fields, display atoms, and layout. |
-| `@aidex/ui/components` | Product components, data display, and content display. |
+| `@aidex/ui/components` | Product components, data display, and content display. Every family below, plus page headings and `Brand`. |
+| `@aidex/ui/components/<family>` | One family on its own: `attachments`, `composer`, `content`, `data`, `diff`, `feedback`, `model-picker`, `overlay`, `plugins`, `settings`, `spaces`, `terminal`. |
+| `@aidex/ui/chat` | Transcript parts. |
+| `@aidex/ui/shell` | Page headings and the brand mark. |
+| `@aidex/ui/postcss.config` | The PostCSS setup each app re-exports from its own `postcss.config.mjs`. |
 | `@aidex/ui/desktop` | Desktop frames: shell, navigation, page layouts. |
 | `@aidex/ui/installer` | Installer wizard frame. |
 
-The package ships TypeScript source and CSS Modules; consuming Next.js apps list it in `transpilePackages`. Styles reference the `--aidex-*` custom properties in `src/tokens/tokens.css` instead of literal values. The accent family (border, soft, ring, focus) derives from `--aidex-color-accent`, so `applyAccent` re-themes all of it. Sizes are px tokens at the comfortable density (`--aidex-control-*`, `--aidex-row-*`, `--aidex-icon-*`, spacing, radius, shell and page widths, the `--aidex-z-*` ladder); `src/tokens/README.md` lists them with the density tables and the breakpoint constants. Keep body leading unitless (`--aidex-leading-body`).
+The package ships TypeScript source, CSS Modules and Tailwind classes; consuming Next.js apps list it in `transpilePackages`. Styles reference the `--aidex-*` custom properties in `src/tokens/tokens.css` instead of literal values. The accent family (border, soft, ring, focus) derives from `--aidex-color-accent`, so `applyAccent` re-themes all of it. Sizes are px tokens at the comfortable density (`--aidex-control-*`, `--aidex-row-*`, `--aidex-icon-*`, spacing, radius, shell and page widths, the `--aidex-z-*` ladder); `src/tokens/README.md` lists them with the density tables and the breakpoint constants. Keep body leading unitless (`--aidex-leading-body`).
 
 Dialogs (including the command palette and the image viewer), menus, tooltips, selects, toasts, scroll areas and collapsibles are built on [Base UI](https://base-ui.com) (`@base-ui/react`, pinned to 1.4.1 and imported by subpath, e.g. `@base-ui/react/menu`) and wrapped in CSS-module components with the APIs below; apps never import Base UI themselves. See [Overlays and layers](#overlays-and-layers).
+
+## Styling
+
+- Tailwind classes work in this package only. `src/styles.css` turns off Tailwind's search and names `src/` as the one source, so a class written in an app produces no CSS (`src/styles/scope.test.ts`). Apps compose components.
+- `src/styles/shadcn.css` maps the Tailwind and shadcn names onto the tokens: `bg-background`, `text-muted-foreground`, `border-border`, `bg-primary` (the accent), plus `text-accent-text`, `text-link`, `text-success`, `text-warning`, `text-info` and `bg-diff-*`. Tailwind's `accent` is a hover fill, not the AiDEX accent. `dark:` applies unless `data-theme="light"` is set.
+- Heights of controls and rows come from the density tokens: `h-(--aidex-control-md)`, `min-h-(--aidex-row-sm)`. A fixed `h-8` does not follow the density setting.
+- CSS Modules are unlayered and beat every Tailwind class, so style an element with one or the other.
+- `src/components/ui/` holds vendored [UI SDK](https://ui-sdk.dev) sources (`components.json` configures the generator). Wrap them; do not export or import them from an app. Do not use `@ui-sdk/react/agent`: it lets an agent press the buttons, including the ones that approve its own requests.
+- Inter and JetBrains Mono are bundled in `src/fonts/`. A rule that sets `--aidex-font-mono` also sets `font-variant-ligatures: none`, so code shows as written; `font-mono` does this by itself.
+- The licenses of everything the package ships are in `THIRD_PARTY_NOTICES.md` at the repository root. Run `bun run --cwd packages/ui notices` after a dependency change. Each app build copies the file into its export and fails if the export has a `<style>` tag, WebAssembly, or a font or stylesheet from the network.
+
+## Checks
+
+```sh
+bun run --cwd packages/ui check
+bun run --cwd packages/ui test
+bun run --cwd packages/ui test:e2e
+```
+
+`test:e2e` builds a gallery page (`e2e/gallery/`) and opens it in Chromium. It switches theme, accent and density through the functions the apps use, compares the painted colors and control heights with the tokens, and measures the contrast of every text, also under the pointer. Pictures go to `dist/e2e/shots/`. Add a new component to the gallery.
 
 ## Catalog
 
@@ -72,7 +97,10 @@ Every component accepts its root element's props (including `ref` and `className
 | `Dialog` | `open`, `title`, `onClose`, `description` (linked as the accessible description), `size` md · lg · xl (512 / 720 / 960px, clamped to the window less 32px), `footer` (actions pinned under the body), `initialFocusRef`, `dismissible` (default true: Escape and a backdrop press close it), `keepMounted` (default false). Base UI modal: traps focus, locks page scroll, and closes on Escape or a press on the backdrop only (not on its own padding, nor when a text selection is released outside). Focus starts at `initialFocusRef`, else stays where the content put it (`autoFocus`, or an owner effect that runs as `open` turns true), else goes to the first `[data-autofocus]` or focusable element in the body, then to the body itself when it is only text that scrolls (it is then a Tab stop, so arrow and Page keys scroll it), then the footer, then Close; the Close button comes after the body in Tab order. The header has a 20px semibold title and 24px padding, the body and footer 24px side padding, and Close is a 32px `IconButton` 8px in from the corner. Focus returns to the opener, or to the element `returnFocus()` returns as it closes (e.g. the row that took the place of one a confirmed delete removed); returning nothing keeps the opener. The header and footer stay put while the body scrolls in a `ScrollArea`. The content mounts as it opens and unmounts after the exit transition (pass `keepMounted` to keep its state). Popovers, menus, selects, tooltips and toasts opened inside sit above it. File drags over it never reach a drop target behind it (`containFileDrag`), and a `Composer` inside it takes its own drops |
 | `ModelPicker` | `providers`, `models`, `value` (model key), `onValueChange`, `favorites: ReadonlySet<string>`, `onToggleFavorite`, `open`, `onOpenChange`, `anchorRef`, `label`, `onOpenProviderSetup`, `onManageProviders`, `emptyText`, `loading`, `jumpModifierLabel` ("⌘" or "Ctrl"), `placement`, `container`, `id`. See [Model picker](#model-picker) |
 | `ModelPickerTrigger` | `provider`, `model`, `placeholder` ("Choose model"), `open`, `onToggle`, `size` sm (default, 28px, for composer toolbars) · md (32px), `shortcutLabel` (a key hint in the tooltip), `disabled`, `ref` (pass it as the picker's `anchorRef`). The tooltip (the `Tooltip` primitive, not a native `title`) names the full model and hides while the picker is open; a caller's `title` replaces that text and is also linked as the description. In a tight toolbar the name ellipsizes, but the button never gets narrower than its padding, provider icon and chevron (60px at sm, 64px at md). In a composer 520px wide or less it shows only its icons (54px) and does not shrink |
-| `Notice` | `tone` info · success · warning · danger, `variant` plain · banner (pass `role="alert"` for errors) |
+| `Notice` | `tone` info · success · warning · danger, `variant` plain · banner (pass `role="alert"` for errors). Each tone has its own icon shape, named for screen readers except `info` |
+| `AsyncView` | `data` (`undefined` until a read succeeds), `loading`, `error` (message), `locked`, `offline`, `isEmpty`, `onRetry`, `empty`, `children(data)`, and `loadingView` · `errorView` · `lockedView` · `offlineView` slots. Order: locked, offline, error, loading, empty. So a failed read never shows the empty state. Loading shows only while `data` is `undefined`; a result already read, empty or not, stays up during the next read. Content from an earlier read stays up under a failed or offline one, with an `InlineError`; `locked` hides it. Use it for every read that can fail |
+| `InlineError` | `children` (the message), `onRetry`, `retryLabel`, `retrying` (disables the button while the read runs); an alert to put beside what failed |
+| `Skeleton` | `lines` (3); decorative, so say "Loading" nearby |
 | `MediaItem` | `media`, `title`, `description`, `trailing`, `titleLevel`, `size` md · lg |
 | `InfoCard` | `icon`, `status`, `label`, `value`, `detail` |
 | `ToastProvider` + `useToastManager` | App-wide toasts on Base UI Toast: `timeout` (5000ms), `limit` (3), `dismissLabel`. `useToastManager()` gives `notify(message, tone?)` (returns the id) and `dismiss(id)`. Toasts pause while hovered or focused and while the window is in the background; `danger` ones are announced assertively; F6 moves focus to them; a swipe right or down dismisses one. They sit above dialogs, and pressing one never closes a popover or dialog |
@@ -81,14 +109,15 @@ Every component accepts its root element's props (including `ref` and `className
 | `KeyValueList` | `items: { label, value }[]` |
 | `SettingRow` | `title`, `description`, `control`, `controlId`, `reset?: { label, onReset }` (type `SettingRowReset`). `reset` adds a ghost `IconButton` sm with `RotateCcwIcon` before the control; pass it only while the value differs from its default. After a reset, focus moves to the control (the element with `controlId`, else the first tab stop in the control cell), so it is not lost when the button unmounts. A row narrower than 512px puts the control under the text at full width (switches keep their size). A row alone in its container (e.g. one setting in a `Card`) has no bottom rule |
 | `SettingsSection` | `title`, `icon`, `description`, `actions`, `titleLevel` 2 · 3 · 4; bordered, titled group whose children stack with a gap |
-| `ProviderRow` | `brand`, `title`, `version`, `headline`, `detail`, `tone` success · warning · danger · neutral (dot only for warning and danger), `selected`, `disabled` (dims, stays selectable), `badges`, `trailing` (outside the select button), `onSelect`. An `<li>` for a `List` |
-| `ProviderTile` | `brand`, `name`, `description` (one line), `badges`, `selected` (`aria-pressed`; leave undefined for a plain action), `onSelect`, `disabled`; compact catalog button |
+| `DangerZone` + `DangerAction` | `DangerZone`: `title` ("Danger zone"), `description`, `titleLevel`; holds `DangerAction`s (`title`, `description`, `actionLabel`, `onAction`, `disabled`). Confirm in the app before anything that cannot be undone |
+| `ProviderRow` | `brand`, `title`, `version`, `headline`, `detail`, `tone` success · warning · danger · neutral (icon only for warning and danger), `selected`, `disabled` (muted title and a dashed, colorless tile; stays selectable), `badges`, `trailing` (outside the select button), `onSelect`. The select button is named by what it shows. An `<li>` for a `List` |
+| `ProviderTile` | `brand`, `name`, `description` (up to two lines), `badges`, `selected` (`aria-pressed`; leave undefined for a plain action), `onSelect`, `disabled`; compact catalog button |
 | `EmptyState` | `icon`, `title`, `description`, `actions`, `titleLevel` |
-| `StatTile` | `label`, `value`, `hint`, `icon`, `tone` |
-| `Meter` | `label`, `value`, `max`, `valueText`, `tone`, `warnAt`, `dangerAt` |
+| `StatTile` | `label`, `value`, `hint`, `icon`, `tone` (an accent only), `statusLabel` (with success, warning or danger, adds that tone's icon named by the word) |
+| `Meter` | `label`, `value`, `max`, `valueText`, `tone`, `warnAt`, `dangerAt`. Warning and danger add their own icon. When they come from `warnAt` or `dangerAt` the reading also says "warning" or "critical"; with a fixed `tone`, `valueText` says what it means |
 | `SegmentedMeter` | `label`, `segments: { label, value, color? }[]`, `max`, `valueText`, `remainderLabel` |
 | `BarChart` | `caption`, `hideCaption`, `data: { label, value, highlight? }[]`, `unit`, `max` |
-| `DataTable` | `columns: { key, header, align?, width?, rowHeader?, render? }[]`, `rows`, `rowKey`, `caption`, `hideCaption`, `emptyText`. A table wider than its container scrolls sideways inside its own wrapper; with a `caption`, the wrapper is a `region` named by it. Cells wrap between words, so columns keep whole-word widths. Other props and `className` reach the `<table>` |
+| `DataTable` | `columns: { key, header, align?, width?, rowHeader?, render? }[]`, `rows`, `rowKey`, `caption`, `hideCaption`, `emptyText`. A table wider than its container scrolls sideways inside its own wrapper; with a `caption`, the wrapper is a `region` named by it, and takes focus while it has something to scroll to. Cells wrap between words, so columns keep whole-word widths. Other props and `className` reach the `<table>` |
 | `EntityCard` | `media`, `title`, `subtitle`, `badges`, `description`, `footer`, `selected`, `onSelect` |
 | `ArtifactCard` | `name`, `kind` document · code · data · diagram · plan · web_page · other (picks the icon and badge; unknown kinds read as "File"), `kindLabel`, `icon`, `size` (bytes) or `sizeLabel`, `createdAt` or `createdLabel`, `detail` (e.g. language or MIME type), `onOpen` (the name becomes a button), `actions`, `titleLevel` |
 | `PlanCard` | `markdown`, `title` (default: the plan's first heading, else "Proposed plan"), `status` active · superseded · completed, `actions` (footer, e.g. Implement), `headerActions`, `onOpenLink`, `codeBlockActions`, `collapseAfterLines` (20), `previewLines` (10), `expanded` / `defaultExpanded` / `onExpandedChange`, `titleLevel`. See [Plans and artifacts](#plans-and-artifacts) |
@@ -96,7 +125,7 @@ Every component accepts its root element's props (including `ref` and `className
 | `ActivityLog` | `entries: { time, text, tone? }[]`, `live` |
 | `TaskGraph` | `root`, `nodes: { id, label, icon?, status?, detail? }[]` |
 | `CodeDiff` | `fileName`, `language?`, either `oldCode` + `newCode` or a unified `patch`, `layout` unified · split (or `defaultLayout` + `onLayoutChange`), `showLayoutToggle`, `actions`. See [Code diffs](#code-diffs). `getDiffStats(fileName, source)` returns the same `{ additions, deletions }` the header shows |
-| `CodeBlock`, `Terminal`, `InlineCode` | `CodeBlock`: `code`, `title`, `language`, `actions`. `Terminal`: `lines: { kind: command · output · error, text }[]`, `title`. `InlineCode` is 0.857em of the text around it (12px beside 14px), never under 11px (`--aidex-text-2xs`) |
+| `CodeBlock`, `Terminal`, `InlineCode` | `CodeBlock`: `code`, `title`, `language`, `actions`, `wrap` (breaks long lines and titles instead of scrolling, for text a person must see all of). `Terminal`: `lines: { kind: command · output · error, text }[]`, `title`. `InlineCode` is 0.857em of the text around it (12px beside 14px), never under 11px (`--aidex-text-2xs`) |
 | `Markdown` | `source`, `onOpenLink(url)`, `headingLevelOffset`, `breaks`, `codeBlockActions(block)`, `renderText(text)`. Safe subset, no raw HTML; see [Markdown](#markdown) |
 | `InlineChip` | `label`, `icon`, `tooltip`, `kindLabel` (spoken prefix, e.g. "Skill"), `tone` accent · neutral, `unresolved` (dashed), `rawText` (`data-raw-text`). Non-interactive pill for `$skill` tokens; `renderSkillTokens(text, render)` swaps `$name` mentions for chips |
 | `WorkLogRow` | `icon`, `label`, `secondary` (muted, one line), `status` running · completed · failed (spinner; danger dot plus "Failed"), `statusText`, `trailing` (outside the toggle), `children` (expandable detail; the header becomes an `aria-expanded` button), `expanded` / `defaultExpanded` / `onExpandedChange`. The header is at least 24px (`--aidex-control-xs`) with 14px text at 1.625 and 14px icons in a 16px box; the detail is indented 28px to line up with the label. The detail is a `CollapsiblePanel` that animates its height. It mounts the first time the row opens, so detail that loads more (the rest of a truncated tool result) waits until someone asks for it. After that it stays in the page while closed (`hidden="until-found"`), so find-in-page reaches it and reopens the row (`onExpandedChange(true)`) |
@@ -233,13 +262,6 @@ Files enter through the `Composer` and render with `AttachmentTray` (before send
 `CodeDiff` is the one diff component; every diff in an app renders through it. It wraps [`@pierre/diffs`](https://diffs.com) (Shiki-based) and adds an accessible header: file name, `+N −M` counts with a spoken "N additions, M deletions" summary, a unified/split `SegmentedControl`, and an `actions` slot.
 
 - **Client only, lazy.** The header and a placeholder sized to the diff are prerendered (safe under `output: "export"`). After hydration the highlighter chunk (`CodeDiffRenderer`) loads with `React.lazy`; Shiki themes and grammars are further split into on-demand chunks, so a screen without diffs never downloads them.
-- **No WebAssembly, no network.** Shiki uses its JavaScript regex engine (`preferredHighlighter: "shiki-js"`), so the Tauri CSP needs no `wasm-unsafe-eval`. Themes and grammars are bundled; nothing is fetched at runtime.
-- **Theming.** Syntax colors come from the bundled `pierre-dark` theme. Surface, text, line tints, and fonts map onto `--aidex-*` tokens through the `--aidex-color-diff-*` tokens in `tokens.css`, set as `--diffs-*` custom properties on the library's host element. Code text uses `--aidex-text-code` at `--aidex-code-line-height` (`--diffs-font-size`, `--diffs-line-height`), so it follows the Appearance code size.
+- **No WebAssembly, no network.** Shiki uses its JavaScript regex engine (`preferredHighlighter: "shiki-js"`), so the Tauri CSP needs no `wasm-unsafe-eval`. The library still names the WebAssembly engine, so the desktop's `next.config.ts` maps those modules to `no-webassembly.ts`, which keeps them out of the export. Themes and grammars are bundled; nothing is fetched at runtime.
+- **Theming.** Syntax colors come from the two bundled GitHub themes the code blocks use, and follow the page's light or dark theme. Changed words are set in the plain text color on a stronger fill. Surface, text, line tints, and fonts map onto `--aidex-*` tokens through the `--aidex-color-diff-*` tokens in `tokens.css`, set as `--diffs-*` custom properties on the library's host element. Code text uses `--aidex-text-code` at `--aidex-code-line-height` (`--diffs-font-size`, `--diffs-line-height`), so it follows the Appearance code size.
 - **Accessibility.** Lines carry classic `+`/`-` markers, so changes never rely on color alone. Long lines wrap instead of scrolling, and the library's mouse-only hunk-expand controls are turned off.
-
-## Checks
-
-```sh
-bun run --cwd packages/ui check
-bun run --cwd packages/ui test
-```

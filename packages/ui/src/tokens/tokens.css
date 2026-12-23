@@ -20,17 +20,20 @@
   /* Accent and status. The accent family derives from one color so it can be changed at runtime. */
   --aidex-color-accent: #1a8cff;
   --aidex-color-accent-border: color-mix(in srgb, var(--aidex-color-accent) 80%, black);
+  /* Hover fill of accent-filled controls. Lighter, never see-through: `on-accent` text is dark. */
+  --aidex-color-accent-hover: color-mix(in srgb, var(--aidex-color-accent) 75%, white);
   --aidex-color-accent-soft: color-mix(in srgb, var(--aidex-color-accent) 12%, var(--aidex-color-bg));
   --aidex-color-accent-subtle-border: color-mix(in srgb, var(--aidex-color-accent) 40%, var(--aidex-color-bg));
   --aidex-color-on-accent: #04111d;
   --aidex-color-success: #10c77e;
   --aidex-color-warning: #e0a33a;
-  --aidex-color-danger: #f26d78;
+  --aidex-color-danger: #f47a84;
   --aidex-color-focus: color-mix(in srgb, var(--aidex-color-accent) 75%, white);
   --aidex-color-accent-ring: color-mix(in srgb, var(--aidex-color-accent) 20%, transparent);
-  /* Link text: the accent pulled toward the text color, lighter on dark surfaces and darker on light
-     ones, so small link text keeps body-text contrast (>= 4.5:1) in both themes. */
-  --aidex-color-link: color-mix(in srgb, var(--aidex-color-accent) 75%, var(--aidex-color-text));
+  /* The accent as text or as an icon on a surface: the same hue with a lightness limit, so every accent,
+     custom ones included, keeps 4.5:1. Plain `accent` is for fills and borders only. */
+  --aidex-color-accent-text: oklch(from var(--aidex-color-accent) max(l, 0.74) c h);
+  --aidex-color-link: var(--aidex-color-accent-text);
 
   /* Elevation: shadow color for floating surfaces such as popovers. The light theme derives it from text. */
   --aidex-color-shadow: color-mix(in srgb, var(--aidex-color-bg) 72%, transparent);
@@ -42,6 +45,7 @@
   --aidex-color-diff-bg: var(--aidex-color-surface);
   --aidex-color-diff-addition: var(--aidex-color-success);
   --aidex-color-diff-deletion: var(--aidex-color-danger);
+  --aidex-color-diff-modified: var(--aidex-color-accent-text);
   --aidex-color-diff-addition-bg: color-mix(in srgb, var(--aidex-color-diff-addition) 12%, var(--aidex-color-diff-bg));
   --aidex-color-diff-deletion-bg: color-mix(in srgb, var(--aidex-color-diff-deletion) 12%, var(--aidex-color-diff-bg));
   --aidex-color-diff-addition-emphasis: color-mix(in srgb, var(--aidex-color-diff-addition) 30%, transparent);
@@ -49,7 +53,7 @@
 
   /* Typography */
   --aidex-font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-  --aidex-font-display: "Inter Display", "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+  --aidex-font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
   --aidex-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, monospace;
   --aidex-text-3xs: 10px;
   --aidex-text-2xs: 11px;

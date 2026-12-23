@@ -284,6 +284,7 @@ name = "aidex-native-sessions"
 version = "0.1.0"
 dependencies = [
  "aidex-core",
+ "aidex-events",
  "aidex-providers",
  "aidex-vault",
  "chacha20poly1305",

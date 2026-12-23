@@ -17,11 +17,10 @@
   -webkit-box-decoration-break: clone;
 }
 
-/* Text leans further toward the text color than links do, to keep 4.5:1 on the tinted fill in both themes. */
 .accent {
   border-color: var(--aidex-color-accent-subtle-border);
   background: var(--aidex-color-accent-soft);
-  color: color-mix(in srgb, var(--aidex-color-accent) 55%, var(--aidex-color-text));
+  color: var(--aidex-color-accent-text);
 }
 
 .neutral {

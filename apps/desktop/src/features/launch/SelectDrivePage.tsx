@@ -6,7 +6,7 @@ import { Button, Card, Container, Heading, IconBadge, Stack, Text, TextField } f
 import { useAidexStatus } from "../../hooks/useAidexStatus";
 
 type Props = {
-  /** Continue without a drive: every screen then runs on its labelled sample data. */
+  /** Continue without a drive: screens then say that live data needs one. */
   onSkip: () => void;
 };
 
@@ -54,8 +54,8 @@ export function SelectDrivePage({ onSkip }: Props) {
           {loading && !status && !error ? <Notice>Looking for your AiDEX drive…</Notice> : null}
           {bridgeMissing ? (
             <Notice tone="warning">
-              This window is not running inside the AiDEX app, so it cannot read drives. Continue to explore the sample
-              screens.
+              This window is not running inside the AiDEX app, so it cannot read drives. You can still continue and look
+              around.
             </Notice>
           ) : null}
           {invalid ? (
@@ -104,7 +104,7 @@ export function SelectDrivePage({ onSkip }: Props) {
           )}
           <Stack direction="row" justify="center">
             <Button variant="ghost" size="lg" onClick={onSkip}>
-              Continue without a drive (sample data)
+              Continue without a drive
             </Button>
           </Stack>
         </Stack>

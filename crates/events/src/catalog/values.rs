@@ -108,3 +108,59 @@ pub enum ExtensionKind {
     Plugin,
     Agent,
 }
+
+/// Which text of a tool call a `tool.detail` event carries.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolDetailPart {
+    /// The arguments, as JSON text.
+    Arguments,
+    /// Everything the running call has printed so far.
+    Output,
+    /// The result of the finished call.
+    Result,
+}
+
+/// State of one item on an agent's todo list.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+    /// Waiting for something outside the agent's control.
+    Blocked,
+    /// Given up on, never finished.
+    Abandoned,
+}
+
+/// State of an agent that a runtime started inside a run.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// How much an `agent.notice` matters.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Where the questions of an `agent.question` request stand.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionStatus {
+    /// The run waits for an answer.
+    Asked,
+    Answered,
+    /// Withdrawn without an answer: dismissed, timed out, or the run ended.
+    Cancelled,
+}

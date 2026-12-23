@@ -124,7 +124,9 @@ export function LocalModelsPanel() {
               ? `${catalog.data.runtime.release} · ${catalog.data.runtime.verified ? "verified" : "unverified"}`
               : catalog.data
                 ? "Not installed"
-                : "Checking runtime…"}
+                : catalog.error
+                  ? "Status unavailable"
+                  : "Checking runtime…"}
           </Text>
           {!!catalog.data && (!catalog.data.runtime || showImport) && (
             <>

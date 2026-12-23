@@ -100,6 +100,7 @@ export function useConversationExtensions({
   return {
     skills,
     skillsLoading: skillList.loading,
+    skillsFailed: !!skillList.error,
     refetchSkills: skillList.refetch,
     skill,
     web,

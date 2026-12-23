@@ -1,8 +1,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { block, blocks, read, sourceFiles, stripComments, type Block } from "./stylesheets";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const TOKENS_CSS = join(SRC, "tokens", "tokens.css");
@@ -20,7 +20,10 @@ const INLINE_COMPONENT_VARIABLES = [/^--aidex-popover-(available|anchor)-[a-z]+$
 /** Families that define the visual identity. They must not drift while sizing changes. */
 const IDENTITY = /^--aidex-(color|chart|font|brand)-/;
 
-/** Declarations at 1bfb684, in order: tokens.css `:root`, then the `html[data-theme="light"]` block. */
+/**
+ * The agreed identity values, in order: tokens.css `:root`, then the `html[data-theme="light"]` block.
+ * A change here changes how every screen looks, so make it on purpose and look at the screens.
+ */
 const FROZEN_ROOT = [
   "--aidex-color-bg: #09090a",
   "--aidex-color-surface: #0b0c0d",
@@ -36,26 +39,29 @@ const FROZEN_ROOT = [
   "--aidex-color-text-muted: #9aa6b6",
   "--aidex-color-accent: #1a8cff",
   "--aidex-color-accent-border: color-mix(in srgb, var(--aidex-color-accent) 80%, black)",
+  "--aidex-color-accent-hover: color-mix(in srgb, var(--aidex-color-accent) 75%, white)",
   "--aidex-color-accent-soft: color-mix(in srgb, var(--aidex-color-accent) 12%, var(--aidex-color-bg))",
   "--aidex-color-accent-subtle-border: color-mix(in srgb, var(--aidex-color-accent) 40%, var(--aidex-color-bg))",
   "--aidex-color-on-accent: #04111d",
   "--aidex-color-success: #10c77e",
   "--aidex-color-warning: #e0a33a",
-  "--aidex-color-danger: #f26d78",
+  "--aidex-color-danger: #f47a84",
   "--aidex-color-focus: color-mix(in srgb, var(--aidex-color-accent) 75%, white)",
   "--aidex-color-accent-ring: color-mix(in srgb, var(--aidex-color-accent) 20%, transparent)",
-  "--aidex-color-link: color-mix(in srgb, var(--aidex-color-accent) 75%, var(--aidex-color-text))",
+  "--aidex-color-accent-text: oklch(from var(--aidex-color-accent) max(l, 0.74) c h)",
+  "--aidex-color-link: var(--aidex-color-accent-text)",
   "--aidex-color-shadow: color-mix(in srgb, var(--aidex-color-bg) 72%, transparent)",
   "--aidex-brand-color-strength: 100%",
   "--aidex-color-diff-bg: var(--aidex-color-surface)",
   "--aidex-color-diff-addition: var(--aidex-color-success)",
   "--aidex-color-diff-deletion: var(--aidex-color-danger)",
+  "--aidex-color-diff-modified: var(--aidex-color-accent-text)",
   "--aidex-color-diff-addition-bg: color-mix(in srgb, var(--aidex-color-diff-addition) 12%, var(--aidex-color-diff-bg))",
   "--aidex-color-diff-deletion-bg: color-mix(in srgb, var(--aidex-color-diff-deletion) 12%, var(--aidex-color-diff-bg))",
   "--aidex-color-diff-addition-emphasis: color-mix(in srgb, var(--aidex-color-diff-addition) 30%, transparent)",
   "--aidex-color-diff-deletion-emphasis: color-mix(in srgb, var(--aidex-color-diff-deletion) 30%, transparent)",
   '--aidex-font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif',
-  '--aidex-font-display: "Inter Display", "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
+  '--aidex-font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
   '--aidex-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, monospace',
   "--aidex-chart-1: #1a8cff",
   "--aidex-chart-2: #d95926",
@@ -78,11 +84,20 @@ const FROZEN_LIGHT = [
   "--aidex-color-text: #151a23",
   "--aidex-color-text-secondary: #354359",
   "--aidex-color-text-muted: #56657a",
-  "--aidex-color-success: #08794f",
-  "--aidex-color-warning: #936010",
-  "--aidex-color-danger: #b82940",
+  "--aidex-color-accent-text: oklch(from var(--aidex-color-accent) min(l, 0.45) c h)",
+  "--aidex-color-success: #056240",
+  "--aidex-color-warning: #7a4c04",
+  "--aidex-color-danger: #a31a32",
   "--aidex-color-shadow: color-mix(in srgb, var(--aidex-color-text) 16%, transparent)",
+  "--aidex-color-diff-addition-bg: color-mix(in srgb, oklch(from var(--aidex-color-diff-addition) max(l, 0.8) c h) 14%, var(--aidex-color-diff-bg))",
+  "--aidex-color-diff-deletion-bg: color-mix(in srgb, oklch(from var(--aidex-color-diff-deletion) max(l, 0.8) c h) 14%, var(--aidex-color-diff-bg))",
   "--aidex-brand-color-strength: 78%",
+  "--aidex-chart-1: #1a74d9",
+  "--aidex-chart-2: #c9501f",
+  "--aidex-chart-3: #0a8068",
+  "--aidex-chart-4: #b07500",
+  "--aidex-chart-5: #c23c6c",
+  "--aidex-chart-6: #006e00",
 ];
 
 /** The only tokens a density block may remap. The shell frame (shell-pad, shell-gap) is deliberately absent. */
@@ -108,48 +123,6 @@ const DENSITY_TOKENS = [
   "--aidex-page-gap",
 ];
 
-type Block = { selector: string; body: string; declarations: [name: string, value: string][] };
-
-function read(path: string): string {
-  return readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
-}
-
-function stripComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, "");
-}
-
-/** Innermost rule blocks with their custom property declarations (enough for these flat stylesheets). */
-function blocks(css: string): Block[] {
-  const result: Block[] = [];
-  for (const match of stripComments(css).matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
-    const declarations: Block["declarations"] = [];
-    for (const decl of match[2].matchAll(/(--aidex-[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
-      declarations.push([decl[1], decl[2].trim().replace(/\s+/g, " ")]);
-    }
-    result.push({ selector: match[1].trim().replace(/\s+/g, " "), body: match[2], declarations });
-  }
-  return result;
-}
-
-function block(css: string, selector: string): Block {
-  const found = blocks(css).find((b) => b.selector === selector);
-  assert.ok(found, `missing block ${selector}`);
-  return found;
-}
-
-function sourceFiles(dir: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name !== "node_modules") files.push(...sourceFiles(path));
-    } else if (/\.(css|tsx?)$/.test(entry.name)) {
-      files.push(path);
-    }
-  }
-  return files;
-}
-
 function definedTokens(): Set<string> {
   const defined = new Set<string>();
   for (const path of [TOKENS_CSS, STYLES_CSS]) {
@@ -162,12 +135,13 @@ function definedTokens(): Set<string> {
 }
 
 describe("tokens", () => {
-  test("every var(--aidex-*) used in packages/ui/src is defined", () => {
+  test("every --aidex-* variable used in packages/ui/src is defined", () => {
     const defined = definedTokens();
     const missing: string[] = [];
     for (const path of sourceFiles(SRC)) {
       const text = path.endsWith(".css") ? stripComments(read(path)) : read(path);
-      for (const match of text.matchAll(/var\(\s*(--aidex-[a-z0-9-]+)/g)) {
+      // `var(--aidex-…)`, and Tailwind's shorthand for it in a class such as `h-(--aidex-control-md)`.
+      for (const match of text.matchAll(/(?:var|-)\(\s*(--aidex-[a-z0-9-]+)/g)) {
         const name = match[1];
         if (defined.has(name) || INLINE_COMPONENT_VARIABLES.some((pattern) => pattern.test(name))) continue;
         missing.push(`${relative(SRC, path).replace(/\\/g, "/")}: ${name}`);
@@ -180,7 +154,7 @@ describe("tokens", () => {
     );
   });
 
-  test("colour, chart, font and brand declarations match 1bfb684", () => {
+  test("color, chart, font and brand declarations match the agreed values", () => {
     const root = block(read(TOKENS_CSS), ":root").declarations.filter(([name]) => IDENTITY.test(name));
     assert.deepEqual(
       root.map(([name, value]) => `${name}: ${value}`),

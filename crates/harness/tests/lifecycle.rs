@@ -1026,3 +1026,112 @@ fn an_interrupted_root_run_never_resumes_beside_another() {
     f.engine.resume(&older.id).unwrap();
     assert_eq!(f.settled(&older.id).status, RunStatus::Completed);
 }
+
+/// Works on "work" until it is cancelled and on "hold" until it is released,
+/// and pauses every other run for an approval.
+#[derive(Default)]
+struct Working {
+    holding: AtomicBool,
+    released: AtomicBool,
+}
+impl RuntimeExecutor for Working {
+    fn descriptor(&self) -> RuntimeDescriptor {
+        RuntimeDescriptor {
+            id: "fixture-runtime".into(),
+            name: "working".into(),
+            modes: vec![Mode::Agent],
+            permission_modes: vec![PermissionMode::Supervised],
+            supports_resume: true,
+            supports_approvals: true,
+        }
+    }
+    fn validate(&self, _: &RuntimeRequest) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn execute(
+        &self,
+        r: &RuntimeRequest,
+        on: &mut dyn FnMut(&RuntimeEvent) -> RuntimeControl,
+        cancel: &CancelToken,
+    ) -> Result<RuntimeResponse, RuntimeError> {
+        let reference = json!({"thread_id":"working-thread"});
+        let message = &r.messages.last().unwrap().content;
+        let until = Instant::now() + Duration::from_secs(30);
+        let wait = |done: &dyn Fn() -> bool| {
+            while !done() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        if message.contains("work") {
+            wait(&|| cancel.is_cancelled());
+        } else if message.contains("hold") {
+            self.holding.store(true, Ordering::SeqCst);
+            wait(&|| self.released.load(Ordering::SeqCst));
+        } else {
+            on(&RuntimeEvent::ApprovalRequest {
+                request_id: "request-1".into(),
+                tool_name: "file_write".into(),
+                arguments: json!({"path":"result.txt"}),
+                summary: "write".into(),
+                runtime_ref: reference.clone(),
+            });
+            return Ok(RuntimeResponse {
+                status: RuntimeStatus::WaitingApproval,
+                runtime_ref: Some(reference),
+                message: None,
+            });
+        }
+        Ok(RuntimeResponse {
+            status: RuntimeStatus::Completed,
+            runtime_ref: Some(reference),
+            message: Some(ChatMessage::assistant("done")),
+        })
+    }
+}
+
+#[test]
+fn a_vault_lock_cancels_a_paused_child_of_a_working_parent_but_not_a_paused_root() {
+    let f = fixture(vec![], true);
+    let runtime = Arc::new(Working::default());
+    f.engine
+        .register_runtime("fixture-runtime", runtime.clone())
+        .unwrap();
+    let start = |command: &str| {
+        let store = f.engine.store();
+        let configuration = store.get(&f.session).unwrap().configuration;
+        let session = store.create(configuration).unwrap();
+        let run = f.engine.start(&session.id, command, command, None).unwrap();
+        run.id
+    };
+    let root = start("ask");
+    assert_eq!(f.settled(&root).status, RunStatus::WaitingApproval);
+    let parent = f.engine.start(&f.session, "work", "work", None).unwrap().id;
+    let (child, _) = f.paused("child", Some(&parent));
+    // The newest run is cancelled first. It holds the lock there until the
+    // parent's own thread has recorded the parent as cancelled, so nothing is
+    // left to cancel the child through its parent.
+    let held = start("hold");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !runtime.holding.load(Ordering::SeqCst) {
+        assert!(Instant::now() < until, "the newest run never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let engine = f.engine.clone();
+    let working = parent.clone();
+    f.events.on_cancelled(&held, move || {
+        let until = Instant::now() + Duration::from_secs(5);
+        while engine.store().run(&working).unwrap().status == RunStatus::Running
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        runtime.released.store(true, Ordering::SeqCst);
+    });
+
+    f.engine.cancel_all_but_paused();
+
+    assert_eq!(f.settled(&parent).status, RunStatus::Cancelled);
+    let status = |id: &str| f.engine.store().run(id).unwrap().status;
+    assert_eq!(status(&child.id), RunStatus::Cancelled);
+    assert_eq!(status(&root), RunStatus::WaitingApproval);
+}

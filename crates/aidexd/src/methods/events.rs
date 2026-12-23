@@ -8,7 +8,8 @@
 //!   filtered-out durable events only after preceding matching events. If the stream
 //!   cannot continue without a gap it sends one `events.error` and ends.
 //!   A slow client is disconnected (`slow_consumer`) and resubscribes after its
-//!   last processed durable event or watermark.
+//!   last processed durable event or watermark. Live details of runs
+//!   (`EventKind::is_live_detail`) are sent only while the vault is unlocked.
 
 use crate::{
     errors::RpcError,
@@ -20,6 +21,7 @@ use crate::{
 use aidex_events::{Cursor, EventError, EventFilter, MAX_PAGE_SIZE, Subscription};
 /// Result of `events.replay`; `events.event` notifications carry an [`EventEnvelope`].
 pub use aidex_events::{EventEnvelope, ReplayPage};
+use aidex_vault::VaultState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::Arc, thread, time::Duration};
@@ -159,9 +161,16 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
     router.register_stream(SUBSCRIBE, move |_context, params, sink| {
         let params: SubscribeParams = parse_params(params)?;
         let events = shared.events();
+        // Held weakly: an open stream must not keep the vault service alive.
+        let vault = Arc::downgrade(shared.vault());
         let subscription = events
             .subscribe(params.filter, params.after)
-            .map_err(to_rpc)?;
+            .map_err(to_rpc)?
+            .with_live_details(move || {
+                vault
+                    .upgrade()
+                    .is_some_and(|vault| vault.status().state == VaultState::Unlocked)
+            });
         let latest_cursor = events.latest_cursor().map_err(to_rpc)?;
         thread::Builder::new()
             .name("aidexd-events-stream".into())

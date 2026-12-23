@@ -224,6 +224,7 @@ impl BrokerBuilder {
                 &EventScope::session(record.workspace_id.clone(), record.session_id.clone()),
                 EventKind::ApprovalCancelled {
                     approval_id: record.approval_id.clone(),
+                    stored_call_id: None,
                 },
             );
         }

@@ -171,12 +171,14 @@ fn expected() -> Vec<(EventScope, EventKind)> {
             EventKind::ApprovalDenied {
                 approval_id: id("apr_2"),
                 reason: None,
+                stored_call_id: None,
             },
         ),
         (
             a(),
             EventKind::ApprovalExpired {
                 approval_id: id("apr_3"),
+                stored_call_id: None,
             },
         ),
         (a(), legacy(LegacyRecord::ProcessStarted, Some("p1"))),
