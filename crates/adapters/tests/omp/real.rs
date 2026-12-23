@@ -244,10 +244,12 @@ fn real_omp_finishes_a_long_command_that_prints() {
     let requests = server.requests.lock().unwrap();
     assert!(requests.last().unwrap().1.to_string().contains("step 23"));
 }
+/// OMP from npm stops what its commands left running when it ends. OMP's
+/// standalone executable does not, so there the test only says what it saw.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
-fn real_omp_leaves_no_program_running() {
+#[ignore = "needs AIDEX_TEST_OMP, the npm package of OMP 18.8.7"]
+fn real_omp_from_npm_leaves_no_program_running() {
     let command = "sh -c 'echo $$ > pid.txt; exec sleep 300' > /dev/null 2>&1 &";
     let server = serve(vec![
         ("bash", json!({"command":command,"i":"Serve"})),
@@ -266,7 +268,13 @@ fn real_omp_leaves_no_program_running() {
     let pid = std::fs::read_to_string(omp.workspace.join("pid.txt")).unwrap();
     let pid: u32 = pid.trim().parse().unwrap();
     let program = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-    assert!(!program.starts_with(b"sleep"), "{pid} still runs");
+    let runs = program.starts_with(b"sleep");
+    println!("still running after the turn: {runs}");
+    if runs {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    }
+    let npm = !omp_command().1.is_empty();
+    assert!(!(npm && runs), "{pid} still runs");
 }
 #[cfg(unix)]
 fn write(workspace: &Path, path: &str, text: String) -> PathBuf {
