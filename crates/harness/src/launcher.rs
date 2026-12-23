@@ -56,7 +56,8 @@ impl Drop for CallScratch {
 /// Remove `path` and everything in it, never following links. A tool can leave
 /// read-only entries behind (package caches do), so those are opened up and the
 /// removal tried once more. What still cannot be removed (the drive is gone, a
-/// file is held open) is left for the sweep at the next start.
+/// file is held open, or folders nest deeper than the process may hold open at
+/// once) is left for the sweep at the next start, which tries again.
 ///
 /// The removal itself is left to `remove_dir_all`, which keeps to the tree even
 /// when an entry is replaced by a link while it runs.
@@ -86,7 +87,10 @@ fn make_writable(path: &Path) {
         permissions.set_mode(permissions.mode() | 0o700);
         let _ = std::fs::set_permissions(path, permissions);
     }
+    // On Windows this only clears the read-only attribute; the lint is about
+    // Unix, where it would make the entry writable by everyone.
     #[cfg(windows)]
+    #[allow(clippy::permissions_set_readonly_false)]
     {
         permissions.set_readonly(false);
         let _ = std::fs::set_permissions(path, permissions);

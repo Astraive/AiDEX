@@ -871,6 +871,7 @@ mod tests {
         assert!(invoke(&external).unwrap_err().contains("policy denied"));
     }
 
+    #[cfg(unix)]
     const MODES: [PermissionMode; 4] = [
         PermissionMode::Supervised,
         PermissionMode::AutoAcceptEdits,
