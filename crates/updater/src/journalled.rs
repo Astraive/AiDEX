@@ -88,8 +88,9 @@ impl Updater {
     }
 
     /// Remove every AiDEX-owned entry of `app/staging/`: the updater's (`upd_*`)
-    /// and the installer's (`stage_*`, left behind when an install is killed).
-    /// Returns their names; anything else stays.
+    /// and the installer's (`stage_*`, left behind when an install is killed;
+    /// they all stay while an install is running). Returns their names;
+    /// anything else stays.
     pub(crate) fn clean_staging(&self, warnings: &mut Vec<String>) -> Vec<String> {
         let root = self.paths.app().join(STAGING_DIR);
         let prefix = format!("{UPDATE_ID_PREFIX}_");
@@ -97,10 +98,17 @@ impl Updater {
         let Ok(entries) = fs::read_dir(&root) else {
             return removed;
         };
+        let installers =
+            aidex_bundle::lock_staging_for_cleanup(&self.paths).unwrap_or_else(|error| {
+                warnings.push(format!("cannot check for a running install: {error}"));
+                None
+            });
         let mut names: Vec<String> = entries
             .flatten()
             .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
-            .filter(|name| name.starts_with(&prefix) || is_install_staging(name))
+            .filter(|name| {
+                name.starts_with(&prefix) || (installers.is_some() && is_install_staging(name))
+            })
             .collect();
         names.sort();
         for name in names {

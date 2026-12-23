@@ -36,8 +36,8 @@ pub use entry::{LAUNCHER_MARKER, is_aidex_launcher, unix_entry_script};
 pub use error::{BundleError, BundleErrorKind, DocumentError, IntegrityProblem, SignatureError};
 pub use fsutil::{stale_temporaries, sync_dir, write_atomic, write_atomic_with};
 pub use install::{
-    InstallReport, InstallSource, InstallStep, LauncherPlacement, PlacementAction, install,
-    install_signed, install_with, steps,
+    InstallReport, InstallSource, InstallStep, LauncherPlacement, PlacementAction, StagingLock,
+    install, install_signed, install_with, lock_staging_for_cleanup, steps,
 };
 pub use jobs::{InstallJob, InstallJobs, JobState};
 pub use journal::{

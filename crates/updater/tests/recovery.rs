@@ -7,7 +7,7 @@ mod common;
 
 use std::fs;
 
-use aidex_bundle::{JournalState, UpdateJournal, journal_path, layout};
+use aidex_bundle::{InstallSource, InstallStep, JournalState, UpdateJournal, journal_path, layout};
 use aidex_updater::{
     ApplyOptions, Checkpoint, Interrupted, RecoveryOutcome, RollbackOptions, UpdateError,
     UpdateSource,
@@ -404,6 +404,26 @@ fn a_killed_installers_staging_folder_is_removed_at_the_next_start() {
     let report = fixture.updater().recover().unwrap();
     assert_only_unknown_entries_remain(&fixture);
     assert_eq!(report.removed, ["staging/stage_01J9Z3N5Q7R9T1V3X5Z7B9D1F3"]);
+}
+
+/// A start or an update beside a running install must leave its files alone.
+#[test]
+fn a_running_installs_staging_folder_is_not_removed() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let v2 = fixture.package("v2", &Spec::new("0.2.0"));
+    let report =
+        aidex_bundle::install_with(&InstallSource::Archive(v2), fixture.root(), &mut |step| {
+            if step == InstallStep::Verify {
+                let report = fixture.updater().recover().unwrap();
+                assert!(report.removed.is_empty(), "{:?}", report.removed);
+                assert_eq!(fixture.staging_entries().len(), 1);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.version.as_str(), "0.2.0");
+    assert!(fixture.staging_entries().is_empty());
 }
 
 #[test]
