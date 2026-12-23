@@ -29,9 +29,9 @@ const statusIndicator: Record<ApprovalStatus, { label: string; tone: "success" |
 
 /**
  * One broker approval request: the question in plain words, the command or file diff it would run
- * (untrusted text, shown as code), the raw request behind a disclosure, a warning when the request was
- * truncated, and Approve once / Deny while it is pending. A truncated request can be denied but not approved. Used by the conversation and by the
- * Security approvals.
+ * (untrusted text, shown as code that wraps, so none of it is out of view), the raw request behind a
+ * disclosure, a warning when the request was truncated, and Approve once / Deny while it is pending. A
+ * truncated request can be denied but not approved. Used by the conversation and by the Security approvals.
  */
 export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrigin = false }: Props) {
   const status = statusIndicator[approval.status];
@@ -52,14 +52,14 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
           trailing={<StatusIndicator tone={status.tone} label={status.label} />}
         />
         {request.sections.map((section) => (
-          <CodeBlock key={section.title} title={section.title} code={section.text} />
+          <CodeBlock key={section.title} wrap title={section.title} code={section.text} />
         ))}
         {request.diffs.map((diff) => (
           <Stack key={diff.path} gap={2}>
             {!diff.patch ? (
               <Text>{diff.path}</Text>
             ) : diff.cut ? (
-              <CodeBlock title={diff.path} language="diff" code={diff.patch} />
+              <CodeBlock wrap title={diff.path} language="diff" code={diff.patch} />
             ) : (
               <CodeDiff fileName={diff.path} patch={diff.patch} />
             )}
@@ -71,9 +71,14 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
             {note}
           </Text>
         ))}
+        {request.warnings.map((warning) => (
+          <Notice key={warning} tone="warning">
+            {warning}
+          </Notice>
+        ))}
         {/* Keyed by the request, so a different one starts from its own default. */}
         <RawDisclosure key={approval.id} label="Raw request" defaultOpen={request.rawOpen}>
-          <CodeBlock title={approval.tool_name} language="json" code={request.raw} />
+          <CodeBlock wrap title={approval.tool_name} language="json" code={request.raw} />
         </RawDisclosure>
         {truncated ? (
           <Notice tone="warning">This request is too large to show completely. Deny it, or ask for a smaller action.</Notice>
