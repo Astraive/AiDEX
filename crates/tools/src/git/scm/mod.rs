@@ -1,19 +1,29 @@
-//! Source control the user runs from a client (`scm.*`): what changed, and the branches.
+//! Source control the user runs from a client (`scm.*`): what changed, staging by file
+//! or hunk, commits, and branches.
 //!
-//! These are not built-in tools, so no agent is offered them. Every git runs with the
-//! options and containment of the other git tools.
+//! These are not built-in tools, so no agent is offered them. Reads run through
+//! [`read_tools`]; everything else is added to the broker's registry with
+//! [`register_changes`] and passes policy, the emergency stop, and the audit log.
+//!
+//! Every git runs with the options and containment of the other git tools. Repository
+//! hooks never run. A change takes the [`RepositoryState`] the client saw and is refused
+//! as `stale`, with nothing changed, when HEAD, the branch, or the staged changes are
+//! different by then.
 
 mod branches;
+mod commit;
 mod diff;
 mod identity;
 mod patch;
 mod problem;
 mod repository;
 mod snapshot;
+mod stage;
 
 use std::{marker::PhantomData, path::PathBuf};
 
 use aidex_core::WorkspacePath;
+use aidex_events::RiskLevel;
 use aidex_policy::Action;
 use aidex_workspace::{Access, WorkspaceError};
 use schemars::JsonSchema;
@@ -25,7 +35,7 @@ pub use patch::{MAX_PATCH_BYTES, TextFile, text_change, text_diff};
 pub use problem::ScmProblem;
 pub use snapshot::RepositoryState;
 
-use super::{GitRun, contained, require_repository, run};
+use super::{GitRun, contained, require_repository, run, run_with_env};
 use crate::{
     ExecutionPermit, InputError, PathAccess, PlanFacts, PlanParts, PlanPath, RiskProfile, Tool,
     ToolContext, ToolDescriptor, ToolError, ToolOutput, ToolPlan, ToolRegistry,
@@ -36,6 +46,8 @@ use crate::{
 
 /// Most bytes read of one git output (lists of changes, a file's patch).
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+/// Lock key of changes to the index, branches, and working tree.
+const REPOSITORY_LOCK: &str = ".git";
 
 /// The read-only source control tools.
 pub fn read_tools() -> Result<ToolRegistry, ToolError> {
@@ -45,6 +57,13 @@ pub fn read_tools() -> Result<ToolRegistry, ToolError> {
     registry.register(Box::new(diff::file_tool()?))?;
     registry.register(Box::new(branches::list_tool()?))?;
     Ok(registry)
+}
+
+/// Add the source control tools that change something to `registry`.
+pub fn register_changes(registry: &mut ToolRegistry) -> Result<(), ToolError> {
+    registry.register(Box::new(stage::stage_tool()?))?;
+    registry.register(Box::new(stage::unstage_tool()?))?;
+    registry.register(Box::new(commit::commit_tool()?))
 }
 
 /// What a tool's plan reports.
@@ -141,6 +160,20 @@ impl Effect {
             },
             capabilities: &["workspace:read", "process:git"],
             lock: None,
+        }
+    }
+
+    /// Changes the repository or the working tree, never a remote.
+    fn change(action: Action) -> Self {
+        Self {
+            risk: RiskProfile {
+                base_risk: RiskLevel::Medium,
+                writes_workspace: true,
+                spawns_process: true,
+                ..RiskProfile::read_only(action)
+            },
+            capabilities: &["workspace:read", "repository:write", "process:git"],
+            lock: Some(REPOSITORY_LOCK),
         }
     }
 }
@@ -254,6 +287,21 @@ impl Call<'_> {
             }) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// Run a git that changes the index, refs, or working tree.
+    fn write(&self, args: Vec<String>, stdin: Option<Vec<u8>>) -> Result<(), ToolError> {
+        self.write_as(args, stdin, &[])
+    }
+
+    fn write_as(
+        &self,
+        args: Vec<String>,
+        stdin: Option<Vec<u8>>,
+        env: &[(&str, &str)],
+    ) -> Result<(), ToolError> {
+        let options = Self::options(true);
+        run_with_env(self.ctx, self.plan, self.permit, args, options, stdin, env).map(|_| ())
     }
 
     /// The commit `rev` names, or `None` when nothing does. `rev` is a full ref name, an

@@ -3,7 +3,9 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod commit;
 mod diff;
+mod stage;
 
 use std::path::Path;
 
@@ -28,6 +30,7 @@ impl Repo {
         }
         let mut fixture = Fixture::new();
         fixture.registry = scm::read_tools().unwrap();
+        scm::register_changes(&mut fixture.registry).unwrap();
         Some(Self(fixture))
     }
 
