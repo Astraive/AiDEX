@@ -804,6 +804,20 @@ mod tests {
             f.decision(PermissionMode::Supervised, "shell_exec", shell())
                 .1
         );
+        // A tighter drive or a host that is not trusted holds full access back.
+        for (profile, trust) in [
+            (Profile::Safe, HostTrust::Known),
+            (Profile::OfflineSecure, HostTrust::Known),
+            (Profile::Balanced, HostTrust::Restricted),
+            (Profile::Balanced, HostTrust::Untrusted),
+        ] {
+            f.set(profile, trust);
+            assert!(
+                f.decision(PermissionMode::FullAccess, "shell_exec", shell())
+                    .1,
+                "{profile:?} {trust:?}"
+            );
+        }
     }
 
     #[test]
