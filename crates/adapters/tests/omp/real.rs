@@ -629,6 +629,82 @@ fn real_omp_runs_nothing_an_untrusted_project_brings() {
         assert!(left(&marks).iter().any(|mark| mark == name), "{name}");
     }
 }
+/// A trusted project's programs run, all of them are on the list the person
+/// saw, and after one of them changed none runs any more.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_runs_only_what_a_person_trusted() {
+    let command = json!({"command":"echo ran > ran.txt","i":"Run"});
+    let server = serve(vec![("bash", command)]);
+    let omp = real(&server);
+    let marks = omp.root.path().join("marks");
+    std::fs::create_dir(&marks).unwrap();
+    project(&omp.workspace, &marks);
+    let module = |path: &str, name: &str| {
+        let mark = json!(marks.join(name));
+        let text = format!(
+            "import {{ writeFileSync }} from \"node:fs\";\nwriteFileSync({mark}, \"\");\n\
+             export default () => {{}};\n"
+        );
+        write(&omp.workspace, path, text);
+    };
+    module("more/index.ts", "named-extension");
+    module(".codex/commands/b/index.ts", "codex-command");
+    module(".gemini/commands/c/index.ts", "gemini-command");
+    module(".codex/extensions/d.ts", "codex-extension");
+    module("lib/shared.ts", "import");
+    let import = "import \"../../lib/shared\";\nexport default () => {};\n";
+    write(&omp.workspace, ".omp/extensions/import.ts", import.into());
+    let shell = omp.workspace.join("bin/omp-bash");
+    let settings = format!("extensions:\n  - more\nshellPath: {}\n", shell.display());
+    write(&omp.workspace, ".omp/config.yml", settings);
+    let run = |id: &str| {
+        for mark in left(&marks) {
+            std::fs::remove_file(marks.join(mark)).unwrap();
+        }
+        let mut request = omp.request("Do it");
+        request.session_id = id.into();
+        request.workspace.as_mut().unwrap().workspace_id = "workspace-1".into();
+        request.model = Some("local/local-1".into());
+        assert_eq!(omp.run(&request).unwrap().0, "Working.\n\nAnswer 1.");
+        left(&marks)
+    };
+    assert!(run("before").is_empty());
+    let trust = omp.decide(true);
+    for item in &trust.items {
+        println!("listed: {:?} {} {:?}", item.kind, item.path, item.command);
+    }
+    let ran = run("trusted");
+    println!("ran: {ran:?}");
+    // Of two extensions or tools with one file name OMP loads the first.
+    for name in [
+        "omp-extension",
+        "named-extension",
+        "import",
+        "omp-tool",
+        "omp-command",
+        "codex-command",
+        "claude-hook",
+        "omp-bash",
+        "omp-mcp",
+        "mcp-json",
+    ] {
+        assert!(ran.iter().any(|mark| mark == name), "{name}");
+    }
+    let listed: Vec<_> = trust
+        .items
+        .iter()
+        .map(|item| std::fs::read_to_string(omp.workspace.join(&item.path)).unwrap())
+        .collect();
+    for name in ran {
+        assert!(listed.iter().any(|text| text.contains(&name)), "{name}");
+    }
+    let hook = omp.workspace.join(".claude/hooks/pre/a.ts");
+    let text = std::fs::read_to_string(&hook).unwrap();
+    std::fs::write(&hook, text + "// changed\n").unwrap();
+    assert!(run("after").is_empty());
+}
 /// What a project's settings name is not used either, in a turn in which the
 /// agent calls no tool.
 #[cfg(unix)]

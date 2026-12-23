@@ -1,12 +1,13 @@
 //! How AiDEX starts OMP: in a home of its own on the drive, with an
 //! environment made from a list and never the daemon's, and with nothing a
-//! project ships for it. A project's extensions, hooks, commands, custom
-//! tools, plugins, MCP servers, language servers, debuggers and settings stay
-//! off, and so do subagents. What a project says in text still loads: its
-//! instruction files and the skills in `.agents` and `.github`, and with them
-//! the model it names for a role in `.omp/config.yml`. Measured against OMP
-//! 18.8.7. This decides what OMP loads and is no confinement: the commands
-//! and code cells the agent runs keep full access and start in the project.
+//! project ships for it until a person trusts that. A project's extensions,
+//! hooks, commands, custom tools, MCP servers and settings stay off until
+//! then, and so do subagents; its plugins, language servers and debuggers stay
+//! off in any case. What a project says in text still loads: its instruction
+//! files and the skills in `.agents` and `.github`, and with them the model it
+//! names for a role in `.omp/config.yml`. Measured against OMP 18.8.7. This
+//! decides what OMP loads and is no confinement: the commands and code cells
+//! the agent runs keep full access and start in the project.
 use super::home::{Home, Opening, Session};
 use crate::state::error;
 use aidex_native_sessions::RuntimeError;
@@ -16,6 +17,10 @@ use std::path::{Path, PathBuf};
 /// and the ones it reads for other coding tools. OMP uses the same names for
 /// model providers, so its `cursor` provider is off too.
 const PROJECT_SOURCES: [&str; 6] = ["native", "claude", "codex", "gemini", "opencode", "cursor"];
+/// Those a trusted project has not either: `trust.rs` lists nothing of them.
+const OTHER_SOURCES: [&str; 6] = [
+    "codex", "gemini", "opencode", "cursor", "vscode", "windsurf",
+];
 /// Variables of the host OMP gets besides the sandbox's own list: how to reach
 /// the network, and on Windows where Git installed the shell OMP uses.
 const HOST_VARIABLES: [&str; 16] = [
@@ -49,11 +54,13 @@ pub(crate) struct Launch {
     pub host_variables: &'static [&'static str],
 }
 /// Prepare a launch in `workspace` with the files of the process itself in
-/// `temporary`, the launch's private folder on the host.
+/// `temporary`, the launch's private folder on the host. Only in a `trusted`
+/// workspace does OMP load what the project brings.
 pub(crate) fn launch(
     home: Home,
     temporary: &Path,
     workspace: &Path,
+    trusted: bool,
     opening: &Opening,
 ) -> Result<Launch, RuntimeError> {
     let unavailable = |_| error("state_unavailable", "Runtime home unavailable");
@@ -73,29 +80,27 @@ pub(crate) fn launch(
     // OMP reads this as YAML, which JSON is, and it outranks every other
     // settings file.
     let settings = temporary.join("aidex-settings.yml");
-    std::fs::write(
-        &settings,
-        json!({
-            "disabledProviders": PROJECT_SOURCES,
-            "mcp": {"enableProjectConfig": false},
-            "debug": {"enabled": false},
-            // A depth of 0 means no subagents.
-            "task": {"maxRecursionDepth": 0},
-            // Every command stays in the foreground. OMP reports nothing
-            // while one runs in the background, so AiDEX could not tell it
-            // from one that hangs, and a turn ends the whole process anyway.
-            "async": {"enabled": false},
-            "bash": {"autoBackground": {"enabled": false}},
-            // Nothing that outlives this process or serves another one.
-            "launch": {"enabled": false},
-            "lsp": {"shared": false},
-            // AiDEX sets OMP up and decides what is installed.
-            "startup": {"setupWizard": false},
-            "marketplace": {"autoUpdate": "off"},
-        })
-        .to_string(),
-    )
-    .map_err(unavailable)?;
+    let mut overlay = json!({
+        "disabledProviders": if trusted { OTHER_SOURCES } else { PROJECT_SOURCES },
+        "mcp": {"enableProjectConfig": trusted},
+        "debug": {"enabled": false},
+        // Every command stays in the foreground. OMP reports nothing
+        // while one runs in the background, so AiDEX could not tell it
+        // from one that hangs, and a turn ends the whole process anyway.
+        "async": {"enabled": false},
+        "bash": {"autoBackground": {"enabled": false}},
+        // Nothing that outlives this process or serves another one.
+        "launch": {"enabled": false},
+        "lsp": {"shared": false},
+        // AiDEX sets OMP up and decides what is installed.
+        "startup": {"setupWizard": false},
+        "marketplace": {"autoUpdate": "off"},
+    });
+    if !trusted {
+        // A depth of 0 means no subagents.
+        overlay["task"] = json!({"maxRecursionDepth": 0});
+    }
+    std::fs::write(&settings, overlay.to_string()).map_err(unavailable)?;
     let session = Session::open(
         home.clone(),
         &settings_folder,
@@ -103,19 +108,22 @@ pub(crate) fn launch(
         &argument(workspace),
         opening,
     )?;
+    let mut args = vec![
+        "--cwd".into(),
+        argument(&cwd),
+        "--session-dir".into(),
+        argument(&session.folder),
+        "--resume".into(),
+        argument(&session.file),
+        "--no-lsp".into(),
+        "--config".into(),
+        argument(&settings),
+    ];
+    if !trusted {
+        args.push("--no-extensions".into());
+    }
     Ok(Launch {
-        args: vec![
-            "--cwd".into(),
-            argument(&cwd),
-            "--session-dir".into(),
-            argument(&session.folder),
-            "--resume".into(),
-            argument(&session.file),
-            "--no-extensions".into(),
-            "--no-lsp".into(),
-            "--config".into(),
-            argument(&settings),
-        ],
+        args,
         env: environment(&home, &settings_folder, temporary),
         host_variables: &HOST_VARIABLES,
         home: home.path(),

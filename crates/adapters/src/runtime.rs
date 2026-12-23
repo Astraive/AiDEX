@@ -757,7 +757,10 @@ impl ExternalRuntime {
                 None => omp::Opening::New(Some(&evidence.snapshot)),
             };
             let home = omp::Home::of(&self.state.root, &self.config.id);
-            omp = Some(omp::launch(home, profile.path(), &cwd, &opening)?);
+            let workspace = &r.workspace.as_ref().unwrap().workspace_id;
+            // A list of models needs nothing a project brings.
+            let trusted = begin && omp::trusted(&self.state, self.config.driver, workspace, &cwd)?;
+            omp = Some(omp::launch(home, profile.path(), &cwd, trusted, &opening)?);
         }
         let start = omp.as_ref().map_or(&cwd, |omp| &omp.cwd);
         let mut request = SandboxRequest::new(SandboxLevel::Brokered, start, profile.path())

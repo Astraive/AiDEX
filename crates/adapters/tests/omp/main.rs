@@ -2,6 +2,7 @@
 //! a recorded session, and (ignored by default) against a real OMP.
 mod drive;
 mod real;
+mod trust;
 use aidex_adapters::*;
 use aidex_auth::AuthService;
 use aidex_core::CancelToken;

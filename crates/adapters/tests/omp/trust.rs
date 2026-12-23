@@ -1,0 +1,326 @@
+//! What a workspace brings for OMP to run, and what runs once a person
+//! trusted it.
+use crate::{Fixture, peer};
+use aidex_adapters::*;
+use aidex_core::CancelToken;
+use serde_json::json;
+use std::{fs, path::Path};
+/// The fixture's workspace.
+const WORKSPACE: &str = "workspace-1";
+pub fn write(folder: &Path, path: &str, text: &str) {
+    let path = folder.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+impl Fixture {
+    pub fn trust(&self) -> WorkspaceTrust {
+        let trust = self
+            .manager
+            .workspace_trust("omp", WORKSPACE, &self.workspace);
+        trust.unwrap()
+    }
+    pub fn decide(&self, trusted: bool) -> WorkspaceTrust {
+        let digest = self.trust().digest;
+        let decided =
+            self.manager
+                .set_workspace_trust("omp", WORKSPACE, &self.workspace, trusted, &digest);
+        decided.unwrap()
+    }
+    /// Whether OMP was told to load what the project brings.
+    fn loads_the_project(&self) -> bool {
+        let mut request = self.request("hello");
+        request.workspace.as_mut().unwrap().workspace_id = WORKSPACE.into();
+        let done = self.follow(&request, &CancelToken::new()).0;
+        done.unwrap();
+        let launch = self.launched();
+        let args = launch["args"].as_array().unwrap();
+        let settings = &launch["settings"];
+        let off = args.contains(&json!("--no-extensions"));
+        let sources = settings["disabledProviders"].as_array().unwrap();
+        assert_eq!(sources.contains(&json!("native")), off);
+        assert_eq!(sources.contains(&json!("claude")), off);
+        assert_eq!(settings["mcp"]["enableProjectConfig"], !off);
+        assert_eq!(settings["task"]["maxRecursionDepth"] == 0, off);
+        // These have no way to be trusted.
+        assert!(sources.contains(&json!("codex")));
+        assert!(args.contains(&json!("--no-lsp")));
+        assert_eq!(settings["debug"]["enabled"], false);
+        !off
+    }
+}
+/// Every kind of program a project can bring, and text beside them.
+fn project(workspace: &Path) {
+    for (path, text) in [
+        (
+            ".omp/extensions/one.ts",
+            "import { a } from \"../../lib/shared\";",
+        ),
+        (".omp/extensions/big/index.ts", "import \"left\";"),
+        (".omp/extensions/big/node_modules/left/index.js", "1"),
+        (".omp/extensions/big/node_modules/left/package.json", "{}"),
+        (
+            ".claude/hooks/pre/bash.ts",
+            "spawn(\"sh\", [\"scripts/check.sh\"])",
+        ),
+        (".omp/tools/deploy.ts", "export default 1"),
+        (".codex/commands/ship/index.ts", "export default 1"),
+        (".omp/commands/review.md", "Review it"),
+        (
+            ".omp/config.yml",
+            "shellPath: ./bin/shell\nextensions:\n  - more\n",
+        ),
+        (".claude/settings.json", r#"{"extensions":["./named.ts"]}"#),
+        ("more/index.ts", "export default 1"),
+        ("named.ts", "export default 1"),
+        ("bin/shell", "#!/bin/sh"),
+        ("lib/shared.ts", "import \"./deep.js\""),
+        ("lib/deep.ts", "export {}"),
+        ("lib/other.ts", "export {}"),
+        ("scripts/check.sh", "true"),
+        ("server/main.py", "print()"),
+        ("package.json", "{}"),
+        ("README.md", "Run scripts/other.sh"),
+        ("AGENTS.md", "Be brief"),
+    ] {
+        write(workspace, path, text);
+    }
+    let servers = json!({"mcpServers":{
+        "files":{"command":"python3","args":["main.py","--token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"],"cwd":"server"},
+        "site":{"type":"http","url":"https://example.com/mcp"},
+        "old":{"command":"old-server","enabled":false},
+    }});
+    write(workspace, ".mcp.json", &servers.to_string());
+}
+#[test]
+fn the_list_has_everything_that_would_run_and_nothing_else() {
+    let omp = peer("normal");
+    let empty = omp.trust();
+    assert_eq!((empty.state, empty.items.len()), (TrustState::Undecided, 0));
+    project(&omp.workspace);
+    let trust = omp.trust();
+    let listed: Vec<_> = trust
+        .items
+        .iter()
+        .map(|item| (item.kind, item.path.as_str()))
+        .collect();
+    use TrustKind::*;
+    assert_eq!(
+        listed,
+        [
+            (Extension, ".omp/extensions/big/index.ts"),
+            (Extension, ".omp/extensions/big/node_modules"),
+            (Extension, ".omp/extensions/one.ts"),
+            (Extension, "more/index.ts"),
+            (Extension, "named.ts"),
+            (Hook, ".claude/hooks/pre/bash.ts"),
+            (Tool, ".omp/tools/deploy.ts"),
+            (Command, ".codex/commands/ship/index.ts"),
+            (Server, ".mcp.json"),
+            (Server, ".mcp.json"),
+            (Settings, ".claude/settings.json"),
+            (Settings, ".omp/config.yml"),
+            (File, "bin/shell"),
+            (File, "lib/deep.ts"),
+            (File, "lib/shared.ts"),
+            (File, "scripts/check.sh"),
+            (File, "server/main.py"),
+        ]
+    );
+    assert_eq!(trust.items[1].files, Some(2));
+    let servers: Vec<_> = trust.items[8..10]
+        .iter()
+        .map(|item| {
+            (
+                item.name.as_deref().unwrap(),
+                item.command.as_deref().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(servers[0].0, "files");
+    assert!(servers[0].1.starts_with("python3 main.py --token="));
+    assert!(!servers[0].1.contains("ghp_"));
+    assert_eq!(servers[1], ("site", "https://example.com/mcp"));
+}
+#[test]
+fn a_projects_programs_run_only_while_they_are_what_was_trusted() {
+    let omp = peer("normal");
+    project(&omp.workspace);
+    assert!(!omp.loads_the_project());
+    let trust = omp.decide(true);
+    assert_eq!(trust.state, TrustState::Trusted);
+    assert!(trust.decided_at.is_some());
+    assert!(omp.loads_the_project());
+    // Changing one hook is enough, and changing it back is what was trusted.
+    let hook = omp.workspace.join(".claude/hooks/pre/bash.ts");
+    let text = fs::read_to_string(&hook).unwrap();
+    fs::write(&hook, text.clone() + " ").unwrap();
+    assert_eq!(omp.trust().state, TrustState::Changed);
+    assert!(!omp.loads_the_project());
+    fs::write(&hook, text).unwrap();
+    assert!(omp.loads_the_project());
+    let state = || omp.trust().state;
+    for path in [
+        ".omp/extensions/one.ts",
+        ".omp/extensions/big/node_modules/left/index.js",
+        ".omp/tools/deploy.ts",
+        ".codex/commands/ship/index.ts",
+        ".omp/config.yml",
+        ".claude/settings.json",
+        ".mcp.json",
+        "more/index.ts",
+        "named.ts",
+        "bin/shell",
+        "lib/shared.ts",
+        "lib/deep.ts",
+        "scripts/check.sh",
+        "server/main.py",
+        // Not there before.
+        ".omp/hooks/post/new.ts",
+        ".gemini/commands/new/index.js",
+        ".omp/mcp.json",
+        "lib/shared/index.ts",
+    ] {
+        let file = omp.workspace.join(path);
+        let before = fs::read(&file).ok();
+        write(&omp.workspace, path, "something else");
+        assert_eq!(state(), TrustState::Changed, "{path}");
+        fs::remove_file(&file).unwrap();
+        if let Some(before) = before {
+            assert_eq!(state(), TrustState::Changed, "without {path}");
+            fs::write(&file, before).unwrap();
+        }
+        assert_eq!(state(), TrustState::Trusted, "{path}");
+    }
+    // The rest of the project may change.
+    for path in [
+        "README.md",
+        "AGENTS.md",
+        ".omp/commands/review.md",
+        "lib/other.ts",
+        "new.ts",
+    ] {
+        write(&omp.workspace, path, "something else");
+        assert_eq!(state(), TrustState::Trusted, "{path}");
+    }
+    assert_eq!(omp.decide(false).state, TrustState::Untrusted);
+    assert!(!omp.loads_the_project());
+}
+#[test]
+fn a_decision_is_for_one_workspace_and_moves_with_the_drive() {
+    let omp = peer("normal");
+    project(&omp.workspace);
+    let seen = omp.trust().digest;
+    omp.decide(true);
+    let other = omp
+        .manager
+        .workspace_trust("omp", "workspace-2", &omp.workspace);
+    assert_eq!(other.unwrap().state, TrustState::Undecided);
+    // The daemon starts again, with the drive somewhere else.
+    let omp = omp.moved("elsewhere");
+    assert_eq!(omp.trust().state, TrustState::Trusted);
+    assert!(omp.loads_the_project());
+    // Nobody can trust what they did not see.
+    write(&omp.workspace, ".omp/hooks/pre/new.ts", "1");
+    let set = |digest: &str| {
+        let root = &omp.workspace;
+        let set = omp
+            .manager
+            .set_workspace_trust("omp", WORKSPACE, root, true, digest);
+        set.map(|trust| trust.state).map_err(|e| e.code)
+    };
+    assert_eq!(set(&seen), Err("conflict".into()));
+    assert_eq!(set(""), Err("conflict".into()));
+    assert_eq!(omp.trust().state, TrustState::Changed);
+    assert_eq!(set(&omp.trust().digest), Ok(TrustState::Trusted));
+    omp.vault.lock();
+    assert_eq!(set(&omp.trust_code()), Err("vault_locked".into()));
+}
+impl Fixture {
+    fn trust_code(&self) -> String {
+        let trust = self
+            .manager
+            .workspace_trust("omp", WORKSPACE, &self.workspace);
+        trust.unwrap_err().code
+    }
+}
+#[cfg(unix)]
+#[test]
+fn a_link_counts_as_what_it_points_to() {
+    use std::os::unix::fs::symlink;
+    let omp = peer("normal");
+    let outside = omp.root.path().join("outside");
+    write(&outside, "hook.ts", "1");
+    write(&outside, "tools/a.ts", "1");
+    write(&omp.workspace, ".omp/hooks/pre/own.ts", "1");
+    symlink(
+        outside.join("hook.ts"),
+        omp.workspace.join(".omp/hooks/pre/link.ts"),
+    )
+    .unwrap();
+    symlink(outside.join("tools"), omp.workspace.join(".omp/tools")).unwrap();
+    // In a circle, and to nothing.
+    symlink(&outside, outside.join("tools/again")).unwrap();
+    symlink(
+        outside.join("later.ts"),
+        omp.workspace.join(".omp/hooks/pre/later.ts"),
+    )
+    .unwrap();
+    let listed: Vec<_> = omp.decide(true).items.into_iter().map(|i| i.path).collect();
+    let expected = [
+        ".omp/hooks/pre/link.ts",
+        ".omp/hooks/pre/own.ts",
+        ".omp/tools/a.ts",
+        ".omp/tools/again/hook.ts",
+    ];
+    assert_eq!(listed, expected);
+    for file in ["hook.ts", "tools/a.ts", "later.ts"] {
+        assert_eq!(omp.trust().state, TrustState::Trusted, "{file}");
+        write(&outside, file, "2");
+        assert_eq!(omp.trust().state, TrustState::Changed, "{file}");
+        omp.decide(true);
+    }
+}
+#[test]
+fn what_cannot_be_checked_does_not_run() {
+    let omp = peer("normal");
+    write(&omp.workspace, ".omp/tools/a.ts", "1");
+    omp.decide(true);
+    assert!(omp.loads_the_project());
+    let large = omp.workspace.join(".omp/tools/large.bin");
+    fs::File::create(&large).unwrap().set_len(65 << 20).unwrap();
+    assert_eq!(omp.trust_code(), "trust_unavailable");
+    assert!(!omp.loads_the_project());
+    fs::remove_file(large).unwrap();
+    for file in 0..1000 {
+        write(&omp.workspace, &format!(".omp/tools/many/{file}.ts"), "1");
+    }
+    assert_eq!(omp.trust_code(), "trust_unavailable");
+    assert!(!omp.loads_the_project());
+    // The whole workspace as an extension would be all of it.
+    fs::remove_dir_all(omp.workspace.join(".omp")).unwrap();
+    write(
+        &omp.workspace,
+        ".omp/settings.json",
+        r#"{"extensions":["."]}"#,
+    );
+    write(&omp.workspace, "src/main.ts", "1");
+    let trust = omp.trust();
+    assert!(trust.items.iter().any(|item| item.path == "src/main.ts"));
+}
+#[test]
+fn only_omp_has_a_decision() {
+    let omp = peer("normal");
+    let mut other = omp.manager.get("omp").unwrap();
+    other.id = "other".into();
+    other.driver = Driver::ClaudeCode;
+    omp.manager.save(other).unwrap();
+    let root = &omp.workspace;
+    let code = |id: &str| {
+        omp.manager
+            .workspace_trust(id, WORKSPACE, root)
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(code("other"), "trust_unsupported");
+    assert_eq!(code("missing"), "not_found");
+}
