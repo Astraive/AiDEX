@@ -134,9 +134,9 @@ test("a field in a narrow row stays wide enough to type in", async ({ gallery })
   expect(await width("Search models")).toBeGreaterThanOrEqual(128);
   expect(await width("Folder")).toBeGreaterThanOrEqual(128);
   // Where there is room for both, the button keeps its whole label and the field takes the rest.
-  const label = rows.getByRole("button", { name: "Test the address" }).getByText("Test the address");
+  const label = rows.getByRole("button", { name: "Test the server" }).getByText("Test the server");
   expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  expect(await width("Address to test")).toBeGreaterThan(200);
+  expect(await width("Server")).toBeGreaterThan(200);
   // A parent narrower than that holds the field still.
   expect(await width("Port")).toBe(96);
   expect(await rows.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);

@@ -66,8 +66,8 @@ function NarrowRows() {
         <Text>New projects go in this folder, unless you choose another one when you create them.</Text>
       </Stack>
       <Stack direction="row" gap={3} align="end">
-        <TextField label="Address to test" />
-        <Button>Test the address</Button>
+        <TextField label="Server" />
+        <Button>Test the server</Button>
       </Stack>
       <Stack style={{ width: 96 }}>
         <TextField label="Port" />
