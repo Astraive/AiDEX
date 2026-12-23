@@ -191,8 +191,11 @@ mod tests {
         )
         .unwrap();
         assert!(archived["archived_at"].is_u64() && archived["updated_at"].is_u64());
-        assert_eq!(ids(json!({"archived":true})), [first.clone()]);
-        assert_eq!(ids(json!({"archived":false})), [second.clone()]);
+        assert_eq!(ids(json!({"archived":true})), std::slice::from_ref(&first));
+        assert_eq!(
+            ids(json!({"archived":false})),
+            std::slice::from_ref(&second)
+        );
         assert_eq!(ids(json!({"limit":1,"offset":1})).len(), 1);
 
         let until = aidex_native_sessions::now() + 60_000;
@@ -201,7 +204,7 @@ mod tests {
             json!({"id":second,"until":until,"command_id":"c2"}),
         )
         .unwrap();
-        assert_eq!(ids(json!({"snoozed":true})), [second.clone()]);
+        assert_eq!(ids(json!({"snoozed":true})), std::slice::from_ref(&second));
         assert_eq!(
             code(call(
                 "conversation.snooze",
@@ -221,13 +224,13 @@ mod tests {
             json!({"id":second,"command_id":"c5"}),
         )
         .unwrap();
-        assert_eq!(ids(json!({"settled":true})), [second.clone()]);
+        assert_eq!(ids(json!({"settled":true})), std::slice::from_ref(&second));
         call(
             "conversation.mark_read",
             json!({"id":second,"unread":true,"command_id":"c6"}),
         )
         .unwrap();
-        assert_eq!(ids(json!({"unread":true})), [second.clone()]);
+        assert_eq!(ids(json!({"unread":true})), std::slice::from_ref(&second));
         let renamed = call(
             "conversation.rename",
             json!({"id":second,"title":"Zebra crossing","command_id":"c7"}),
@@ -243,6 +246,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ids(json!({"archived":true})), Vec::<String>::new());
+
+        // A stored result is read back in pages.
+        let store = services.native().store();
+        let run = store.begin(&first, "go", "send", None).unwrap();
+        let output = "é".repeat(40_000);
+        store
+            .update(&first, |s| {
+                s.runs[0]
+                    .transcript
+                    .push(aidex_providers::ChatMessage::tool_result("call_1", &output));
+                Ok(())
+            })
+            .unwrap();
+        let read = |offset: u64| {
+            call(
+                "run.tool_output",
+                json!({"run_id":run.id,"call_id":"call_1","offset":offset}),
+            )
+            .unwrap()
+        };
+        let head = read(0);
+        assert_eq!(head["total_bytes"], 80_000);
+        assert_eq!(head["truncated"], true);
+        let rest = read(head["next_offset"].as_u64().unwrap());
+        assert_eq!(
+            format!(
+                "{}{}",
+                head["content"].as_str().unwrap(),
+                rest["content"].as_str().unwrap()
+            ),
+            output
+        );
+        assert_eq!(
+            code(call(
+                "run.tool_output",
+                json!({"run_id":run.id,"call_id":"call_2"})
+            )),
+            -32002
+        );
 
         services.vault().lock();
         let locked = call("conversation.search", json!({"query":"zebra"})).unwrap();
