@@ -1,6 +1,6 @@
-import { useId, type ComponentPropsWithRef, type Key, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ComponentPropsWithRef, type Key, type ReactNode } from "react";
 import { cx } from "../../utils/cx";
-import styles from "./DataTable.module.css";
+import { TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 
 export type DataTableColumn<Row> = {
   /** Unique column id; also the row field shown when `render` is omitted. */
@@ -32,10 +32,35 @@ function defaultCell<Row>(row: Row, key: string): ReactNode {
   return value == null ? "" : String(value);
 }
 
+/** Whether the box holds more than it shows sideways, so a keyboard needs to reach it to scroll. */
+function useScrolls() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const measure = () => setScrolls(box.scrollWidth > box.clientWidth + 1);
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    if (box.firstElementChild) observer.observe(box.firstElementChild);
+    measure();
+    return () => observer.disconnect();
+  }, []);
+  return [ref, scrolls] as const;
+}
+
+const HEAD =
+  "border-border px-(--aidex-space-3) py-(--aidex-space-2) text-xs font-semibold tracking-wider text-muted-foreground uppercase select-none";
+// Columns keep whole-word widths; a table that cannot fit scrolls inside the wrapper instead.
+// Rows are ruled edge to edge, so focus rings stay inside the cell.
+const CELL =
+  "h-(--aidex-control-xl) px-(--aidex-space-3) py-(--aidex-space-2) text-left align-middle whitespace-normal wrap-break-word text-(--aidex-color-text-secondary) [&_:focus-visible]:-outline-offset-2";
+const END = "text-right whitespace-nowrap tabular-nums";
+
 /**
  * Semantic data table with muted headers, ruled rows, and an empty state. A table wider than its
  * container scrolls sideways inside its own wrapper instead of widening the page. With a caption,
- * the wrapper is a region named by it, so a keyboard-focusable scroller is announced by name.
+ * the wrapper is a region named by it, and it takes focus while there is something to scroll to.
  */
 export function DataTable<Row>({
   columns,
@@ -48,58 +73,66 @@ export function DataTable<Row>({
   ...props
 }: DataTableProps<Row>) {
   const captionId = useId();
+  const [wrapper, scrolls] = useScrolls();
   return (
     <div
-      className={styles.wrapper}
+      ref={wrapper}
+      // Positioned, so the visually hidden caption anchors inside it.
+      className="relative max-w-full overflow-x-auto"
       role={caption ? "region" : undefined}
       aria-labelledby={caption ? captionId : undefined}
+      tabIndex={scrolls ? 0 : undefined}
     >
-      <table className={cx(styles.table, className)} {...props}>
+      <table data-slot="table" className={cx("w-full border-collapse text-(length:--aidex-text-label)", className)} {...props}>
         {caption ? (
-          <caption id={captionId} className={hideCaption ? styles.visuallyHidden : styles.caption}>
+          <TableCaption
+            id={captionId}
+            className={hideCaption ? "sr-only" : "mt-0 caption-top pb-(--aidex-space-3) text-left font-semibold text-foreground"}
+          >
             {caption}
-          </caption>
+          </TableCaption>
         ) : null}
         <colgroup>
           {columns.map((column) => (
             <col key={column.key} style={column.width ? { width: column.width } : undefined} />
           ))}
         </colgroup>
-        <thead>
-          <tr>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
             {columns.map((column) => (
-              <th key={column.key} scope="col" className={cx(styles.header, column.align === "end" && styles.end)}>
+              <TableHead key={column.key} scope="col" className={cx(HEAD, column.align === "end" && END)}>
                 {column.header}
-              </th>
+              </TableHead>
             ))}
-          </tr>
-        </thead>
-        <tbody>
+          </TableRow>
+        </TableHeader>
+        <TableBody className="[&_tr:last-child]:border-b">
           {rows.length === 0 ? (
-            <tr>
-              <td colSpan={columns.length} className={styles.empty}>
+            <TableRow className="hover:bg-transparent">
+              <TableCell colSpan={columns.length} className="px-(--aidex-space-5) py-(--aidex-space-10) text-center whitespace-normal text-muted-foreground">
                 {emptyText}
-              </td>
-            </tr>
+              </TableCell>
+            </TableRow>
           ) : (
             rows.map((row, index) => (
-              <tr key={rowKey(row, index)} className={styles.row}>
+              <TableRow key={rowKey(row, index)} className="hover:bg-foreground/3">
                 {columns.map((column) => {
-                  const Cell = column.rowHeader ? "th" : "td";
-                  return (
-                    <Cell
-                      key={column.key}
-                      scope={column.rowHeader ? "row" : undefined}
-                      className={cx(styles.cell, column.rowHeader && styles.rowHeader, column.align === "end" && styles.end)}
-                    >
-                      {column.render ? column.render(row, index) : defaultCell(row, column.key)}
-                    </Cell>
+                  const content = column.render ? column.render(row, index) : defaultCell(row, column.key);
+                  const align = column.align === "end" && END;
+                  return column.rowHeader ? (
+                    <TableHead key={column.key} scope="row" className={cx(CELL, "font-medium text-foreground", align)}>
+                      {content}
+                    </TableHead>
+                  ) : (
+                    <TableCell key={column.key} className={cx(CELL, align)}>
+                      {content}
+                    </TableCell>
                   );
                 })}
-              </tr>
+              </TableRow>
             ))
           )}
-        </tbody>
+        </TableBody>
       </table>
     </div>
   );

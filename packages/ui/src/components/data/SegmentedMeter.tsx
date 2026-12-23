@@ -1,7 +1,6 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
 import { cx } from "../../utils/cx";
 import { CHART_COLOR_COUNT, formatNumber, toNonNegative, type ChartColor } from "./chart";
-import styles from "./SegmentedMeter.module.css";
 
 export type MeterSegment = {
   label: string;
@@ -25,6 +24,17 @@ export type SegmentedMeterProps = Omit<ComponentPropsWithRef<"figure">, "childre
 };
 
 type Part = { label: string; value: number; color: ChartColor };
+
+const FILL: Record<ChartColor, string> = {
+  1: "bg-chart-1",
+  2: "bg-chart-2",
+  3: "bg-chart-3",
+  4: "bg-chart-4",
+  5: "bg-chart-5",
+  6: "bg-chart-6",
+};
+const UNFILLED = "bg-(--aidex-color-surface-strong)";
+const SWATCH = "size-2.5 shrink-0 rounded-[3px]";
 
 // Colors are never cycled: past the last slot, the tail folds into "Other".
 function toParts(segments: readonly MeterSegment[]): Part[] {
@@ -55,41 +65,38 @@ export function SegmentedMeter({
   const remainder = Math.max(toNonNegative(max) - total, 0);
 
   return (
-    <figure className={cx(styles.meter, className)} {...props}>
-      <figcaption className={styles.header}>
-        <span className={styles.label}>{label}</span>
-        {valueText ? <span className={styles.summary}>{valueText}</span> : null}
+    <figure className={cx("flex min-w-0 flex-col gap-(--aidex-space-3)", className)} {...props}>
+      <figcaption className="flex flex-wrap items-baseline justify-between gap-x-(--aidex-space-3) text-sm wrap-anywhere">
+        <span className="min-w-0 font-medium">{label}</span>
+        {valueText ? <span className="text-(--aidex-color-text-secondary)">{valueText}</span> : null}
       </figcaption>
-      {/* The legend carries every value as text, so the bar itself is hidden from assistive technology. */}
-      <div className={styles.track} aria-hidden="true">
+      {/* The legend carries every value as text, so the bar itself is hidden from assistive technology.
+          The 2px gap lets the surface separate touching segments instead of drawn borders. */}
+      <div className="flex h-2.5 gap-0.5 overflow-hidden rounded-full" aria-hidden="true">
         {parts.map((part, index) =>
           part.value > 0 ? (
-            <span
-              key={`${part.label}-${index}`}
-              className={cx(styles.segment, styles[`color${part.color}`])}
-              style={{ flexGrow: part.value }}
-            />
+            <span key={`${part.label}-${index}`} className={cx("min-w-0 basis-0", FILL[part.color])} style={{ flexGrow: part.value }} />
           ) : null,
         )}
-        {remainder > 0 ? <span className={styles.remainder} style={{ flexGrow: remainder }} /> : null}
+        {remainder > 0 ? <span className={cx("min-w-0 basis-0", UNFILLED)} style={{ flexGrow: remainder }} /> : null}
       </div>
-      <dl className={styles.legend}>
+      <dl className="flex flex-wrap gap-x-(--aidex-space-5) gap-y-(--aidex-space-2) text-xs wrap-anywhere">
         {parts.map((part, index) => (
-          <div key={`${part.label}-${index}`} className={styles.item}>
-            <dt className={styles.itemLabel}>
-              <span className={cx(styles.swatch, styles[`color${part.color}`])} aria-hidden="true" />
+          <div key={`${part.label}-${index}`} className="inline-flex min-w-0 items-center gap-(--aidex-space-2)">
+            <dt className="inline-flex items-center gap-(--aidex-space-2) text-(--aidex-color-text-secondary)">
+              <span className={cx(SWATCH, FILL[part.color])} aria-hidden="true" />
               {part.label}
             </dt>
-            <dd className={styles.itemValue}>{formatValue(part.value)}</dd>
+            <dd>{formatValue(part.value)}</dd>
           </div>
         ))}
         {remainderLabel ? (
-          <div className={styles.item}>
-            <dt className={styles.itemLabel}>
-              <span className={cx(styles.swatch, styles.remainder)} aria-hidden="true" />
+          <div className="inline-flex min-w-0 items-center gap-(--aidex-space-2)">
+            <dt className="inline-flex items-center gap-(--aidex-space-2) text-(--aidex-color-text-secondary)">
+              <span className={cx(SWATCH, UNFILLED)} aria-hidden="true" />
               {remainderLabel}
             </dt>
-            <dd className={styles.itemValue}>{formatValue(remainder)}</dd>
+            <dd>{formatValue(remainder)}</dd>
           </div>
         ) : null}
       </dl>

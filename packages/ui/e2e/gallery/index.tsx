@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { Container, Grid, Stack } from "../../src/primitives";
 import { Current } from "./Current";
+import { Data } from "./Data";
 import { Settings } from "./Settings";
 import { Vendored } from "./Vendored";
 
@@ -12,6 +13,7 @@ createRoot(document.getElementById("root")!).render(
         <Current />
         <Vendored />
       </Grid>
+      <Data />
     </Stack>
   </Container>,
 );
