@@ -6,3 +6,4 @@ Transcript parts that take plain props and know nothing about the core: the scro
 - `ApprovalCard.tsx` uses `ApprovalText.tsx` for text, `ApprovalFiles.tsx` for changes, and loads `ApprovalDiff.tsx` with the diff library on demand.
 - `builtInColors.module.css` sets the colors of an approval card back to the built-in ones. `builtInColors.test.ts` fails when a color token is missing there.
 - `mountedRows.ts` decides which rows of a long transcript are on the page.
+- `followEnd.ts` keeps the end in view and lets go at the reader's first step up.
