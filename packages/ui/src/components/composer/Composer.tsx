@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "cn";
 import {
   useEffect,
   useId,
@@ -14,10 +15,10 @@ import {
   type Ref,
   type SyntheticEvent,
 } from "react";
+import { InputGroup, InputGroupAddon, InputGroupTextarea } from "#components/ui/input-group";
 import { ArrowUpIcon, PaperclipIcon } from "../../icons/actions";
 import { InfoIcon, UploadIcon } from "../../icons/interface";
 import { IconButton } from "../../primitives/IconButton";
-import { cx } from "../../utils/cx";
 import { useOverflowEdges } from "../../utils/useOverflowEdges";
 import { DropOverlay } from "../attachments/DropOverlay";
 import { useInsideFileDropZone } from "../attachments/FileDropZone";
@@ -25,7 +26,6 @@ import { isLargePaste, LARGE_PASTE_BYTES, shouldClaimFilePaste, type FileIntakeS
 import { useFileDrop } from "../attachments/useFileDrop";
 import { commandMenuFieldProps, type CommandMenuFieldState } from "../overlay/CommandMenu/model";
 import { ComposerAttachMenu, type ComposerAttachAction } from "./ComposerAttachMenu";
-import styles from "./Composer.module.css";
 
 export type { ComposerAttachAction } from "./ComposerAttachMenu";
 
@@ -34,6 +34,26 @@ export type ComposerFileSource = FileIntakeSource;
 
 /** Ctrl/Cmd+Shift+V marks the next paste as "keep as text" for this long. */
 const PLAIN_PASTE_WINDOW_MS = 1000;
+
+/**
+ * The input group dims as soon as a button in it is disabled. Here Send is, until there is something to send,
+ * so only the composer as a whole dims.
+ */
+const SURFACE =
+  "bg-popover dark:bg-popover has-disabled:[&:not(:has([popover]_:disabled))]:bg-popover dark:has-disabled:[&:not(:has([popover]_:disabled))]:bg-popover";
+const CLEAR = "has-disabled:[&:not(:has([popover]_:disabled))]:opacity-100";
+const DIMMED = "cursor-default has-disabled:[&:not(:has([popover]_:disabled))]:opacity-60";
+
+/**
+ * The controls at the start take the room that is left. Text among them gives way first, and is only spoken in
+ * a narrow composer; when even the buttons do not fit, they scroll sideways and fade at the edge. Scrolling
+ * clips what is drawn outside, so focus rings are drawn inside.
+ */
+const TOOLBAR_START = cn(
+  "flex min-w-0 flex-1 items-center gap-(--aidex-control-gap-sm) overflow-x-auto overflow-y-hidden overscroll-x-contain scrollbar-none [&_:focus-visible]:-outline-offset-2",
+  "[&>span]:min-w-0 [&>span]:truncate [&>span]:text-[length:var(--aidex-text-label)]! @max-[520px]/composer:[&>span]:sr-only",
+  "data-overflow-start:mask-l-from-[calc(100%-var(--aidex-space-4))] data-overflow-end:mask-r-from-[calc(100%-var(--aidex-space-4))]",
+);
 
 export type ComposerProps = {
   value: string;
@@ -281,68 +301,86 @@ export function Composer({
   );
 
   return (
-    <form
-      ref={ref}
-      className={cx(styles.composer, size === "compact" && styles.compact, disabled && styles.disabled, className)}
-      onSubmit={handleSubmit}
-      onMouseDown={focusField}
-      {...drop.handlers}
-    >
-      {attachments ? <div className={styles.attachments}>{attachments}</div> : null}
-      <textarea
-        ref={textareaRef}
-        className={styles.field}
-        value={value}
-        placeholder={placeholder}
-        aria-label={label}
-        rows={size === "compact" ? 1 : 3}
-        disabled={disabled}
-        autoFocus={autoFocus}
-        onChange={(event) => {
-          onValueChange(event.target.value);
-          reportCaret(event);
-        }}
-        onSelect={reportCaret}
-        onKeyDown={handleKeyDown}
-        onPaste={handlePaste}
-        {...(suggestions ? commandMenuFieldProps(suggestions) : null)}
-      />
-      <div className={styles.toolbar} onMouseDown={focusField}>
-        <div ref={toolbarStartRef} className={cx(styles.group, styles.start)} onMouseDown={focusField}>
-          {hasAttachMenu ? (
-            <ComposerAttachMenu
-              open={attachMenuOpen && attachAvailable}
-              // A press while attaching is blocked must not leave the menu set to open later.
-              onOpenChange={(next) => setAttachMenuOpen(next && attachAvailable)}
-              trigger={attachButton}
-              actions={menuActions}
-              label={attachLabel}
-            />
-          ) : (
-            attachButton
+    <form ref={ref} data-slot="composer" className={cn("@container/composer relative w-full min-w-0", className)} onSubmit={handleSubmit} {...drop.handlers}>
+      <InputGroup
+        className={cn(
+          "h-auto cursor-text flex-col items-stretch rounded-3xl",
+          SURFACE,
+          disabled ? DIMMED : CLEAR,
+        )}
+        onMouseDown={focusField}
+      >
+        {attachments ? (
+          <InputGroupAddon align="block-start" className="cursor-default px-3 pt-3 pb-0 select-auto" onClick={undefined}>
+            {attachments}
+          </InputGroupAddon>
+        ) : null}
+        <InputGroupTextarea
+          ref={textareaRef}
+          className={cn(
+            "max-h-(--aidex-composer-editor-max) flex-none px-4 text-(length:--aidex-text-chat) leading-relaxed text-foreground disabled:opacity-100 md:text-(length:--aidex-text-chat)",
+            size === "compact" ? "min-h-0 pt-2.5 pb-0.5" : "min-h-22 pt-3.5 pb-1",
           )}
-          {toolbarStart}
-        </div>
-        <div className={cx(styles.group, styles.end)}>
-          {toolbarEnd}
-          <IconButton
-            type="submit"
-            label={submitLabel}
-            {...(sendFocusableWhileBlocked ? { title: submitBlockedReason } : null)}
-            icon={<ArrowUpIcon />}
-            variant={canSubmit ? "primary" : "solid"}
-            shape="circle"
-            size="md"
-            disabled={!canSubmit && !sendFocusableWhileBlocked}
-            aria-disabled={sendFocusableWhileBlocked ? true : undefined}
-            aria-describedby={blocked ? hintId : undefined}
-          />
-        </div>
-      </div>
+          value={value}
+          placeholder={placeholder}
+          aria-label={label}
+          rows={size === "compact" ? 1 : 3}
+          disabled={disabled}
+          autoFocus={autoFocus}
+          onChange={(event) => {
+            onValueChange(event.target.value);
+            reportCaret(event);
+          }}
+          onSelect={reportCaret}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+          {...(suggestions ? commandMenuFieldProps(suggestions) : null)}
+        />
+        <InputGroupAddon
+          align="block-end"
+          className={cn("gap-(--aidex-control-gap-sm) font-normal", size === "compact" ? "px-2 pt-0.5 pb-2" : "px-2.5 pt-1 pb-2.5")}
+          onMouseDown={focusField}
+          onClick={undefined}
+        >
+          <div ref={toolbarStartRef} className={TOOLBAR_START} onMouseDown={focusField}>
+            {hasAttachMenu ? (
+              <ComposerAttachMenu
+                open={attachMenuOpen && attachAvailable}
+                // A press while attaching is blocked must not leave the menu set to open later.
+                onOpenChange={(next) => setAttachMenuOpen(next && attachAvailable)}
+                trigger={attachButton}
+                actions={menuActions}
+                label={attachLabel}
+              />
+            ) : (
+              attachButton
+            )}
+            {toolbarStart}
+          </div>
+          <div className="ml-auto flex min-w-0 shrink-0 items-center gap-(--aidex-control-gap-sm)">
+            {toolbarEnd}
+            <IconButton
+              type="submit"
+              label={submitLabel}
+              {...(sendFocusableWhileBlocked ? { title: submitBlockedReason } : null)}
+              icon={<ArrowUpIcon />}
+              variant={canSubmit ? "primary" : "solid"}
+              shape="circle"
+              size="md"
+              disabled={!canSubmit && !sendFocusableWhileBlocked}
+              aria-disabled={sendFocusableWhileBlocked ? true : undefined}
+              aria-describedby={blocked ? hintId : undefined}
+            />
+          </div>
+        </InputGroupAddon>
+        {drop.active ? (
+          <DropOverlay placement="inset" label={dropLabel} blockedReason={drop.blocked ? attachDisabledReason : undefined} />
+        ) : null}
+      </InputGroup>
       {blocked ? (
-        <p id={hintId} className={styles.hint}>
-          <InfoIcon />
-          <span>{submitBlockedReason}</span>
+        <p id={hintId} className="mt-1.5 flex items-start justify-end gap-1 px-3 text-xs text-muted-foreground">
+          <InfoIcon className="mt-px size-(--aidex-icon-sm) shrink-0 text-warning" />
+          <span className="min-w-0 wrap-anywhere">{submitBlockedReason}</span>
         </p>
       ) : null}
       {onFiles !== undefined ? (
@@ -356,9 +394,6 @@ export function Composer({
           aria-hidden="true"
           onChange={handleFileInput}
         />
-      ) : null}
-      {drop.active ? (
-        <DropOverlay placement="inset" label={dropLabel} blockedReason={drop.blocked ? attachDisabledReason : undefined} />
       ) : null}
       {menu}
     </form>

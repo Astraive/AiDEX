@@ -1,4 +1,5 @@
 import { Grid, Heading, Stack } from "../../../src/primitives";
+import { Composing } from "./Composing";
 import { Messages } from "./Messages";
 import { Progress } from "./Progress";
 import { Requests } from "./Requests";
@@ -12,6 +13,7 @@ export default function Chat() {
         <Stack gap={6}>
           <Messages />
           <Progress />
+          <Composing />
         </Stack>
         <Stack gap={6}>
           <Requests />
