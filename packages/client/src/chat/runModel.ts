@@ -31,7 +31,7 @@ export const isRoot = ({ parent_run_id }: Run): boolean => parent_run_id === nul
 export const activeOf = ({ runs }: Pick<SessionDetail, "runs">): Run | undefined =>
   runs.findLast((run) => isRoot(run) && isActive(run));
 
-/** What an event asks of the follower: to read the conversation, or to end the answer. */
+/** What an event asks of the follower: to read the conversation, and then to end the answer. */
 export type Effect = { read?: true; end?: RunEnd };
 
 /** Something only events tell, at the place it came: after some text and some saved calls. */
@@ -300,13 +300,13 @@ export class RunModel {
       case "task.started":
         return isOurs(event.data.task_id) && this.#run.status === "running" ? {} : { read: true };
       case "task.completed":
-        return isOurs(event.data.task_id) ? { end: "completed" } : { read: true };
+        return isOurs(event.data.task_id) ? { read: true, end: "completed" } : { read: true };
       case "task.failed":
-        return isOurs(event.data.task_id) ? { end: "failed" } : { read: true };
+        return isOurs(event.data.task_id) ? { read: true, end: "failed" } : { read: true };
       case "task.cancelled":
-        return isOurs(event.data.task_id) ? { end: "cancelled" } : { read: true };
+        return isOurs(event.data.task_id) ? { read: true, end: "cancelled" } : { read: true };
       case "run.interrupted":
-        return isOurs(event.data.run_id) ? { end: "interrupted" } : { read: true };
+        return isOurs(event.data.run_id) ? { read: true, end: "interrupted" } : { read: true };
       case "approval.created":
       case "approval.approved":
       case "approval.denied":

@@ -74,6 +74,8 @@ export class ChatSession {
       generateId: () => crypto.randomUUID(),
       onFinish: ({ isDisconnect }) => {
         this.#isResuming = false;
+        // The run can be lost although its events still arrive: it cannot be read any more.
+        if (isDisconnect) this.#unlisten();
         // The start of the run this was about is no news, however that ended or was left.
         const run = this.#transport.followed(id) ?? this.chat.lastMessage?.metadata?.run;
         if (run) this.#started.delete(run.id);
@@ -115,7 +117,10 @@ export class ChatSession {
     return phase === "failed" || isOpen || !isFollowing;
   }
 
-  /** Read the newest messages, and follow the run that is working on them, if any. */
+  /**
+   * Read the newest messages, and follow the run that is working on them, if any. While a run is
+   * followed, only that run is read again: it can be over without an event that says so.
+   */
   load(): Promise<void> {
     this.#isAsked = true;
     return this.#read();
@@ -132,7 +137,8 @@ export class ChatSession {
   }
 
   async #load(): Promise<void> {
-    if (this.#isBusy || this.#isOver) return;
+    if (this.#isOver) return;
+    if (this.#isBusy) return this.#transport.check(this.id);
     this.#reads += 1;
     const read = this.#reads;
     await this.#listen();
@@ -309,7 +315,7 @@ export class ChatSession {
 
   /**
    * Stop the run, whether it is followed or not. Its answer ends when the daemon says that it was
-   * cancelled.
+   * cancelled, or that it was over before.
    */
   async stop(): Promise<void> {
     if (this.#loading) await this.#loading;
@@ -328,20 +334,24 @@ export class ChatSession {
 
   /**
    * Follow the conversation again after a lost connection, or after `chat.stop()`, which only stops
-   * following: the run goes on, and this shows what it did.
+   * following: the run goes on, and this shows what it did. While a run is followed, this is `load`.
    */
   async reconnect(): Promise<void> {
-    if (this.#isBusy || this.#isOver) return;
+    if (this.#isOver) return;
     const isKnown = this.#state.phase === "ready" && this.#transport.isCutOff(this.id);
-    if (!isKnown) return this.load();
+    if (this.#isBusy || !isKnown) return this.load();
     void this.#resume();
   }
 
   /** Answer the request a run waits for, as it was shown. */
   async respond({ id, fingerprint }: Approval, approved: boolean): Promise<void> {
     const command_id = crypto.randomUUID();
-    await this.#daemon.call("approval.respond", { id, fingerprint, approved, command_id });
-    await this.reconnect();
+    try {
+      await this.#daemon.call("approval.respond", { id, fingerprint, approved, command_id });
+    } finally {
+      // The daemon also refuses because the run does not wait any more, which then has to show.
+      await this.reconnect();
+    }
   }
 
   /** Take back everything that was decrypted. */

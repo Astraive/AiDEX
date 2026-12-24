@@ -75,6 +75,11 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
     return this.#cutOff.has(chatId);
   }
 
+  /** Read the run a chat follows again. Its answer ends if the run is over, whoever ended it. */
+  async check(chatId: string): Promise<void> {
+    await this.#following.get(chatId)?.follower.check();
+  }
+
   /** Stop following a conversation's run, and drop what is known of it, unless it is `kept`. */
   forget(chatId: string, kept?: string): void {
     const following = this.#following.get(chatId);

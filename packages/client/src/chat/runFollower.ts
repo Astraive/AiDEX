@@ -8,12 +8,14 @@ import { readFrom, readText, type ChatDaemon } from "./daemon";
 import { connectionLost, type EventHub, type Follower } from "./eventHub";
 import type { AidexChunk } from "./messages";
 import { PartWriter } from "./partWriter";
-import type { RunEnd, RunModel } from "./runModel";
+import { isActive, type RunEnd, type RunModel } from "./runModel";
 
 /** Live output is passed on at most this often. Give it to `useChat` as its `throttle`, too. */
 export const CHAT_THROTTLE_MS = 40;
 /** Waits before reading again what an event announced and the conversation did not have yet. */
 const CATCH_UP_MS = [50, 100, 200, 400, 800] as const;
+/** A run that says nothing for this long is read again: it can be over without an event. */
+const QUIET_MS = 5000;
 
 export const vaultLocked = (): AidexError =>
   new AidexError({
@@ -51,8 +53,11 @@ export class RunFollower implements Follower {
   #writtenAt = 0;
   #writeTimer?: ReturnType<typeof setTimeout>;
   #readTimer?: ReturnType<typeof setTimeout>;
+  #quietTimer?: ReturnType<typeof setTimeout>;
   #catchUps = 0;
   #failedReads = 0;
+  /** An event said that the run ended this way. */
+  #end?: RunEnd;
 
   constructor(daemon: ChatDaemon, sessionId: string, on: FollowerCallbacks) {
     this.#daemon = daemon;
@@ -130,6 +135,12 @@ export class RunFollower implements Follower {
     }
   }
 
+  /** Read the run again, which ends the answer if the run is over. */
+  check(): Promise<void> {
+    this.#wantsRead = true;
+    return this.#work();
+  }
+
   /** Read what is saved of the run into `model`. */
   async read(model: RunModel): Promise<void> {
     const session = await readFrom(this.#daemon, this.#sessionId, model.from);
@@ -159,27 +170,33 @@ export class RunFollower implements Follower {
     try {
       while (!this.#isClosed && (this.#queue.length || this.#wantsRead)) {
         let read = this.#wantsRead;
-        let end: RunEnd | undefined;
         this.#wantsRead = false;
-        while (this.#queue.length && !end) {
+        while (this.#queue.length) {
           // What a run writes after a call is shown after it, so that call has to be read first.
           if (read && EPHEMERAL_EVENTS.has(this.#queue[0].event.type)) break;
           const effect = model.apply(this.#queue.shift() as EventEnvelope);
-          end = effect.end;
+          this.#end ??= effect.end;
           if (!effect.read) continue;
           read = true;
           this.#catchUps = 0;
         }
-        if (end) return await this.#finishRead(model, end);
         if (read) await this.#tryRead(model);
-        // Today's daemon has no event for an interrupted run, only its saved status.
-        if (model.run.status === "interrupted") return this.#close("interrupted");
+        // An answer is what was saved, so it is only finished once that was read. Not every end is
+        // told: today's daemon has no event for an interrupted run, only its saved status.
+        const end = this.#end ?? (isActive(model.run) ? undefined : (model.run.status as RunEnd));
+        if (end && !this.#failedReads) {
+          // An event that is left can say that the run was resumed.
+          if (!this.#queue.length) this.#close(end);
+          continue;
+        }
         if (read) this.#write();
         else this.#writeSoon();
         this.#catchUp(model, read);
       }
     } finally {
       this.#isWorking = false;
+      clearTimeout(this.#quietTimer);
+      if (!this.#isClosed) this.#quietTimer = setTimeout(() => void this.check(), QUIET_MS);
     }
   }
 
@@ -193,18 +210,6 @@ export class RunFollower implements Follower {
       if (toAidexError(error).is(ErrorKind.vaultLocked)) this.locked();
       else if (this.#failedReads > CATCH_UP_MS.length) this.dropped(connectionLost(error));
     }
-  }
-
-  /** The run is over: its answer is what was saved, so it is only finished once that was read. */
-  async #finishRead(model: RunModel, end: RunEnd): Promise<void> {
-    try {
-      await this.read(model);
-    } catch (error) {
-      if (toAidexError(error).is(ErrorKind.vaultLocked)) this.locked();
-      else this.dropped(connectionLost(error));
-      return;
-    }
-    this.#close(end);
   }
 
   /**
@@ -292,6 +297,7 @@ export class RunFollower implements Follower {
     this.#isClosed = true;
     clearTimeout(this.#writeTimer);
     clearTimeout(this.#readTimer);
+    clearTimeout(this.#quietTimer);
     this.#release?.();
     this.#on.onClose(how);
   }

@@ -4,7 +4,7 @@ import type { EventEnvelope } from "../dto/daemon";
 import type { Approval } from "../dto/sessions";
 import { commandCall } from "../testing/desktop/approvalRecords";
 import { call } from "../testing/desktop/nativeView";
-import { approvalOf } from "./messages";
+import { approvalOf, type AidexMessage } from "./messages";
 import {
   assertEmpty,
   interposed,
@@ -408,10 +408,69 @@ describe("following", () => {
     await answered;
     assert.equal(session.chat.status, "error");
     assert.match(session.chat.error?.message ?? "", /network/);
+    assert.equal(session.state.isFollowing, false);
     isBroken = false;
     void session.reconnect();
     await until(() => toolsOf(session.chat.lastMessage)[0]?.state === "approval-requested");
     assert.equal(session.chat.status, "streaming");
+  });
+
+  it("never shows an answer as finished before all of it was read", async () => {
+    // How often its last read fails: it is tried again, and given up in the end.
+    for (const times of [1, Infinity]) {
+      let failures = 0;
+      const chats = interposed((method) => {
+        if (method !== "conversation.get" || failures === 0) return;
+        failures -= 1;
+        throw new Error("the drive was busy");
+      });
+      const { session, run, answered } = await sent(chats);
+      const shown = () => {
+        const { metadata } = session.chat.lastMessage ?? {};
+        return [session.chat.status, metadata?.run?.status, textOf(session.chat.lastMessage)];
+      };
+      chats.script.stream(run, "All");
+      await until(() => textOf(session.chat.lastMessage) === "All");
+      failures = times;
+      chats.script.finish(run, { reply: "All of it." });
+      assert.deepEqual(shown(), ["streaming", "running", "All"]);
+      await answered;
+      if (times === Infinity) {
+        assert.deepEqual(shown(), ["error", "running", "All"]);
+        assert.match(session.chat.error?.message ?? "", /network/);
+        assert.equal(session.state.isFollowing, false);
+        failures = 0;
+        await session.reconnect();
+        await until(() => session.chat.status === "ready");
+        assert.equal(session.state.isFollowing, true);
+      }
+      assert.deepEqual(shown(), ["ready", "completed", "All of it."]);
+      assert.equal(chats.acts().length, 1);
+    }
+  });
+
+  it("ends with the answer once that was read, whatever becomes of the connection", async () => {
+    const chats = delayed();
+    const { session, run, answered } = await sent(chats);
+    const questions = [{ id: "q1", text: "Which one?", options: [], multiple: false }];
+    chats.emit("session_CHAT", {
+      type: "agent.question",
+      data: { agent_id: run, request_id: "r1", status: "asked", questions },
+    });
+    chats.script.stream(run, "All of it.");
+    await chats.arrive();
+    assert.equal(textOf(session.chat.lastMessage), "All of it.");
+    // It is read before the event that says so arrives, which it then never does.
+    chats.script.finish(run, { reply: "All of it." });
+    await session.load();
+    chats.host.endSubscriptions("closed");
+    await answered;
+    const { metadata, parts } = session.chat.lastMessage as AidexMessage;
+    const texts = parts.map((part) => part.type === "text" && [part.text, part.state]);
+    assert.equal(session.chat.status, "ready");
+    assert.equal(metadata?.run?.status, "completed");
+    assert.deepEqual(metadata?.live?.questions, []);
+    assert.deepEqual(texts, [["All of it.", "done"]]);
   });
 
   it("goes on with the run that works now, not with one that ended", async () => {

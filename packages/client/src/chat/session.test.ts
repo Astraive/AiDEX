@@ -7,6 +7,7 @@ import { toMessages } from "./history";
 import { approvalOf, toolDetails } from "./messages";
 import {
   assertEmpty,
+  hurried,
   newCommand,
   openChats,
   outline,
@@ -518,6 +519,84 @@ describe("a run that ends another way", () => {
       await settle();
       assert.equal(acts().length, 1);
     }
+  });
+
+  // Today's daemon only saves that a run was interrupted, and the connection stays up.
+  describe("was interrupted without an event", () => {
+    const asks: [string, (session: ChatSession) => Promise<unknown>][] = [
+      ["stop", (session) => session.stop()],
+      ["reconnect", (session) => session.reconnect()],
+      ["load", (session) => session.load()],
+    ];
+    const isOver = async ({ session, run, answer }: Awaited<ReturnType<typeof sent>>) => {
+      await until(() => session.chat.status === "ready", "the answer ends");
+      assert.equal(answer()?.id, run);
+      assert.equal(answer()?.metadata?.run?.status, "interrupted");
+      assert.equal(session.chat.error, undefined);
+      assert.equal(session.state.isFollowing, true);
+    };
+
+    for (const [name, ask] of asks)
+      it(`and ${name} shows it, while the run writes and after it was resumed`, async () => {
+        const chats = await sent();
+        const { session, script, run, answer, acts, daemon } = chats;
+        const cancels = () => acts().filter(({ method }) => method === "run.cancel").length;
+        script.stream(run, "Half of it");
+        script.save(run, "Half");
+        await until(() => textOf(answer()) === "Half of it");
+        script.finish(run, { status: "interrupted" });
+        await settle();
+        assert.equal(session.chat.status, "streaming");
+        await ask(session);
+        await isOver(chats);
+        assert.equal(textOf(answer()), "Half of it");
+
+        // It is resumed, and cannot go on.
+        await daemon.call("run.resume", { id: run });
+        await until(() => session.chat.status !== "ready");
+        await settle();
+        script.finish(run, { status: "interrupted", error: "resume_unavailable" });
+        await settle();
+        assert.notEqual(session.chat.status, "ready");
+        await ask(session);
+        await isOver(chats);
+        assert.equal(answer()?.metadata?.run?.error, "resume_unavailable");
+        assert.equal(cancels(), name === "stop" ? 2 : 0);
+
+        void session.send("And now?");
+        await until(() => runOf(session) !== undefined && runOf(session) !== run);
+      });
+
+    it("and the request it waited with goes when it is answered", async () => {
+      const chats = await sent();
+      const { session, script, run, answer } = chats;
+      script.callTools(run, [newCommand(run)], "I'll run the tests.");
+      await until(() => toolsOf(answer())[0]?.state === "approval-requested");
+      script.finish(run, { status: "interrupted" });
+      const asked = approvalOf(toolsOf(answer())[0]) as Approval;
+      await assert.rejects(session.respond(asked, true), /decided/);
+      await isOver(chats);
+      assert.equal(toolsOf(answer())[0].state, "output-error");
+      assert.equal(approvalOf(toolsOf(answer())[0])?.status, "expired");
+    });
+
+    it("and it shows by itself after a while, and nothing is done about it", () =>
+      hurried(async () => {
+        for (const waits of [false, true]) {
+          const chats = await sent();
+          const { script, run, answer, acts, host } = chats;
+          if (waits) script.callTools(run, [newCommand(run)], "I'll run the tests.");
+          else script.stream(run, "Half");
+          await until(() => answer()?.parts.length);
+          await settle();
+          script.finish(run, { status: "interrupted" });
+          await isOver(chats);
+          assert.equal(acts().length, 1);
+          const { length } = host.calls;
+          await settle();
+          assert.equal(host.calls.length, length);
+        }
+      }));
   });
 });
 

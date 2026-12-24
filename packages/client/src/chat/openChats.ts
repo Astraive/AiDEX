@@ -139,6 +139,18 @@ export async function until(isSo: () => unknown, what = "it happens"): Promise<v
 /** Long enough for a chat to do anything it would do by itself. */
 export const settle = () => wait(250);
 
+/** Runs `test` with waits of a second and more made short: what a chat does only now and then. */
+export async function hurried(test: () => Promise<void>): Promise<void> {
+  const { setTimeout: start } = globalThis;
+  const quick = (then: () => void, ms = 0) => start(then, ms < 1000 ? ms : ms / 100);
+  globalThis.setTimeout = quick as typeof setTimeout;
+  try {
+    await test();
+  } finally {
+    globalThis.setTimeout = start;
+  }
+}
+
 /** Nothing of the conversation is left to read, after the vault locked. */
 export function assertEmpty({ chat, state }: ChatSession): void {
   assert.deepEqual(chat.messages, []);
