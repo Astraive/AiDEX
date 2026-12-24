@@ -34,7 +34,7 @@ pub use catalog::{BundleCatalog, desktop_catalog};
 pub use digest::{is_sha256_hex, sha256_file, sha256_hex};
 pub use entry::{LAUNCHER_MARKER, is_aidex_launcher, unix_entry_script};
 pub use error::{BundleError, BundleErrorKind, DocumentError, IntegrityProblem, SignatureError};
-pub use fsutil::{stale_temporaries, sync_dir, write_atomic, write_atomic_with};
+pub use fsutil::{FileLock, stale_temporaries, sync_dir, write_atomic, write_atomic_with};
 pub use install::{
     InstallReport, InstallSource, InstallStep, LauncherPlacement, PlacementAction, StagingLock,
     install, install_signed, install_with, lock_staging_for_cleanup, steps,

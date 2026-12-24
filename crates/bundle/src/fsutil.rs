@@ -92,6 +92,47 @@ pub fn stale_temporaries(dir: &Path, file_name: &str) -> io::Result<Vec<PathBuf>
     Ok(found)
 }
 
+/// The file at a path, locked for one process until it is dropped. The operating
+/// system releases it when the process ends, so an interrupted run holds nothing. The
+/// file itself stays.
+#[derive(Debug)]
+pub struct FileLock(File);
+
+impl FileLock {
+    /// `None` while another process has it. A file system without locks is an error.
+    pub fn try_new(path: &Path) -> io::Result<Option<Self>> {
+        let file = Self::open(path)?;
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Wait until no other process has it.
+    pub fn wait(path: &Path) -> io::Result<Self> {
+        let file = Self::open(path)?;
+        fs2::FileExt::lock_exclusive(&file)?;
+        Ok(Self(file))
+    }
+
+    fn open(path: &Path) -> io::Result<File> {
+        File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
 /// Copy `source` to a new file `destination` (which must not exist), fsync it, and
 /// apply the executable bit on Unix.
 pub(crate) fn copy_synced(
