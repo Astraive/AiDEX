@@ -63,8 +63,10 @@ impl NativeEngine {
             Ok(())
         })
     }
-    /// The whole result of the call `call_id` of a run: for a workspace tool
-    /// the output it produced, not the view of it a model reads.
+    /// The whole result of the call `call_id` in a run's history: for a
+    /// workspace tool the output it produced, not the view of it a model
+    /// reads. The history of a root run starts with that of the runs before
+    /// it, so the output may have been recorded by one of those.
     pub fn tool_output(&self, run_id: &str, call_id: &str) -> Result<String, String> {
         let run = self.store.run(run_id)?;
         let stored = run
@@ -75,12 +77,33 @@ impl NativeEngine {
             .ok_or("tool result not found")?;
         // A provider may repeat call ids across turns: take the output whose
         // model view is the latest result.
-        let full = run.tool_outputs.iter().rev().find(|record| {
-            record.call_id == call_id
-                && crate::tool_view::model_tool_result(&record.output).as_deref()
-                    == Some(stored.content.as_str())
-        });
-        Ok(full.map_or_else(|| stored.content.clone(), |record| record.output.clone()))
+        let full = |run: &Run| {
+            run.tool_outputs
+                .iter()
+                .rev()
+                .find(|record| {
+                    record.call_id == call_id
+                        && crate::tool_view::model_tool_result(&record.output).as_deref()
+                            == Some(stored.content.as_str())
+                })
+                .map(|record| record.output.clone())
+        };
+        if let Some(output) = full(&run) {
+            return Ok(output);
+        }
+        if run.parent_run_id.is_none() {
+            let session = self.store.get(&run.session_id)?;
+            let earlier = session
+                .runs
+                .iter()
+                .take_while(|r| r.id != run.id)
+                .filter(|r| r.parent_run_id.is_none());
+            if let Some(output) = earlier.collect::<Vec<_>>().into_iter().rev().find_map(full) {
+                return Ok(output);
+            }
+        }
+        // Every other result is stored as it was produced.
+        Ok(stored.content.clone())
     }
     /// Park the run until the user decides on `request`.
     ///

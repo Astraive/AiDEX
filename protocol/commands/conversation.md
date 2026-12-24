@@ -26,7 +26,7 @@ Transport, error codes and the other domains are in [README.md](README.md).
 | `message.send` | `{session_id, content, command_id, parent_run_id?, skills?, web_search?, attachments?}`; see below | `Run`; stores the message and starts a run |
 | `agent.start` | as `message.send` | `Run`; `invalid_params` unless the conversation is in Agent mode |
 | `run.get` | `{id}` | `Run` |
-| `run.tool_output` | `{run_id, call_id, offset?, limit?}`; `call_id` as in the stored messages | `ContentChunk` of the call's whole result; `not_found` when the run holds none |
+| `run.tool_output` | `{run_id, call_id, offset?, limit?}`; `call_id` as in the stored messages | `ContentChunk` of the call's whole result; the call may be of the run or of an earlier one its history starts with; `not_found` when its history holds no such result |
 | `run.cancel` | `{id}` | `Run`; its child runs are cancelled too, and a run that already ended is returned as it is |
 | `run.resume` | `{id}` | `Run` (`pending`); see below |
 | `execution.status` | none | `{sessions: [ConversationSummary...], total_sessions, runs: [{id, session_id, status}...], total_runs, capabilities, runtime_descriptors: [{id, name, modes, permission_modes, supports_resume, supports_approvals}...]}`: the newest 100 conversations and at most 1000 runs, the sandbox and limits of this host, and the external runtimes that are loaded |
@@ -57,13 +57,13 @@ Results are cut to fit one message: whole entries are left out, and `truncated` 
 
 ## Lists, changes and search
 
-`conversation.list` filters keep a conversation that passes all of those given: `archived`, `snoozed` (a snooze that has not passed), `settled`, `unread` and `workspace_id`. `total_sessions` and the offsets count what passed. A filter needs an unlocked vault (`vault_locked`). Listing reads one small record per conversation and no history; a conversation saved by an older daemon is read once to make that record.
+`conversation.list` filters keep a conversation that passes all of those given: `archived`, `snoozed` (a snooze that has not passed), `settled`, `unread` and `workspace_id`. `total_sessions` and the offsets count what passed. A filter needs an unlocked vault (`vault_locked`). Listing reads one small record per conversation and decrypts no history; a conversation saved by an older daemon is read once to make that record.
 
 `conversation.rename`, `archive`, `unarchive`, `snooze`, `settle` and `mark_read` apply once per `command_id` (1-128 bytes, per conversation; the last 64 are remembered). Sending a command again changes nothing, even after later changes, and returns the conversation as it is now; the same id with other arguments is `conflict`. Snoozing ends a settled state, and settling ends a snooze and marks the conversation read.
 
 Runs change this state too. A new message ends a snooze and a settled state. A run that starts to wait for an approval, a run that asks a question, and a root run that fails end a snooze. These, and a root run that completes, mark the conversation unread.
 
-`conversation.search` looks for `query`, ignoring case, in titles and in user and assistant messages. It opens histories one at a time, in memory; nothing is indexed or stored. One page looks at no more than 200 conversations or about 32 MiB, so a page can hold few or no matches and still have a `next_cursor`: pass it as `cursor` until it is absent. While the vault is locked the result is `{matches: [], locked: true}`.
+`conversation.search` looks for `query`, ignoring case, in titles and in user and assistant messages. It opens histories one at a time, in memory; nothing is indexed or stored. One page searches no more than 200 conversations or about 32 MiB of history, and looks at no more than 1000, counting those `archived` passes over, so a page can hold few or no matches and still have a `next_cursor`: pass it as `cursor` until it is absent. While the vault is locked the result is `{matches: [], locked: true}`.
 
 ## Sending and running
 

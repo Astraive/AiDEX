@@ -1688,5 +1688,13 @@ fn every_native_tool_publishes_the_stored_call_id() {
         if name == "fs_patch" {
             assert!(output.contains("-one"), "the applied diff: {output}");
         }
+        // A later run carries the history: it reads the same whole result.
+        if name != "plan_propose" {
+            assert_eq!(
+                f.engine.tool_output(&planned.id, id).unwrap(),
+                output,
+                "{name}"
+            );
+        }
     }
 }
