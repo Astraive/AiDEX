@@ -294,7 +294,8 @@ mod tests {
             });
             f.create("space.create", linked)
         });
-        let (inside, outside) = (f.conversation("inside"), f.conversation("outside"));
+        let inside = f.conversation("inside");
+        f.conversation("outside");
         let before = f.ok("conversation.get", json!({"id": inside}));
 
         let member = |space: &str| json!({"space_id": space, "session_id": inside});
@@ -311,7 +312,7 @@ mod tests {
             f.conversations(json!({"space_id": second})),
             [inside.as_str()]
         );
-        assert_eq!(f.conversations(Value::Null), [outside, inside.clone()]);
+        assert_eq!(f.conversations(Value::Null).len(), 2);
         // The project, mode and permissions a run starts with are the same.
         assert_eq!(f.ok("conversation.get", json!({"id": inside})), before);
         assert!(before["workspace_id"].is_null());

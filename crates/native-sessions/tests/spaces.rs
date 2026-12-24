@@ -7,7 +7,7 @@ use aidex_native_sessions::{
 use aidex_vault::{KdfParams, SecretName, SecretString, VaultService, VaultServiceConfig};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -403,8 +403,9 @@ fn deleting_a_space_keeps_its_conversations_unless_exactly_these_are_confirmed()
         .delete_space(&space, SpaceConversations::Delete, Some(&current))
         .unwrap();
     assert_eq!(deleted.kept, 0);
-    let ids: Vec<_> = deleted.deleted.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, [first.as_str(), second.as_str()]);
+    // Ids made in the same millisecond have no order.
+    let ids: BTreeSet<_> = deleted.deleted.iter().map(|s| &s.id).collect();
+    assert_eq!(ids, BTreeSet::from([&first, &second]));
     assert!(store.get(&first).is_err() && store.get(&second).is_err());
     assert!(store.get(&other).is_ok());
     for table in [
