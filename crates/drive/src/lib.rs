@@ -27,6 +27,7 @@ pub use manifest::{
 pub use migration::V1_BACKUP_FILE_NAME;
 pub use ops::{
     DriveStatus, InitOptions, StatusOptions, init, init_with, resolve_root, status, status_with,
+    writable_probe,
 };
 pub use path::{PathError, RelativePath};
 pub use paths::{DrivePaths, create_private_dir, platform_runtime_name};

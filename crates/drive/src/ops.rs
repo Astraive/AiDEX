@@ -272,7 +272,9 @@ pub(crate) fn read_stored_manifest(path: &Path) -> Result<(StoredManifest, Vec<u
     Ok((manifest, bytes))
 }
 
-fn writable_probe(root: &Path) -> Result<(), DriveError> {
+/// Whether files can be created in the existing folder `root`: it creates one and deletes
+/// it. A full volume is [`DriveError::LowSpace`], any other refusal [`DriveError::ReadOnly`].
+pub fn writable_probe(root: &Path) -> Result<(), DriveError> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
