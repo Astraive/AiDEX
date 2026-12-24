@@ -37,14 +37,16 @@ export function initialModalFocus(
  * else to what had it as the dialog opened, unless the page has moved it elsewhere.
  */
 export function useModalProps(open: boolean, returnFocus?: () => HTMLElement | null | undefined) {
+  const contentRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const page = typeof document === "undefined" ? null : document;
   // Read as the dialog renders: once it is in the page, a field in it may have taken focus.
   if (open && !wasOpenRef.current) openerRef.current = page && openerOf(page.activeElement);
   wasOpenRef.current = open;
-  const finalFocus = useReturnFocus(open, () => returnFocus?.() ?? openerRef.current);
+  const finalFocus = useReturnFocus(open, contentRef, () => returnFocus?.() ?? openerRef.current);
   return {
+    ref: contentRef,
     container: page && page.body,
     inert: !open,
     finalFocus,

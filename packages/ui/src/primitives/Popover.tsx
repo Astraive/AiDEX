@@ -116,7 +116,7 @@ export function Popover({
   const anchorHidden = useAnchorHidden(open && mounted, anchorRef);
   const contentRef = useRef<HTMLDivElement>(null);
   useTabFromAnchor(open && mounted && autoFocus, anchorRef, contentRef);
-  const finalFocus = useReturnFocus(open && autoFocus, () => anchorRef.current);
+  const finalFocus = useReturnFocus(open && autoFocus, contentRef, () => anchorRef.current);
   if (!mounted) return null;
 
   // Tab past either end leaves the popover as if it sat right after its anchor. UI SDK goes by what had

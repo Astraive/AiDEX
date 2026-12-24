@@ -77,7 +77,6 @@ export function Dialog({
   keepMounted = false,
   children,
 }: DialogProps) {
-  const contentRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
@@ -98,14 +97,13 @@ export function Dialog({
       }}
     >
       <DialogContent
-        ref={contentRef}
         {...modalProps}
         keepMounted={keepMounted}
         showCloseButton={false}
         initialFocus={() =>
           initialModalFocus(
             {
-              content: contentRef.current,
+              content: modalProps.ref.current,
               body: bodyRef.current,
               viewport: viewportRef.current,
               footer: footerRef.current,

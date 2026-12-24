@@ -1,6 +1,6 @@
 /** Where focus goes as a popup closes, for every popup on UI SDK. Needs a DOM. */
 
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { CLOSING_POPUP } from "./openLayers";
 
 /** The page itself, or the dialog the control is in: it can hold focus while no control should have it. */
@@ -36,15 +36,47 @@ export function ignoreHeldKey() {
   window.addEventListener("keyup", onKeyWhileHeld, true);
 }
 
-/** Focuses `control` once it is on again, unless focus has left `holder` by then. */
-function focusOnceEnabled(control: HTMLElement, holder: HTMLElement) {
-  const observer = new MutationObserver(() => {
-    const waiting = control.isConnected && document.activeElement === holder;
-    if (waiting && control.matches(":disabled")) return;
+/** What holds focus until a control is on again, if anything does. */
+let holding: { holder: HTMLElement; stop: () => void } | null = null;
+
+/** Gives `control` focus from `holder` once it is on again, unless focus goes elsewhere first. */
+function holdFocusFor(control: HTMLElement, holder: HTMLElement) {
+  holding?.stop();
+  const stop = () => {
     observer.disconnect();
-    if (waiting) control.focus({ preventScroll: true });
+    document.removeEventListener("focusin", onFocusIn);
+    holding = null;
+  };
+  const observer = new MutationObserver(() => {
+    if (control.isConnected && control.matches(":disabled")) return;
+    stop();
+    if (control.isConnected && document.activeElement === holder) control.focus({ preventScroll: true });
   });
+  const onFocusIn = (event: FocusEvent) => {
+    if (event.target !== holder) stop();
+  };
   observer.observe(document, { subtree: true, attributeFilter: ["disabled"] });
+  document.addEventListener("focusin", onFocusIn);
+  holding = { holder, stop };
+}
+
+type Popup = { contentRef: RefObject<HTMLElement | null>; control: () => HTMLElement | null | undefined };
+
+/** The popups that `useReturnFocus` serves. */
+const popups = new Set<Popup>();
+
+/** `control`, or when the popup around it closes too, what that one gives focus back to. */
+function outsideClosing(control: HTMLElement): HTMLElement {
+  const seen = new Set<Element>();
+  let target = control;
+  for (;;) {
+    const around = target.closest(CLOSING_POPUP);
+    if (!around || seen.has(around)) return target;
+    seen.add(around);
+    const next = [...popups].find(({ contentRef }) => contentRef.current === around)?.control();
+    if (!next) return target;
+    target = next;
+  }
 }
 
 /**
@@ -54,10 +86,12 @@ function focusOnceEnabled(control: HTMLElement, holder: HTMLElement) {
  * again. A control that has left the page is left to UI SDK, which finds the one that took its place.
  */
 export function returnFocusTo(control: HTMLElement | null | undefined): HTMLElement | null | undefined {
-  if (!control?.isConnected || !control.matches(":disabled")) return control;
-  const holder = control.closest<HTMLElement>(HOLDERS) ?? document.body;
+  if (!control?.isConnected) return holding && document.activeElement === holding.holder ? holding.holder : control;
+  const target = outsideClosing(control);
+  if (!target.matches(":disabled")) return target;
+  const holder = target.closest<HTMLElement>(HOLDERS) ?? document.body;
   if (holder === document.body && document.activeElement instanceof HTMLElement) document.activeElement.blur();
-  focusOnceEnabled(control, holder);
+  holdFocusFor(target, holder);
   return holder;
 }
 
@@ -66,13 +100,24 @@ export function returnFocusTo(control: HTMLElement | null | undefined): HTMLElem
  * run: focus goes back to what `control` names, unless the page has moved it by then, e.g. to the title of
  * the page a pick opened. A popup that closes along with this one does not count as the page.
  */
-export function useReturnFocus(open: boolean, control: () => HTMLElement | null | undefined) {
+export function useReturnFocus(
+  open: boolean,
+  contentRef: RefObject<HTMLElement | null>,
+  control: () => HTMLElement | null | undefined,
+) {
   const wasOpenRef = useRef(false);
   const closedFromRef = useRef<Element | null>(null);
   if (wasOpenRef.current && !open) closedFromRef.current = document.activeElement;
   wasOpenRef.current = open;
   // As it closes or goes away, wherever focus is then.
   useLayoutEffect(() => (open ? ignoreHeldKey : undefined), [open]);
+  const controlRef = useRef(control);
+  controlRef.current = control;
+  useLayoutEffect(() => {
+    const popup: Popup = { contentRef, control: () => controlRef.current() };
+    popups.add(popup);
+    return () => void popups.delete(popup);
+  }, [contentRef]);
   return () => {
     const active = document.activeElement;
     const moved =

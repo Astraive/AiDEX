@@ -387,6 +387,15 @@ test.describe("while the choice is saved, with every control off", () => {
         await expect(page.getByLabel("Saved name")).toBeFocused();
       },
     },
+    "dialog that closes with a popover inside": {
+      control: (page) => button(page, "Rename saved"),
+      open: async (page) => {
+        await popups.dialog!.open(page);
+        await button(page, "Saved folder").press("Enter");
+        await expect(button(page, "Drafts folder")).toBeFocused();
+        await page.keyboard.press("Tab");
+      },
+    },
     "menu that opened a dialog": {
       control: (page) => button(page, "Saved actions"),
       open: async (page) => {
@@ -429,6 +438,17 @@ test.describe("while the choice is saved, with every control off", () => {
       await expect(openPopups(gallery)).toHaveCount(1);
     });
   }
+
+  test("focus in a popover waits for the button of the dialog around it when the page closes that", async ({ gallery }) => {
+    await popups.dialog!.open(gallery);
+    await button(gallery, "Saved folder").press("Enter");
+    await expect(button(gallery, "Drafts folder")).toBeFocused();
+    await gallery.evaluate(() => void window.dispatchEvent(new Event("save")));
+    await expect(openPopups(gallery)).toHaveCount(0);
+    await expect(source(gallery)).not.toBeFocused();
+    await saved(gallery);
+    await expect(button(gallery, "Rename saved")).toBeFocused();
+  });
 
   test("a model picked with the mouse leaves focus to its button too", async ({ gallery }) => {
     await model(gallery).click();

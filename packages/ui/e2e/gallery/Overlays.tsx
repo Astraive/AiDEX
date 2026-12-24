@@ -279,7 +279,8 @@ function Composing() {
 
 /**
  * Controls that are all off while a choice is saved, under a reply that names its source: focus
- * waits for the control that was used and never goes to the source instead. A `saved` event ends the saving.
+ * waits for the control that was used and never goes to the source instead. A `saved` event ends the
+ * saving, and a `save` event starts it from outside, as a timer or another window would.
  */
 function Saving() {
   const [saving, setSaving] = useState(false);
@@ -297,7 +298,11 @@ function Saving() {
   useEffect(() => {
     const onSaved = () => setSaving(false);
     window.addEventListener("saved", onSaved);
-    return () => window.removeEventListener("saved", onSaved);
+    window.addEventListener("save", save);
+    return () => {
+      window.removeEventListener("saved", onSaved);
+      window.removeEventListener("save", save);
+    };
   }, []);
   return (
     <Section title="Saved choices">
@@ -363,6 +368,14 @@ function Saving() {
             }}
           >
             Drafts folder
+          </Button>
+          <Button
+            onClick={() => {
+              setFolders(false);
+              save();
+            }}
+          >
+            Drafts folder and close
           </Button>
         </Popover>
       </Dialog>
