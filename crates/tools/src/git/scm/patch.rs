@@ -3,12 +3,14 @@
 
 use std::fmt::Write as _;
 
-use similar::TextDiff;
+use similar::{DiffOp, DiffTag, TextDiff};
 
 use crate::diff::looks_binary;
 
 /// Largest patch of one file that is shown.
 pub const MAX_PATCH_BYTES: usize = 8 * 1024 * 1024;
+/// Unchanged lines shown around a change.
+const CONTEXT_LINES: usize = 3;
 /// Longest time spent looking for the smallest diff of a file.
 const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -234,9 +236,15 @@ fn header_path(prefix: &str, path: &str) -> String {
     }
 }
 
-/// The patch that turns `before` into `after`, as git writes one: empty when they are the
-/// same, and without content when either is binary.
-pub fn text_diff(path: &str, before: TextFile<'_>, after: TextFile<'_>) -> String {
+/// The patch that turns `before` into `after`, as git writes one: empty when nothing
+/// changed (or only spaces and tabs, with `ignore_whitespace`), and without content when
+/// either is binary.
+pub fn text_diff(
+    path: &str,
+    before: TextFile<'_>,
+    after: TextFile<'_>,
+    ignore_whitespace: bool,
+) -> String {
     let (old, new) = (before.bytes(), after.bytes());
     if old == new && before.is_absent() == after.is_absent() {
         return String::new();
@@ -259,33 +267,70 @@ pub fn text_diff(path: &str, before: TextFile<'_>, after: TextFile<'_>) -> Strin
     }
     let _ = write!(text, "--- {from}\n+++ {to}\n");
     let (old, new) = (String::from_utf8_lossy(old), String::from_utf8_lossy(new));
-    if before.is_absent() || after.is_absent() || old.is_empty() || new.is_empty() {
-        // One hunk with every line, without looking for a smaller one.
-        let count = |text: &str| text.split_inclusive('\n').count();
-        let start = |count: usize| usize::from(count > 0);
-        let (removed, added) = (count(&old), count(&new));
-        let _ = writeln!(
-            text,
-            "@@ -{},{removed} +{},{added} @@",
-            start(removed),
-            start(added)
-        );
-        for (marker, side) in [('-', &old), ('+', &new)] {
-            for line in side.split_inclusive('\n') {
-                text.push(marker);
-                text.push_str(line);
-                if !line.ends_with('\n') {
-                    text.push_str("\n\\ No newline at end of file\n");
-                }
+    let start = text.len();
+    write_hunks(&mut text, &old, &new, ignore_whitespace);
+    if text.len() == start {
+        text.clear();
+    }
+    text
+}
+
+fn write_hunks(text: &mut String, old: &str, new: &str, ignore_whitespace: bool) {
+    let old: Vec<&str> = old.split_inclusive('\n').collect();
+    let new: Vec<&str> = new.split_inclusive('\n').collect();
+    let mut config = TextDiff::configure();
+    config.timeout(DIFF_TIMEOUT);
+    let groups = if old.is_empty() || new.is_empty() {
+        vec![vec![DiffOp::Replace {
+            old_index: 0,
+            old_len: old.len(),
+            new_index: 0,
+            new_len: new.len(),
+        }]]
+    } else if ignore_whitespace {
+        let bare = |lines: &[&str]| -> Vec<String> {
+            let bare = |line: &&str| line.split_whitespace().collect();
+            lines.iter().map(bare).collect()
+        };
+        let (old, new) = (bare(&old), bare(&new));
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        config.diff_slices(&old, &new).grouped_ops(CONTEXT_LINES)
+    } else {
+        config.diff_slices(&old, &new).grouped_ops(CONTEXT_LINES)
+    };
+    for group in groups {
+        let (Some(first), Some(last)) = (group.first(), group.last()) else {
+            continue;
+        };
+        let old_lines = first.old_range().start..last.old_range().end;
+        let new_lines = first.new_range().start..last.new_range().end;
+        // A side without lines names the line before it.
+        let place = |range: &std::ops::Range<usize>| {
+            let start = range.start + usize::from(!range.is_empty());
+            format!("{start},{}", range.len())
+        };
+        let _ = writeln!(text, "@@ -{} +{} @@", place(&old_lines), place(&new_lines));
+        for op in group {
+            let (removed, added) = (&old[op.old_range()], &new[op.new_range()]);
+            if op.tag() == DiffTag::Equal {
+                write_lines(text, ' ', added);
+            } else {
+                write_lines(text, '-', removed);
+                write_lines(text, '+', added);
             }
         }
-        return text;
     }
-    let diff = TextDiff::configure()
-        .timeout(DIFF_TIMEOUT)
-        .diff_lines(old.as_ref(), new.as_ref());
-    let _ = write!(text, "{}", diff.unified_diff().context_radius(3));
-    text
+}
+
+fn write_lines(text: &mut String, marker: char, lines: &[&str]) {
+    for line in lines {
+        text.push(marker);
+        text.push_str(line);
+        if !line.ends_with('\n') {
+            text.push_str("\n\\ No newline at end of file\n");
+        }
+    }
 }
 
 /// Lines added and removed by [`text_diff`], and whether a side is binary.
@@ -338,24 +383,44 @@ mod tests {
 
     #[test]
     fn written_patches_read_like_those_of_git() {
-        let new = text_diff("a b.txt", TextFile::Absent, TextFile::Bytes(b"one\ntwo"));
+        use TextFile::{Absent, Bytes};
+        let diff = |path, before, after| text_diff(path, before, after, false);
         assert_eq!(
-            new,
+            diff("a b.txt", Absent, Bytes(b"one\ntwo")),
             "diff --git a/a b.txt b/a b.txt\nnew file mode 100644\n--- /dev/null\n\
 +++ b/a b.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n\\ No newline at end of file\n"
         );
-        let gone = text_diff("x", TextFile::Bytes(b"one\n"), TextFile::Absent);
+        let gone = diff("x", Bytes(b"one\n"), Absent);
         assert!(gone.contains("deleted file mode") && gone.contains("@@ -1,1 +0,0 @@\n-one\n"));
-        let edit = text_diff("x", TextFile::Bytes(b"a\nb\n"), TextFile::Bytes(b"a\nc\n"));
-        assert_eq!(text_change(&edit), (1, 1, false));
-        assert!(Patch::parse(edit.as_bytes()).complete);
-        let binary = text_diff("x", TextFile::Bytes(b"a\0"), TextFile::Bytes(b"b\0"));
+        let binary = diff("x", Bytes(b"a\0"), Bytes(b"b\0"));
         assert_eq!(text_change(&binary), (0, 0, true));
-        assert_eq!(
-            text_diff("x", TextFile::Bytes(b"a"), TextFile::Bytes(b"a")),
-            ""
-        );
-        let odd = text_diff("q\"\t", TextFile::Absent, TextFile::Bytes(b"a\n"));
+        assert_eq!(diff("x", Bytes(b"a"), Bytes(b"a")), "");
+        let odd = diff("q\"\t", Absent, Bytes(b"a\n"));
         assert!(odd.contains("+++ \"b/q\\\"\\t\"\n"), "{odd}");
+
+        let old: String = (1..=20).map(|line| format!("{line}\n")).collect();
+        let new = old.replace("\n2\n", "\n").replace("\n15\n", "\n15\nx\n");
+        let edit = diff("x", Bytes(old.as_bytes()), Bytes(new.as_bytes()));
+        assert_eq!(text_change(&edit), (1, 1, false));
+        let patch = Patch::parse(edit.as_bytes());
+        assert!(patch.complete);
+        let places: Vec<_> = patch
+            .hunks
+            .iter()
+            .map(|it| (it.old_start, it.old_lines, it.new_start, it.new_lines))
+            .collect();
+        assert_eq!(places, [(1, 5, 1, 4), (13, 6, 12, 7)]);
+    }
+
+    #[test]
+    fn spaces_can_be_ignored_in_written_patches() {
+        let (old, new) = (b"a\n  b\nc\n".as_slice(), b"a\nb\nd\n".as_slice());
+        let diff = |new| text_diff("x", TextFile::Bytes(old), TextFile::Bytes(new), true);
+        let text = diff(new);
+        assert!(
+            text.ends_with("@@ -1,3 +1,3 @@\n a\n b\n-c\n+d\n"),
+            "{text}"
+        );
+        assert_eq!(diff(b"a \n\tb\nc\n"), "");
     }
 }

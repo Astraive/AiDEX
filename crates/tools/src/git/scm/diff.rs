@@ -75,6 +75,10 @@ pub struct FileChange {
     pub binary: bool,
     /// The path is another repository inside this one.
     pub submodule: bool,
+    /// Only for the changes of a turn: the file was edited again since, and those edits
+    /// are part of what is shown.
+    #[serde(default)]
+    pub edited_later: bool,
 }
 
 /// The two sides of a diff.
@@ -232,6 +236,7 @@ fn parse_files(raw: &[u8]) -> Vec<FileChange> {
             deletions: None,
             binary: false,
             submodule: old_mode == "160000" || new_mode == "160000",
+            edited_later: false,
         });
     }
     let mut counts = std::iter::from_fn(|| {
@@ -314,13 +319,18 @@ fn untracked_change(ctx: &ToolContext, path: &str, budget: &mut u64) -> FileChan
         deletions: None,
         binary: false,
         submodule: path.ends_with('/'),
+        edited_later: false,
     };
     if !change.submodule
         && let Some(bytes) = untracked_content(ctx, path, MAX_COUNTED_BYTES.min(*budget))
     {
         *budget = budget.saturating_sub(bytes.len() as u64);
-        let (additions, _, binary) =
-            text_change(&text_diff(path, TextFile::Absent, TextFile::Bytes(&bytes)));
+        let (additions, _, binary) = text_change(&text_diff(
+            path,
+            TextFile::Absent,
+            TextFile::Bytes(&bytes),
+            false,
+        ));
         change.binary = binary;
         if !binary {
             change.additions = Some(additions);
@@ -347,26 +357,52 @@ pub(super) struct ListInput {
     digest: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+/// The changed files of a diff, in pages.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ListOutput {
-    /// The commit the change starts from; `null` for unstaged changes.
-    base: Option<String>,
+pub struct FileList {
+    /// The commit the change starts from; `null` for unstaged changes and for a turn.
+    pub base: Option<String>,
     /// The branch it was compared with.
-    base_name: Option<String>,
-    /// The commit the change ends at; `null` for staged and unstaged changes.
-    head: Option<String>,
-    files: Vec<FileChange>,
-    offset: u32,
-    total: u32,
-    next_offset: Option<u32>,
+    pub base_name: Option<String>,
+    /// The commit the change ends at; `null` for staged and unstaged changes and for a
+    /// turn.
+    pub head: Option<String>,
+    pub files: Vec<FileChange>,
+    pub offset: u32,
+    pub total: u32,
+    pub next_offset: Option<u32>,
     /// Identifies this list of changes.
-    digest: String,
+    pub digest: String,
     /// There are more files than AiDEX reads.
-    truncated: bool,
+    pub truncated: bool,
 }
 
-pub(super) fn list_tool() -> Result<ScmTool<ListInput, ListOutput>, ToolError> {
+impl FileList {
+    /// The page of `files` from `offset`, read one by one with `change`.
+    pub fn page<T>(
+        files: &[T],
+        digest: String,
+        offset: u32,
+        limit: Option<u32>,
+        change: impl FnMut(&T) -> FileChange,
+    ) -> Self {
+        let page: Page<FileChange> = page(files, offset, limit, change);
+        Self {
+            base: None,
+            base_name: None,
+            head: None,
+            files: page.items,
+            offset: page.offset,
+            total: page.total,
+            next_offset: page.next_offset,
+            digest,
+            truncated: false,
+        }
+    }
+}
+
+pub(super) fn list_tool() -> Result<ScmTool<ListInput, FileList>, ToolError> {
     ScmTool::new(
         "scm.diff",
         "List the files of the unstaged or staged changes, a branch, or a commit.",
@@ -385,7 +421,7 @@ enum Listed {
     Untracked(String),
 }
 
-fn list(call: &Call<'_>, input: ListInput) -> Result<ListOutput, ToolError> {
+fn list(call: &Call<'_>, input: ListInput) -> Result<FileList, ToolError> {
     let range = range(call, &input.target)?;
     let mut args = diff_args(
         &["--raw", "--numstat", "-z"],
@@ -417,29 +453,27 @@ fn list(call: &Call<'_>, input: ListInput) -> Result<ListOutput, ToolError> {
     let digest = hex(&hash.finalize());
     expect_digest(input.digest.as_deref(), &digest)?;
     let mut budget = COUNTED_BYTES_PER_PAGE;
-    let Page {
-        items,
-        offset,
-        total,
-        next_offset,
-    } = page(&files, input.offset, input.limit, |file| match file {
-        Listed::Tracked(file) => file.clone(),
-        Listed::Untracked(path) => untracked_change(call.ctx, path, &mut budget),
-    });
-    Ok(ListOutput {
+    let page = FileList::page(
+        &files,
+        digest,
+        input.offset,
+        input.limit,
+        |file| match file {
+            Listed::Tracked(file) => file.clone(),
+            Listed::Untracked(path) => untracked_change(call.ctx, path, &mut budget),
+        },
+    );
+    Ok(FileList {
         base: range.base,
         base_name: range.base_name,
         head: range.head,
-        files: items,
-        offset,
-        total,
-        next_offset,
-        digest,
         truncated,
+        ..page
     })
 }
 
-pub(super) fn expect_digest(expected: Option<&str>, found: &str) -> Result<(), ToolError> {
+/// Refuse to go on with changes that are not the ones `expected` names.
+pub fn expect_digest(expected: Option<&str>, found: &str) -> Result<(), ToolError> {
     if expected.is_none_or(|expected| expected == found) {
         return Ok(());
     }
@@ -498,6 +532,9 @@ pub struct FileDiff {
     pub binary: bool,
     /// The patch is larger than AiDEX shows; `text` is empty.
     pub too_large: bool,
+    /// See [`FileChange::edited_later`].
+    #[serde(default)]
+    pub edited_later: bool,
     /// The hunks that can be staged or unstaged one by one; empty when only the whole
     /// file can.
     pub hunks: Vec<HunkRange>,
@@ -549,6 +586,7 @@ impl FileDiff {
             deletions: Some(deletions),
             binary: parsed.has("Binary files"),
             too_large,
+            edited_later: false,
             hunks: Vec::new(),
         }
     }
@@ -683,11 +721,19 @@ pub(super) fn file_patch(
             return Ok(FilePatch {
                 truncated: content.is_none(),
                 raw: content.map_or_else(Vec::new, |content| {
-                    text_diff(path, TextFile::Absent, TextFile::Bytes(&content)).into_bytes()
+                    text_diff(path, TextFile::Absent, TextFile::Bytes(&content), false).into_bytes()
                 }),
                 untracked: true,
             });
         }
+    }
+    if ignore_whitespace {
+        // Only spaces changed, and those were not asked for.
+        return Ok(FilePatch {
+            raw: Vec::new(),
+            truncated: false,
+            untracked: false,
+        });
     }
     Err(ScmProblem::Stale.with(format!("`{path}` has no changes here any more.")))
 }

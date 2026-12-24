@@ -355,6 +355,12 @@ fn changes_of_spaces_can_be_left_out() {
     );
     assert!(!patch["text"].as_str().unwrap().contains("-b\n"));
     assert_eq!(patch["hunks"], json!([]));
+    assert_eq!(find(&diff["files"], "a.txt")["additions"], 0);
+    let nothing = repo.ok(
+        "scm.diff_file",
+        json!({"target": {"kind": "unstaged"}, "path": "a.txt", "ignore_whitespace": true}),
+    );
+    assert_eq!(nothing["text"], "");
 }
 
 #[test]

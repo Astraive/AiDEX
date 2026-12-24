@@ -34,7 +34,7 @@ use schemars::JsonSchema;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-pub use diff::{ChangeKind, DiffTarget, FileChange, FileDiff};
+pub use diff::{ChangeKind, DiffTarget, FileChange, FileDiff, FileList, HunkRange, expect_digest};
 pub use patch::{MAX_PATCH_BYTES, TextFile, text_change, text_diff};
 pub use problem::ScmProblem;
 pub use snapshot::RepositoryState;
