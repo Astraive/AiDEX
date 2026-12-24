@@ -207,9 +207,10 @@ fn diff_args(output: &[&str], ignore_whitespace: bool, range: &Range) -> Vec<Str
     args
 }
 
-/// Parse `git diff --raw --numstat -z`: a record per file, then the counts in the same
-/// order.
-fn parse_files(raw: &[u8]) -> Vec<FileChange> {
+/// Parse `git diff --raw --numstat -z`: a record per file, then the counts. The two can
+/// come from separate calls, between which files may have changed. `truncated` when the end
+/// is missing, so that a file without counts may have some.
+fn parse_files(raw: &[u8], truncated: bool) -> Vec<FileChange> {
     let mut fields = raw.split(|byte| *byte == 0).peekable();
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let mut files = Vec::new();
@@ -247,7 +248,8 @@ fn parse_files(raw: &[u8]) -> Vec<FileChange> {
             edited_later: false,
         });
     }
-    let mut counts = std::iter::from_fn(|| {
+    // The counts of a conflicted file, which is listed twice, are those of the second entry.
+    let counts: HashMap<String, (String, String)> = std::iter::from_fn(|| {
         let line = text(fields.next().filter(|line| !line.is_empty())?);
         let mut parts = line.splitn(3, '\t').map(str::to_owned);
         let (added, removed) = (parts.next()?, parts.next()?);
@@ -256,13 +258,14 @@ fn parse_files(raw: &[u8]) -> Vec<FileChange> {
             "" => fields.nth(1).map(text)?,
             path => path.to_owned(),
         };
-        Some((path, added, removed))
+        Some((path, (added, removed)))
     })
-    .peekable();
+    .collect();
     for file in &mut files {
-        // Left out where only spaces changed and those do not count.
-        let Some((_, added, removed)) = counts.next_if(|(path, _, _)| *path == file.path) else {
-            (file.additions, file.deletions) = (Some(0), Some(0));
+        let Some((added, removed)) = counts.get(&file.path) else {
+            // Left out where only spaces changed and those do not count.
+            let none = (!truncated).then_some(0);
+            (file.additions, file.deletions) = (none, none);
             continue;
         };
         file.binary = added == "-";
@@ -453,7 +456,7 @@ fn list(call: &Call<'_>, input: ListInput) -> Result<FileList, ToolError> {
     let mut truncated = output.truncated;
     let mut hash = Sha256::new();
     hash.update(&output.bytes);
-    let mut files: Vec<Listed> = parse_files(&output.bytes)
+    let mut files: Vec<Listed> = parse_files(&output.bytes, truncated)
         .into_iter()
         .map(Listed::Tracked)
         .collect();
@@ -767,4 +770,26 @@ pub(super) fn file_patch(
         });
     }
     Err(ScmProblem::Stale.with(format!("`{path}` has no changes here any more.")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_belong_to_their_files_when_others_changed_between_the_calls() {
+        let raw = ["b.bin", "c.txt"].map(|path| format!(":100644 100644 1 2 M\0{path}\0"));
+        let counts = "1\t0\ta.txt\0-\t-\tb.bin\x003\t2\tc.txt\0";
+        let files = parse_files((raw.concat() + counts).as_bytes(), false);
+        let counted: Vec<_> = files
+            .iter()
+            .map(|file| (file.binary, file.additions, file.deletions))
+            .collect();
+        assert_eq!(counted, [(true, None, None), (false, Some(3), Some(2))]);
+        // Without counts nothing but spaces changed, unless the end is missing.
+        let zero = parse_files(raw.concat().as_bytes(), false);
+        assert_eq!(zero[1].additions, Some(0));
+        let unknown = parse_files(raw.concat().as_bytes(), true);
+        assert_eq!((unknown[1].additions, unknown[1].deletions), (None, None));
+    }
 }
