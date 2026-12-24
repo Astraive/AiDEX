@@ -213,7 +213,8 @@ fn diff_args(output: &[&str], ignore_whitespace: bool, range: &Range) -> Vec<Str
 fn parse_files(raw: &[u8], truncated: bool) -> Vec<FileChange> {
     let mut fields = raw.split(|byte| *byte == 0).peekable();
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    let mut files = Vec::new();
+    // The paths as git wrote them: as text, two that are not UTF-8 can be the same.
+    let mut files: Vec<(&[u8], FileChange)> = Vec::new();
     while let Some(record) = fields.next_if(|field| field.first() == Some(&b':')) {
         let record = text(record);
         let parts: Vec<&str> = record[1..].split(' ').collect();
@@ -229,15 +230,15 @@ fn parse_files(raw: &[u8], truncated: bool) -> Vec<FileChange> {
             Some(b'U') => ChangeKind::Conflicted,
             _ => ChangeKind::Modified,
         };
-        let first = fields.next().map(text).unwrap_or_default();
+        let first = fields.next().unwrap_or_default();
         let (path, orig_path) = match kind {
             ChangeKind::Renamed | ChangeKind::Copied => {
-                (fields.next().map(text).unwrap_or_default(), Some(first))
+                (fields.next().unwrap_or_default(), Some(text(first)))
             }
             _ => (first, None),
         };
-        files.push(FileChange {
-            path,
+        let change = FileChange {
+            path: text(path),
             orig_path,
             kind,
             additions: None,
@@ -246,23 +247,24 @@ fn parse_files(raw: &[u8], truncated: bool) -> Vec<FileChange> {
             submodule: old_mode == "160000" || new_mode == "160000",
             selectable: true,
             edited_later: false,
-        });
+        };
+        files.push((path, change));
     }
     // The counts of a conflicted file, which is listed twice, are those of the second entry.
-    let counts: HashMap<String, (String, String)> = std::iter::from_fn(|| {
-        let line = text(fields.next().filter(|line| !line.is_empty())?);
-        let mut parts = line.splitn(3, '\t').map(str::to_owned);
-        let (added, removed) = (parts.next()?, parts.next()?);
-        let path = match parts.next()?.as_str() {
+    let counts: HashMap<&[u8], (String, String)> = std::iter::from_fn(|| {
+        let line = fields.next().filter(|line| !line.is_empty())?;
+        let mut parts = line.splitn(3, |byte| *byte == b'\t');
+        let (added, removed) = (text(parts.next()?), text(parts.next()?));
+        let path = match parts.next()? {
             // The two paths of a rename follow as fields of their own.
-            "" => fields.nth(1).map(text)?,
-            path => path.to_owned(),
+            [] => fields.nth(1)?,
+            path => path,
         };
         Some((path, (added, removed)))
     })
     .collect();
-    for file in &mut files {
-        let Some((added, removed)) = counts.get(&file.path) else {
+    for (path, file) in &mut files {
+        let Some((added, removed)) = counts.get(path) else {
             // Left out where only spaces changed and those do not count.
             let none = (!truncated).then_some(0);
             (file.additions, file.deletions) = (none, none);
@@ -272,7 +274,7 @@ fn parse_files(raw: &[u8], truncated: bool) -> Vec<FileChange> {
         file.additions = added.parse().ok();
         file.deletions = removed.parse().ok();
     }
-    merge_conflicts(files)
+    merge_conflicts(files.into_iter().map(|(_, file)| file).collect())
 }
 
 /// Git lists a conflicted file once as such and once with its lines; keep one entry.
@@ -786,10 +788,15 @@ mod tests {
             .map(|file| (file.binary, file.additions, file.deletions))
             .collect();
         assert_eq!(counted, [(true, None, None), (false, Some(3), Some(2))]);
+        // Names that are the same only as text keep their own counts.
+        let raw = b":1 1 1 2 M\0\xfe\0:1 1 1 2 M\0\xff\x001\t0\t\xfe\0-\t-\t\xff\0";
+        let files = parse_files(raw, false);
+        assert_eq!((files[0].additions, files[1].binary), (Some(1), true));
         // Without counts nothing but spaces changed, unless the end is missing.
-        let zero = parse_files(raw.concat().as_bytes(), false);
+        let raw = ":1 1 1 2 M\0b.bin\0:1 1 1 2 M\0c.txt\0";
+        let zero = parse_files(raw.as_bytes(), false);
         assert_eq!(zero[1].additions, Some(0));
-        let unknown = parse_files(raw.concat().as_bytes(), true);
+        let unknown = parse_files(raw.as_bytes(), true);
         assert_eq!((unknown[1].additions, unknown[1].deletions), (None, None));
     }
 }
