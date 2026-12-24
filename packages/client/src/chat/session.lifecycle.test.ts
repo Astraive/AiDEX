@@ -713,29 +713,34 @@ describe("following", () => {
   });
 
   it("goes on with a run that is resumed while it is read as interrupted", async () => {
-    const { daemon, script } = openDaemon();
-    let resume = async () => {};
-    const registry = createChatRegistry({
-      ...daemon,
-      call: async (method, params) => {
-        const answer = structuredClone(await daemon.call(method, params));
-        if (method === "conversation.get") await resume();
-        return answer;
-      },
-    });
-    const { session, run } = await sent({ registry });
-    script.finish(run, { status: "interrupted" });
-    resume = async () => {
-      resume = async () => {};
-      await daemon.call("run.resume", { id: run });
-    };
-    await session.load();
-    await settle();
-    assert.notEqual(session.chat.status, "ready");
-    assert.equal(session.chat.lastMessage?.metadata?.run?.status, "running");
-    script.finish(run, { reply: "Here it is." });
-    await until(() => session.chat.status === "ready");
-    assert.equal(textOf(session.chat.lastMessage), "Here it is.");
+    // Whether an event told that it was interrupted, or only what is saved.
+    for (const isTold of [false, true]) {
+      const { daemon, script, emit } = openDaemon();
+      let resume = async () => {};
+      const registry = createChatRegistry({
+        ...daemon,
+        call: async (method, params) => {
+          const answer = structuredClone(await daemon.call(method, params));
+          if (method === "conversation.get") await resume();
+          return answer;
+        },
+      });
+      const { session, run } = await sent({ registry });
+      script.finish(run, { status: "interrupted" });
+      resume = async () => {
+        resume = async () => {};
+        await daemon.call("run.resume", { id: run });
+      };
+      const data = { run_id: run, reason: "the daemon stopped" };
+      if (isTold) emit("session_CHAT", { type: "run.interrupted", data });
+      else await session.load();
+      await settle();
+      assert.notEqual(session.chat.status, "ready");
+      assert.equal(session.chat.lastMessage?.metadata?.run?.status, "running");
+      script.finish(run, { reply: "Here it is." });
+      await until(() => session.chat.status === "ready");
+      assert.equal(textOf(session.chat.lastMessage), "Here it is.");
+    }
   });
 
   it("keeps what was heard just before the connection was lost", async () => {

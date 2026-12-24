@@ -178,6 +178,7 @@ export class RunFollower implements Follower {
           // What a run writes after a call is shown after it, so that call has to be read first.
           if (read && EPHEMERAL_EVENTS.has(this.#queue[0].event.type)) break;
           const effect = model.apply(this.#queue.shift() as EventEnvelope);
+          if (effect.starts && this.#end === "interrupted") this.#end = undefined;
           this.#end ??= effect.end;
           if (!effect.read) continue;
           read = true;

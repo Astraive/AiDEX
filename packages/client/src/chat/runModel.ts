@@ -31,8 +31,11 @@ export const isRoot = ({ parent_run_id }: Run): boolean => parent_run_id === nul
 export const activeOf = ({ runs }: Pick<SessionDetail, "runs">): Run | undefined =>
   runs.findLast((run) => isRoot(run) && isActive(run));
 
-/** What an event asks of the follower: to read the conversation, and then to end the answer. */
-export type Effect = { read?: true; end?: RunEnd };
+/**
+ * What an event asks of the follower: to read the conversation, and then to end the answer.
+ * `starts`: the run works, so an interruption that was told of before is over.
+ */
+export type Effect = { read?: true; end?: RunEnd; starts?: true };
 
 /** Something only events tell, at the place it came: after some text and some saved calls. */
 type Mark = { place: Place; calls: number; tools: number } & (
@@ -301,7 +304,8 @@ export class RunModel {
         return this.#follow(call_id, stored_call_id, { [part]: { text, truncated } });
       }
       case "task.started":
-        return isOurs(event.data.task_id) && this.#run.status === "running" ? {} : { read: true };
+        if (!isOurs(event.data.task_id)) return { read: true };
+        return this.#run.status === "running" ? { starts: true } : { starts: true, read: true };
       case "task.completed":
         return isOurs(event.data.task_id) ? { read: true, end: "completed" } : { read: true };
       case "task.failed":
