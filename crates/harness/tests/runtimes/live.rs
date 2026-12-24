@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 
 enum Say {
     Event(RuntimeEvent),
+    /// The turn waits for a decision.
+    Ask,
     /// The turn ends with this reply, or with an error.
     End(Result<&'static str, &'static str>),
 }
@@ -69,7 +71,11 @@ impl LiveRuntimeSession for Session {
         cancel: &CancelToken,
     ) -> Result<RuntimeResponse, RuntimeError> {
         self.requests.lock().unwrap().push(request.clone());
-        let reference = session_started(request, on);
+        let reference = if request.operation == RuntimeOperation::Approval {
+            branch_reference(request)
+        } else {
+            session_started(request, on)
+        };
         self.running.store(1, Ordering::SeqCst);
         let ended = loop {
             if cancel.is_stopped() {
@@ -84,6 +90,10 @@ impl LiveRuntimeSession for Session {
                 Some(Say::Event(event)) => {
                     assert_eq!(on(event), RuntimeControl::Continue);
                     say.pop_front();
+                }
+                Some(Say::Ask) => {
+                    say.pop_front();
+                    break ask(on, "ask", json!({"path": "a.txt"}), &reference);
                 }
                 Some(Say::End(end)) => {
                     let ended = end.map_err(refusal);
@@ -292,12 +302,71 @@ fn a_message_reaches_the_running_turn_once_and_splits_its_reply() {
     assert_eq!(requests[1].operation, RuntimeOperation::Resume);
 }
 #[test]
+fn a_message_waits_visibly_while_the_run_waits_for_a_decision() {
+    let c = Conversation::new();
+    let run = c.begin("begin");
+    c.session.report(RuntimeEvent::Queue {
+        steering: vec![],
+        queued: vec!["earlier".into()],
+    });
+    c.session.say(Say::Ask);
+    wait_for(&c.engine, &run.id, RunStatus::WaitingApproval);
+    c.events.take();
+    c.deliver("now", Delivery::Steer, "c1").unwrap();
+    c.deliver("later", Delivery::Queue, "c2").unwrap();
+    let state = c.state();
+    assert_eq!(state.steering, ["now"]);
+    assert_eq!(state.queued, ["earlier", "later"]);
+    let told = c.events.take().pop().map(|envelope| envelope.event);
+    let Some(EventKind::AgentQueue {
+        steering, queued, ..
+    }) = told
+    else {
+        panic!("{told:?}");
+    };
+    assert_eq!((steering, queued), (state.steering, state.queued));
+
+    let approval = c.engine.approvals(Some(&run.id)).unwrap().remove(0);
+    c.engine
+        .respond(&approval.id, &approval.fingerprint, true, "decide")
+        .unwrap();
+    until("no turn", || c.session.running.load(Ordering::SeqCst) == 1);
+    assert_eq!(c.state().queued, ["earlier", "later"]);
+    c.end(&run, "done");
+}
+#[test]
+fn only_so_much_waits_for_one_turn() {
+    let c = Conversation::new();
+    let run = c.begin("begin");
+    let wait = |queued: Vec<String>| {
+        c.session.report(RuntimeEvent::Queue {
+            steering: vec![],
+            queued,
+        });
+    };
+    let late = |command: &str| c.deliver("one more", Delivery::Queue, command);
+    wait(vec!["text".into(); 50]);
+    assert_eq!(code(late("c1")), "runtime_busy");
+    // As JSON this is twice as long.
+    wait(vec!["\n".repeat(330 * 1024)]);
+    assert_eq!(code(late("c2")), "runtime_busy");
+    wait(vec!["text".into(); 49]);
+    late("c1").unwrap();
+    let long = "x".repeat(256 * 1024 + 1);
+    let refused = c.deliver(&long, Delivery::Queue, "c3");
+    assert_eq!(code(refused), "invalid_request");
+    c.end(&run, "done");
+}
+#[test]
 fn an_interrupted_turn_keeps_its_text_and_its_session() {
     let c = Conversation::new();
-    assert_eq!(code(c.engine.interrupt(&c.id)), "no_running_turn");
+    let interrupt = |run: Option<&str>| c.engine.interrupt(&c.id, run);
+    assert_eq!(code(interrupt(None)), "no_running_turn");
     let run = c.begin("begin");
     c.session.text("half");
-    let (ended, left) = c.engine.interrupt(&c.id).unwrap();
+    // A client that is late does not stop another run than the one it means.
+    assert_eq!(code(interrupt(Some("run_earlier"))), "no_running_turn");
+    let (ended, left) = interrupt(Some(&run.id)).unwrap();
     assert_eq!(
         (ended.id.as_str(), ended.status),
         (run.id.as_str(), RunStatus::Cancelled)
@@ -420,7 +489,7 @@ fn only_a_conversation_with_an_open_session_can_be_steered() {
     let refuses = |engine: &NativeEngine| {
         for result in [
             engine.deliver(&id, "text", Delivery::Steer, "c1").map(drop),
-            engine.interrupt(&id).map(drop),
+            engine.interrupt(&id, None).map(drop),
             engine
                 .answer(&id, "q", &RuntimeReply::Cancelled {})
                 .map(drop),

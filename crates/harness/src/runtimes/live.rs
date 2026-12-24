@@ -20,6 +20,8 @@ use std::{
 
 /// Most messages of the user that wait for one turn.
 const WAITING: usize = 50;
+/// Most bytes of them as JSON, all together: a client gets them in one answer.
+const WAITING_BYTES: usize = 640 * 1024;
 /// Most bytes of such a message, as for one that starts a turn.
 const MESSAGE_BYTES: usize = 256 * 1024;
 /// How long to wait for a turn that has just started to have its session, and
@@ -36,6 +38,14 @@ pub(crate) struct TurnState {
     /// The commands that gave the turn a message: the message's digest, and
     /// whether the runtime has it.
     commands: HashMap<String, (String, bool)>,
+}
+impl TurnState {
+    /// Whether `text` can wait too.
+    fn takes(&self, text: &str) -> bool {
+        let waiting = || self.steering.iter().chain(&self.queued);
+        let bytes = waiting().map(|text| wire_bytes(text)).sum::<usize>();
+        waiting().count() < WAITING && bytes.saturating_add(wire_bytes(text)) <= WAITING_BYTES
+    }
 }
 /// The questions of one request that nobody answered yet.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,11 +85,15 @@ fn failure(code: &str, message: &str) -> RuntimeError {
 fn no_turn() -> RuntimeError {
     failure(NO_RUNNING_TURN, "This conversation has no running turn")
 }
+/// The bytes `text` takes in an answer.
+fn wire_bytes(text: &str) -> usize {
+    serde_json::to_string(text).map_or(usize::MAX, |json| json.len())
+}
 /// An error of the store, whose text can be private to the daemon.
 fn store_failure(error: String) -> RuntimeError {
     if error.contains("vault is locked") {
         failure("vault_locked", "Unlock the vault first")
-    } else if error.contains("not found") {
+    } else if error.contains("not found") || error.contains("Query returned no rows") {
         failure("not_found", "This conversation does not exist")
     } else {
         failure("state_unavailable", "The conversation could not be read")
@@ -263,8 +277,12 @@ impl NativeEngine {
             status,
             questions: vec![],
         };
+        self.report(session, run, &event);
+    }
+    /// Tell clients a live detail the runtime does not report itself.
+    fn report(&self, session: &str, run: &str, event: &RuntimeEvent) {
         if let Ok(run) = EntityId::new(run)
-            && let Ok(Some(event)) = live_detail(&run, &event)
+            && let Ok(Some(event)) = live_detail(&run, event)
         {
             self.emit(session, event);
         }
@@ -340,7 +358,7 @@ impl NativeEngine {
                 "conflict",
                 "The command id was used for another message",
             )),
-            None if turn.steering.len() + turn.queued.len() >= WAITING => Err(failure(
+            None if !turn.takes(text) => Err(failure(
                 "runtime_busy",
                 "Too many messages wait for this turn",
             )),
@@ -356,23 +374,49 @@ impl NativeEngine {
             Delivery::Steer => open.steer(text),
             Delivery::Queue => open.queue(text),
         };
-        self.with_turn(&run.id, |turn| match &delivered {
-            Ok(()) => {
+        let shown = {
+            let mut live = relock(&self.live);
+            live.get_mut(&run.id).and_then(|live| {
+                let turn = &mut live.turn;
+                if delivered.is_err() {
+                    turn.commands.remove(command);
+                    return None;
+                }
                 if let Some((_, delivered)) = turn.commands.get_mut(command) {
                     *delivered = true;
                 }
-            }
-            Err(_) => {
-                turn.commands.remove(command);
-            }
-        });
+                // Nothing reads what the runtime says while the run waits for
+                // a decision, so clients learn here that the message waits too.
+                (!live.executing).then(|| {
+                    match delivery {
+                        Delivery::Steer => turn.steering.push(text.into()),
+                        Delivery::Queue => turn.queued.push(text.into()),
+                    }
+                    RuntimeEvent::Queue {
+                        steering: turn.steering.clone(),
+                        queued: turn.queued.clone(),
+                    }
+                })
+            })
+        };
+        if let Some(event) = shown {
+            self.report(session, &run.id, &event);
+        }
         delivered.map(|()| run)
     }
-    /// End the running turn and keep the session. Returns the run as it ended
-    /// and the messages it did not take up.
-    pub fn interrupt(&self, session: &str) -> Result<(Run, Vec<String>), RuntimeError> {
+    /// End the running turn, but only that of `run` when one is named, and keep
+    /// the session. Returns the run as it ended and the messages it did not take
+    /// up.
+    pub fn interrupt(
+        &self,
+        session: &str,
+        run: Option<&str>,
+    ) -> Result<(Run, Vec<String>), RuntimeError> {
         self.live_conversation(session)?;
-        let run = self.active_run(session)?.ok_or_else(no_turn)?;
+        let active = self.active_run(session)?;
+        let run = active
+            .filter(|active| run.is_none_or(|run| run == active.id))
+            .ok_or_else(no_turn)?;
         let left = match self.turn_session(&run.id) {
             Ok(open) => match open.interrupt() {
                 Ok(left) => left,
@@ -475,6 +519,10 @@ impl NativeEngine {
                 Ok(())
             })
             .map_err(store_failure)
+    }
+    /// Refuse a conversation whose runtime keeps no session open.
+    pub fn has_live_runtime(&self, session: &str) -> Result<(), RuntimeError> {
+        self.live_conversation(session).map(drop)
     }
     /// The configuration of a conversation whose runtime keeps a session open.
     fn live_conversation(&self, session: &str) -> Result<SessionConfig, RuntimeError> {
