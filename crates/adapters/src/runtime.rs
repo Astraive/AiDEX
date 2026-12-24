@@ -12,8 +12,8 @@ use aidex_auth::AuthService;
 use aidex_core::CancelToken;
 use aidex_native_sessions::*;
 use aidex_sandbox::{
-    CommandSpec, ManagedProcess, Mount, NetworkMode, ResourceLimits, Sandbox, SandboxLevel,
-    SandboxRequest,
+    CommandSpec, KillReason, ManagedProcess, Mount, NetworkMode, ResourceLimits, Sandbox,
+    SandboxLevel, SandboxRequest, StopReason,
 };
 use serde_json::{Value, json};
 use std::{
@@ -38,6 +38,9 @@ const CREDENTIAL_POLL: Duration = Duration::from_millis(250);
 fn probe_limit(driver: Driver) -> Duration {
     Duration::from_secs(if driver == Driver::Omp { 45 } else { 15 })
 }
+/// The gate closed while a launch ran or waited.
+const PAUSED: &str =
+    "External runtimes were paused: offline mode, a locked vault or an emergency stop";
 /// Ends a reply whose background work went silent and was stopped.
 const STOPPED_WORK: &str =
     "Work was still running in the background. It sent nothing for too long, so AiDEX stopped it.";
@@ -336,6 +339,8 @@ pub struct ExternalRuntime {
     network: NetworkGate,
     /// How long a launch may stay silent.
     idle_limit: Duration,
+    /// The OMP that came with AiDEX, if the embedder knows of one.
+    pub(crate) bundle: Option<Arc<dyn omp::BundledOmp>>,
     live: Arc<Parked>,
 }
 /// Digest of what decides a runtime's credential: its driver, managed
@@ -387,6 +392,7 @@ impl ExternalRuntime {
             sandbox,
             network,
             idle_limit,
+            bundle: None,
             live: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
@@ -452,6 +458,22 @@ impl ExternalRuntime {
                 "Runtime account or authentication changed since this runtime was loaded; reload runtimes and try again",
             )),
             None => Err(error("not_found", "Runtime configuration was removed")),
+        }
+    }
+    /// The program to start. The OMP that came with AiDEX is refused when it
+    /// is not what AiDEX came with any more.
+    fn program(&self) -> Result<PathBuf, RuntimeError> {
+        let bundle = self.bundle.as_deref();
+        let found = executable(&self.config, self.state.root.parent().unwrap(), bundle);
+        match (found, bundle) {
+            (Some((_, omp::ExecutableSource::Bundle)), Some(bundle)) => {
+                bundle.check().map(|omp| omp.program)
+            }
+            (Some((program, _)), _) => Ok(program),
+            (None, _) => Err(error(
+                "runtime_missing",
+                missing_omp(&self.config.executable),
+            )),
         }
     }
     /// Pi has no native restore: its home is never snapshotted and its
@@ -629,6 +651,7 @@ impl ExternalRuntime {
             return Err(error("cancelled", "Runtime cancelled"));
         }
         self.current()?;
+        let executable = self.program()?;
         let resume = r.operation == RuntimeOperation::Resume;
         // A binding that changed is a refusal to resume; for a new launch it is
         // an ordinary account change.
@@ -901,9 +924,6 @@ impl ExternalRuntime {
                 "Requested runtime process controls are unavailable on this host",
             )
         })?;
-        let executable = executable(&self.config, self.state.root.parent().unwrap())
-            .ok_or_else(|| error("launch_failed", "OMP was not found on this computer"))?
-            .0;
         // The credential the process receives is the one the reference binds.
         evidence
             .credential_binding
@@ -961,20 +981,8 @@ impl ExternalRuntime {
             watch(process, parked, run_id, cancel, network, idle, credential);
         });
         if let Err(e) = self.start_turn(&mut live, r, cancel, begin, on_event) {
+            let e = self.named_stop(&live, cancel, e);
             abandon(&mut live);
-            // A session that could not be reopened because the launch was
-            // stopped is a stop, not a refusal to resume.
-            if e.code == "resume_unavailable" {
-                if cancel.is_stopped() {
-                    return Err(error("cancelled", "Runtime cancelled"));
-                }
-                if !(self.network)() {
-                    return Err(error(
-                        "offline_refused",
-                        "External runtimes were paused: offline mode, a locked vault or an emergency stop",
-                    ));
-                }
-            }
             return Err(e);
         }
         Ok(live)
@@ -1141,10 +1149,45 @@ impl ExternalRuntime {
             }
             Ok(response) => Ok(response),
             Err(e) => {
+                let e = self.named_stop(&live, cancel, e);
                 abandon(&mut live);
                 Err(e)
             }
         }
+    }
+    /// A launch that AiDEX stopped fails with what its end looks like from
+    /// here: a closed process, or a session that could not be reopened. Say
+    /// that it was stopped, and by what.
+    fn named_stop(&self, live: &Live, cancel: &CancelToken, e: RuntimeError) -> RuntimeError {
+        if !matches!(e.code.as_str(), "process_closed" | "resume_unavailable") {
+            return e;
+        }
+        if cancel.is_stopped() {
+            return error("cancelled", "Runtime cancelled");
+        }
+        // A session that could not be reopened may have told AiDEX so while its
+        // process still runs.
+        let killed_by = || {
+            let ended = live.transport.process.wait_timeout(Duration::from_secs(1));
+            ended.ok().flatten()?.killed_by
+        };
+        let stop = match (e.code == "process_closed").then(killed_by).flatten() {
+            Some(KillReason::Stopped(StopReason::EmergencyStop)) => {
+                "An emergency stop ended the external runtime"
+            }
+            Some(KillReason::Stopped(StopReason::DaemonShutdown)) => {
+                "The external runtime was stopped because AiDEX is closing"
+            }
+            Some(KillReason::Stopped(StopReason::DriveRemoved)) => {
+                "The external runtime was stopped because the drive was removed"
+            }
+            // The watcher stops a launch whose gate closed, which may be open
+            // again by now.
+            Some(KillReason::Requested) => PAUSED,
+            _ if !(self.network)() => PAUSED,
+            _ => return e,
+        };
+        error("offline_refused", stop)
     }
     fn turn(
         &self,
@@ -1156,10 +1199,7 @@ impl ExternalRuntime {
         loop {
             if !(self.network)() {
                 live.transport.stop();
-                return Err(error(
-                    "offline_refused",
-                    "External runtimes were paused: offline mode, a locked vault or an emergency stop",
-                ));
+                return Err(error("offline_refused", PAUSED));
             }
             let v = match live.protocol.next(&mut live.transport, cancel) {
                 // The reply is complete; what went silent is work the vendor
@@ -1333,6 +1373,11 @@ impl ExternalRuntime {
         &self,
         r: &RuntimeRequest,
     ) -> Result<Vec<crate::RuntimeModel>, RuntimeError> {
+        // Checked before the time starts: the first check reads the whole
+        // program, which takes a while on a slow drive.
+        if (self.network)() {
+            self.program()?;
+        }
         // Start no turn: protocol initialization and model/list cannot invoke model tools.
         let cancel = CancelToken::new().with_timeout(probe_limit(self.config.driver));
         let mut probe = r.clone();
@@ -1353,12 +1398,22 @@ impl ExternalRuntime {
 pub(crate) fn executable(
     config: &RuntimeConfig,
     drive: &Path,
+    bundle: Option<&dyn omp::BundledOmp>,
 ) -> Option<(PathBuf, omp::ExecutableSource)> {
     if config.driver == Driver::Omp {
-        return omp::resolve(&config.executable, drive, |name| std::env::var_os(name));
+        let variable = |name: &str| std::env::var_os(name);
+        return omp::find_omp(&config.executable, drive, variable, bundle);
     }
     let named = drive.join(&config.executable);
     Some((named, omp::ExecutableSource::Configured))
+}
+/// What to do about an OMP that was not found.
+pub(crate) fn missing_omp(executable: &str) -> &'static str {
+    if executable == omp::BUNDLED_OMP {
+        "This copy of AiDEX came without OMP. Install OMP on this computer and enter omp as the program, or use a copy of AiDEX that has it."
+    } else {
+        "OMP was not found on this computer. Install it, or enter where it is."
+    }
 }
 fn is_approval_request(v: &Value) -> bool {
     v.get("id").is_some()
@@ -1482,10 +1537,7 @@ impl RuntimeExecutor for ExternalRuntime {
                 return Err(if open {
                     error("approval_expired", "Native approval process has ended")
                 } else {
-                    error(
-                        "offline_refused",
-                        "External runtimes were paused: offline mode, a locked vault or an emergency stop",
-                    )
+                    error("offline_refused", PAUSED)
                 });
             }
             // The decision continues under the credential the request was made with.

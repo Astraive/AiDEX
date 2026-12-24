@@ -48,6 +48,8 @@ pub enum RuntimeAuth {
 pub struct RuntimeConfig {
     pub id: String,
     pub driver: Driver,
+    /// OMP may leave it out, and then gets the one that came with AiDEX.
+    #[serde(default)]
     pub executable: String,
     #[serde(default)]
     pub argv: Vec<String>,
@@ -82,6 +84,15 @@ pub struct RuntimeHealth {
     pub status: String,
     /// Where the program was found; `None` when it was looked for in vain.
     pub executable_source: Option<crate::ExecutableSource>,
+    /// The version OMP says it is. `None` for every other driver, and for an
+    /// OMP that was not started to ask it.
+    pub version: Option<String>,
+    /// Whether AiDEX is tested with that version. Any other one runs too.
+    pub compatibility: Option<crate::OmpCompatibility>,
+    /// The version of OMP that AiDEX is tested with.
+    pub tested_version: Option<String>,
+    /// Why the program is not started, in words for a person.
+    pub problem: Option<String>,
     pub limitations: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

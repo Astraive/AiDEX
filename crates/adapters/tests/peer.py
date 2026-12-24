@@ -33,6 +33,9 @@ if driver in ('claude_code','cursor'):
     send({'type':'assistant','message':{'content':[{'type':'text','text':'hello'}]}})
     send({'type':'result','subtype':'success','result':'hello','session_id':'native-session'})
     sys.exit(0)
+if driver=='omp' and sys.argv[3:]==['--version']:
+    print('omp/19.0.0' if scenario=='newer' else 'omp/18.8.7')
+    sys.exit(0)
 if driver=='omp':
     # The start of a real OMP 18.8.7 session, recorded and shortened: what it
     # says unasked, then how it answers each command.
