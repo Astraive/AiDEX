@@ -335,8 +335,8 @@ struct Job {
     seen: Mutex<InstallJob>,
     ended: Condvar,
     cancel: CancelToken,
-    /// Its receipt; `None` if the drive could not take one.
-    receipt: Option<PathBuf>,
+    /// Its receipt, and the drive it is on; `None` if the drive could not take one.
+    receipt: Option<(Presence, PathBuf)>,
 }
 
 impl Job {
@@ -360,11 +360,8 @@ impl Job {
 
     fn end(&self, result: Result<Installed, UpdateError>) {
         let mut job = self.seen().clone();
-        // Another drive may be where this one was, and a crash writes nothing either.
-        let silent = matches!(
-            result,
-            Err(UpdateError::DriveRemoved | UpdateError::Interrupted(_))
-        );
+        // A crash writes nothing.
+        let silent = matches!(result, Err(UpdateError::Interrupted(_)));
         match result {
             Ok(report) => {
                 job.state = JobState::Completed;
@@ -387,9 +384,11 @@ impl Job {
         self.ended.notify_all();
     }
 
-    /// Best effort: the outcome of an install does not depend on its receipt.
+    /// Best effort: the outcome of an install does not depend on its receipt. If the drive
+    /// is gone, another one may be in its place.
     fn keep_receipt(&self, job: &InstallJob) {
-        if let Some(path) = &self.receipt
+        if let Some((presence, path)) = &self.receipt
+            && presence.require().is_ok()
             && let Ok(bytes) = serde_json::to_vec_pretty(&Receipt::of(job))
         {
             let _ = write_atomic(path, &bytes);
@@ -465,6 +464,7 @@ impl InstallJobs {
                 });
             }
         }
+        let presence = Presence::of(&paths)?;
         let receipts = paths.runtime_state().join(RECEIPTS_DIR);
         let job = Arc::new(Job {
             seen: Mutex::new(seen.clone()),
@@ -473,7 +473,7 @@ impl InstallJobs {
             receipt: paths
                 .ensure_dir(&receipts)
                 .ok()
-                .map(|dir| dir.join(format!("{}.json", seen.id))),
+                .map(|dir| (presence, dir.join(format!("{}.json", seen.id)))),
         });
         job.keep_receipt(&seen);
         let worker = Arc::clone(&job);
@@ -492,7 +492,7 @@ impl InstallJobs {
                 }));
             })
             .map_err(|error| {
-                if let Some(path) = &job.receipt {
+                if let Some((_, path)) = &job.receipt {
                     let _ = fs::remove_file(path);
                 }
                 UpdateError::io("cannot start the installation", error)

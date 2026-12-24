@@ -60,7 +60,7 @@ impl Updater {
             .map_err(|error| presence.explain(error, small))?;
         self.ensure_no_pending()?;
         let result = self
-            .run_rollback(&id, options, hook)
+            .run_rollback(&id, options, hook, &presence)
             .map_err(|error| presence.explain(error, small));
         match &result {
             Err(UpdateError::Interrupted(_)) => lock.abandon(),
@@ -75,6 +75,7 @@ impl Updater {
         id: &EntityId,
         options: &RollbackOptions,
         hook: Hook<'_>,
+        presence: &Presence,
     ) -> Result<RollbackReport, UpdateError> {
         let not_installed = || UpdateError::NotInstalled {
             target: self.target,
@@ -121,7 +122,7 @@ impl Updater {
             op.write_pointer(&pointer, &self.pointer_file())
         })();
         if let Err(error) = switched {
-            if !matches!(error, UpdateError::Interrupted(_)) {
+            if !matches!(error, UpdateError::Interrupted(_)) && presence.require().is_ok() {
                 // The pointer was not replaced; close the journal.
                 let _ = op.finish(JournalState::Aborted, format!("rollback refused: {error}"));
             }

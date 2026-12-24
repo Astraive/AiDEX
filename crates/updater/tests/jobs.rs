@@ -850,6 +850,34 @@ fn a_drive_that_is_gone_ends_the_job_and_the_next_one_continues() {
     }
 }
 
+#[test]
+fn a_cancel_writes_nothing_where_an_unplugged_drive_was() {
+    for checkpoint in &Checkpoint::APPLY[..5] {
+        let context = checkpoint.as_str();
+        let fixture = Fixture::new();
+        fixture.install("0.1.0");
+        let v2 = UpdateSource::LocalFile(fixture.package("v2", &Spec::new("0.2.0")));
+        let stepped = Stepped::new(&fixture);
+        let id = stepped.jobs.start(v2.clone(), fixture.root()).unwrap().id;
+        stepped.until(*checkpoint);
+        assert!(stepped.jobs.cancel(&id), "{context}");
+        // As above: without its manifest, the folder stands for the empty mount point.
+        let manifest = fixture.root().join(aidex_drive::MANIFEST_FILE_NAME);
+        let content = fs::read(&manifest).unwrap();
+        fs::remove_file(&manifest).unwrap();
+        let before = fixture.tree();
+        let ended = stepped.finish(&id);
+        assert_eq!(ended.state, JobState::Cancelled, "{context}: {ended:?}");
+        assert_eq!(fixture.tree(), before, "{context}");
+
+        fs::write(&manifest, content).unwrap();
+        assert_eq!(fixture.active_version().as_deref(), Some("0.1.0"));
+        let again = run(&jobs(&fixture), &v2, fixture.root());
+        assert_eq!(again.state, JobState::Completed, "{context}: {again:?}");
+        assert!(fixture.staging_entries().is_empty(), "{context}");
+    }
+}
+
 /// Without rights to write, whoever runs the tests.
 #[cfg(unix)]
 #[test]

@@ -222,12 +222,21 @@ impl Updater {
                 lock.abandon();
                 Err(UpdateError::Interrupted(checkpoint))
             }
-            // Nothing may be written where the drive was. What is on it is recovered when
-            // it is back.
-            Err(UpdateError::DriveRemoved) => {
-                let stage = op.journal.state.as_str();
-                self.emit_failed(Some(&id), stage, &UpdateError::DriveRemoved);
-                Err(UpdateError::DriveRemoved)
+            // Nothing may be written or removed where the drive was, also after a cancel.
+            // What is on it is recovered when it is back.
+            Err(error)
+                if matches!(error, UpdateError::DriveRemoved)
+                    || attempt.presence.require().is_err() =>
+            {
+                lock.abandon();
+                // Whoever cancelled was told that this ends as cancelled.
+                let error = if watch.cancel.is_cancelled() {
+                    UpdateError::Cancelled
+                } else {
+                    UpdateError::DriveRemoved
+                };
+                self.emit_failed(Some(&id), op.journal.state.as_str(), &error);
+                Err(error)
             }
             Err(mut error) => {
                 let stage = op.journal.state.as_str();
@@ -359,6 +368,7 @@ impl Updater {
             op.finish(
                 JournalState::Aborted,
                 format!("{} is already active and intact", manifest.version),
+            attempt.presence.require()?;
             )?;
             return Ok(ApplyReport {
                 update_id: id,

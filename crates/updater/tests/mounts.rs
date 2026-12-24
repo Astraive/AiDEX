@@ -1,7 +1,8 @@
 //! Jobs on drives that fill up, are read-only, or are unplugged, as the system reports it.
 //!
 //! These tests mount small file systems, which takes an administrator's rights; without
-//! them they say so and end. `jobs.rs` tests the same errors without a mount.
+//! them they say so and end, or fail if `AIDEX_TEST_MOUNTS` is set, as it is in CI.
+//! `jobs.rs` tests the same errors without a mount.
 
 #![cfg(target_os = "linux")]
 
@@ -13,16 +14,17 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use aidex_updater::{
     Checkpoint, UpdateSource,
-    jobs::{InstallJob, InstallJobs, JobErrorCode, JobState},
+    jobs::{InstallJob, JobErrorCode, JobState},
 };
-use common::{Fixture, Spec};
+use common::{
+    Fixture, Spec,
+    jobs::{Stepped, jobs, run},
+};
 
-const PATIENCE: Duration = Duration::from_secs(120);
 /// Larger than what a full drive is left with below, smaller than the reserve.
 const PAYLOAD: usize = 6 << 20;
 
@@ -34,21 +36,35 @@ fn mount(args: &[&str], at: &Path) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-/// A file system in memory that is mounted while this lives.
+/// A test ends early without what it needs, but not where that must be there.
+fn not_tested(reason: &str) {
+    assert!(
+        std::env::var_os("AIDEX_TEST_MOUNTS").is_none(),
+        "not tested: {reason}"
+    );
+    eprintln!("not tested: {reason}");
+}
+
+/// A file system that is mounted while this lives.
 struct Mounted {
     at: tempfile::TempDir,
 }
 
 impl Mounted {
+    /// A small file system in memory.
     fn new(mebibytes: usize) -> Option<Self> {
+        let size = format!("size={mebibytes}m,mode=0755");
+        Self::with(&["-t", "tmpfs", "-o", &size, "tmpfs"])
+    }
+
+    fn with(args: &[&str]) -> Option<Self> {
         let mounted = Self {
             at: tempfile::tempdir().unwrap(),
         };
-        let size = format!("size={mebibytes}m,mode=0755");
-        if mount(&["-t", "tmpfs", "-o", &size, "tmpfs"], mounted.at.path()) {
+        if mount(args, mounted.at.path()) {
             return Some(mounted);
         }
-        eprintln!("not tested: this user cannot mount a file system");
+        not_tested("this user cannot mount a file system");
         None
     }
 
@@ -66,17 +82,6 @@ impl Drop for Mounted {
 /// Unplug: the path is an empty folder at once, whoever still has files open.
 fn unmount(at: &Path) {
     let _ = Command::new("umount").arg("-l").arg(at).output();
-}
-
-fn jobs(fixture: &Fixture) -> InstallJobs {
-    InstallJobs::new(common::config(fixture.trust()))
-}
-
-fn run(jobs: &InstallJobs, source: &UpdateSource, root: &Path) -> InstallJob {
-    let id = jobs.start(source.clone(), root).unwrap().id;
-    let ended = jobs.wait(&id, PATIENCE).unwrap();
-    assert_ne!(ended.state, JobState::Running, "{ended:?}");
-    ended
 }
 
 /// A drive whose files are in `mounted`, with 0.1.0 installed and 0.2.0 to install.
@@ -227,21 +232,23 @@ fn an_unplugged_drive_ends_the_job_and_nothing_is_written_where_it_was() {
             assert!(mount(&["--bind", stick.to_str().unwrap()], &port));
         }
     };
-    for checkpoint in Checkpoint::APPLY {
+    let cancelled = Checkpoint::APPLY[..5].iter().map(|early| (*early, true));
+    let unplugged = Checkpoint::APPLY.iter().map(|any| (*any, false));
+    for (checkpoint, cancel) in cancelled.chain(unplugged) {
         let context = checkpoint.as_str();
         plug_in();
         let (fixture, v2) = drive_in(&port);
-        let faulty = jobs(&fixture).with_faults({
-            let port = port.clone();
-            move |reached| {
-                if reached == checkpoint {
-                    unmount(&port);
-                }
-                Ok(())
-            }
-        });
-        let job = run(&faulty, &v2, fixture.root());
-        assert_failed(&job, JobErrorCode::DriveRemoved, "drive_removed", context);
+        let stepped = Stepped::new(&fixture);
+        let id = stepped.jobs.start(v2.clone(), fixture.root()).unwrap().id;
+        stepped.until(checkpoint);
+        assert!(!cancel || stepped.jobs.cancel(&id), "{context}");
+        unmount(&port);
+        let job = stepped.finish(&id);
+        if cancel {
+            assert_eq!(job.state, JobState::Cancelled, "{context}: {job:?}");
+        } else {
+            assert_failed(&job, JobErrorCode::DriveRemoved, "drive_removed", context);
+        }
         let left = fs::read_dir(&port).unwrap().count();
         assert_eq!(left, 0, "{context}: written to the empty mount point");
         plug_in();
