@@ -73,7 +73,7 @@ test("the density reaches current and vendored controls", async ({ gallery }) =>
     select: gallery.getByRole("combobox", { name: "Model" }),
     "vendored button": vendoredButton(gallery),
     "vendored input": gallery.getByRole("textbox", { name: "Port" }),
-    "vendored input group": gallery.locator('[data-slot="input-group"]'),
+    "vendored input group": gallery.locator('[data-slot="input-group"]').filter({ has: gallery.getByLabel("Search files") }),
     "vendored select": gallery.getByRole("combobox", { name: "Runtime" }),
     "vendored tabs": gallery.getByRole("tablist", { name: "Panels" }),
   };

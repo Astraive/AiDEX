@@ -1,5 +1,6 @@
 "use client";
 
+import { bindLayer } from "@ui-sdk/core";
 import {
   useEffect,
   useId,
@@ -14,7 +15,8 @@ import {
   type Ref,
   type RefObject,
 } from "react";
-import { isTopLayer, LAYER_ATTRIBUTE, pushLayer, tabbablesIn } from "../primitives/layers";
+import { LAYER_ATTRIBUTE } from "../primitives/openLayers";
+import { tabbablesIn } from "../primitives/tabbable";
 import { TooltipProvider } from "../primitives/Tooltip";
 import { cx } from "../utils/cx";
 import styles from "./AppShell.module.css";
@@ -102,35 +104,22 @@ export function AppShell({
     if (!resizing && dragWidth !== null && dragWidth === baseWidth) setDragWidth(null);
   }, [resizing, dragWidth, baseWidth]);
 
-  // The open overlay is a dismissable layer: popovers opened inside it answer Escape first.
+  // The open overlay is a layer among the popups: Escape reaches it once nothing opened inside it is
+  // left, and only if nothing in it handled the key (e.g. a field clearing itself). Presses outside go
+  // to the scrim.
+  const onSidebarOpenChangeRef = useRef(onSidebarOpenChange);
+  useLayoutEffect(() => {
+    onSidebarOpenChangeRef.current = onSidebarOpenChange;
+  });
   useLayoutEffect(() => {
     const slot = slotRef.current;
     if (!overlayOpen || !slot) return;
-    return pushLayer(slot);
+    return bindLayer(slot, {
+      onDismiss: (reason) => {
+        if (reason === "escape-key") onSidebarOpenChangeRef.current?.(false);
+      },
+    });
   }, [overlayOpen]);
-
-  // Escape closes the overlay only when it was the top layer as the key went down, and nothing inside
-  // handled the key (e.g. a field clearing itself).
-  useEffect(() => {
-    const slot = slotRef.current;
-    if (!overlayOpen || !slot) return;
-    let topAtPress = false;
-    const onCapture = (event: KeyboardEvent) => {
-      topAtPress = event.key === "Escape" && isTopLayer(slot);
-    };
-    const onBubble = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || !topAtPress || event.defaultPrevented) return;
-      topAtPress = false;
-      event.preventDefault();
-      onSidebarOpenChange?.(false);
-    };
-    window.addEventListener("keydown", onCapture, true);
-    window.addEventListener("keydown", onBubble);
-    return () => {
-      window.removeEventListener("keydown", onCapture, true);
-      window.removeEventListener("keydown", onBubble);
-    };
-  }, [overlayOpen, onSidebarOpenChange]);
 
   // The overlay takes focus as it opens.
   useEffect(() => {
@@ -214,7 +203,7 @@ export function AppShell({
             className={styles.sidebar}
             style={slotStyle}
             inert={!open || undefined}
-            {...(overlayOpen ? { [LAYER_ATTRIBUTE]: "" } : {})}
+            {...(overlayOpen ? { [LAYER_ATTRIBUTE]: "", "data-open": "" } : {})}
           >
             {sidebar}
           </div>

@@ -6,7 +6,7 @@ use crate::{
     telemetry::ToolEventSink,
 };
 use aidex_core::{EntityId, WorkspacePath};
-use aidex_events::{EventScope, EventSink, NullEventSink};
+use aidex_events::{Cursor, EventError, EventKind, EventScope, EventSink, NullEventSink};
 use aidex_native_sessions::{PermissionMode, SessionDetail};
 use aidex_policy::{
     EvaluationContext, HostTrust, NetworkMode, PolicySet, PrivacyMode, Profile, ProjectRules,
@@ -103,9 +103,28 @@ fn profile_for(mode: PermissionMode) -> Profile {
         Profile::Balanced
     }
 }
+/// Adds the stored call id to the events the tool registry publishes, which
+/// knows a call only by its event id.
+struct StoredCall {
+    events: Arc<dyn EventSink>,
+    id: String,
+}
+impl EventSink for StoredCall {
+    fn emit(&self, scope: EventScope, mut event: EventKind) -> Result<Cursor, EventError> {
+        if let EventKind::ToolStarted { stored_call_id, .. }
+        | EventKind::ToolCompleted { stored_call_id, .. }
+        | EventKind::ToolFailed { stored_call_id, .. } = &mut event
+        {
+            *stored_call_id = Some(self.id.clone());
+        }
+        self.events.emit(scope, event)
+    }
+}
 pub(crate) struct Prepared {
     pub context: ToolContext,
     pub plan: ToolPlan,
+    /// The call's id in the stored messages, which its events carry too.
+    pub stored_call_id: String,
     pub needs_approval: bool,
     pub before: Vec<(String, Option<String>)>,
     policy_fingerprint: String,
@@ -445,6 +464,7 @@ impl Broker {
         Ok(Prepared {
             context,
             plan,
+            stored_call_id: call.id.clone(),
             needs_approval,
             before,
             policy_fingerprint,
@@ -568,7 +588,10 @@ impl Broker {
         issuer: PermitIssuer,
         events: Arc<dyn EventSink>,
     ) -> Result<ToolOutput, String> {
-        let events: Arc<dyn EventSink> = Arc::new(ToolEventSink::new(events));
+        let events: Arc<dyn EventSink> = Arc::new(ToolEventSink::new(Arc::new(StoredCall {
+            events,
+            id: p.stored_call_id.clone(),
+        })));
         let mut context = p.context.clone();
         context.events = Arc::clone(&events);
         let scope = context.scope();

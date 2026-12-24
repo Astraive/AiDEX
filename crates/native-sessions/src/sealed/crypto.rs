@@ -26,6 +26,7 @@ pub(crate) enum Domain {
     Artifact,
     Attachment,
     SessionMeta,
+    SessionListing,
 }
 
 impl Domain {
@@ -34,6 +35,7 @@ impl Domain {
             Self::Artifact => "artifact",
             Self::Attachment => "attachment",
             Self::SessionMeta => "session-meta",
+            Self::SessionListing => "session-listing",
         }
     }
 

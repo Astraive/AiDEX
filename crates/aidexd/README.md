@@ -67,7 +67,7 @@ handlers without sockets.
    and push `sessions.event` notifications.
 3. **Wire it** — add `pub mod sessions;` and `sessions::register(router, services)?;`
    to `methods/mod.rs`.
-   The modules `automations`, `cleanup`, `conversation_meta`, `remote`,
+   The modules `automations`, `cleanup`, `remote`,
    `runtime_session`, `scm`, `spaces`, `terminal`, `themes`, `usage` and `worktrees`
    are wired already and register nothing yet. State that has to outlive a call
    belongs in `services/<domain>.rs`, reached as `services.domains().<domain>`;

@@ -10,8 +10,8 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { tabbableAfter } from "../../primitives/layers";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../primitives/Menu";
+import { tabbableAfter } from "../../primitives/tabbable";
 import { Tooltip } from "../../primitives/Tooltip";
 import styles from "./ComposerAttachMenu.module.css";
 
@@ -98,7 +98,7 @@ export function ComposerAttachMenu({ open, onOpenChange, anchorRef, trigger, act
     let frame = 0;
     if (edge) {
       frame = requestAnimationFrame(() => {
-        // The first or last action that can run, as a Base UI trigger opens.
+        // The first or last action that can run, as a menu trigger opens.
         const items = popupRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])');
         (edge === "first" ? items?.[0] : items?.[items.length - 1])?.focus();
       });

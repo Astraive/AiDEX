@@ -202,7 +202,7 @@ html[data-keyboard-hints="false"] kbd {
   html[data-reduce-motion="true"] *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
 
@@ -211,7 +211,7 @@ html[data-keyboard-hints="false"] kbd {
     *::before,
     *::after {
       animation-duration: 0.01ms !important;
-      transition-duration: 0.01ms !important;
+      transition-duration: 0s !important;
     }
   }
 }

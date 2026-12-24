@@ -1,14 +1,19 @@
 import { lazy, Suspense, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { Container, Grid, Stack } from "../../src/primitives";
+import { Controls } from "./Controls";
 import { Current } from "./Current";
 import { Data } from "./Data";
+import { Overlays, Shell } from "./Overlays";
 import { Pinned } from "./Pinned";
 import { Settings } from "./Settings";
 import { Vendored } from "./Vendored";
 
-/** Pages for one part of the package, opened by their address, e.g. `/#chat`; the rest share the first one. */
+/** Pages for one part of the package, opened by their address, e.g. `/#controls`; the rest share the first one. */
 const pages: Record<string, ComponentType> = {
+  "#controls": Controls,
+  "#overlays": Overlays,
+  "#shell": Shell,
   "#chat": lazy(() => import("./chat/Chat")),
   "#transcript": lazy(() => import("./chat/Transcript")),
 };
