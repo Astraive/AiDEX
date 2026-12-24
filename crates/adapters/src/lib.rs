@@ -14,6 +14,7 @@ mod transport;
 pub use aidex_native_sessions::RuntimeError;
 pub use catalog::*;
 pub use manager::RuntimeManager;
+pub use omp::{ExecutableSource, TrustItem, TrustKind, TrustState, WorkspaceTrust};
 pub use profiles::{RuntimeAccountStatus, RuntimeLoginStatus};
 pub use runtime::ExternalRuntime;
 pub use state::RUNTIME_STATE_KEY_SECRET;

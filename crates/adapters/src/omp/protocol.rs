@@ -2,11 +2,12 @@
 //! carries its `type` and an `id` its `response` repeats, OMP reports what
 //! happens in frames of its own types, and it asks for input with
 //! `extension_ui_request`, which only an `extension_ui_response` answers.
-use super::chunks::Chunks;
+use super::{chunks::Chunks, launch::argument};
 use crate::{state::error, transport::Transport};
 use aidex_core::CancelToken;
 use aidex_native_sessions::{RuntimeError, RuntimeEvent, RuntimeToolStatus};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 /// The events of a turn AiDEX reads. The others repeat whole messages, and
 /// `agent_end` the whole transcript. A tool's progress is not shown, but it
 /// tells a tool that works from one that hangs.
@@ -20,8 +21,9 @@ const EVENTS: [&str; 4] = [
 #[derive(Default)]
 pub(crate) struct Rpc {
     seq: u64,
-    /// Path of the conversation OMP was started to continue.
-    pub conversation: String,
+    /// The conversation OMP was started to continue, and its id.
+    pub conversation: PathBuf,
+    pub session: String,
     /// Id of the prompt in flight; empty before one is sent.
     prompt: String,
     /// OMP answered the prompt command, so what settles now is this prompt.
@@ -88,7 +90,7 @@ impl Rpc {
         // An OMP that cannot enter the workspace stays in the folder it started
         // in and may report no error. It then refuses this conversation,
         // because it belongs to another folder.
-        let conversation = json!({"sessionPath":self.conversation});
+        let conversation = json!({"sessionPath":argument(&self.conversation)});
         let opened = self.call(t, "switch_session", conversation, cancel)?;
         if opened["cancelled"] != false {
             return Err(error(
@@ -108,7 +110,15 @@ impl Rpc {
             )?;
         }
         let state = self.call(t, "get_state", json!({}), cancel)?;
-        Ok(state["sessionId"].as_str().unwrap_or("ephemeral").into())
+        // OMP starts a new conversation when it cannot read the one it is
+        // given. That one is empty and saved elsewhere.
+        if state["sessionId"] != self.session.as_str() {
+            return Err(error(
+                "resume_unavailable",
+                "OMP opened another conversation than the saved one",
+            ));
+        }
+        Ok(self.session.clone())
     }
     pub fn prompt(&mut self, t: &mut Transport, message: &str) -> Result<(), RuntimeError> {
         self.prompt = self.id();

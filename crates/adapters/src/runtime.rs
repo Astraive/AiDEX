@@ -182,8 +182,12 @@ impl CredentialSync {
     }
 }
 struct Live {
+    // Fields drop in order: the process ends, then what OMP leaves on the
+    // drive is settled, then the temporary folder goes.
     transport: Transport,
     protocol: Protocol,
+    /// OMP's conversation on the drive; `None` for every other driver.
+    omp: Option<omp::Session>,
     profile: tempfile::TempDir,
     evidence: Evidence,
     /// Snapshot name daemons before branch-scoped snapshots used for this
@@ -236,12 +240,16 @@ impl Live {
         }
     }
 }
-/// End a launch that will not continue: stop its tree, keep a credential the
-/// vendor refreshed before it ended and let other launches of the account
-/// start. Dropping the launch afterwards removes its temporary home with the
-/// restored snapshot and credential, and zeroizes the secrets it held.
+/// End a launch that will not continue: stop its tree, settle what OMP leaves
+/// on the drive, keep a credential the vendor refreshed before it ended and
+/// let other launches of the account start. Dropping the launch afterwards
+/// removes its temporary home with the restored snapshot and credential, and
+/// zeroizes the secrets it held.
 fn abandon(live: &mut Live) {
     live.transport.stop();
+    if let Some(omp) = &mut live.omp {
+        omp.close();
+    }
     if let Some(sync) = &live.credential {
         sync.sync(true);
         sync.release_lease();
@@ -304,16 +312,19 @@ fn watch(
         std::thread::sleep(Duration::from_millis(25));
     }
 }
-/// Remove the branch snapshot `reference` names when it is one of
-/// `runtime`'s; anything else is left alone.
+/// Remove the branch snapshot, or the OMP conversation, `reference` names when
+/// it is one of `runtime`'s; anything else is left alone.
 pub(crate) fn forget_snapshot(state: &State, runtime: &str, reference: &Value) -> bool {
     let Some(name) = reference.get("snapshot_id").and_then(Value::as_str) else {
         return false;
     };
-    reference.get("runtime_id").and_then(Value::as_str) == Some(runtime)
-        && State::is_branch_snapshot(runtime, name)
-        && state.root.join(name).is_file()
-        && state.remove(name).is_ok()
+    if reference.get("runtime_id").and_then(Value::as_str) != Some(runtime)
+        || !State::is_branch_snapshot(runtime, name)
+    {
+        return false;
+    }
+    let sealed = state.root.join(name).is_file() && state.remove(name).is_ok();
+    omp::Home::of(&state.root, runtime).forget(name) || sealed
 }
 pub struct ExternalRuntime {
     pub(crate) config: RuntimeConfig,
@@ -443,10 +454,10 @@ impl ExternalRuntime {
             None => Err(error("not_found", "Runtime configuration was removed")),
         }
     }
-    /// Pi and OMP have no native restore: their homes are never snapshotted
-    /// and their references are never resumable.
+    /// Pi has no native restore: its home is never snapshotted and its
+    /// references are never resumable.
     fn resumable(&self) -> bool {
-        !matches!(self.config.driver, Driver::Pi | Driver::Omp)
+        self.config.driver != Driver::Pi
     }
     /// Codex profile mode: the encrypted account profile is the only credential.
     fn managed_account(&self) -> bool {
@@ -486,6 +497,23 @@ impl ExternalRuntime {
             }
         }
     }
+    /// The digest of the native session as it is now: of its new snapshot, or
+    /// of the conversation OMP itself keeps on the drive.
+    fn checkpoint(
+        &self,
+        evidence: &Evidence,
+        legacy: &str,
+        home: &Path,
+        omp: Option<&omp::Session>,
+    ) -> Result<String, &'static str> {
+        match omp {
+            Some(omp) => {
+                let _ = self.state.remove(legacy);
+                omp.digest().map_err(|e| snapshot_failure(&e))
+            }
+            None => self.save_snapshot(&evidence.snapshot, legacy, home),
+        }
+    }
     fn refresh_snapshot(&self, live: &mut Live) {
         if !self.resumable() {
             // Nothing resumes this driver's sessions, so no snapshot is kept;
@@ -493,7 +521,13 @@ impl ExternalRuntime {
             let _ = self.state.remove(&live.legacy_snapshot);
             return;
         }
-        match self.save_snapshot(&live.evidence.snapshot, &live.legacy_snapshot, &live.home()) {
+        let saved = self.checkpoint(
+            &live.evidence,
+            &live.legacy_snapshot,
+            &live.home(),
+            live.omp.as_ref(),
+        );
+        match saved {
             Ok(evidence) => {
                 live.evidence.snapshot_digest = Some(evidence);
                 live.evidence.snapshot_error = None;
@@ -553,6 +587,10 @@ impl ExternalRuntime {
                 "Native reference does not match this runtime, session, account or credential",
             ));
         }
+        if self.config.driver == Driver::Omp {
+            // OMP keeps the conversation itself; opening it checks the digest.
+            return Ok(());
+        }
         let saved = self
             .state
             .snapshot_digest(&evidence.snapshot)
@@ -606,7 +644,12 @@ impl ExternalRuntime {
         } else {
             r.run_id.clone()
         };
-        let profile = self.state.temp_home("aidex-runtime-")?;
+        // The sockets OMP makes in it need a short path.
+        let profile = self.state.temp_home(if self.config.driver == Driver::Omp {
+            "omp-"
+        } else {
+            "aidex-runtime-"
+        })?;
         let home = profile.path().join("home");
         std::fs::create_dir_all(&home)
             .map_err(|_| error("state_unavailable", "Runtime home unavailable"))?;
@@ -698,9 +741,27 @@ impl ExternalRuntime {
             }
         }
         let cwd = PathBuf::from(&r.workspace.as_ref().unwrap().root);
-        let omp = (self.config.driver == Driver::Omp)
-            .then(|| omp::launch(profile.path(), &home, &cwd))
-            .transpose()?;
+        let mut omp = None;
+        if self.config.driver == Driver::Omp {
+            let opening = match &evidence.snapshot_digest {
+                _ if !begin => omp::Opening::New(None),
+                Some(digest) => omp::Opening::Saved {
+                    snapshot: &evidence.snapshot,
+                    digest,
+                    // Recovering a run continues from what it did.
+                    keep_later: r
+                        .runtime_ref
+                        .as_ref()
+                        .is_some_and(|reference| reference["run_id"] == r.run_id),
+                },
+                None => omp::Opening::New(Some(&evidence.snapshot)),
+            };
+            let home = omp::Home::of(&self.state.root, &self.config.id);
+            let workspace = &r.workspace.as_ref().unwrap().workspace_id;
+            // A list of models needs nothing a project brings.
+            let trusted = begin && omp::trusted(&self.state, self.config.driver, workspace, &cwd)?;
+            omp = Some(omp::launch(home, profile.path(), &cwd, trusted, &opening)?);
+        }
         let start = omp.as_ref().map_or(&cwd, |omp| &omp.cwd);
         let mut request = SandboxRequest::new(SandboxLevel::Brokered, start, profile.path())
             .with_mount(Mount::read_write(&cwd))
@@ -772,6 +833,8 @@ impl ExternalRuntime {
             }
         }
         let home_string = home.to_string_lossy().into_owned();
+        // OMP finds its files through its home, and each of these would move
+        // some of them.
         for name in [
             "CODEX_HOME",
             "CLAUDE_CONFIG_DIR",
@@ -783,10 +846,15 @@ impl ExternalRuntime {
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
             "XDG_CACHE_HOME",
-        ] {
+        ]
+        .into_iter()
+        .filter(|_| omp.is_none())
+        {
             request.env.push((name.into(), home_string.clone()));
         }
-        request.env.push(("MUSE_NO_AUTO_UPDATE".into(), "1".into()));
+        if omp.is_none() {
+            request.env.push(("MUSE_NO_AUTO_UPDATE".into(), "1".into()));
+        }
         if self.config.driver == Driver::ClaudeCode {
             args.push("--dangerously-skip-permissions".into());
             args.push("--max-turns".into());
@@ -799,11 +867,20 @@ impl ExternalRuntime {
             ]);
         }
         let mut protocol = Protocol::new(self.config.driver);
-        if let Some(omp) = omp {
-            request.env.extend(omp.env);
-            args.extend(omp.args);
-            protocol.omp.conversation = omp.conversation;
-        }
+        let omp = omp.map(|launch| {
+            request.env.extend(launch.env);
+            request
+                .env_allowlist
+                .extend(launch.host_variables.iter().map(|name| (*name).to_owned()));
+            secrets.extend(launch.secrets);
+            request.home_dir = Some(launch.home);
+            args.extend(launch.args);
+            let mut session = launch.session;
+            session.secrets = secrets.clone();
+            protocol.omp.conversation = session.file.clone();
+            protocol.omp.session = session.id.clone();
+            session
+        });
         if matches!(self.config.driver, Driver::ClaudeCode | Driver::Cursor) {
             if let Some(model) = &r.model {
                 args.extend(["--model".into(), model.clone()]);
@@ -824,15 +901,9 @@ impl ExternalRuntime {
                 "Requested runtime process controls are unavailable on this host",
             )
         })?;
-        let executable = if PathBuf::from(&self.config.executable).is_absolute() {
-            PathBuf::from(&self.config.executable)
-        } else {
-            self.state
-                .root
-                .parent()
-                .unwrap()
-                .join(&self.config.executable)
-        };
+        let executable = executable(&self.config, self.state.root.parent().unwrap())
+            .ok_or_else(|| error("launch_failed", "OMP was not found on this computer"))?
+            .0;
         // The credential the process receives is the one the reference binds.
         evidence
             .credential_binding
@@ -860,6 +931,7 @@ impl ExternalRuntime {
         let mut live = Live {
             transport,
             protocol,
+            omp,
             profile,
             evidence,
             legacy_snapshot,
@@ -925,6 +997,7 @@ impl ExternalRuntime {
         let Live {
             transport,
             protocol,
+            omp,
             evidence,
             legacy_snapshot,
             checkpointed,
@@ -935,7 +1008,7 @@ impl ExternalRuntime {
             if !self.resumable() {
                 return Ok(());
             }
-            match self.save_snapshot(&evidence.snapshot, legacy_snapshot, &home) {
+            match self.checkpoint(evidence, legacy_snapshot, &home, omp.as_ref()) {
                 Ok(saved) => {
                     evidence.snapshot_digest = Some(saved);
                     evidence.snapshot_error = None;
@@ -949,6 +1022,9 @@ impl ExternalRuntime {
                             "interrupted",
                             "Native session checkpoint was refused before turn execution",
                         ));
+                    }
+                    if let Some(omp) = omp {
+                        omp.referenced = true;
                     }
                 }
                 // Continue without a checkpoint; the reference is not resumable.
@@ -1231,6 +1307,10 @@ impl ExternalRuntime {
     /// End a completed turn: stop its tree and keep what it leaves.
     fn finish(&self, live: &mut Live) -> RuntimeResponse {
         live.transport.stop();
+        if let Some(omp) = &mut live.omp {
+            omp.referenced = true;
+            omp.close();
+        }
         // The vendor's work already ran: a snapshot that cannot be saved
         // leaves the turn completed with a reference that is not resumable.
         self.refresh_snapshot(live);
@@ -1266,6 +1346,19 @@ impl ExternalRuntime {
     fn launch_probe(&self, r: &RuntimeRequest, cancel: &CancelToken) -> Result<Live, RuntimeError> {
         self.launch(r, cancel, false, None)
     }
+}
+/// The program a runtime starts and where it was found. Only OMP is looked
+/// for; every other runtime names its program, on the drive if the path is
+/// relative.
+pub(crate) fn executable(
+    config: &RuntimeConfig,
+    drive: &Path,
+) -> Option<(PathBuf, omp::ExecutableSource)> {
+    if config.driver == Driver::Omp {
+        return omp::resolve(&config.executable, drive, |name| std::env::var_os(name));
+    }
+    let named = drive.join(&config.executable);
+    Some((named, omp::ExecutableSource::Configured))
 }
 fn is_approval_request(v: &Value) -> bool {
     v.get("id").is_some()
@@ -1332,12 +1425,10 @@ impl RuntimeExecutor for ExternalRuntime {
         {
             return Err(error("invalid_request", "Runtime request bounds exceeded"));
         }
-        if r.operation == RuntimeOperation::Resume
-            && matches!(self.config.driver, Driver::Pi | Driver::Omp)
-        {
+        if r.operation == RuntimeOperation::Resume && !self.resumable() {
             return Err(error(
                 "resume_unsupported",
-                "Pi and OMP native session restore is not implemented",
+                "Pi native session restore is not implemented",
             ));
         }
         Ok(())

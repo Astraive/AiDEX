@@ -79,7 +79,7 @@ When the target ends by itself, only its group is killed: a program that detache
 
 ## Environment
 
-The child starts from an empty environment. The default allowlist copies only `PATH`, `PATHEXT`, `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `OS`, `LANG` (Windows) or `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` (Unix). `TEMP`/`TMP`/`TMPDIR` point at `<scratch>/tmp` and `HOME` (plus `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` on Windows) at `<scratch>/home`; these managed names cannot be inherited or overridden. Allowlisting a credential-like name (`*_TOKEN`, `*_KEY`, `*SECRET*`, `AWS_*`, `SSH_*`, ...) is rejected: the broker passes a resolved secret through `SandboxRequest::env` for the one tool that needs it. Environment values never appear in plans, `Debug` output, serialized records, or the helper protocol.
+The child starts from an empty environment. The default allowlist copies only `PATH`, `PATHEXT`, `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `OS`, `LANG` (Windows) or `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` (Unix). `TEMP`/`TMP`/`TMPDIR` point at `<scratch>/tmp` and `HOME` (plus `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` on Windows) at `<scratch>/home`; `SandboxRequest::home_dir` names another home for a program whose home outlives the run. These managed names cannot be inherited or overridden. Allowlisting a credential-like name (`*_TOKEN`, `*_KEY`, `*SECRET*`, `AWS_*`, `SSH_*`, ...) is rejected: the broker passes a resolved secret through `SandboxRequest::env` for the one tool that needs it. Environment values never appear in plans, `Debug` output, serialized records, or the helper protocol.
 
 ## Helper binary
 
