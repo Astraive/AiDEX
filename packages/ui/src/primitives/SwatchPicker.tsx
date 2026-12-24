@@ -1,8 +1,11 @@
+"use client";
+
+import { Radio } from "@ui-sdk/react/radio";
+import { cn } from "cn";
 import { useId } from "react";
+import { RadioGroup } from "#components/ui/radio-group";
 import { CheckIcon } from "../icons/interface";
-import { cx } from "../utils/cx";
-import fieldStyles from "./field.module.css";
-import styles from "./SwatchPicker.module.css";
+import { labelClasses } from "./FieldShell";
 
 export type Swatch = { value: string; label: string };
 
@@ -19,6 +22,10 @@ export type SwatchPickerProps = {
   className?: string;
 };
 
+const RING =
+  "relative grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-2 border-transparent transition-colors outline-none hover:border-input focus-visible:ring-3 focus-visible:ring-ring/50 has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50";
+const CHOSEN = "border-foreground hover:border-foreground";
+
 /** Color choice from preset swatches, with an optional custom color. Swatches are radios named by `label`. */
 export function SwatchPicker({
   label,
@@ -30,42 +37,48 @@ export function SwatchPicker({
   customLabel = "Custom color",
   className,
 }: SwatchPickerProps) {
-  const name = useId();
-  const isPreset = swatches.some((swatch) => swatch.value.toLowerCase() === value.toLowerCase());
+  const labelId = useId();
+  const chosen = swatches.find((swatch) => swatch.value.toLowerCase() === value.toLowerCase());
   return (
-    <fieldset className={cx(styles.picker, className)}>
-      <legend className={labelVisibility === "visible" ? fieldStyles.label : fieldStyles.visuallyHidden}>{label}</legend>
-      {swatches.map((swatch) => {
-        const checked = swatch.value.toLowerCase() === value.toLowerCase();
-        return (
-          <label key={swatch.value} className={cx(styles.swatch, checked && styles.checked)} title={swatch.label}>
-            <input
-              type="radio"
-              name={name}
-              value={swatch.value}
-              checked={checked}
-              aria-label={swatch.label}
-              className={styles.radio}
-              onChange={() => onValueChange(swatch.value)}
-            />
+    // `relative` keeps a hidden label inside the picker's scroll container.
+    <div className={cn("relative flex flex-wrap items-center gap-2", className)}>
+      <span id={labelId} className={labelClasses(labelVisibility)}>
+        {label}
+      </span>
+      <RadioGroup
+        aria-labelledby={labelId}
+        value={chosen?.value ?? null}
+        onValueChange={(next) => {
+          if (next !== null) onValueChange(next);
+        }}
+        className="flex w-auto flex-wrap gap-2"
+      >
+        {swatches.map((swatch) => (
+          <Radio
+            key={swatch.value}
+            value={swatch.value}
+            aria-label={swatch.label}
+            title={swatch.label}
+            className={cn(RING, swatch === chosen && CHOSEN)}
+          >
             {/* The swatch color is data, not theme, so it is set inline. */}
-            <span className={styles.chip} style={{ background: swatch.value }} aria-hidden="true">
-              {checked ? <CheckIcon className={styles.check} strokeWidth={2.5} /> : null}
+            <span className="grid size-5 place-items-center rounded-full" style={{ background: swatch.value }} aria-hidden="true">
+              {swatch === chosen ? <CheckIcon className="size-3 text-primary-foreground" strokeWidth={2.5} /> : null}
             </span>
-          </label>
-        );
-      })}
+          </Radio>
+        ))}
+      </RadioGroup>
       {allowCustom ? (
-        <label className={cx(styles.swatch, !isPreset && styles.checked)} title={customLabel}>
+        <label className={cn(RING, !chosen && CHOSEN)} title={customLabel}>
           <input
             type="color"
             value={value}
             aria-label={customLabel}
-            className={styles.color}
+            className="size-5 cursor-pointer rounded-full border-0 bg-transparent p-0 outline-none [&::-webkit-color-swatch]:rounded-full [&::-webkit-color-swatch]:border [&::-webkit-color-swatch]:border-input [&::-webkit-color-swatch-wrapper]:p-0"
             onChange={(event) => onValueChange(event.target.value)}
           />
         </label>
       ) : null}
-    </fieldset>
+    </div>
   );
 }

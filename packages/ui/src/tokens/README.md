@@ -94,5 +94,4 @@ Media and container queries cannot read custom properties, so these constants ar
 
 These are fixed names, not tokens:
 
-- `data-aidex-portal-root` marks a Dialog popup, so popovers opened inside it portal into it.
 - `data-aidex-layer` marks a dismissable layer (popover, menu, overlay sidebar) for the Escape order.

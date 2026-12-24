@@ -21,6 +21,16 @@ export function flattenCommandMenu(sections: readonly CommandMenuSection[]): Com
   return items;
 }
 
+/** What a screen reader hears about the rows: how many there are, or why there are none. */
+export function commandMenuStatus(
+  items: readonly CommandMenuItem[],
+  { loading, loadingText, emptyText }: { loading: boolean; loadingText: string; emptyText: string },
+): string {
+  if (items.length === 0) return loading ? loadingText : emptyText;
+  const unavailable = items.filter((item) => item.disabled).length;
+  return `${items.length} ${items.length === 1 ? "result" : "results"}${unavailable > 0 ? `, ${unavailable} unavailable` : ""}`;
+}
+
 /** Splits `text` around the first case-insensitive occurrence of `query` (empty match when none). */
 export function highlightMatch(text: string, query: string): [string, string, string] {
   const needle = query.trim().toLowerCase();

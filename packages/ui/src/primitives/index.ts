@@ -19,18 +19,7 @@ export { Grid, type GridProps } from "./Grid";
 export { IconBadge, type IconBadgeProps } from "./IconBadge";
 export { IconButton, type IconButtonProps, type IconButtonSize, type IconButtonVariant } from "./IconButton";
 export { Kbd, type KbdProps } from "./Kbd";
-export {
-  hasModalLayer,
-  isInsideDescendantLayer,
-  isTopLayer,
-  LAYER_ATTRIBUTE,
-  layerCount,
-  popLayer,
-  PORTAL_ROOT_ATTRIBUTE,
-  pushLayer,
-  topLayer,
-  type LayerOptions,
-} from "./layers";
+export { hasModalLayer, layerCount } from "./openLayers";
 export {
   Menu,
   MenuCheckboxItem,
