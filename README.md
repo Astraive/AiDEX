@@ -12,7 +12,7 @@ AiDEX is a portable AI development environment: its agent workflows, tools, mode
 - `packages/` — shared frontend packages; `packages/ui` (`@aidex/ui`) provides the design tokens and components the app screens are built from, and `packages/client` (`@aidex/client`) the typed client for the Tauri bridges and daemon RPC.
 - `protocol/` — reserved versioned API-contract boundary; no generated client exists yet.
 - `integrations/` — reserved metadata and definitions for adapters, MCP, skills, plugins, and providers.
-- `portable/` — drive layout and portable bundle packaging (`portable/packaging`), plus reserved bootstrap, manifest, model-pack, and toolchain areas.
+- `portable/` — drive layout and portable bundle packaging (`portable/packaging`), the locked third-party programs a bundle can carry (`portable/toolchains`), plus reserved bootstrap, manifest, and model-pack areas.
 - `scripts/` — reserved development, build, packaging, signing, and release automation.
 - `docs/` — product requirements, architecture, security constraints, and development workflow.
 
