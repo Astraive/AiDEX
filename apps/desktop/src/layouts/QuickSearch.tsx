@@ -51,7 +51,14 @@ export function QuickSearch({
     .slice(0, 8);
 
   // Offered once something was typed, below the threads and projects it found.
-  const matchingActions = needle ? actions.filter(({ words }) => words.toLowerCase().includes(needle)) : [];
+  // One named so comes before one that only belongs to what was typed.
+  const named = ({ label }: { label: string }) => label.toLowerCase().includes(needle);
+  const matchingActions = !needle
+    ? []
+    : actions
+        .filter(({ words }) => words.toLowerCase().includes(needle))
+        .sort((a, b) => Number(named(b)) - Number(named(a)))
+        .slice(0, 8);
 
   // What each result does, by its row id.
   const picks = new Map<string, () => void>(matchingActions.map(({ id, run }) => [id, () => run(shell)]));

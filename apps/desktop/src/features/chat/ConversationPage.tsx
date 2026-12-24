@@ -38,7 +38,9 @@ import type {
 } from "@aidex/client/dto/sessions";
 import { useNavigation } from "../../app/providers/navigation";
 import { usePreferences } from "../../app/providers/preferences";
+import { useThreads } from "../../app/providers/threads";
 import { useToast } from "../../app/providers/toast";
+import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { usePoll } from "../../hooks/usePoll";
 import { useRpc } from "../../hooks/useRpc";
 import { useShell } from "../../layouts/shell";
@@ -55,6 +57,7 @@ import { ApprovalRequestCard } from "../approvals/ApprovalRequestCard";
 import { approvalDecision } from "../approvals/approvalDecision";
 import { useDecisionFocus } from "../approvals/useDecisionFocus";
 import { HistoryMessages } from "../sessions/HistoryMessages";
+import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { ArtifactsDialog } from "./artifacts/ArtifactsDialog";
 import { useArtifactDownload } from "./artifacts/useArtifactDownload";
 import { attachmentSendBlock, reasonOf } from "./attachments/attachmentFiles";
@@ -129,6 +132,9 @@ export function ConversationPage({
   initialMode: ConversationMode;
 }) {
   const { route, replace, navigate } = useNavigation();
+  const { daemonRunning } = useAidexStatus();
+  // The sidebar knows the title before the conversation is read.
+  const listed = useThreads().threads.items?.find(({ id }) => id === route.id);
   const preferences = usePreferences();
   const catalog = useProviderCatalog();
   const notify = useToast();
@@ -186,17 +192,11 @@ export function ConversationPage({
     target?.focus({ preventScroll: true });
   };
   const [arrivalPrompt] = useState(() => preferences.pendingPrompt);
-  const [arrivalAttachments] = useState(
-    () => (preferences.pendingAttachments?.length ?? 0) > 0,
-  );
   const shell = useShell();
   const composerRef = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const webSearch = useWebSearchToggle(route.id);
-  const attachments = useConversationAttachments(
-    route.id,
-    preferences.pendingAttachments,
-  );
+  const attachments = useConversationAttachments(route.id);
   const [artifactDialog, setArtifactDialog] = useState<{ artifact: ArtifactRef | null } | null>(null);
   const openLink = useOpenLink();
   const downloadArtifact = useArtifactDownload();
@@ -365,7 +365,6 @@ export function ConversationPage({
   useEffect(() => {
     preferences.setPendingPrompt(null);
     preferences.setPendingWorkspaceId(null);
-    preferences.setPendingAttachments(null);
   }, []);
   useEffect(() => {
     mounted.current = true;
@@ -392,7 +391,7 @@ export function ConversationPage({
     }
   }, [route.id, preferences.loaded, preferences.settings.permission_mode]);
   // External runtimes run only as agents with full access, whether a new chat's model came from the
-  // picker, the saved default, or a Home handoff. Declared after the permission sync so it wins.
+  // picker, the saved default, or another page. Declared after the permission sync so it wins.
   useEffect(() => {
     if (route.id || target?.kind !== "runtime") return;
     setMode("agent");
@@ -645,12 +644,11 @@ export function ConversationPage({
       setBusy(false);
     }
   };
-  // A prompt (and attachments) handed over from Home sends itself once an explicit or default model
-  // is ready; it never falls through to an arbitrary listed model. Attachments the model cannot take
-  // stay in the composer, which says why.
+  // A prompt handed over from another page sends itself once an explicit or default model is ready; it
+  // never falls through to an arbitrary listed model.
   useEffect(() => {
     if (
-      (!arrivalPrompt && !arrivalAttachments) ||
+      !arrivalPrompt ||
       autoSent.current ||
       route.id ||
       !preferences.loaded ||
@@ -661,12 +659,9 @@ export function ConversationPage({
     )
       return;
     autoSent.current = true;
-    if (arrivalAttachments && attachmentBlock) return;
-    void submit(arrivalPrompt ?? "");
+    void submit(arrivalPrompt);
   }, [
     arrivalPrompt,
-    arrivalAttachments,
-    attachmentBlock,
     route.id,
     preferences.loaded,
     resolved.key,
@@ -1139,7 +1134,7 @@ export function ConversationPage({
     >
       <DockLayout width="prose" dock={dock}>
         <ConversationLayout
-          title={session.data?.title || (route.id ? "Untitled thread" : "New thread")}
+          title={session.data?.title || listed?.title || (route.id ? "Untitled thread" : "New thread")}
           titleRef={headingRef}
           actions={
             route.id && (
@@ -1173,6 +1168,7 @@ export function ConversationPage({
             )
           }
         >
+          <CoreStatusNotice requires="daemon" />
           {(error ||
             session.error ||
             catalog.error ||
@@ -1188,7 +1184,7 @@ export function ConversationPage({
             status={inference}
             onRefresh={catalog.refreshInference}
           />
-          {(!route.id || session.data) && (
+          {daemonRunning && (!route.id || session.data) && (
             <ModelStateNotice
               state={resolved.state}
               name={modelName}

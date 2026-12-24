@@ -99,7 +99,7 @@ export function VaultPanel({ status }: Props) {
     setLockError(undefined);
     try {
       await call("vault.lock");
-      // Reloading drops decrypted preferences and cached data, like Lock drive in the account menu.
+      // Reloading drops decrypted preferences and cached data, like Lock drive in the sidebar.
       window.location.reload();
     } catch (caught) {
       setLockError(`The vault could not be locked: ${toAidexError(caught).message}`);

@@ -1,4 +1,4 @@
-// Bounded live excerpts for the execution page. `process.output` and `agent.run_delta` are
+// Bounded live excerpts for the Plan and tasks tab. `process.output` and `agent.run_delta` are
 // ephemeral (never stored or replayed), so these only cover what arrived while the page was
 // connected; final tool output and run transcripts stay in the encrypted session history.
 import type { EventEnvelope } from "@aidex/client/dto/daemon";

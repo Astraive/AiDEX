@@ -37,7 +37,7 @@ export function Workspace() {
 
 function WorkspaceScreens() {
   const { route, navigate } = useNavigation();
-  const { setPendingPrompt, setPendingWorkspaceId, setPendingAttachments } = usePreferences();
+  const { setPendingPrompt, setPendingWorkspaceId } = usePreferences();
   // An empty thread starts over, draft and project included, each time the user asks for a new one.
   const [started, setStarted] = useState(0);
 
@@ -45,11 +45,10 @@ function WorkspaceScreens() {
     (projectId?: string) => {
       setPendingPrompt(null);
       setPendingWorkspaceId(projectId ?? null);
-      setPendingAttachments(null);
       navigate({ page: projectId ? "agent" : "chat" });
       setStarted((count) => count + 1);
     },
-    [navigate, setPendingPrompt, setPendingWorkspaceId, setPendingAttachments],
+    [navigate, setPendingPrompt, setPendingWorkspaceId],
   );
 
   const Page = pages[route.page];
