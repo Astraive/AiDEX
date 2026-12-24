@@ -3,11 +3,14 @@ mod artifacts;
 mod attachments;
 mod catalog;
 mod fork;
+mod listing;
 mod live;
 mod memory;
 mod meta;
+mod metadata;
 mod runtime;
 mod sealed;
+mod search;
 pub use live::*;
 pub use runtime::*;
 mod model;
@@ -30,6 +33,8 @@ pub use attachments::{
     UploadTicket, attachment_name, sniff_attachment,
 };
 pub use catalog::{Session, SessionCatalog, SessionError};
-pub use meta::{SessionMeta, SessionUsage, SessionWorktree, VerificationCommand};
+pub use meta::{MetaCommand, SessionMeta, SessionUsage, SessionWorktree, VerificationCommand};
+pub use metadata::{MAX_TITLE_BYTES, MetaChange};
 pub use model::*;
+pub use search::{MAX_SEARCH_QUERY_CHARS, SearchMatch, SearchPage, SearchRequest};
 pub use store::{NATIVE_RECORD_KEY_SECRET, SessionStore, StoreError, digest, id, now};

@@ -8,12 +8,11 @@ import type {
 } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, pageOf, refuse, type Handlers } from "../handlers";
+import { passes, summaryOf } from "./conversationMeta";
 import { bytesOf, chunk, conversation, sessionView, wholeText } from "./nativeView";
 import { sandbox } from "./drive";
 import { requireIdle } from "./runs";
 import { requireVault, whileUnlocked, type DesktopState } from "./state";
-
-const statusOf = (session: SessionDetail): string => session.runs.at(-1)?.status ?? "idle";
 
 /**
  * The history a fork starts with (crates/native-sessions/src/fork.rs): calls without a result and
@@ -41,19 +40,8 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
   // A locked drive still lists its conversations, without anything that says what they are.
   const summary = (session: SessionDetail): SessionSummary =>
     state.vault === "unlocked"
-      ? {
-          id: session.id,
-          status: statusOf(session),
-          locked: false,
-          title: session.title,
-          pinned: session.pinned,
-          workspace_id: session.workspace_id,
-          mode: session.mode,
-          provider_id: session.provider_id,
-          model_id: session.model_id,
-          created_at: session.created_at,
-        }
-      : { id: session.id, status: statusOf(session), locked: true };
+      ? summaryOf(session)
+      : { id: session.id, status: session.runs.at(-1)?.status ?? "idle", locked: true };
 
   const create = (config: SessionConfig, messages: SessionDetail["messages"] = []) => {
     const session = conversation(`session_NEW${++created}`, config, Date.now(), { messages });
@@ -94,8 +82,14 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
 
   return {
     "conversation.list": (params) => {
-      const { items, total, page } = pageOf(state.conversations, params);
-      return { sessions: items.map(summary), total_sessions: total, ...page };
+      const { offset, limit, ...filter } = params ?? {};
+      const filtered = Object.values(filter).some((value) => value !== undefined);
+      if (filtered) requireVault(state);
+      const listed = state.conversations
+        .map(summary)
+        .filter((entry) => !filtered || passes(entry, filter));
+      const { items, total, page } = pageOf(listed, { offset, limit });
+      return { sessions: items, total_sessions: total, ...page };
     },
     "execution.status": () => {
       const runs = state.conversations
@@ -124,6 +118,32 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
     ...whileUnlocked<Handlers<ConversationMethods>>(state, {
       "conversation.get": ({ id, message_offset, message_limit }) =>
         sessionView(byId(id), message_limit, message_offset),
+      "run.tool_output": ({ run_id, call_id, message_index, offset = 0 }) => {
+        const session = find(
+          state.conversations,
+          ({ runs }) => runs.some(({ id }) => id === run_id),
+          "run",
+        );
+        const results = session.messages.filter(
+          (message, index) =>
+            message.tool_call_id === call_id && (message_index ?? index) === index,
+        );
+        if (results.length > 1) {
+          refuse("conflict", "several results have this call id: pass the message_index of one");
+        }
+        const stored = find(results, () => true, "tool result");
+        const text = wholeText(stored);
+        return {
+          content: offset === 0 ? text : "",
+          digest: "0".repeat(64),
+          exists: true,
+          next_offset: null,
+          offset,
+          total_bytes: bytesOf(text),
+          truncated: false,
+          complete: true,
+        };
+      },
       "conversation.create": (config) => create(config),
       "conversation.fork": fork,
       "conversation.pin": ({ id, pinned }) => {

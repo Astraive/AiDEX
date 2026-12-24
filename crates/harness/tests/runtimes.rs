@@ -2640,3 +2640,65 @@ fn one_runtime_is_replaced_while_another_runtimes_run_is_active() {
     e.replace_runtime("fixture-runtime", runtime.clone())
         .unwrap();
 }
+
+/// Snoozes its own conversation while the turn runs, then asks.
+struct Asker {
+    store: Arc<SessionStore>,
+    snoozed: Mutex<Vec<bool>>,
+}
+impl RuntimeExecutor for Asker {
+    fn descriptor(&self) -> RuntimeDescriptor {
+        Recorder::new("Fixture", false).descriptor()
+    }
+    fn validate(&self, _: &RuntimeRequest) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn execute(
+        &self,
+        r: &RuntimeRequest,
+        on: &mut dyn FnMut(&RuntimeEvent) -> RuntimeControl,
+        _: &CancelToken,
+    ) -> Result<RuntimeResponse, RuntimeError> {
+        let until = aidex_native_sessions::now() + 60_000;
+        self.store
+            .change_conversation(&r.session_id, "snooze", &MetaChange::Snooze(Some(until)))
+            .unwrap();
+        for status in [QuestionStatus::Cancelled, QuestionStatus::Asked] {
+            on(&RuntimeEvent::Question {
+                request_id: "ask".into(),
+                status,
+                questions: vec![Question {
+                    id: "q1".into(),
+                    text: "Which one?".into(),
+                    options: vec![],
+                    multiple: false,
+                }],
+            });
+            let summary = self.store.summary(&r.session_id).unwrap();
+            self.snoozed
+                .lock()
+                .unwrap()
+                .push(summary.snoozed_until.is_some());
+        }
+        Ok(RuntimeResponse {
+            status: RuntimeStatus::Completed,
+            runtime_ref: None,
+            message: Some(ChatMessage::assistant("asked")),
+        })
+    }
+}
+
+#[test]
+fn a_question_ends_a_snooze() {
+    let (_d, _ws, e, s) = fixture();
+    let runtime = Arc::new(Asker {
+        store: e.store().clone(),
+        snoozed: Default::default(),
+    });
+    e.register_runtime("fixture-runtime", runtime.clone())
+        .unwrap();
+    let run = e.start(&s, "ask me", "once", None).unwrap();
+    assert_eq!(wait(&e, &run.id).status, RunStatus::Completed);
+    // A withdrawn question leaves the snooze; an asked one ends it.
+    assert_eq!(*runtime.snoozed.lock().unwrap(), [true, false]);
+}
