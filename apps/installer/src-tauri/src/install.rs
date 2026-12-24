@@ -140,11 +140,11 @@ impl Setup {
         let root = target::prepare(target, self.local_data.as_deref())?;
         let job = self.jobs.start(source, &root)?;
         *last_job = Some(job.id.clone());
-        Ok(job)
+        Ok(shown(job))
     }
 
     pub fn status(&self, id: &str) -> Result<InstallJob, SetupError> {
-        self.jobs.status(id).ok_or_else(|| {
+        self.jobs.status(id).map(shown).ok_or_else(|| {
             SetupError::new(
                 ServiceErrorCode::NotFound,
                 "unknown_install",
@@ -202,12 +202,18 @@ impl Setup {
 
     fn running(&self, last_job: &Option<String>) -> Option<InstallJob> {
         let job = self.jobs.status(last_job.as_ref()?)?;
-        (job.state == JobState::Running).then_some(job)
+        (job.state == JobState::Running).then(|| shown(job))
     }
 
     fn last_job(&self) -> MutexGuard<'_, Option<String>> {
         self.last_job.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The job with the name of its target that the user knows.
+fn shown(mut job: InstallJob) -> InstallJob {
+    job.drive_root = target::display_path(&job.drive_root).into();
+    job
 }
 
 fn version_problem(error: UpdateError) -> SetupError {
