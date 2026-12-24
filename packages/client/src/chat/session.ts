@@ -25,7 +25,7 @@ export type ChatSessionState = {
   unsent?: AidexMessage;
   /** Whether there are messages before the first one shown. */
   older: "none" | "available" | "loading";
-  /** What happens in the conversation is followed. */
+  /** What happens in the conversation is followed, also when its last run was given up. */
   isFollowing: boolean;
 };
 
@@ -74,8 +74,6 @@ export class ChatSession {
       generateId: () => crypto.randomUUID(),
       onFinish: ({ isDisconnect }) => {
         this.#isResuming = false;
-        // The run can be lost although its events still arrive: it cannot be read any more.
-        if (isDisconnect) this.#unlisten();
         // The start of the run this was about is no news, however that ended or was left.
         const run = this.#transport.followed(id) ?? this.chat.lastMessage?.metadata?.run;
         if (run) this.#started.delete(run.id);

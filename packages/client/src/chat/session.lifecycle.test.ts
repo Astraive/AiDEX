@@ -413,11 +413,34 @@ describe("following", () => {
     await answered;
     assert.equal(session.chat.status, "error");
     assert.match(session.chat.error?.message ?? "", /network/);
-    assert.equal(session.state.isFollowing, false);
+    // The connection is there, so what others start is still heard.
+    assert.equal(session.state.isFollowing, true);
     isBroken = false;
     void session.reconnect();
     await until(() => toolsOf(session.chat.lastMessage)[0]?.state === "approval-requested");
     assert.equal(session.chat.status, "streaming");
+  });
+
+  it("shows what happened since when it is followed again after it was given up", async () => {
+    let isBroken = false;
+    const chats = interposed((method) => {
+      if (method === "conversation.get" && isBroken) throw new Error("the drive was busy");
+    });
+    const { session, run, answered } = await sent(chats);
+    isBroken = true;
+    chats.script.finish(run, { reply: "All of it." });
+    await answered;
+    assert.equal(session.chat.status, "error");
+    // Another program asks something, which only its event tells of.
+    const params = { session_id: "session_CHAT", command_id: "other", content: "And now?" };
+    const next = await chats.daemon.call("message.send", params);
+    await settle();
+    isBroken = false;
+    await session.reconnect();
+    await until(() => session.chat.lastMessage?.id === next.id);
+    const shown = session.chat.messages.slice(-3).map(textOf);
+    assert.deepEqual(shown, ["All of it.", "And now?", ""]);
+    assert.equal(chats.acts().length, 2);
   });
 
   it("never shows an answer as finished before all of it was read", async () => {
@@ -443,11 +466,9 @@ describe("following", () => {
       if (times === Infinity) {
         assert.deepEqual(shown(), ["error", "running", "All"]);
         assert.match(session.chat.error?.message ?? "", /network/);
-        assert.equal(session.state.isFollowing, false);
         failures = 0;
         await session.reconnect();
         await until(() => session.chat.status === "ready");
-        assert.equal(session.state.isFollowing, true);
       }
       assert.deepEqual(shown(), ["ready", "completed", "All of it."]);
       assert.equal(chats.acts().length, 1);
