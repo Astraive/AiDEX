@@ -61,6 +61,8 @@ const EXPIRED_CALL =
 export function createChat(state: DesktopState): {
   handlers: Handlers<ChatMethods>;
   script: ChatScript;
+  /** Start a run with a message, as `message.send` does. */
+  send: (params: SendParams) => Run;
 } {
   let started = 0;
   let asked = 0;
@@ -131,6 +133,7 @@ export function createChat(state: DesktopState): {
   };
 
   return {
+    send: start,
     script: {
       stream(runId, text) {
         const { session, run: streaming } = only(isRunning, runId);
