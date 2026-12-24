@@ -131,7 +131,7 @@ pub fn inspect_normal(base: &Path) -> Result<DriveInspection, SetupError> {
     let target_is_directory = metadata
         .as_ref()
         .is_some_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink());
-    let has_manifest = target_is_directory && root.join("aidex-drive.json").is_file();
+    let has_manifest = target_is_directory && aidex_drive::has_manifest(&root);
     let (health, health_error) = if has_manifest {
         match status_with(
             &root,
@@ -494,6 +494,16 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o700, "{folder}");
         }
+    }
+
+    #[test]
+    fn something_in_the_place_of_the_manifest_is_reported() {
+        let base = tempfile::tempdir().unwrap();
+        fs::create_dir_all(base.path().join("AiDEX/aidex-drive.json")).unwrap();
+        let inspection = inspect_normal(base.path()).unwrap();
+        assert!(inspection.volume.has_aidex_manifest);
+        assert_eq!(inspection.health, None);
+        assert_eq!(inspection.health_error.unwrap().kind, "corrupt_manifest");
     }
 
     #[test]
