@@ -185,6 +185,29 @@ fn a_commit_holds_exactly_what_is_staged() {
 }
 
 #[test]
+fn a_subject_can_be_in_any_script() {
+    let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
+        return;
+    };
+    for subject in [
+        "Add café menu",
+        "Menü überarbeiten für Zoë",
+        "修复登录问题",
+        "见https://git.example/1",
+        "Release 🎉",
+        "wait…",
+        "\"größeü\" (語);",
+    ] {
+        repo.write("a.txt", subject);
+        repo.git(&["add", "a.txt"]);
+        let done = repo.ok("scm.commit", repo.now(json!({ "message": subject })));
+        assert_eq!(done["oid"], json!(repo.git(&["rev-parse", "HEAD"]).trim()));
+        let log = repo.git(&["log", "-1", "-g", "--format=%s%n%gs"]);
+        assert_eq!(log, format!("{subject}\ncommit: {subject}\n"));
+    }
+}
+
+#[test]
 fn a_commit_needs_a_name_from_the_repository_or_the_user() {
     let Some(repo) = Repo::empty() else { return };
     repo.git(&["init", "-q", "-b", "main"]);

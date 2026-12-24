@@ -67,6 +67,24 @@ fn as_previewed(preview: &Value) -> Value {
 }
 
 #[test]
+fn a_branch_named_in_any_script_is_pushed_and_fetched() {
+    let Some(remote) = Remote::new() else { return };
+    let repo = &remote.repo;
+    for name in ["menü", "修正/一"] {
+        repo.git(&["switch", "-qc", name]);
+        let oid = remote.commit(name);
+        let preview = repo.ok("scm.push_preview", json!({}));
+        assert_eq!(preview["remote_branch"], name);
+        repo.ok("scm.push", as_previewed(&preview));
+        assert_eq!(remote.at(name), oid);
+    }
+    git(remote.dir.path(), &["branch", "-q", "語", "main"]);
+    let fetch = json!({"remote": "origin", "url": remote.url()});
+    let fetched = repo.ok("scm.fetch", fetch);
+    assert_eq!(fetched["updated"][0]["name"], "origin/語");
+}
+
+#[test]
 fn a_push_sends_what_the_preview_showed() {
     let Some(remote) = Remote::new() else { return };
     let repo = &remote.repo;

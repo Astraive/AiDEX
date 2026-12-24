@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Call, Effect, RepositoryState, ScmProblem, ScmTool, check_commitish, owned,
+    Call, Effect, RepositoryState, ScmProblem, ScmTool, check_commitish, label, owned,
     repository::Operation,
     repository_only,
     snapshot::{EntryState, Snapshot, Untracked},
@@ -83,15 +83,21 @@ pub(super) fn switch_tool() -> Result<ScmTool<SwitchInput, SwitchOutput>, ToolEr
     )
 }
 
-/// Refuse to replace the files of the working tree while that could lose or mix up work.
-fn can_leave(call: &Call<'_>, snapshot: &Snapshot) -> Result<(), ToolError> {
+/// Refuse to check out another branch, even at the same commit, in the middle of a merge or
+/// similar.
+fn can_switch(call: &Call<'_>, snapshot: &Snapshot) -> Result<(), ToolError> {
     if let Some(operation) = Operation::in_progress(call.ctx) {
         return Err(ScmProblem::OperationInProgress.with(format!(
             "Finish or abort {} before switching.",
             operation.describe()
         )));
     }
-    snapshot.refuse_conflicts()?;
+    snapshot.refuse_conflicts()
+}
+
+/// Refuse to replace the files of the working tree while that could lose or mix up work.
+fn can_leave(call: &Call<'_>, snapshot: &Snapshot) -> Result<(), ToolError> {
+    can_switch(call, snapshot)?;
     let changed = snapshot
         .entries
         .iter()
@@ -123,25 +129,52 @@ fn can_leave(call: &Call<'_>, snapshot: &Snapshot) -> Result<(), ToolError> {
 }
 
 fn switch(call: &Call<'_>, args: &[&str]) -> Result<(), ToolError> {
+    // Git replaces ignored files without a word unless told not to.
     let mut full = owned(&[
         "switch",
         "--quiet",
         "--no-guess",
         "--no-progress",
         "--no-recurse-submodules",
+        "--no-overwrite-ignore",
     ]);
     full.extend(owned(args));
-    call.write(full, None).map_err(|error| match error {
-        ToolError::ProcessFailed { stderr, .. }
-            if stderr.contains("would be overwritten") || stderr.contains("would lose") =>
-        {
-            ScmProblem::WouldOverwrite.with(
-                "The other branch has files that would replace untracked files here. Move or \
-                 commit those first.",
-            )
+    call.write(full, None).map_err(|error| {
+        let ToolError::ProcessFailed { stderr, .. } = &error else {
+            return error;
+        };
+        let says = |phrases: [&str; 2]| phrases.iter().any(|phrase| stderr.contains(phrase));
+        if says(["would be overwritten", "would lose"]) {
+            ScmProblem::WouldOverwrite.with(format!(
+                "The other branch would replace files here that are not committed: {}. Move \
+                 them away first.",
+                listed(stderr)
+            ))
+        } else if says(["already used by worktree", "already checked out at"]) {
+            ScmProblem::BranchInUse
+                .with("Another working tree of this repository has this branch checked out.")
+        } else {
+            error
         }
-        other => other,
     })
+}
+
+/// Most names in the message of a refusal.
+const MAX_NAMES: usize = 3;
+
+/// The files git names in `stderr`, each on a line that starts with a tab.
+fn listed(stderr: &str) -> String {
+    let names: Vec<_> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix('\t'))
+        .map(|name| format!("`{}`", label(name)))
+        .collect();
+    let more = names.len().saturating_sub(MAX_NAMES);
+    let mut listed = names[..names.len() - more].join(", ");
+    if more > 0 {
+        listed.push_str(&format!(" and {more} more"));
+    }
+    listed
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -224,7 +257,9 @@ fn create(call: &Call<'_>, input: CreateInput) -> Result<CreateOutput, ToolError
         "--no-track"
     };
     if input.switch {
-        if oid != head {
+        if oid == head {
+            can_switch(call, &snapshot)?;
+        } else {
             can_leave(call, &snapshot)?;
         }
         let mut args = vec!["--create", name, track];

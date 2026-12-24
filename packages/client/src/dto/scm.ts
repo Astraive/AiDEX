@@ -293,6 +293,7 @@ export type ScmRefusal =
   | "commits_without_branch"
   | "operation_in_progress"
   | "branch_exists"
+  | "branch_in_use"
   | "branch_not_found"
   | "revision_not_found"
   | "no_base"

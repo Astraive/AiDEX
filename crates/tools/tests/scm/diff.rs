@@ -98,6 +98,26 @@ fn unstaged_and_staged_changes_are_separate_diffs() {
 }
 
 #[test]
+fn file_names_can_end_in_letters_of_any_script() {
+    let Some(repo) = Repo::new(&[("メモ", "a\n")]) else {
+        return;
+    };
+    repo.write("メモ", "b\n");
+    repo.write("Menü neu", "c\n");
+    repo.write("語/🎉", "d\n");
+    for (path, added) in [("メモ", "+b\n"), ("Menü neu", "+c\n"), ("語/🎉", "+d\n")] {
+        let patch = repo.file(json!({"kind": "unstaged"}), path);
+        assert!(patch["text"].as_str().unwrap().ends_with(added), "{patch}");
+        repo.ok("scm.stage", repo.now(json!({ "paths": [path] })));
+        let staged = repo.file(json!({"kind": "staged"}), path);
+        assert!(
+            staged["text"].as_str().unwrap().ends_with(added),
+            "{staged}"
+        );
+    }
+}
+
+#[test]
 fn a_branch_is_compared_with_where_it_left_its_base() {
     let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
         return;

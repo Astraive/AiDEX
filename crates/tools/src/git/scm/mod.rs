@@ -366,15 +366,14 @@ impl Call<'_> {
         Ok(self
             .read_optional(args)?
             .map(|output| output.line())
-            .filter(|oid| !oid.is_empty()))
+            .filter(|oid| is_object_id(oid)))
     }
 
     /// The commit a client means by `name`, which passed `check_commitish`, and the branch
     /// it belongs to. A name `scm.branches` lists is that branch, also when a tag has the
     /// same name; git itself would take the tag.
     fn named_commit(&self, name: &str) -> Result<Option<Named>, ToolError> {
-        let is_id = matches!(name.len(), 40 | 64) && name.bytes().all(|it| it.is_ascii_hexdigit());
-        if !is_id && check_branch("name", name).is_ok() {
+        if !is_object_id(name) && check_branch("name", name).is_ok() {
             for branch in [format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
                 if let Some(oid) = self.commit_id(&branch)? {
                     let branch = Some(branch);
@@ -394,8 +393,21 @@ struct Named {
     branch: Option<String>,
 }
 
-/// A branch, a tag, or a revision like `HEAD~2`: neither an option nor a range.
+/// Whether `text` is a full object id (SHA-1 or SHA-256).
+fn is_object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// A branch, a tag, or a revision like `HEAD~2`: neither an option, nor a range, nor what
+/// git leaves out (`^name`).
 fn check_commitish(field: &str, name: &str) -> Result<(), ToolError> {
+    if name.starts_with('^') {
+        return Err(ToolError::invalid(
+            field,
+            InputError::InvalidValue,
+            "a revision must not start with `^`",
+        ));
+    }
     check_branch(field, name).or_else(|_| validate_rev(field, name, false))
 }
 

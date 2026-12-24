@@ -15,7 +15,7 @@ pub enum ScmProblem {
     Conflicted,
     /// Changed files are in the way of switching.
     UncommittedChanges,
-    /// Git would overwrite an untracked file.
+    /// Git would overwrite a file that is not committed, such as an ignored one.
     WouldOverwrite,
     /// No branch is checked out.
     DetachedHead,
@@ -24,6 +24,8 @@ pub enum ScmProblem {
     /// A merge, rebase, or similar is unfinished.
     OperationInProgress,
     BranchExists,
+    /// Another working tree of the repository has the branch checked out.
+    BranchInUse,
     BranchNotFound,
     RevisionNotFound,
     /// No branch to compare with, or no common history with it.
@@ -57,6 +59,7 @@ impl ScmProblem {
             | Self::CommitsWithoutBranch
             | Self::OperationInProgress
             | Self::BranchExists
+            | Self::BranchInUse
             | Self::DestinationChanged
             | Self::NothingToPush
             | Self::PushRejected => ServiceErrorCode::Conflict,
@@ -82,6 +85,7 @@ impl ScmProblem {
             Self::CommitsWithoutBranch => "commits_without_branch",
             Self::OperationInProgress => "operation_in_progress",
             Self::BranchExists => "branch_exists",
+            Self::BranchInUse => "branch_in_use",
             Self::BranchNotFound => "branch_not_found",
             Self::RevisionNotFound => "revision_not_found",
             Self::NoBase => "no_base",

@@ -154,10 +154,89 @@ fn switching_waits_for_an_unfinished_merge() {
         return;
     };
     conflict(&repo);
+    let switch = || repo.refused("scm.switch", repo.now(json!({"branch": "other"})));
+    let create = || repo.refused("scm.create_branch", repo.now(json!({"name": "new"})));
+    let before = repo.fingerprint();
+    assert_eq!(
+        (switch(), create()),
+        ("operation_in_progress", "operation_in_progress")
+    );
+    // Files can have conflicts without a merge, as after `git stash pop`.
+    std::fs::remove_file(repo.path().join(".git/MERGE_HEAD")).unwrap();
+    assert_eq!((switch(), create()), ("conflicted", "conflicted"));
+    assert_eq!(repo.fingerprint(), before);
+    let input = json!({"name": "new", "switch": false});
+    repo.ok("scm.create_branch", repo.now(input));
+    assert_eq!(head(&repo), "main");
+}
+
+#[test]
+fn switching_keeps_files_that_are_ignored() {
+    let ignored = ".env\nbuild/\ncache/\n";
+    let Some(repo) = Repo::new(&[(".gitignore", ignored)]) else {
+        return;
+    };
+    repo.git(&["switch", "-qc", "other"]);
+    for theirs in [".env", "build/out.txt", "cache"] {
+        repo.write(theirs, "theirs\n");
+        repo.git(&["add", "--force", theirs]);
+    }
+    repo.git(&["commit", "-qm", "other"]);
+    repo.git(&["switch", "-q", "main"]);
+    let before = repo.fingerprint();
+    for mine in [".env", "build/out.txt", "cache/entry"] {
+        repo.write(mine, "mine\n");
+        // Status does not list the file, so the refusal has to name it.
+        let error = repo
+            .call("scm.switch", repo.now(json!({"branch": "other"})))
+            .unwrap_err();
+        assert_eq!(error.reason(), "would_overwrite", "{mine}");
+        let named = mine.trim_end_matches("/entry");
+        assert!(error.to_string().contains(&format!("`{named}`")), "{error}");
+        let input = json!({"name": "new", "start": "other"});
+        assert_eq!(
+            repo.refused("scm.create_branch", repo.now(input)),
+            "would_overwrite"
+        );
+        assert_eq!(repo.0.read(mine), "mine\n");
+        assert_eq!(repo.fingerprint(), before);
+        std::fs::remove_file(repo.path().join(mine)).unwrap();
+    }
+    repo.ok("scm.switch", repo.now(json!({"branch": "other"})));
+    assert_eq!(repo.0.read(".env"), "theirs\n");
+}
+
+#[test]
+fn a_branch_of_another_working_tree_stays_there() {
+    let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
+        return;
+    };
+    let place = tempfile::tempdir().unwrap();
+    let tree = place.path().join("tree");
+    let tree = tree.to_str().unwrap();
+    repo.git(&["worktree", "add", "-q", "-b", "other", tree]);
     assert_eq!(
         repo.refused("scm.switch", repo.now(json!({"branch": "other"}))),
-        "operation_in_progress"
+        "branch_in_use"
     );
+    assert_eq!(head(&repo), "main");
+}
+
+#[test]
+fn branch_names_can_end_in_letters_of_any_script() {
+    let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
+        return;
+    };
+    for name in ["menü", "修正/一", "neu🎉"] {
+        repo.ok("scm.create_branch", repo.now(json!({ "name": name })));
+        assert_eq!(repo.state()["branch"], name);
+        repo.ok("scm.switch", repo.now(json!({"branch": "main"})));
+        repo.ok("scm.switch", repo.now(json!({ "branch": name })));
+        assert_eq!(repo.state()["branch"], name);
+        let target = json!({"kind": "branch", "base": name});
+        let diff = repo.ok("scm.diff", json!({ "target": target }));
+        assert_eq!(diff["base_name"], name);
+    }
 }
 
 #[test]
@@ -268,13 +347,28 @@ fn a_branch_can_be_named_whatever_git_lets_it_be_called() {
             );
         }
     }
-    for odd in ["--all", "a b", "a..b", "HEAD:a.txt", "a\nb"] {
+    for odd in [
+        "--all",
+        "a b",
+        "a..b",
+        "HEAD:a.txt",
+        "a\nb",
+        "^HEAD",
+        "^main",
+    ] {
         let input = json!({"name": "x", "start": odd});
         assert_eq!(
             repo.refused("scm.create_branch", repo.now(input)),
             "invalid_input",
             "{odd:?}"
         );
+        for target in [
+            json!({"kind": "commit", "rev": odd}),
+            json!({"kind": "branch", "base": odd}),
+        ] {
+            let input = json!({ "target": target });
+            assert_eq!(repo.refused("scm.diff", input), "invalid_input", "{odd:?}");
+        }
     }
 }
 
