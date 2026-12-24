@@ -4,6 +4,7 @@ import {
   expect,
   openRoute,
   settled,
+  sidePanel,
   test,
   type HostWindow,
 } from "./fixtures";
@@ -27,10 +28,10 @@ test("a run's output appears as it streams and is in the conversation once it en
 }) => {
   await openRoute(page, { page: "execution", id: running.conversation });
   await settled(page);
-  const answer = page.getByRole("main").getByText("Both tabs now share one refresh.");
+  const answer = "Both tabs now share one refresh.";
   await stream(page, "Both tabs now ");
   await stream(page, "share one refresh.");
-  await expect(answer).toBeVisible();
+  await expect(sidePanel(page).getByText(answer)).toBeVisible();
 
   await page.evaluate(
     (run) =>
@@ -40,7 +41,7 @@ test("a run's output appears as it streams and is in the conversation once it en
     running.run,
   );
   await openRoute(page, { page: "agent", id: running.conversation });
-  await expect(answer).toHaveCount(1);
+  await expect(page.getByRole("main").getByText(answer)).toHaveCount(1);
 });
 
 test("a stream that ends is opened again and keeps delivering", async ({ page }) => {
@@ -51,7 +52,7 @@ test("a stream that ends is opened again and keeps delivering", async ({ page })
   );
   await expect(async () => {
     await stream(page, "Back again. ");
-    await expect(page.getByRole("main").getByText(/Back again\./)).toBeVisible({ timeout: 250 });
+    await expect(sidePanel(page).getByText(/Back again\./)).toBeVisible({ timeout: 250 });
   }).toPass({ timeout: 15_000 });
 });
 

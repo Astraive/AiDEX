@@ -70,6 +70,9 @@ export const shotsDir = (width: number, height: number, theme: string): string =
 export const mainNavigation = (page: Page) =>
   page.getByRole("navigation", { name: /^(Main navigation|Settings)$/ });
 
+/** The panel beside the thread. */
+export const sidePanel = (page: Page) => page.getByRole("complementary", { name: "Panel" });
+
 /** Waits until the host has answered everything the page asked for, and nothing more is asked. */
 export async function settled(page: Page): Promise<void> {
   await page.waitForFunction(async () => {
@@ -100,7 +103,7 @@ type Navigation = { route: Route; navigate: (route: Route) => void };
  * its place (src/lib/places.ts).
  */
 export async function openRoute(page: Page, route: Route): Promise<void> {
-  const opened = await page.evaluate(async (target) => {
+  const shown = (target?: Route) => page.evaluate(async (target) => {
     type Fiber = { memoizedProps?: { value?: unknown }; return: Fiber | null };
     const find = (): Navigation | null => {
       const main = document.querySelector("main");
@@ -114,9 +117,10 @@ export async function openRoute(page: Page, route: Route): Promise<void> {
       }
       return null;
     };
-    find()?.navigate(target);
+    if (target) find()?.navigate(target);
     await new Promise((resolve) => setTimeout(resolve, 50));
     return find()?.route ?? null;
-  }, route);
-  expect(opened, "the route the app shows").toEqual(resolveRoute(route).route);
+  }, target);
+  await shown(route);
+  await expect.poll(() => shown(), { message: "the route the app shows" }).toEqual(resolveRoute(route).route);
 }

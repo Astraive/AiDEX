@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
-import { enterWorkspace, expect, openRoute, settled, test, type HostWindow } from "./fixtures";
+import { enterWorkspace, expect, mainNavigation, openRoute, settled, test, type HostWindow } from "./fixtures";
 
-const opener = (page: Page) => page.getByRole("button", { name: /^Search/ });
+const opener = (page: Page) => mainNavigation(page).getByRole("button", { name: /^Search/ });
 const field = (page: Page) => page.getByRole("combobox", { name: "Search threads, projects and settings" });
 const title = (page: Page, name: string) => page.getByRole("heading", { level: 1, name });
 
