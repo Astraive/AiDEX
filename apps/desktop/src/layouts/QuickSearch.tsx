@@ -1,10 +1,22 @@
 import { useState, type Ref } from "react";
 import { CommandPalette, Notice, type CommandMenuItem, type CommandMenuSection } from "@aidex/ui/components";
 import { BotIcon, ChatIcon, FolderIcon } from "@aidex/ui/icons";
+import { commands, settingsSections } from "../app/features";
 import { useRpc } from "../hooks/useRpc";
-import { useNavigation } from "../app/providers/navigation";
+import { threadRoute, threadTitle } from "../lib/threads";
+import { useShell, type Shell } from "./shell";
 
-type Destination = { page: "chat" | "agent"; id: string } | { page: "workspace"; id: string };
+/** Pages and actions of every feature, found by name. */
+const actions = [
+  ...commands.map(({ id, label, Icon, run }) => ({ id: `command:${id}`, label, Icon, run, words: label })),
+  ...settingsSections.map(({ id, label, group, Icon, route }) => ({
+    id: `settings:${id}`,
+    label,
+    Icon,
+    run: ({ navigate }: Shell) => navigate(route),
+    words: `Settings ${group} ${label}`,
+  })),
+];
 
 export function QuickSearch({
   open,
@@ -16,7 +28,7 @@ export function QuickSearch({
   inputRef: Ref<HTMLInputElement>;
 }) {
   const [query, setQuery] = useState("");
-  const { navigate } = useNavigation();
+  const shell = useShell();
   const sessions = useRpc("conversation.list", undefined, { enabled: open });
   const workspaces = useRpc("workspace.list", undefined, { enabled: open });
   const needle = query.trim().toLowerCase();
@@ -38,21 +50,24 @@ export function QuickSearch({
     )
     .slice(0, 8);
 
-  // Where each result leads, by its row id.
-  const destinations = new Map<string, Destination>();
+  // Offered once something was typed, below the threads and projects it found.
+  const matchingActions = needle ? actions.filter(({ words }) => words.toLowerCase().includes(needle)) : [];
+
+  // What each result does, by its row id.
+  const picks = new Map<string, () => void>(matchingActions.map(({ id, run }) => [id, () => run(shell)]));
   const sections: CommandMenuSection[] = [
     {
       id: "conversations",
-      label: "Conversations",
+      label: "Threads",
       items: matchingSessions.map((session): CommandMenuItem => {
         const agent = session.mode === "agent";
         const id = `session:${session.id}`;
-        destinations.set(id, { page: agent ? "agent" : "chat", id: session.id });
+        picks.set(id, () => shell.navigate(threadRoute(session)));
         return {
           id,
-          title: session.title || "Untitled chat",
+          title: threadTitle(session),
           icon: agent ? <BotIcon /> : <ChatIcon />,
-          badge: session.mode ?? "chat",
+          badge: session.archived_at === undefined ? (session.mode ?? "chat") : "archived",
         };
       }),
     },
@@ -61,7 +76,7 @@ export function QuickSearch({
       label: "Projects",
       items: matchingProjects.map((workspace): CommandMenuItem => {
         const id = `workspace:${workspace.id}`;
-        destinations.set(id, { page: "workspace", id: workspace.id });
+        picks.set(id, () => shell.navigate({ page: "workspace", id: workspace.id }));
         const { availability } = workspace;
         const unavailable = availability.state !== "available";
         return {
@@ -78,6 +93,16 @@ export function QuickSearch({
         };
       }),
     },
+    {
+      id: "actions",
+      label: "Go to",
+      items: matchingActions.map(({ id, label, Icon }): CommandMenuItem => ({
+        id,
+        title: label,
+        icon: <Icon />,
+        badge: id.startsWith("settings:") ? "settings" : undefined,
+      })),
+    },
   ];
 
   const close = () => {
@@ -90,8 +115,8 @@ export function QuickSearch({
       open={open}
       onClose={close}
       label="Search"
-      inputLabel="Search conversations and projects"
-      placeholder="Conversation title or project name…"
+      inputLabel="Search threads, projects and settings"
+      placeholder="Thread, project or setting…"
       inputRef={inputRef}
       query={query}
       onQueryChange={setQuery}
@@ -107,10 +132,8 @@ export function QuickSearch({
         ) : undefined
       }
       onSelect={(item) => {
-        const destination = destinations.get(item.id);
-        if (!destination) return;
         close();
-        navigate(destination);
+        picks.get(item.id)?.();
       }}
     />
   );

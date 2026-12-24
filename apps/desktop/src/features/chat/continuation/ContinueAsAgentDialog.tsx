@@ -132,7 +132,7 @@ export function ContinueAsAgentDialog({
         {workspacesError ? (
           <Notice tone="danger">Projects could not be read: {workspacesError}</Notice>
         ) : available.length === 0 ? (
-          <Notice tone="info">Add a workspace so the agent has a project to work in.</Notice>
+          <Notice tone="info">Add a project so the agent has files to work in.</Notice>
         ) : (
           <Select
             label="Project"

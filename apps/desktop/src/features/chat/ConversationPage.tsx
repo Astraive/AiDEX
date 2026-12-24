@@ -15,7 +15,6 @@ import {
 import {
   ArrowRightLeftIcon,
   BotIcon,
-  BoxIcon,
   ChatIcon,
   FolderIcon,
   GitBranchIcon,
@@ -1140,7 +1139,7 @@ export function ConversationPage({
     >
       <DockLayout width="prose" dock={dock}>
         <ConversationLayout
-          title={session.data?.title || "New chat"}
+          title={session.data?.title || (route.id ? "Untitled thread" : "New thread")}
           titleRef={headingRef}
           actions={
             route.id && (
@@ -1169,12 +1168,6 @@ export function ConversationPage({
                   icon={<LayersIcon />}
                   aria-haspopup="dialog"
                   onClick={() => setArtifactDialog({ artifact: null })}
-                />
-                <IconButton
-                  size="sm"
-                  label="Execution details"
-                  icon={<BoxIcon />}
-                  onClick={() => navigate({ page: "execution", id: route.id })}
                 />
               </>
             )

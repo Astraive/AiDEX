@@ -6,6 +6,7 @@ import {
   type MockWindow,
 } from "@aidex/client/testing";
 import { expect, test as base, type Page } from "@playwright/test";
+import { resolveRoute } from "../src/lib/places";
 import type { Route } from "../src/lib/routes";
 
 /** The page's window, for scripting the host with `page.evaluate`. */
@@ -65,8 +66,9 @@ export const sizes = [
 export const shotsDir = (width: number, height: number, theme: string): string =>
   path.resolve(__dirname, "../../../dist/e2e/desktop", `${width}x${height}-${theme}`);
 
+/** The one sidebar: the main navigation, or that of the settings in its place. */
 export const mainNavigation = (page: Page) =>
-  page.getByRole("navigation", { name: "Main navigation" });
+  page.getByRole("navigation", { name: /^(Main navigation|Settings)$/ });
 
 /** Waits until the host has answered everything the page asked for, and nothing more is asked. */
 export async function settled(page: Page): Promise<void> {
@@ -94,7 +96,8 @@ type Navigation = { route: Route; navigate: (route: Route) => void };
 /**
  * Opens `route` the way a link inside the app does. Routes have no URL, and what leads to one
  * changes with the design, so this calls the `navigate` of `NavigationProvider` itself
- * (src/app/providers/navigation.tsx), found through React's own tree.
+ * (src/app/providers/navigation.tsx), found through React's own tree. An old name opens what took
+ * its place (src/lib/places.ts).
  */
 export async function openRoute(page: Page, route: Route): Promise<void> {
   const opened = await page.evaluate(async (target) => {
@@ -115,5 +118,5 @@ export async function openRoute(page: Page, route: Route): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 50));
     return find()?.route ?? null;
   }, route);
-  expect(opened, "the route the app shows").toEqual(route);
+  expect(opened, "the route the app shows").toEqual(resolveRoute(route).route);
 }

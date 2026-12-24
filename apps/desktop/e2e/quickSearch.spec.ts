@@ -1,8 +1,8 @@
 import type { Page } from "@playwright/test";
 import { enterWorkspace, expect, openRoute, settled, test, type HostWindow } from "./fixtures";
 
-const opener = (page: Page) => page.getByRole("button", { name: "Search conversations and projects" });
-const field = (page: Page) => page.getByRole("combobox", { name: "Search conversations and projects" });
+const opener = (page: Page) => page.getByRole("button", { name: /^Search/ });
+const field = (page: Page) => page.getByRole("combobox", { name: "Search threads, projects and settings" });
 const title = (page: Page, name: string) => page.getByRole("heading", { level: 1, name });
 
 /** Finds `query` from a saved conversation; the first result is the one Enter opens. */

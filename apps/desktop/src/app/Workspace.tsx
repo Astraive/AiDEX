@@ -1,16 +1,15 @@
 import { useCallback, useState } from "react";
-import { HomePage } from "../features/home/HomePage";
 import { ProviderCatalogProvider } from "../features/model-manager/catalog/ProviderCatalog";
-import { useKeyChord } from "../hooks/useKeyChord";
 import { MainLayout } from "../layouts/MainLayout";
+import { viewOf } from "../lib/places";
 import { screenKeyOf } from "../lib/routes";
-import { DEFAULT_NEW_SESSION_SHORTCUT, DEFAULT_PROVIDERS_SHORTCUT } from "../lib/shortcuts";
 import { VaultLockProvider } from "../services/VaultLockProvider";
+import { pages } from "./features";
 import { AppearanceProvider } from "./providers/appearance";
 import { NavigationProvider, useNavigation } from "./providers/navigation";
 import { PreferencesProvider, usePreferences } from "./providers/preferences";
+import { ThreadsProvider } from "./providers/threads";
 import { ToastProvider } from "./providers/toast";
-import { homeSidebar, screens } from "./registry";
 
 /**
  * The signed-in workspace: providers plus the route-driven shell. `VaultLockProvider` follows vault
@@ -24,7 +23,9 @@ export function Workspace() {
           <AppearanceProvider>
             <ToastProvider>
               <ProviderCatalogProvider>
-                <WorkspaceScreens />
+                <ThreadsProvider>
+                  <WorkspaceScreens />
+                </ThreadsProvider>
               </ProviderCatalogProvider>
             </ToastProvider>
           </AppearanceProvider>
@@ -36,42 +37,27 @@ export function Workspace() {
 
 function WorkspaceScreens() {
   const { route, navigate } = useNavigation();
-  const { setPendingPrompt, setPendingWorkspaceId, setPendingAttachments, settings } = usePreferences();
-  // A new chat resets its draft and optional project context.
-  const [sessionKey, setSessionKey] = useState(0);
+  const { setPendingPrompt, setPendingWorkspaceId, setPendingAttachments } = usePreferences();
+  // An empty thread starts over, draft and project included, each time the user asks for a new one.
+  const [started, setStarted] = useState(0);
 
-  const startNewSession = useCallback(() => {
-    setPendingPrompt(null);
-    setPendingWorkspaceId(null);
-    setPendingAttachments(null);
-    navigate({ page: "chat" });
-    setSessionKey((key) => key + 1);
-  }, [navigate, setPendingPrompt, setPendingWorkspaceId, setPendingAttachments]);
-
-  const openProviders = useCallback(
-    () => navigate({ page: "models", tab: "providers" }),
-    [navigate],
+  const startNewSession = useCallback(
+    (projectId?: string) => {
+      setPendingPrompt(null);
+      setPendingWorkspaceId(projectId ?? null);
+      setPendingAttachments(null);
+      navigate({ page: projectId ? "agent" : "chat" });
+      setStarted((count) => count + 1);
+    },
+    [navigate, setPendingPrompt, setPendingWorkspaceId, setPendingAttachments],
   );
 
-  // Bound from the same preferences Settings → Shortcuts lists.
-  useKeyChord(settings.shortcuts?.new_session || DEFAULT_NEW_SESSION_SHORTCUT, startNewSession);
-  useKeyChord(settings.shortcuts?.providers || DEFAULT_PROVIDERS_SHORTCUT, openProviders);
-
-  if (route.page === "home") {
-    return (
-      <MainLayout Sidebar={homeSidebar} onNewSession={startNewSession}>
-        <HomePage key={sessionKey} autoFocus />
-      </MainLayout>
-    );
-  }
-
-  const { Page, Sidebar } = screens[route.page];
+  const Page = pages[route.page];
+  const emptyThread = viewOf(route) === "thread" && !route.id;
   return (
-    <MainLayout Sidebar={Sidebar} onNewSession={startNewSession}>
+    <MainLayout onNewSession={startNewSession}>
       {/* Keyed by screen so local state resets when the same page opens another workspace, agent, or model. */}
-      <Page
-        key={`${screenKeyOf(route)}:${route.page === "chat" && !route.id ? sessionKey : 0}`}
-      />
+      <Page key={emptyThread ? `${screenKeyOf(route)}:${started}` : screenKeyOf(route)} />
     </MainLayout>
   );
 }

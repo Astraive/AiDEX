@@ -32,7 +32,7 @@ export function ModelDetailsPage() {
       <PageHeader
         title={model?.display_name ?? "Model"}
         eyebrow={provider?.name ?? model?.model.provider_id}
-        back={{ label: "Models", onClick: () => navigate({ page: "models" }) }}
+        back={{ label: "Local models", onClick: () => navigate({ page: "models", tab: "local" }) }}
         meta={
           model ? (
             <Stack direction="row" gap={2} wrap>

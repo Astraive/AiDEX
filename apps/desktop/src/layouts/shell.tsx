@@ -1,15 +1,13 @@
 import { createContext, useContext, type RefObject } from "react";
+import type { Route } from "../lib/routes";
 
-/** Shell actions that section sidebars and pages trigger without knowing the layout. */
+/** Shell actions that pages and commands use without knowing the layout. */
 export type Shell = {
-  focusSearch: () => void;
-  /** Hides the sidebar (docked) or closes it (overlay); focus moves to the top bar's toggle. */
-  collapseSidebar: () => void;
-  startNewSession: () => void;
-  /** The sidebar's own hide button, so focus can land on it when the sidebar opens from its toggle. */
-  collapseButtonRef: RefObject<HTMLButtonElement | null>;
-  /** The toggle-sidebar chord as a label, e.g. "Ctrl+B", for tooltips. */
-  sidebarShortcut: string;
+  navigate: (route: Route) => void;
+  /** Opens an empty thread, in the project with that id if one is given. */
+  startNewSession: (projectId?: string) => void;
+  /** "New thread" in the sidebar, which is always there to take the focus when a row of it is gone. */
+  newThreadRef: RefObject<HTMLButtonElement | null>;
 };
 
 export const ShellContext = createContext<Shell | null>(null);

@@ -1,30 +1,47 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import {
+  changePanel,
+  currentRoute,
+  go,
+  goBack,
+  leaveSettings,
+  startAt,
+  type NavigationState,
+  type PanelState,
+} from "../../lib/navigationState";
+import type { ShownRoute } from "../../lib/places";
 import type { Route } from "../../lib/routes";
 
 type Navigation = {
-  route: Route;
-  /** Opens a route and records the current one for `back`. */
+  route: ShownRoute;
+  /** Opens a route and records the current one for `back`. An old name opens what replaced it. */
   navigate: (route: Route) => void;
   /** Replaces the current route without a history entry, e.g. when switching tabs. */
   replace: (route: Route) => void;
   back: () => void;
   canGoBack: boolean;
+  /** Back to what was shown before the settings opened. */
+  leaveSettings: () => void;
+  /** The panel beside the thread. */
+  panel: PanelState;
+  setPanel: (change: Partial<Omit<PanelState, "asked">>) => void;
 };
 
 const NavigationContext = createContext<Navigation | null>(null);
 
 export function NavigationProvider({ initialRoute, children }: { initialRoute: Route; children: ReactNode }) {
-  const [stack, setStack] = useState<readonly Route[]>([initialRoute]);
-
-  const navigate = useCallback((route: Route) => setStack((current) => [...current, route]), []);
-  const replace = useCallback((route: Route) => setStack((current) => [...current.slice(0, -1), route]), []);
-  const back = useCallback(() => setStack((current) => (current.length > 1 ? current.slice(0, -1) : current)), []);
-
-  const value = useMemo(
-    () => ({ route: stack[stack.length - 1], navigate, replace, back, canGoBack: stack.length > 1 }),
-    [stack, navigate, replace, back],
+  const [state, setState] = useState<NavigationState>(() => startAt(initialRoute));
+  const [actions] = useState(() => ({
+    navigate: (route: Route) => setState((current) => go(current, route, "push")),
+    replace: (route: Route) => setState((current) => go(current, route, "replace")),
+    back: () => setState(goBack),
+    leaveSettings: () => setState(leaveSettings),
+    setPanel: (change: Partial<Omit<PanelState, "asked">>) => setState((current) => changePanel(current, change)),
+  }));
+  const value = useMemo<Navigation>(
+    () => ({ ...actions, route: currentRoute(state), canGoBack: state.stack.length > 1, panel: state.panel }),
+    [actions, state],
   );
-
   return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
 }
 
