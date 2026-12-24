@@ -125,8 +125,11 @@ export class RunModel {
     if (this.#live.queue) this.#live = { ...this.#live, queue: { steering: [], queued: [] } };
   }
 
-  /** The whole text of a message whose view is cut, when the live output has it. */
+  /** The whole text of a message whose view is cut, when it was read before or is in the live output. */
   textOf(message: Message, before: readonly Message[]): string | undefined {
+    const read = this.#messages.find((one) => one.original_index === message.original_index);
+    if (read?.content_bytes === message.content_bytes && read.content.startsWith(message.content))
+      return read.content;
     const position = before
       .filter(({ role }) => role === "assistant")
       .reduce((length, { content }) => length + content.length, 0);

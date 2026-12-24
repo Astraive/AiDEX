@@ -14,7 +14,10 @@ import { isActive, type RunEnd, type RunModel } from "./runModel";
 export const CHAT_THROTTLE_MS = 40;
 /** Waits before reading again what an event announced and the conversation did not have yet. */
 const CATCH_UP_MS = [50, 100, 200, 400, 800] as const;
-/** A run that says nothing for this long is read again: it can be over without an event. */
+/**
+ * A run that says nothing for this long is read again: it can be over without an event. The daemon
+ * does not take that for use of the vault, which still locks when nobody is there.
+ */
 const QUIET_MS = 5000;
 
 export const vaultLocked = (): AidexError =>

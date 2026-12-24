@@ -4,9 +4,12 @@ import type { EventEnvelope } from "../dto/daemon";
 import type { Approval } from "../dto/sessions";
 import { commandCall } from "../testing/desktop/approvalRecords";
 import { call } from "../testing/desktop/nativeView";
+import type { FreeCall, PendingCall } from "../testing/desktop/state";
+import type { ChatDaemon } from "./daemon";
 import { approvalOf, type AidexMessage } from "./messages";
 import {
   assertEmpty,
+  hurried,
   interposed,
   newCommand,
   openChats,
@@ -75,17 +78,19 @@ function delayed() {
 }
 
 /** A chat that joins the run of another program while that waits, before its events arrive. */
-async function joined(play: (script: ReturnType<typeof delayed>["script"], run: string) => void) {
+async function joined(
+  play: (script: ReturnType<typeof delayed>["script"], run: string, daemon: ChatDaemon) => unknown,
+) {
   const chats = delayed();
   const session = chats.registry.open("session_CHAT");
   await until(() => session.state.phase === "ready");
   const params = { session_id: "session_CHAT", command_id: "other", content: "Go on" };
   const { id: run } = await chats.daemon.call("message.send", params);
-  play(chats.script, run);
+  await play(chats.script, run, chats.daemon);
   await chats.arrive("task.started");
   const answer = () => outline(session.chat.lastMessage);
   const approve = async () => {
-    const asked = toolsOf(session.chat.lastMessage).find(({ approval }) => approval);
+    const asked = toolsOf(session.chat.lastMessage).find(({ state }) => state === "approval-requested");
     assert.ok(asked);
     await session.respond(approvalOf(asked) as Approval, true);
   };
@@ -449,6 +454,37 @@ describe("following", () => {
     }
   });
 
+  it("reads a long text once, however long the run waits after it", () =>
+    hurried(async () => {
+      const { daemon, script, registry, asked } = openChats();
+      const params = { session_id: "session_CHAT", command_id: "other", content: "Go on" };
+      const { id: run } = await daemon.call("message.send", params);
+      const text = "I'll run the tests. ".repeat(500);
+      script.callTools(run, [newCommand(run)], text);
+      const session = registry.open("session_CHAT");
+      await until(() => session.chat.status === "streaming");
+      const count = (name: string) => asked.filter(({ method }) => method === name).length;
+      // Reading a text counts as use of the vault, unlike a look at the conversation.
+      const texts = count("history.read");
+      const looks = count("conversation.get");
+      await until(() => count("conversation.get") > looks + 2);
+      assert.equal(count("history.read"), texts);
+      assert.equal(textOf(session.chat.lastMessage), text);
+    }));
+
+  it("reads a long text again when it grew", async () => {
+    const { daemon, script, registry } = openChats();
+    const params = { session_id: "session_CHAT", command_id: "other", content: "Go on" };
+    const { id: run } = await daemon.call("message.send", params);
+    const text = "One more line.\n".repeat(500);
+    script.save(run, text);
+    const session = registry.open("session_CHAT");
+    await until(() => textOf(session.chat.lastMessage) === text && session.chat.status === "streaming");
+    script.save(run, text + text);
+    await session.load();
+    await until(() => textOf(session.chat.lastMessage) === text + text);
+  });
+
   it("ends with the answer once that was read, whatever becomes of the connection", async () => {
     const chats = delayed();
     const { session, run, answered } = await sent(chats);
@@ -582,17 +618,29 @@ describe("following", () => {
   });
 
   it("says nothing twice when several steps of the run come late, and shows all that is new", async () => {
-    for (const named of [true, false]) {
-      const look = { call: call("t0", "fs_read", { path: "a.ts" }) };
-      const { session, script, run, answer, arrive, approve } = await joined((script, run) => {
+    // Its first step is a call that is told by its saved id or not, or one that was approved.
+    for (const first of ["named", "unnamed", "approved"]) {
+      const tool = first === "approved" ? "fs_write" : "fs_read";
+      const { session, script, run, answer, arrive, approve } = await joined(async (script, run, daemon) => {
+        const step = { call: call("t0", tool, { path: "a.ts" }) };
         script.stream(run, "First I look. ");
-        script.callTools(run, [look], "First I look. ");
-        script.begin(run, { named });
-        script.answer(run, "12 lines");
+        if (first === "approved") {
+          const { fingerprint } = newCommand(run).approval;
+          const request = { ...newCommand(run).approval, id: "approval_FIRST", tool_name: tool };
+          const outcome = { result: "written" };
+          script.callTools(run, [{ ...step, approval: request, outcome }], "First I look. ");
+          const id = request.id;
+          await daemon.call("approval.respond", { id, fingerprint, approved: true, command_id: "a" });
+          script.proceed(run);
+        } else {
+          script.callTools(run, [step], "First I look. ");
+          script.begin(run, { named: first === "named" });
+          script.answer(run, "12 lines");
+        }
         script.stream(run, "Now I run it.");
         script.callTools(run, [{ ...newCommand(run), outcome: { result: "3 pass" } }], "Now I run it.");
       });
-      const before = ["text: First I look. ", "fs_read: output-available", "text: Now I run it."];
+      const before = ["text: First I look. ", `${tool}: output-available`, "text: Now I run it."];
       const asked = [...before, "shell_exec: approval-requested"];
       assert.deepEqual(answer(), asked);
       await arrive();
@@ -611,6 +659,62 @@ describe("following", () => {
       assert.equal(session.chat.status, "ready");
       assert.deepEqual(answer(), done);
     }
+  });
+
+  it("shows the same words again when a run that it found waiting goes on with them", async () => {
+    const words = "Now I run it.";
+    const waits: [string, (run: string) => PendingCall | FreeCall][] = [
+      ["shell_exec", (run) => ({ ...newCommand(run), outcome: { result: "3 pass" } })],
+      ["fs_read", () => ({ call: call("t0", "fs_read", { path: "a.ts" }) })],
+    ];
+    for (const [tool, waitsFor] of waits) {
+      const { daemon, script, registry } = openChats();
+      const params = { session_id: "session_CHAT", command_id: "other", content: "Go on" };
+      const { id: run } = await daemon.call("message.send", params);
+      script.callTools(run, [waitsFor(run)], words);
+      const session = registry.open("session_CHAT");
+      await until(() => session.chat.status === "streaming" && toolsOf(session.chat.lastMessage)[0]);
+      const { approval } = toolsOf(session.chat.lastMessage)[0];
+      if (approval) {
+        await session.respond(approval.descriptor as Approval, true);
+        script.proceed(run);
+      } else {
+        script.begin(run, { named: true });
+        script.answer(run, "12 lines");
+      }
+      script.stream(run, words);
+      await until(() => textOf(session.chat.lastMessage) === words + words);
+      script.finish(run, { status: "cancelled" });
+      await until(() => session.chat.status === "ready");
+      const shown = [`text: ${words}`, `${tool}: output-available`, `text: ${words}`];
+      assert.deepEqual(outline(session.chat.lastMessage), shown);
+    }
+  });
+
+  it("goes on with a run that is resumed while it is read as interrupted", async () => {
+    const { daemon, script } = openDaemon();
+    let resume = async () => {};
+    const registry = createChatRegistry({
+      ...daemon,
+      call: async (method, params) => {
+        const answer = structuredClone(await daemon.call(method, params));
+        if (method === "conversation.get") await resume();
+        return answer;
+      },
+    });
+    const { session, run } = await sent({ registry });
+    script.finish(run, { status: "interrupted" });
+    resume = async () => {
+      resume = async () => {};
+      await daemon.call("run.resume", { id: run });
+    };
+    await session.load();
+    await settle();
+    assert.notEqual(session.chat.status, "ready");
+    assert.equal(session.chat.lastMessage?.metadata?.run?.status, "running");
+    script.finish(run, { reply: "Here it is." });
+    await until(() => session.chat.status === "ready");
+    assert.equal(textOf(session.chat.lastMessage), "Here it is.");
   });
 
   it("keeps what was heard just before the connection was lost", async () => {
