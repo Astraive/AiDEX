@@ -1,7 +1,7 @@
 //! `scm.fetch`, `scm.push_preview`, and `scm.push`, with a bare repository as remote.
 
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     sync::{
         Arc,
@@ -293,8 +293,11 @@ fn a_fetch_goes_only_where_the_user_was_told() {
     assert_eq!(repo.fingerprint(), before);
 }
 
-/// A web server that gives every request `answer`, its address, and how many it had.
-fn web_server(answer: String) -> (String, Arc<AtomicUsize>) {
+/// A web server: its address, and how many requests it had. `answer` gives the status with
+/// further headers and the body for a request.
+fn web_server(
+    answer: impl Fn(&str) -> (String, Vec<u8>) + Send + 'static,
+) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let requests = Arc::new(AtomicUsize::new(0));
@@ -302,15 +305,38 @@ fn web_server(answer: String) -> (String, Arc<AtomicUsize>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             count.fetch_add(1, Ordering::SeqCst);
-            let mut stream = stream.unwrap();
-            let _ = stream.read(&mut [0; 4096]);
+            let mut stream = BufReader::new(stream.unwrap());
+            let (mut request, mut length) = (String::new(), 0);
+            while stream.read_line(&mut request).unwrap_or(0) > 2 {
+                let last = request.lines().next_back().unwrap().to_lowercase();
+                if let Some(value) = last.strip_prefix("content-length: ") {
+                    length = value.parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = stream.read_exact(&mut body);
+            request.push_str(&String::from_utf8_lossy(&body));
+            let (head, body) = answer(&request);
+            let stream = stream.get_mut();
             let _ = write!(
                 stream,
-                "HTTP/1.1 {answer}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
             );
+            let _ = stream.write_all(&body);
         }
     });
     (url, requests)
+}
+
+fn not_found(_: &str) -> (String, Vec<u8>) {
+    ("404 Not Found".into(), Vec::new())
+}
+
+/// `origin` at `url`, and the address the user is shown for it.
+fn set_origin(repo: &Repo, url: &str) -> Value {
+    repo.git(&["config", "remote.origin.url", url]);
+    repo.ok("scm.branches", json!({}))["remotes"][0]["fetch_url"].clone()
 }
 
 #[test]
@@ -318,12 +344,13 @@ fn a_server_cannot_send_a_transfer_to_another_address() {
     let Some(remote) = Remote::new() else { return };
     let repo = &remote.repo;
     remote.commit("one");
-    let (elsewhere, reached) = web_server("404 Not Found".into());
-    let (url, asked) = web_server(format!(
-        "301 Moved Permanently\r\nLocation: {elsewhere}/info/refs?service=git-upload-pack"
-    ));
-    repo.git(&["remote", "set-url", "origin", &url]);
-    let shown = repo.ok("scm.branches", json!({}))["remotes"][0]["fetch_url"].clone();
+    let (elsewhere, reached) = web_server(not_found);
+    let (url, asked) = web_server(move |request| {
+        let path = request.split(' ').nth(1).unwrap();
+        let head = format!("301 Moved Permanently\r\nLocation: {elsewhere}{path}");
+        (head, Vec::new())
+    });
+    let shown = set_origin(repo, &url);
     assert_eq!(
         repo.refused("scm.fetch", json!({"remote": "origin", "url": shown})),
         "unclear_destination"
@@ -339,38 +366,48 @@ fn a_server_cannot_send_a_transfer_to_another_address() {
 
 #[test]
 fn a_fetch_takes_no_pack_from_another_address() {
-    let Some(remote) = Remote::new() else { return };
-    let repo = &remote.repo;
-    // The remote offers a file as a pack to download from a server of its choice.
-    let source = tempfile::tempdir().unwrap();
-    git(source.path(), &["clone", "-q", remote.url(), "."]);
-    git(source.path(), &["config", "user.name", "Other"]);
-    git(
-        source.path(),
-        &["config", "user.email", "other@example.invalid"],
-    );
-    std::fs::write(source.path().join("large.txt"), "large\n").unwrap();
-    git(source.path(), &["add", "large.txt"]);
-    git(source.path(), &["commit", "-qm", "large"]);
-    git(source.path(), &["push", "-q"]);
-    let blob = git(source.path(), &["rev-parse", "HEAD:large.txt"]);
-    let (elsewhere, reached) = web_server("404 Not Found".into());
-    let offer = format!("{} {} {elsewhere}/large.pack", blob.trim(), "1".repeat(40));
-    git(
-        remote.dir.path(),
-        &["config", "uploadpack.blobPackfileUri", &offer],
-    );
-    git(
-        remote.dir.path(),
-        &["config", "uploadpack.allowSidebandAll", "true"],
-    );
-    repo.git(&["config", "fetch.uriProtocols", "http,https"]);
-    repo.git(&["config", "protocol.version", "2"]);
-    repo.ok(
-        "scm.fetch",
-        json!({"remote": "origin", "url": remote.url()}),
-    );
-    assert_eq!(repo.git(&["show", "origin/main:large.txt"]), "large\n");
+    /// A line of git's protocol.
+    fn line(content: impl AsRef<[u8]>) -> Vec<u8> {
+        let content = content.as_ref();
+        let mut line = format!("{:04x}", content.len() + 4).into_bytes();
+        line.extend(content);
+        line
+    }
+    let Some(repo) = Repo::empty() else { return };
+    repo.git(&["init", "-q", "-b", "main"]);
+    let (elsewhere, reached) = web_server(not_found);
+    // It names a pack at another address whether or not git asked for addresses.
+    let (url, asked) = web_server(move |request| {
+        let commit = "1".repeat(40);
+        let (kind, lines) = if request.starts_with("GET ") {
+            let lines = [
+                "version 2\n",
+                "ls-refs\n",
+                "fetch\n",
+                "object-format=sha1\n",
+            ];
+            ("advertisement", lines.map(line).concat())
+        } else if request.contains("command=ls-refs") {
+            ("result", line(format!("{commit} refs/heads/main\n")))
+        } else {
+            let empty = b"\x01PACK\0\0\0\x02\0\0\0\0\x02\x9d\x08\x82\x3b\xd8\xa8\xea\xb5\x10\xad\x6a\xc7\x5c\x82\x3c\xfd\x3e\xd3\x1e";
+            let lines = [
+                line("packfile-uris\n"),
+                line(format!("{commit} {elsewhere}/large.pack\n")),
+                b"0001".to_vec(),
+                line("packfile\n"),
+                line(empty),
+            ];
+            ("result", lines.concat())
+        };
+        let head = format!("200 OK\r\nContent-Type: application/x-git-upload-pack-{kind}");
+        (head, [lines, b"0000".to_vec()].concat())
+    });
+    let refspec = "+refs/heads/*:refs/remotes/origin/*";
+    repo.git(&["config", "remote.origin.fetch", refspec]);
+    let shown = set_origin(&repo, &url);
+    let _ = repo.call("scm.fetch", json!({"remote": "origin", "url": shown}));
+    assert!(asked.load(Ordering::SeqCst) > 0);
     assert_eq!(reached.load(Ordering::SeqCst), 0);
 }
 

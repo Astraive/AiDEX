@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Options of every transfer: no background maintenance, no download from addresses the
-/// remote names (of bundles or of packs), and an end to a connection that has stalled.
+/// remote names, and an end to a connection that has stalled.
 pub(super) const TRANSFER_OPTIONS: [&str; 12] = [
     "-c",
     "gc.auto=0",
@@ -21,8 +21,10 @@ pub(super) const TRANSFER_OPTIONS: [&str; 12] = [
     "maintenance.auto=false",
     "-c",
     "transfer.bundleURI=false",
+    // A server that speaks version 2 can answer with addresses of packs to download, which
+    // git follows even when it did not ask for them.
     "-c",
-    "fetch.uriProtocols=",
+    "protocol.version=0",
     "-c",
     "http.lowSpeedLimit=1000",
     "-c",
