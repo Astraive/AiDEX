@@ -1,0 +1,210 @@
+//! `aidex agent` and `aidex doctor` with the OMP that came with AiDEX, on a
+//! computer that has nothing AiDEX could use.
+
+// The OMP is a shell script here, or the real one for Linux and macOS.
+#![cfg(unix)]
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use aidex_bundle::{
+    BundleFile, BundleManifest, FileRole, InstallSource, KeyPair, KeySource, LAUNCHER_MARKER,
+    MANIFEST_FILE_NAME, MANIFEST_SCHEMA_VERSION, PRODUCT_NAME, SignaturePolicy, StatePaths, Target,
+    TrustStore, install_signed, layout, read_manifest_bytes, sign_manifest, write_signature,
+};
+use serde_json::Value;
+
+/// Says its version and answers what AiDEX asks at the start, with what a shell
+/// has built in: there is no `PATH`.
+const SCRIPT: &str = r#"#!/bin/sh
+[ -z "$PATH" ] || exit 3
+[ "$1" = --version ] && { echo omp/VERSION; exit; }
+echo '{"type":"ready","protocolVersion":1}'
+while read -r line; do case $line in
+*'"negotiate_protocol"'*) echo '{"type":"response","id":"protocol","success":true}' ;;
+*'"get_state"'*) echo '{"type":"response","id":"state","success":true}' ;;
+esac; done
+"#;
+
+struct Drive {
+    host: tempfile::TempDir,
+    root: PathBuf,
+    key: KeyPair,
+}
+
+impl Drive {
+    /// A drive in a folder with a space and a letter outside ASCII.
+    fn new() -> Self {
+        let host = tempfile::tempdir().unwrap();
+        let root = host.path().join("My drive ü");
+        fs::create_dir(&root).unwrap();
+        let options = aidex_drive::InitOptions {
+            require_removable: false,
+        };
+        aidex_drive::init_with(&root, options).unwrap();
+        let key = KeyPair::generate("cli-tests").unwrap();
+        Self { host, root, key }
+    }
+
+    /// Install an AiDEX that comes with `omp`.
+    fn install(&self, version: &str, omp: &[u8]) {
+        let target = Target::host().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let dir = source.path().join("bundle");
+        let mut files = vec![];
+        let mut add = |path: String, role, content: &[u8]| {
+            let file = dir.join(&path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, content).unwrap();
+            files.push(BundleFile::describe(&dir, &path, role, true).unwrap());
+        };
+        for (role, stem) in [
+            (FileRole::Launcher, layout::LAUNCHER_BINARY),
+            (FileRole::Cli, layout::CLI_BINARY),
+            (FileRole::Daemon, layout::DAEMON_BINARY),
+            (FileRole::Helper, layout::HELPER_BINARY),
+        ] {
+            let content = format!("{stem} {version}\n{LAUNCHER_MARKER}\n");
+            add(layout::bin_path(stem, target), role, content.as_bytes());
+        }
+        add(layout::agent_path("omp", target), FileRole::Agent, omp);
+        let mut manifest = BundleManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            product: PRODUCT_NAME.into(),
+            version: version.into(),
+            git_commit: None,
+            source_dirty: None,
+            target,
+            rust_target: target.default_rust_triple().into(),
+            rustc: None,
+            created_at: aidex_core::Timestamp::from_unix_millis(1_760_000_000_000).unwrap(),
+            min_drive_schema: aidex_drive::CURRENT_SCHEMA_VERSION,
+            state: StatePaths::current(),
+            files,
+            licenses: Vec::new(),
+        };
+        manifest.normalize();
+        fs::write(dir.join(MANIFEST_FILE_NAME), manifest.to_json().unwrap()).unwrap();
+        let bytes = read_manifest_bytes(&dir).unwrap();
+        write_signature(&dir, &sign_manifest(&bytes, &self.key)).unwrap();
+        let trust = TrustStore::empty().with_key(self.key.trusted_key(KeySource::Explicit));
+        install_signed(
+            &InstallSource::Directory(dir),
+            &self.root,
+            &SignaturePolicy::require(trust),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    }
+
+    /// Run `aidex --json <args>` the way the launcher does, with a `PATH` and a
+    /// home that hold nothing.
+    fn aidex(&self, args: &[&str]) -> Output {
+        let home = self.host.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_aidex"))
+            .arg("--json")
+            .args(args)
+            .env_clear()
+            .env("PATH", "")
+            .env("HOME", &home)
+            .env("TMPDIR", self.host.path())
+            .env("AIDEX_DRIVE_ROOT", &self.root)
+            .env(
+                "AIDEX_DEV_TRUSTED_KEYS",
+                format!("cli-tests={}", self.key.public_key_hex()),
+            )
+            .output()
+            .unwrap();
+        // It leaves nothing on the computer.
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+        output
+    }
+
+    fn omp(&self) -> PathBuf {
+        let versions = self.root.join("app/versions");
+        let version = fs::read_dir(versions).unwrap().next().unwrap().unwrap();
+        version.path().join("runtime/omp/omp")
+    }
+}
+
+#[track_caller]
+fn report(output: &Output) -> Value {
+    assert!(output.status.success(), "{output:?}");
+    json(output)
+}
+
+fn json(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// `omp` starts wherever the drive is, and no more once it was changed.
+fn starts_wherever_the_drive_is(omp: &[u8]) {
+    let mut drive = Drive::new();
+    drive.install("0.1.0", omp);
+    for place in ["Another place é", "Moved again ñ"] {
+        let test = report(&drive.aidex(&["agent", "test"]));
+        let list = report(&drive.aidex(&["agent", "list"]));
+        // It also says that this folder is not a removable drive.
+        let doctor = json(&drive.aidex(&["doctor"]));
+        for omp in [&test, &list["agents"][0], &doctor["oh_my_pi"]] {
+            assert_eq!(omp["available"], true);
+            assert_eq!(omp["source"], "bundle");
+            assert_eq!(omp["version"], "18.8.7");
+            assert_eq!(omp["compatibility"], "tested");
+            assert_eq!(omp["tested_version"], "18.8.7");
+        }
+        let place = drive.host.path().join(place);
+        fs::rename(&drive.root, &place).unwrap();
+        drive.root = place;
+    }
+
+    let program = drive.omp();
+    let mut bytes = fs::read(&program).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&program, bytes).unwrap();
+    for command in [["agent", "test"].as_slice(), &["chat"]] {
+        let refused = drive.aidex(command);
+        assert_eq!(refused.status.code(), Some(11), "{refused:?}");
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(said.contains("runtime/omp/omp is not the one that came with AiDEX"));
+        assert!(said.contains("Install AiDEX on this drive again"));
+    }
+    let list = report(&drive.aidex(&["agent", "list"]));
+    assert_eq!(list["agents"][0]["available"], false);
+    assert_eq!(list["agents"][0]["damaged"], true);
+    let doctor = json(&drive.aidex(&["doctor"]));
+    assert_eq!(doctor["oh_my_pi"]["damaged"], true);
+}
+
+/// One test, because a program that another test still writes cannot start.
+#[test]
+fn the_omp_that_came_with_aidex_is_used_and_reported() {
+    starts_wherever_the_drive_is(SCRIPT.replace("VERSION", "18.8.7").as_bytes());
+
+    let drive = Drive::new();
+    drive.install("0.1.0", SCRIPT.replace("VERSION", "19.0.0").as_bytes());
+    let omp = report(&drive.aidex(&["agent", "test"]));
+    assert_eq!(omp["version"], "19.0.0");
+    assert_eq!(omp["compatibility"], "untested");
+
+    // One that says its version but does not run.
+    let broken = "#!/bin/sh\n[ \"$1\" = --version ] && { echo 18.8.7; exit; }\necho 'no library' >&2; exit 4\n";
+    let drive = Drive::new();
+    drive.install("0.1.0", broken.as_bytes());
+    let failed = drive.aidex(&["agent", "test"]);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("no library"));
+}
+
+/// Run by hand with the executable of a release:
+/// `AIDEX_TEST_OMP=/path/to/omp cargo test -p aidex-cli --test agent -- --ignored`.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, the executable of OMP 18.8.7"]
+fn the_real_omp_starts_from_the_bundle() {
+    let omp = std::env::var_os("AIDEX_TEST_OMP").expect("set AIDEX_TEST_OMP");
+    starts_wherever_the_drive_is(&fs::read(Path::new(&omp)).unwrap());
+}

@@ -13,9 +13,10 @@ use std::{
     time::SystemTime,
 };
 
-pub use aidex_adapters::{ExecutableSource, OmpCompatibility, TESTED_OMP, omp_version, test_omp};
-
-use aidex_adapters::{BundledOmp, CheckedOmp, RuntimeError, default_omp};
+use aidex_adapters::{BundledOmp, CheckedOmp, default_omp};
+pub use aidex_adapters::{
+    ExecutableSource, OmpCompatibility, RuntimeError, TESTED_OMP, omp_version, test_omp,
+};
 use aidex_bundle::{
     BundleError, BundleErrorKind, CurrentPointer, FileRole, IntegrityProblem, SignaturePolicy,
     Target, TargetPointer, TrustStore, VerifyScope, layout, read_manifest, resolve_active,

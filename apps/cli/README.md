@@ -26,6 +26,7 @@ bun run dev:cli -- init --drive /path/to/removable-drive
 bun run dev:cli -- status --drive /path/to/removable-drive
 bun run dev:cli -- doctor
 bun run dev:cli -- agent list
+bun run dev:cli -- agent test
 bun run dev:cli -- daemon start --drive /path/to/drive
 bun run dev:cli -- daemon status --drive /path/to/drive --json
 bun run dev:cli -- events tail --drive /path/to/drive --follow
@@ -53,7 +54,9 @@ bun run login:omp
 
 `aidex init --drive PATH` requires an existing removable-drive root, verifies writability and at least 10 MiB free space, then idempotently creates only the directories listed by `aidex-drive.json`. It never formats a drive or replaces existing files. The root-level `aidex-drive.json` is the canonical schema-v2 JSON manifest. A valid schema-v1 manifest is migrated explicitly, with the original kept as `aidex-drive.v1.json`; malformed and unsupported manifests are reported and left untouched.
 
-`aidex status [--drive PATH]` reads drive health without creating directories or repairing the manifest. Without `--drive`, status and doctor use `AIDEX_DRIVE_ROOT`, which a portable launcher can set. Status reports the resolved root, manifest schema version, writability, and available space; a missing or invalid manifest is an error. Doctor checks the host, adds actionable active-drive health output, and reports whether Oh My Pi is available and whether a daemon is running on the active drive. Both are informational: external agents are optional, and neither affects doctor's exit code.
+`aidex status [--drive PATH]` reads drive health without creating directories or repairing the manifest. Without `--drive`, status and doctor use `AIDEX_DRIVE_ROOT`, which a portable launcher can set. Status reports the resolved root, manifest schema version, writability, and available space; a missing or invalid manifest is an error. Doctor checks the host, adds actionable active-drive health output, and reports whether Oh My Pi is available and whether a daemon is running on the active drive. Both are informational: external agents are optional, and neither affects doctor's exit code, except that an Oh My Pi which came with AiDEX and was changed since is a problem (exit 1).
+
+Every command that starts Oh My Pi uses the same one: the program `AIDEX_OMP` names, else the one that came with AiDEX, else `omp` on `PATH`. The one that came with AiDEX is compared with the signed list of the bundle first; when it was changed, nothing is started and the command exits 11 with what to do. `aidex agent list` says which one it is: `source` (`override`, `bundle` or `path`), `version`, `compatibility` (`tested`, or `untested` for any version but the `tested_version` 18.8.7, which is used all the same), and `damaged: true` for a changed one. `aidex agent test` also starts it in its RPC mode, with an empty home and a model nobody serves, and waits for its answer. It needs no account and no network, and exits 0 only when Oh My Pi answered.
 
 `aidex daemon start|status|stop [--drive PATH]` manage the `aidexd` daemon for a drive (default `AIDEX_DRIVE_ROOT`). `start` launches the `aidexd` executable next to `aidex` (falling back to `aidexd` on `PATH`), recovering a stale endpoint first, and waits until the daemon answers; `stop` waits until the daemon has closed its connections and removed its endpoint. The daemon requires an initialized schema-v2 drive (`aidex init`); it refuses other folders without changing them. Every daemon-backed command connects through IPC contract v2 (`protocol/commands/README.md`); when no daemon is running it exits 3 with a hint to run `aidex daemon start --drive <path>`.
 
@@ -122,7 +125,7 @@ Interactive chat uses the user's existing OMP provider credentials. Configure th
 The source-tree `aidex run` adapter is `apps/cli/src/run.ts`; debug builds find it in the checkout they were compiled from. Release builds hold no build path: ship that script and set `AIDEX_RUNNER`; `AIDEX_BUN` can select a non-default Bun executable.
 ## Machine-readable output
 
-The global `--json` flag makes `init`, `status`, `daemon start|status|stop`, `events show`, `vault ...`, `workspace ...`, `update ...`, `doctor`, and `agent list` print exactly one compact JSON document on stdout. Failures never write to stdout: with `--json` the error is a single JSON line on stderr,
+The global `--json` flag makes `init`, `status`, `daemon start|status|stop`, `events show`, `vault ...`, `workspace ...`, `update ...`, `doctor`, `agent list`, and `agent test` print exactly one compact JSON document on stdout. Failures never write to stdout: with `--json` the error is a single JSON line on stderr,
 
 ```json
 {"error":{"code":"daemon_unavailable","exit_code":3,"message":"daemon not running on /media/aidex: ...","hint":"start it with `aidex daemon start --drive /media/aidex`"}}
@@ -147,6 +150,6 @@ Exit codes are stable (`crates/aidex-cli/src/exit.rs`, `Exit`); `error.code` in 
 | 8 | `not_found` | The requested entity or history does not exist (e.g. an expired event cursor). |
 | 9 | `cancelled` | Cancelled or interrupted. |
 | 10 | `incompatible_version` | CLI and daemon speak different IPC contract versions, or the daemon lacks the method; or an update is a downgrade, for another platform, or needs a newer drive schema. |
-| 11 | `integrity_failed` | An installed bundle or update package failed integrity or signature verification (same meaning as the launcher's exit 11). |
+| 11 | `integrity_failed` | An installed bundle, the Oh My Pi in it, or an update package failed integrity or signature verification (same meaning as the launcher's exit 11). |
 
 `chat` and `run` map the delegated Oh My Pi process status onto this table: 0 stays 0, an interrupt (status 130 or a signal) is 9, any other status is 1. Daemon JSON-RPC error codes map to exit codes as listed in `protocol/commands/README.md`.
