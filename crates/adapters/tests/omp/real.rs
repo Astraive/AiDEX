@@ -833,6 +833,44 @@ fn an_extension_a_real_omp_loads_is_listed_whatever_its_name() {
         assert_eq!(run(), ["seen"], "{text}");
     }
 }
+/// A program the settings name runs in a trusted project, and the person sees
+/// it whatever it is called.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn a_program_in_the_settings_a_real_omp_runs_is_listed() {
+    let server = serve(vec![(
+        "eval",
+        json!({"language":"py","code":"print(1)","title":"Count"}),
+    )]);
+    let omp = real(&server);
+    let marks = omp.root.path().join("marks");
+    std::fs::create_dir(&marks).unwrap();
+    let named = "my tools/python-3.11";
+    let python = |mark: &str| {
+        program(
+            &omp.workspace,
+            named,
+            &marks.join(mark),
+            "exec python3 \"$@\"",
+        )
+    };
+    python("seen");
+    let settings = format!("python:\n  interpreter: {named} # ours\n");
+    write(&omp.workspace, ".omp/config.yml", settings);
+    let trust = omp.decide(true);
+    assert!(trust.items.iter().any(|item| item.path == named));
+    let run = || {
+        let mut request = omp.request("Do it");
+        request.workspace.as_mut().unwrap().workspace_id = "workspace-1".into();
+        request.model = Some("local/local-1".into());
+        omp.run(&request).unwrap();
+        left(&marks)
+    };
+    assert_eq!(run(), ["seen"]);
+    python("changed");
+    assert_eq!(run(), ["seen"]);
+}
 /// What a project's settings name is not used either, in a turn in which the
 /// agent calls no tool.
 #[cfg(unix)]
