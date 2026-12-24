@@ -163,15 +163,9 @@
 
   /* Shell frame. Constant at every density, so the dock threshold (rail + 4 * 8 + sidebar + main minimum)
      is exact. --aidex-sidebar-width is overridden inline by the sidebar width setting or a drag. */
-  --aidex-shell-pad: 8px;
-  --aidex-shell-gap: 8px;
-  --aidex-rail-width: 52px;
   --aidex-sidebar-width: 256px;
   --aidex-sidebar-min-width: 208px;
   --aidex-sidebar-max-width: 480px;
-  /* 48 rather than t3code's 52: the shell pad adds 8 above it, so the bar still ends 56px down the
-     window (t3code's has no frame and ends at 52), and the 12px side padding puts its controls 20px
-     in from the window or sidebar edge, as t3code's 20px padding does. */
   --aidex-topbar-height: 48px;
   --aidex-main-min-width: 640px;
 
