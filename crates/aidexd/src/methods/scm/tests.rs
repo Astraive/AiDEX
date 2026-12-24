@@ -349,6 +349,30 @@ fn conversation(f: &Fixture) -> String {
         edit("one", "a.txt", Some("one\n"), "x\n"),
         edit("one", "a.txt", Some("x\n"), "one\ntwo\n"),
         edit("one", "new.txt", None, "new\n"),
+/// Offline mode can be turned on at any moment between the look at the switch and the
+/// start of git, while the call is planned, judged, approved, and recorded.
+#[test]
+fn a_fetch_that_has_not_started_yet_never_does_once_offline() {
+    let Some(f) = Fixture::new() else { return };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/x.git", server.local_addr().unwrap());
+    git(&f.root, &["remote", "add", "origin", &url]);
+    let workspace = EntityId::new(f.workspace.as_str()).unwrap();
+    let transfer = scm::Transfer::start(&f.services).unwrap();
+    f.offline(true);
+    let input = json!({"remote": "origin", "url": url});
+    let error = transfer
+        .run(&f.services, workspace, "scm.fetch", input)
+        .unwrap_err();
+    assert_eq!(error.kind(), Some(ErrorCode::Unavailable));
+    assert_eq!(error.data.unwrap()["reason"], "offline");
+    assert!(server.accept().is_err(), "the server was contacted");
+    assert!(scm::Transfer::start(&f.services).is_err());
+    f.offline(false);
+    assert!(scm::Transfer::start(&f.services).is_ok());
+}
+
         edit("two_sub", "a.txt", Some("one\ntwo\n"), "one\n2\n"),
     ];
     store

@@ -9,12 +9,17 @@
 
 mod turn;
 
-use std::{fmt, sync::OnceLock};
+use std::{
+    fmt,
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
+    thread,
+    time::{Duration, Instant},
+};
 
 use aidex_broker::{
     BrokerOutcome, Origin, Principal, ToolInvocation, approvals::ApprovalResolution,
 };
-use aidex_core::EntityId;
+use aidex_core::{CancelToken, EntityId};
 use aidex_events::redact_text;
 use aidex_tools::{ToolError, ToolId, ToolRegistry, scm};
 use serde_json::{Value, json};
@@ -29,13 +34,15 @@ pub(crate) use turn::{diff as turn_diff, file as turn_file};
 
 /// Session that calls inside the repository are recorded under.
 const LOCAL_SESSION: &str = "ses_source_control";
-/// Session of fetches and pushes, so that going offline ends these alone.
+/// Session that fetches and pushes are recorded under.
 const TRANSFER_SESSION: &str = "ses_source_control_remote";
 
 /// State of `methods/scm.rs` that outlives one call.
 #[derive(Default)]
 pub struct ScmService {
     reads: OnceLock<ToolRegistry>,
+    /// Fetches and pushes from before the offline switch is read until they end.
+    transfers: Mutex<Vec<Weak<CancelToken>>>,
 }
 
 impl fmt::Debug for ScmService {
@@ -51,6 +58,12 @@ impl ScmService {
         }
         let tools = scm::read_tools()?;
         Ok(self.reads.get_or_init(|| tools))
+    }
+
+    fn transfers(&self) -> MutexGuard<'_, Vec<Weak<CancelToken>>> {
+        self.transfers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -92,41 +105,84 @@ pub(crate) fn change(
     tool: &str,
     input: Value,
 ) -> Result<Value, RpcError> {
-    submit(services, LOCAL_SESSION, workspace, tool, input)
+    submit(services, LOCAL_SESSION, workspace, tool, input, None)
 }
 
-/// [`change`] for a call that contacts a remote, refused in offline mode.
+/// A fetch or push that going offline ends, whatever it is doing at that moment.
+pub(crate) struct Transfer(Arc<CancelToken>);
+
+impl Transfer {
+    /// Refused in offline mode.
+    pub(crate) fn start(services: &Services) -> Result<Self, RpcError> {
+        let transfer = Self(Arc::default());
+        let mut running = services.domains().scm.transfers();
+        running.retain(|other| other.strong_count() > 0);
+        running.push(Arc::downgrade(&transfer.0));
+        drop(running);
+        // Read once `stop_transfers` can reach this call, so that it either sees the
+        // switch or is stopped.
+        if services.models().offline().is_offline() {
+            return Err(offline("Offline mode is on. Turn it off to fetch or push."));
+        }
+        Ok(transfer)
+    }
+
+    pub(crate) fn run(
+        self,
+        services: &Services,
+        workspace: EntityId,
+        tool: &str,
+        input: Value,
+    ) -> Result<Value, RpcError> {
+        let cancel = CancelToken::clone(&self.0);
+        let done = submit(
+            services,
+            TRANSFER_SESSION,
+            workspace,
+            tool,
+            input,
+            Some(cancel),
+        );
+        done.map_err(|error| {
+            // An emergency stop ends the call too.
+            if self.0.is_cancelled() && services.models().offline().is_offline() {
+                offline("Offline mode was turned on, so this did not finish.")
+            } else {
+                error
+            }
+        })
+    }
+}
+
+fn offline(message: &str) -> RpcError {
+    refusal(RpcError::new(ErrorCode::Unavailable, message), "offline")
+}
+
+/// [`change`] for a call that contacts a remote.
 pub(crate) fn transfer(
     services: &Services,
     workspace: EntityId,
     tool: &str,
     input: Value,
 ) -> Result<Value, RpcError> {
-    let offline = |message| {
-        services
-            .models()
-            .offline()
-            .is_offline()
-            .then(|| refusal(RpcError::new(ErrorCode::Unavailable, message), "offline"))
-    };
-    if let Some(error) = offline("Offline mode is on. Turn it off to fetch or push.") {
-        return Err(error);
-    }
-    submit(services, TRANSFER_SESSION, workspace, tool, input).map_err(|error| {
-        offline("Offline mode was turned on, so this did not finish.").unwrap_or(error)
-    })
+    Transfer::start(services)?.run(services, workspace, tool, input)
 }
 
-/// Stop running fetches and pushes.
+/// Longest time to wait for stopped fetches and pushes to end.
+const STOP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// End every fetch and push, running or about to run. The offline switch must be on by
+/// now, so that no other can start.
 pub(crate) fn stop_transfers(services: &Services) {
-    let Ok(session) = EntityId::new(TRANSFER_SESSION) else {
-        return;
-    };
-    if let Err(error) = services
-        .broker()
-        .cancel_session(&session, &Principal::LocalUser)
-    {
-        eprintln!("aidexd: running fetches and pushes could not be stopped: {error}");
+    let stopped: Vec<Weak<CancelToken>> = services.domains().scm.transfers().drain(..).collect();
+    for cancel in stopped.iter().filter_map(Weak::upgrade) {
+        cancel.cancel();
+    }
+    // Offline mode is answered once their processes are gone, and not much later in case
+    // one does not end.
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    while stopped.iter().any(|it| it.strong_count() > 0) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -136,13 +192,15 @@ fn submit(
     workspace: EntityId,
     tool: &str,
     input: Value,
+    cancel: Option<CancelToken>,
 ) -> Result<Value, RpcError> {
     let internal = |error: String| RpcError::new(ErrorCode::InternalError, error);
     let session = EntityId::new(session).map_err(|error| internal(error.to_string()))?;
     let tool = ToolId::new(tool).map_err(|error| internal(error.to_string()))?;
     let broker = services.broker();
     let failed = |error| broker_error(&error);
-    let invocation = ToolInvocation::new(session, workspace, tool, input, Origin::User);
+    let mut invocation = ToolInvocation::new(session, workspace, tool, input, Origin::User);
+    invocation.cancel = cancel;
     let mut outcome = broker.submit(invocation).map_err(failed)?;
     if let BrokerOutcome::PendingApproval { approval_id, .. } = &outcome {
         let once = ApprovalResolution::ApproveOnce;
