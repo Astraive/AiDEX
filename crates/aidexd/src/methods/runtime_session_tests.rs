@@ -211,8 +211,9 @@ fn messages_reach_the_running_turn_and_an_interrupt_gives_back_the_rest() {
     assert_eq!(other, closed);
     let asked = Instant::now();
     let ended = f.ok("runtime.session.interrupt", interrupt(&run));
+    // The adapter's tests measure it; here a busy machine gets some more.
     let took = asked.elapsed();
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
     assert_eq!(ended["run"]["status"], "cancelled");
     assert_eq!(ended["messages"], json!(["later"]));
     let beats = f.written("beats.txt");
@@ -261,6 +262,8 @@ fn a_tool_runs_once_and_only_after_the_person_allowed_it() {
         folders,
         ..
     } = f;
+    services.native().shutdown();
+    let _ = services.runtime().unwrap().shutdown();
     drop((router, services));
     let f = start(folders);
     f.ok("vault.unlock", json!({"passphrase": PASSPHRASE}));
