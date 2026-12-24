@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "cn";
-import { useId, type ReactNode } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "#components/ui/sidebar";
 import { Kbd } from "../primitives/Kbd";
 import { Disclosure } from "./SidebarGroup";
@@ -17,13 +17,24 @@ export type SidebarLinkProps = {
   /** Trailing count, e.g. approvals waiting; none is shown for 0. `countLabel` says what it counts. */
   count?: number;
   countLabel?: string;
+  ref?: Ref<HTMLButtonElement>;
 };
 
 /** A row that opens a page or runs an action. */
-export function SidebarLink({ label, icon, active = false, onSelect, shortcut, count, countLabel }: SidebarLinkProps) {
+export function SidebarLink({
+  label,
+  icon,
+  active = false,
+  onSelect,
+  shortcut,
+  count,
+  countLabel,
+  ref,
+}: SidebarLinkProps) {
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
+        ref={ref}
         type="button"
         isActive={active}
         aria-current={active ? "page" : undefined}
@@ -98,10 +109,8 @@ export function SidebarBranch({
           onClick={() => onOpenChange(!open)}
         >
           {icon}
-          <span className="min-w-0 truncate">
-            {label}
-            {note ? <span className="text-muted-foreground"> {note}</span> : null}
-          </span>
+          <span className="min-w-0 truncate">{label}</span>
+          {note ? <span className="shrink-0 text-(length:--aidex-text-xs) text-muted-foreground">{note}</span> : null}
           <Disclosure open={open} />
         </SidebarMenuButton>
         {actions != null ? <RowActions>{actions}</RowActions> : null}

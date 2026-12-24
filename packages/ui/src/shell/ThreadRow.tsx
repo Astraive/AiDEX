@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "cn";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { SidebarMenuButton, SidebarMenuItem } from "#components/ui/sidebar";
 import { AlertTriangleIcon, PauseIcon, PinIcon, XCircleIcon } from "../icons/interface";
 import { CheckCircleIcon } from "../icons/actions";
@@ -28,6 +28,8 @@ export type ThreadRowProps = {
   onSelect: () => void;
   /** One small icon button that opens the thread's menu; it takes the place of the time while it shows. */
   menu?: ReactNode;
+  /** The button that opens the thread, e.g. to move the focus to it. */
+  ref?: Ref<HTMLButtonElement>;
 };
 
 const TONES = {
@@ -52,11 +54,13 @@ export function ThreadRow({
   active = false,
   onSelect,
   menu,
+  ref,
 }: ThreadRowProps) {
   const tone = status && TONES[status.tone];
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
+        ref={ref}
         type="button"
         isActive={active}
         aria-current={active ? "page" : undefined}

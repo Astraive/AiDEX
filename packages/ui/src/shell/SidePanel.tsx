@@ -54,7 +54,7 @@ export function SidePanel<Value extends string>({
       </div>
       {/* The body is an `aidex-main` container like the main region, so page parts fit either. */}
       <div key={value} className="@container/aidex-main relative flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <TabPanel tabsId={tabsId} value={value} className="min-h-full focus-visible:ring-inset focus-visible:ring-offset-0">
+        <TabPanel tabsId={tabsId} value={value} className="mx-auto min-h-full w-full max-w-(--aidex-page-max-width-wide) p-(--aidex-space-4) focus-visible:ring-inset focus-visible:ring-offset-0">
           {children}
         </TabPanel>
       </div>

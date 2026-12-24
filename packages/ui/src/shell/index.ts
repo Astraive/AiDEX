@@ -16,9 +16,11 @@ export {
 export {
   ShellSidebar,
   SidebarFooter,
+  SidebarStatus,
   SidebarTitle,
   type ShellSidebarProps,
   type SidebarFooterProps,
+  type SidebarStatusProps,
   type SidebarTitleProps,
 } from "./ShellSidebar";
 export { SidebarGroup, SidebarNote, type SidebarGroupProps } from "./SidebarGroup";

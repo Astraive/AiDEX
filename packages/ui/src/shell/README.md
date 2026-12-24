@@ -6,6 +6,7 @@ The desktop frame and what is in it, plus page headings (`PageHeader`, `SectionH
 | --- | --- |
 | `ShellFrame` | The window: one sidebar, the main region with its header, and an optional panel on the right |
 | `ShellSidebar`, `SidebarTitle`, `SidebarFooter` | The sidebar as a navigation landmark: a fixed header and footer around a scrolling list |
+| `SidebarStatus` | A name and its state in the footer, e.g. the drive |
 | `SidebarGroup`, `SidebarNote` | A titled list of rows that can fold, and a quiet line for "nothing here" or an error |
 | `SidebarLink`, `SidebarBranch`, `ThreadRow` | A page or action, a project or space that unfolds its threads, and a thread |
 | `SidePanel` | The panel's tabs, full-width switch, close button and scrolling body |

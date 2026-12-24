@@ -7,8 +7,10 @@ import {
   SidebarContext,
   SidebarFooter as BaseSidebarFooter,
   SidebarHeader,
+  SidebarMenuButton,
   type SidebarContextProps,
 } from "#components/ui/sidebar";
+import { StatusDot, type StatusDotTone } from "../primitives/StatusDot";
 import { useOverflowEdges } from "../utils/useOverflowEdges";
 
 /** `ShellFrame` decides whether the sidebar shows; its parts only need to know that they are expanded. */
@@ -61,7 +63,7 @@ export function ShellSidebar({ label, header, footer, children }: ShellSidebarPr
 }
 
 export type SidebarTitleProps = {
-  /** The brand, or a way back. */
+  /** The brand, or a `SidebarLink` that leads back. */
   children: ReactNode;
   /** Small icon buttons at the end of the row. */
   actions?: ReactNode;
@@ -70,7 +72,7 @@ export type SidebarTitleProps = {
 /** The first row of the sidebar, as tall as the header of the main region beside it. */
 export function SidebarTitle({ children, actions }: SidebarTitleProps) {
   return (
-    <div className="flex min-h-(--aidex-topbar-height) items-center gap-(--aidex-space-2) pl-(--aidex-space-2)">
+    <div className="flex min-h-(--aidex-topbar-height) items-center gap-(--aidex-space-2) not-has-[ul]:pl-(--aidex-space-2)">
       <div className="min-w-0 flex-1">{children}</div>
       {actions ? <div className="flex shrink-0">{actions}</div> : null}
     </div>
@@ -91,5 +93,32 @@ export function SidebarFooter({ children, actions }: SidebarFooterProps) {
       <div className="min-w-0 flex-1">{children}</div>
       {actions ? <div className="flex shrink-0">{actions}</div> : null}
     </div>
+  );
+}
+
+export type SidebarStatusProps = {
+  /** What it is about, e.g. the drive's name. */
+  label: string;
+  /** Its state in words. */
+  detail: string;
+  tone: StatusDotTone;
+  /** Opens the details. */
+  onSelect: () => void;
+};
+
+/** Two lines in the footer: a name and its state, which open the details. */
+export function SidebarStatus({ label, detail, tone, onSelect }: SidebarStatusProps) {
+  return (
+    <SidebarMenuButton
+      type="button"
+      className="h-auto cursor-pointer flex-col items-stretch gap-0 py-1 text-(length:--aidex-text-label)"
+      onClick={onSelect}
+    >
+      <span className="truncate leading-(--aidex-leading-sm)">{label}</span>
+      <span className="flex min-w-0 items-center gap-(--aidex-space-1-5) text-xs text-muted-foreground">
+        <StatusDot tone={tone} size="sm" />
+        <span className="truncate">{detail}</span>
+      </span>
+    </SidebarMenuButton>
   );
 }
