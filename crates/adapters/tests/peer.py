@@ -1,5 +1,7 @@
 """Protocol peers: stdin assertions plus real side effects only after exact approval."""
 import base64, hashlib, json, os, subprocess, sys, time, uuid
+# Windows would use the code page of the machine instead.
+for stream in (sys.stdin,sys.stdout): stream.reconfigure(encoding='utf-8')
 driver, scenario = sys.argv[1:3]
 # Every process start is recorded, so a refusal can prove none happened.
 with open('launches.txt','a',newline='') as f: f.write('launch\n')
@@ -65,7 +67,7 @@ if driver=='omp':
         line=sys.stdin.readline()
         if not line: sys.exit(0)
         # Every line received is kept for the test to check.
-        with open(os.path.join(workspace,'omp-received.jsonl'),'a',newline='') as f: f.write(line)
+        with open(os.path.join(workspace,'omp-received.jsonl'),'a',encoding='utf-8',newline='') as f: f.write(line)
         return json.loads(line)
     # An unknown command is answered with a string error, under its own id.
     def answer(r,**fields): send({**answers.get(r.get('type'),answers['unknown']),'id':r.get('id'),**fields})
