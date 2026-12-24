@@ -20,7 +20,7 @@ use aidex_native_sessions::{
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -31,6 +31,8 @@ const OPEN: usize = 3;
 /// How long an interrupted turn may take to end by itself before its process
 /// is stopped. The user is told that it ended within two seconds.
 const INTERRUPT: Duration = Duration::from_millis(1400);
+/// How long a turn waits for the last process of its conversation to end.
+const CLOSE: Duration = Duration::from_secs(20);
 /// How long another thread waits for OMP to take its message.
 const ANSWER: Duration = Duration::from_secs(10);
 /// When to look again whether a turn that seems over is.
@@ -84,9 +86,7 @@ impl Pool {
             let Some((since, conversation)) = oldest else {
                 return;
             };
-            if let Some(mut rest) = conversation.take(|rest| rest.since == since) {
-                abandon(&mut rest.live);
-            }
+            conversation.close(|rest| rest.since == since);
         }
     }
     /// Make room for one more process.
@@ -95,20 +95,18 @@ impl Pool {
     }
     /// End the resting processes `which` accepts, and return how many.
     pub fn close(&self, which: impl Fn(&Live) -> bool) -> usize {
-        let taken: Vec<Rest> = self
+        let closing: Vec<Closing> = self
             .all()
             .iter()
-            .filter_map(|c| c.take(|rest| which(&rest.live)))
+            .filter_map(|c| c.close(|rest| which(&rest.live)))
             .collect();
         // Every tree is told to stop first, so the waits below overlap.
-        for rest in &taken {
-            let _ = rest.live.transport.process.kill_tree();
+        for closing in &closing {
+            if let Some(rest) = &closing.rest {
+                let _ = rest.live.transport.process.kill_tree();
+            }
         }
-        let closed = taken.len();
-        for mut rest in taken {
-            abandon(&mut rest.live);
-        }
-        closed
+        closing.len()
     }
 }
 
@@ -121,6 +119,21 @@ pub(crate) struct Rest {
     /// sends such a turn again, which this process already has.
     pub interrupted: Option<String>,
     since: Instant,
+}
+/// A process that rested and ends when this is dropped. Until then the
+/// conversation begins no turn, whose process would find its file still open.
+pub(crate) struct Closing {
+    rest: Option<Rest>,
+    conversation: Arc<Conversation>,
+}
+impl Drop for Closing {
+    fn drop(&mut self) {
+        if let Some(mut rest) = self.rest.take() {
+            abandon(&mut rest.live);
+        }
+        self.conversation.state().closing = false;
+        self.conversation.closed.notify_all();
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -142,6 +155,8 @@ struct State {
     cancel: CancelToken,
     inbox: VecDeque<(Command, Option<mpsc::Sender<Reply>>)>,
     rest: Option<Rest>,
+    /// A process that rested here is being ended.
+    closing: bool,
     /// The model in use, the efforts it knows, and the one in use.
     model: Option<String>,
     efforts: Vec<String>,
@@ -186,24 +201,37 @@ type Reply = Result<Vec<String>, RuntimeError>;
 #[derive(Default)]
 pub(crate) struct Conversation {
     state: Mutex<State>,
+    closed: Condvar,
 }
 impl Conversation {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    /// The process that rests here, when `which` accepts it.
-    pub fn take(&self, which: impl FnOnce(&Rest) -> bool) -> Option<Rest> {
+    /// End the process that rests here, when `which` accepts it.
+    pub fn close(self: &Arc<Self>, which: impl FnOnce(&Rest) -> bool) -> Option<Closing> {
         let mut state = self.state();
-        if state.rest.as_ref().is_some_and(which) {
-            state.rest.take()
+        let rest = if state.rest.as_ref().is_some_and(which) {
+            state.rest.take()?
         } else {
-            None
-        }
+            return None;
+        };
+        state.closing = true;
+        Some(Closing {
+            rest: Some(rest),
+            conversation: self.clone(),
+        })
+    }
+    /// The process that rests here, for the turn that has begun.
+    pub fn take(&self) -> Option<Rest> {
+        self.state().rest.take()
     }
     /// Begin a turn. The conversation has one at a time.
     pub fn begin(self: &Arc<Self>, run: &str, cancel: &CancelToken) -> Result<Turn, RuntimeError> {
-        let mut state = self.state();
-        if state.phase != Phase::Idle {
+        let (mut state, _) = self
+            .closed
+            .wait_timeout_while(self.state(), CLOSE, |state| state.closing)
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.phase != Phase::Idle || state.closing {
             return Err(error(
                 "runtime_busy",
                 "This conversation already has a running turn",
@@ -693,9 +721,7 @@ impl LiveRuntimeSession for OpenSession {
                 state.cancel.cancel();
             }
         }
-        if let Some(mut rest) = self.conversation.take(|_| true) {
-            abandon(&mut rest.live);
-        }
+        self.conversation.close(|_| true);
         Ok(())
     }
 }

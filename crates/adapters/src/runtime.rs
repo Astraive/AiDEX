@@ -363,16 +363,16 @@ fn watch(watched: Watched, network: NetworkGate, idle: Arc<Idle>) {
         if killed || !running {
             let this = |live: &Live| Arc::ptr_eq(&live.transport.process, &tree);
             let run_id = work(&current).run_id.clone();
-            let ended = parked
-                .upgrade()
-                .and_then(|parked| take_parked(&parked, &run_id, this))
-                .or_else(|| {
-                    let conversation = conversation.as_ref()?.upgrade()?;
-                    conversation.take(|rest| this(&rest.live)).map(|r| r.live)
-                });
-            if let Some(mut live) = ended {
+            let parked = parked.upgrade();
+            if let Some(mut live) = parked.and_then(|p| take_parked(&p, &run_id, this)) {
                 drop(tree);
                 abandon(&mut live);
+                return;
+            }
+            let conversation = conversation.as_ref().and_then(Weak::upgrade);
+            if let Some(rested) = conversation.and_then(|c| c.close(|rest| this(&rest.live))) {
+                drop(tree);
+                drop(rested);
                 return;
             }
         }
@@ -415,6 +415,14 @@ pub struct ExternalRuntime {
     live: Arc<Parked>,
     /// The processes of every runtime that stay open between turns.
     pub(crate) sessions: Arc<omp::Pool>,
+}
+/// What a frame asks for.
+enum Requested {
+    Nothing,
+    /// AiDEX answered it, so nothing else does.
+    Answered,
+    /// A person decides.
+    Decision(Box<Pending>, RuntimeEvent),
 }
 /// How a turn ended.
 enum End {
@@ -1179,7 +1187,7 @@ impl ExternalRuntime {
         turn: Box<omp::Turn>,
         on_event: &mut dyn FnMut(&RuntimeEvent) -> RuntimeControl,
     ) -> Result<Result<Live, RuntimeError>, Box<omp::Turn>> {
-        let Some(mut rest) = turn.conversation().take(|_| true) else {
+        let Some(mut rest) = turn.conversation().take() else {
             return Err(turn);
         };
         let Some(request) = self.continues(&rest, r) else {
@@ -1381,34 +1389,32 @@ impl ExternalRuntime {
         live: &mut Live,
         r: &RuntimeRequest,
         v: &Value,
-    ) -> Result<Option<(Pending, RuntimeEvent)>, RuntimeError> {
+    ) -> Result<Requested, RuntimeError> {
         if self.config.driver != Driver::Omp {
             if is_approval_request(v) {
                 self.requests(live);
             }
-            return self.approval(live, r, v);
+            let request = self.approval(live, r, v)?;
+            return Ok(request.map_or(Requested::Nothing, |(pending, event)| {
+                Requested::Decision(Box::new(pending), event)
+            }));
         }
         let calls = &mut live.protocol.omp.calls;
         calls.observe(v);
         let Some(ask) = calls.ask(v) else {
-            return Ok(None);
+            return Ok(Requested::Nothing);
         };
         let interrupted = live.turn.as_ref().is_some_and(|turn| turn.interrupted());
         let edits = live.scope.permission == PermissionMode::AutoAcceptEdits;
         if interrupted || (edits && ask.edits_only(&live.scope.workspace)) {
             live.transport.send(ask.answer(!interrupted))?;
-            return Ok(None);
+            return Ok(Requested::Answered);
         }
         self.requests(live);
         let answers = (ask.answer(true), ask.answer(false));
-        Ok(Some(self.pending(
-            live,
-            r,
-            &v["id"],
-            &ask.tool,
-            &ask.arguments(),
-            answers,
-        )))
+        let (pending, event) =
+            self.pending(live, r, &v["id"], &ask.tool, &ask.arguments(), answers);
+        Ok(Requested::Decision(Box::new(pending), event))
     }
     /// The vendor asks for a decision: the reference to continue from covers
     /// the native state it is about.
@@ -1537,19 +1543,23 @@ impl ExternalRuntime {
                     }
                 }
             }
-            if let Some((pending, event)) = self.requested(live, r, &v)? {
-                if on_event(&event) == RuntimeControl::Pause {
-                    let reference = self.reference(&live.protocol, &live.evidence);
-                    live.pending = Some(pending);
-                    return Ok(End::Paused(RuntimeResponse {
-                        status: RuntimeStatus::WaitingApproval,
-                        runtime_ref: Some(reference),
-                        message: None,
-                    }));
+            match self.requested(live, r, &v)? {
+                Requested::Nothing => {}
+                Requested::Answered => continue,
+                Requested::Decision(pending, event) => {
+                    if on_event(&event) == RuntimeControl::Pause {
+                        let reference = self.reference(&live.protocol, &live.evidence);
+                        live.pending = Some(*pending);
+                        return Ok(End::Paused(RuntimeResponse {
+                            status: RuntimeStatus::WaitingApproval,
+                            runtime_ref: Some(reference),
+                            message: None,
+                        }));
+                    }
+                    // A Continue callback is observation, never an implicit approval grant.
+                    live.transport.send(pending.deny)?;
+                    continue;
                 }
-                // A Continue callback is observation, never an implicit approval grant.
-                live.transport.send(pending.deny)?;
-                continue;
             }
             if let Some(refusal) = live.protocol.refusal(&v) {
                 live.transport.send(refusal)?;
@@ -1867,6 +1877,10 @@ impl RuntimeExecutor for ExternalRuntime {
         }
         if !self.config.enabled {
             return Err(error("runtime_disabled", "Runtime is disabled"));
+        }
+        if self.config.driver == Driver::Omp {
+            // It can have been saved before AiDEX refused some of them.
+            omp::check_arguments(&self.config.argv)?;
         }
         if r.mode != Mode::Agent {
             return Err(error(
