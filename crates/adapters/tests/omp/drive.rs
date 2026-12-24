@@ -488,8 +488,10 @@ fn a_key_a_killed_daemon_left_is_taken_out_later() {
 #[test]
 fn a_killed_daemon_leaves_no_omp_and_the_next_start_removes_its_folder() {
     const DRIVE: &str = "AIDEX_TEST_OMP_DRIVE";
-    if let Some(drive) = std::env::var_os(DRIVE) {
-        let omp = start(tempfile::tempdir().unwrap(), drive.into());
+    if let Some(drive) = std::env::var_os(DRIVE).map(PathBuf::from) {
+        // Its own folder is beside the drive, since nothing here removes it.
+        let root = tempfile::tempdir_in(drive.parent().unwrap()).unwrap();
+        let omp = start(root, drive);
         let _ = omp.turn();
         return;
     }
@@ -528,13 +530,6 @@ fn a_killed_daemon_leaves_no_omp_and_the_next_start_removes_its_folder() {
     }
     assert!(gone());
     assert!(state.exists());
-    // The next daemon waits a minute before it takes a folder for abandoned.
-    let lock = fs::File::options()
-        .write(true)
-        .open(temporary.join("daemon.lock"));
-    lock.unwrap()
-        .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
-        .unwrap();
     let Fixture { root, drive, .. } = omp;
     let next = start(root, drive);
     assert!(!temporary.exists());
