@@ -339,13 +339,21 @@ fn what_a_server_or_a_hook_names_counts() {
             json!({"command":"npm","args":["--prefix","mcp","start"]}),
             "mcp/package.json",
         ),
-        (
-            json!({"url":"https://example.com","headers":{"Authorization":"!tools/token.sh"}}),
-            "tools/token.sh",
-        ),
     ] {
         counts(&omp, &[(".mcp.json", &servers(server))], named);
     }
+    for (args, folder) in [("server", "server/"), (".", "")] {
+        let servers = servers(json!({"command":"node","args":[args]}));
+        let package = format!("{folder}package.json");
+        let files = [
+            (".mcp.json", servers.as_str()),
+            (&package, r#"{"main":"lib/start.js"}"#),
+        ];
+        counts(&omp, &files, &format!("{folder}lib/start.js"));
+    }
+    let token = json!({"Authorization":"!tools/token.sh"});
+    let servers = servers(json!({"url":"https://example.com","headers":token}));
+    counts(&omp, &[(".mcp.json", &servers)], "tools/token.sh");
     // What a server runs to get a value is a part of its command.
     let shown = omp.trust().items;
     let shown = shown.iter().find_map(|item| item.command.as_deref());

@@ -153,7 +153,7 @@ impl Driver {
         }
         if self == Self::Omp {
             limitations.push("OMP can ask before it runs a tool, but AiDEX does not show those requests yet, so tools run without asking.".into());
-            limitations.push("A project's extensions, hooks, tools, commands, MCP servers and OMP settings, and OMP's subagents, stay off until you trust the workspace. After a change to one of those files they are off again.".into());
+            limitations.push("A project's extensions, hooks, tools, commands, MCP servers and OMP settings, and OMP's subagents, stay off until you trust the workspace. The app has no way to do that yet, so for now they are off.".into());
             limitations.push("Project plugins, background commands and services, the language server, the debugger and the Cursor model provider are off for now.".into());
         }
         if matches!(self, Self::ClaudeCode | Self::Cursor) {

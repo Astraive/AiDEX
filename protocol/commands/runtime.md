@@ -48,11 +48,13 @@ An OMP runtime whose `executable` is only `omp` gets the program `AIDEX_OMP` nam
 
 A project can bring programs for OMP: extensions, hooks, tools, commands and MCP servers, and settings that name more. OMP runs none of them before the person trusted the workspace. Until then a turn runs without them, and so does one after any of these files changed, came or went. The daemon checks that at every launch, not when a client asks.
 
-`items` lists what would run, each `{kind: "extension"|"hook"|"tool"|"command"|"server"|"settings"|"file", path, name?, command?, files?}`. `path` counts from the workspace with `/` between names. A server has its `name` and its `command` (command line or address, without credentials), one item for each server. `file` is a file of the project that another item names, such as a module a hook imports. A folder of installed packages is one item with the number of its `files`. A workspace with no items has nothing to ask the person about.
+`items` lists what would run, each `{kind: "extension"|"hook"|"tool"|"command"|"server"|"settings"|"file", path, name?, command?, files?}`. `path` counts from the workspace with `/` between names. A server has its `name` and its `command` (command line or address, without credentials), one item for each server. `file` is a file of the project that another item names, such as a module a hook imports or the script a server starts. A folder of installed packages is one item with the number of its `files`. A workspace with no items has nothing to ask the person about.
 
 `state` is `undecided` before the first decision, and `changed` when the list is not the one that was decided about; only `trusted` lets anything run. A decision holds for the workspace and all OMP runtimes, moves with the drive, and is replaced by the next one. `workspace_id` is the exact id of a registered workspace, never a path.
 
-A workspace with too much to check is `unavailable` with `data.reason = "trust_unavailable"`, and nothing it brings runs. For other drivers both methods are `unavailable` with `data.reason = "trust_unsupported"`; those load a project's settings by their own rules. `runtime.workspace_trust.get` does not count as vault use.
+The list leaves out what it cannot find: programs installed on the computer, packages in the project's own `node_modules`, files only the settings of a build tool name, and paths a program puts together while it runs. A client should say so where it asks for a decision.
+
+A workspace with too much to check, or with settings the daemon cannot read for certain, is `unavailable` with `data.reason = "trust_unavailable"`, and nothing it brings runs. For such settings the message names the file. Decisions that were saved but cannot be read any more count as `undecided`; the next one replaces them. For other drivers both methods are `unavailable` with `data.reason = "trust_unsupported"`; those load a project's settings by their own rules. `runtime.workspace_trust.get` does not count as vault use.
 
 ## Managed accounts
 
