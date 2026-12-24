@@ -262,6 +262,8 @@ export type SessionSummary = {
   snoozed_until?: number;
   settled_at?: number;
   unread?: boolean;
+  /** The space the conversation is in. */
+  space_id?: string;
 };
 export type ContentChunk = {
   content: string;
