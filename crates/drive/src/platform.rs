@@ -1,12 +1,45 @@
 //! Platform queries: the removable-media gate, free space, and drive-letter roots.
 
-use std::{path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
 use crate::DriveError;
 
 /// Bytes this user can still write to the volume holding the existing path `root`.
 pub fn available_bytes(root: &Path) -> Result<u64, DriveError> {
     fs2::available_space(root).or_else(|_| queried_bytes(root))
+}
+
+/// Bytes that `path`, with everything in it, takes up on its volume: what deleting it gives
+/// back. Links are not followed, and what cannot be read counts as nothing.
+pub fn occupied_bytes(path: &Path) -> u64 {
+    // The clusters that a file fills are asked for where the file itself does not know them.
+    let cluster = if cfg!(unix) {
+        1
+    } else {
+        fs2::allocation_granularity(path).unwrap_or(1).max(1)
+    };
+    occupied(path, cluster)
+}
+
+fn occupied(path: &Path, cluster: u64) -> u64 {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    #[cfg(unix)]
+    let own = std::os::unix::fs::MetadataExt::blocks(&metadata).saturating_mul(512);
+    #[cfg(not(unix))]
+    let own = if metadata.is_file() {
+        metadata.len()
+    } else {
+        0
+    };
+    let mut bytes = own.div_ceil(cluster).saturating_mul(cluster);
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+            bytes = bytes.saturating_add(occupied(&entry.path(), cluster));
+        }
+    }
+    bytes
 }
 
 /// What the system's own tool reports, for volumes that do not answer directly (any

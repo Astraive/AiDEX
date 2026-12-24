@@ -1,5 +1,5 @@
 use super::*;
-use crate::{DrivePaths, V1_BACKUP_FILE_NAME};
+use crate::{DrivePaths, V1_BACKUP_FILE_NAME, occupied_bytes};
 
 fn temp_root(label: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -295,6 +295,36 @@ fn free_space_is_known_for_a_folder_and_a_missing_one_is_an_error() {
     let root = temp_root("space");
     assert!(available_bytes(&root).unwrap() > 0);
     assert!(available_bytes(&root.join("missing")).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_folder_takes_up_what_its_files_do_and_a_link_is_not_followed() {
+    use std::io::Write;
+    const SIZE: u64 = 300_000;
+    let root = temp_root("occupied");
+    let folder = root.join("folder");
+    fs::create_dir_all(folder.join("deeper")).unwrap();
+    let write = |path: &Path| {
+        let mut file = fs::File::create(path).unwrap();
+        file.write_all(&vec![7; SIZE as usize]).unwrap();
+        // Some file systems only then decide how much a file takes up.
+        file.sync_all().unwrap();
+    };
+    write(&folder.join("one"));
+    let one = occupied_bytes(&folder);
+    assert!((SIZE..SIZE * 3).contains(&one), "{one}");
+    write(&folder.join("deeper/two"));
+    let two = occupied_bytes(&folder);
+    assert!(two >= SIZE * 2, "{two}");
+    assert_eq!(occupied_bytes(&root.join("missing")), 0);
+    #[cfg(unix)]
+    {
+        write(&root.join("outside"));
+        std::os::unix::fs::symlink(root.join("outside"), folder.join("link")).unwrap();
+        let linked = occupied_bytes(&folder);
+        assert!(linked < two + SIZE, "{linked}");
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
