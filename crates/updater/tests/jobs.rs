@@ -48,6 +48,14 @@ fn failure(job: &InstallJob) -> (JobErrorCode, &str) {
     (error.code, &error.reason)
 }
 
+fn launcher_name() -> &'static str {
+    if host().is_windows() {
+        "AiDEX.exe"
+    } else {
+        "aidex"
+    }
+}
+
 /// Everything on the drive that decides what runs, and what a job must clean up.
 fn installed(fixture: &Fixture) -> (Option<Vec<u8>>, Vec<String>, Vec<String>) {
     (
@@ -77,6 +85,14 @@ fn a_job_installs_and_updates_a_signed_package_and_reports_its_bytes() {
     assert_eq!((&*report.version, &report.previous), ("0.1.0", &None));
     assert_eq!(report.warnings, Vec::<String>::new());
     assert_eq!(fixture.active_version().as_deref(), Some("0.1.0"));
+
+    // The names that `packages/client/src/dto/installer.ts` mirrors.
+    let json = serde_json::to_value(&first).unwrap();
+    assert_eq!(json["state"], "completed");
+    assert_eq!(json["phase"], "activate");
+    assert_eq!(json["report"]["action"], "install");
+    assert_eq!(json["error"], serde_json::Value::Null);
+    assert!(json["started_at"].is_string() && json["bytes_total"].is_u64());
 
     let v2 = fixture.package("v2", &Spec::new("0.2.0").payload(600 * 1024));
     let second = run(&jobs, &UpdateSource::LocalFile(v2), fixture.root());
@@ -316,12 +332,7 @@ fn the_version_that_is_there_decides_what_a_job_does() {
     assert_eq!(installed(&fixture), before);
 
     // Installing the same version again brings back a launcher that was lost.
-    let name = if host().is_windows() {
-        "AiDEX.exe"
-    } else {
-        "aidex"
-    };
-    let launcher = fixture.root().join(name);
+    let launcher = fixture.root().join(launcher_name());
     let content = fs::read(&launcher).unwrap();
     fs::remove_file(&launcher).unwrap();
     let job = run(&jobs, &new, fixture.root());
@@ -349,20 +360,37 @@ fn the_version_that_is_there_decides_what_a_job_does() {
 #[test]
 fn a_file_of_someone_else_in_the_place_of_the_launcher_is_left_alone() {
     let fixture = Fixture::new();
-    let name = if host().is_windows() {
-        "AiDEX.exe"
-    } else {
-        "aidex"
-    };
-    fs::write(fixture.root().join(name), "mine").unwrap();
+    let launcher = fixture.root().join(launcher_name());
+    fs::write(&launcher, "mine").unwrap();
     let source = UpdateSource::Directory(fixture.bundle_dir("v1", &Spec::new("0.1.0"), true));
     let job = run(&jobs(&fixture), &source, fixture.root());
     assert_eq!(failure(&job), (JobErrorCode::Occupied, "occupied"));
-    assert_eq!(
-        fs::read_to_string(fixture.root().join(name)).unwrap(),
-        "mine"
-    );
+    assert_eq!(fs::read_to_string(&launcher).unwrap(), "mine");
     assert_eq!(installed(&fixture), (None, vec![], vec![]));
+}
+
+#[test]
+fn a_job_does_not_claim_success_without_a_launcher() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let v2 = UpdateSource::LocalFile(fixture.package("v2", &Spec::new("0.2.0")));
+    let launcher = fixture.root().join(launcher_name());
+    let faulty = jobs(&fixture).with_faults({
+        let launcher = launcher.clone();
+        move |checkpoint| {
+            if checkpoint == Checkpoint::PointerSwitched {
+                fs::remove_file(&launcher).unwrap();
+                fs::create_dir(&launcher).unwrap();
+            }
+            Ok(())
+        }
+    });
+    let job = run(&faulty, &v2, fixture.root());
+    assert_eq!(failure(&job), (JobErrorCode::Failed, "launcher_missing"));
+    fs::remove_dir(&launcher).unwrap();
+    let job = run(&jobs(&fixture), &v2, fixture.root());
+    assert_eq!(job.state, JobState::Completed, "{job:?}");
+    assert!(aidex_bundle::is_aidex_launcher(&launcher).unwrap());
 }
 
 /// Jobs that stop at every checkpoint until they are told to go on.
