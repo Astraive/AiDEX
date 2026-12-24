@@ -26,6 +26,7 @@ struct ModelServer {
     /// Each request's `authorization` header and body.
     requests: Arc<Mutex<Vec<(String, Value)>>>,
     /// The paths of requests that are not for the model.
+    #[cfg(unix)]
     others: Arc<Mutex<Vec<String>>>,
 }
 fn serve(tools: Vec<(&'static str, Value)>) -> ModelServer {
@@ -43,6 +44,7 @@ fn serve(tools: Vec<(&'static str, Value)>) -> ModelServer {
     ModelServer {
         port,
         requests,
+        #[cfg(unix)]
         others,
     }
 }
