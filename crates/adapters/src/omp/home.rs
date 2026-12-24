@@ -401,6 +401,15 @@ impl Session {
         if credentials::mask(&self.state, &self.secrets) {
             self.take_back();
         }
+        if cfg!(windows) {
+            // OMP has its memories and logs in the home there.
+            for left in [
+                self.agent.join(KEPT_STATE[0]),
+                self.agent.with_file_name("logs"),
+            ] {
+                credentials::mask(&left, &self.secrets);
+            }
+        }
         credentials::clear(&self.agent.join("agent.db"));
         if let Some(lock) = self.lock.take() {
             let _ = lock.set_len(0);
