@@ -304,7 +304,10 @@ fn member_pids_lists_the_running_tree() {
     }
     process.kill_tree().expect("kill");
     finish(&process);
-    assert!(process.member_pids().expect("members").is_empty());
+    // A killed program is listed until the system has collected it.
+    assert!(eventually(Duration::from_secs(20), || {
+        process.member_pids().expect("members").is_empty()
+    }));
 }
 
 #[test]
