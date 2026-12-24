@@ -240,6 +240,25 @@ fn a_conversation_continues_after_the_drive_moved() {
     }
     assert!(holding(&omp.runtimes(), &old).is_empty());
 }
+/// The file is only replaced while nobody writes to it.
+#[test]
+fn a_conversation_another_process_has_open_is_left_alone() {
+    let omp = peer("normal");
+    let reference = omp.first_turn();
+    let omp = omp.moved("elsewhere");
+    let file = omp.conversations().remove(0);
+    let before = fs::read(&file).unwrap();
+    let lock = file.with_file_name("in-use.lock");
+    let held = fs::File::options().write(true).open(lock).unwrap();
+    fs2::FileExt::try_lock_exclusive(&held).unwrap();
+    let request = omp.next("run-2", "and now?", &reference);
+    let turn = || omp.follow(&request, &CancelToken::new()).0;
+    assert_eq!(turn().unwrap_err().code, "runtime_busy");
+    assert!(!omp.manager.forget_snapshot(&reference));
+    assert_eq!(fs::read(&file).unwrap(), before);
+    drop(held);
+    turn().unwrap();
+}
 /// AiDEX sends the messages of a turn that ended early again, so the next turn
 /// starts from the point before it. The turn itself is recovered from what it
 /// did.
