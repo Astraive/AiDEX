@@ -55,6 +55,11 @@ function bounded(value: unknown): { value: unknown; cut: boolean } {
   return { value: visit(value, 0), cut };
 }
 
+/** Where a message keeps its whole text: a copy keeps it, too, and an answer to the page leaves it out. */
+const WHOLE = Symbol("whole text");
+export const wholeText = (saved: Message): string =>
+  (saved as { [WHOLE]?: string })[WHOLE] ?? saved.content;
+
 export function message(
   index: number,
   role: Message["role"],
@@ -62,7 +67,7 @@ export function message(
   { calls = [], answers = null }: { calls?: ToolCall[]; answers?: string | null } = {},
 ): Message {
   const kept = prefix(content, 4096);
-  return {
+  const view: Message = {
     original_index: index,
     role,
     content: kept,
@@ -72,6 +77,33 @@ export function message(
     tool_calls_total: calls.length,
     tool_calls_truncated: calls.length > 4,
     tool_call_id: answers,
+  };
+  return kept === content ? view : Object.assign(view, { [WHOLE]: content });
+}
+
+/**
+ * The conversation with one page of its messages, the newest by default, and its latest records.
+ * The daemon takes a page's place from its first message, so an empty page is said to start at 0.
+ */
+export function sessionView(
+  { messages, runs, approvals, ...session }: SessionDetail,
+  limit = 100,
+  from = messages.length - limit,
+): SessionDetail {
+  const page = messages.slice(Math.max(0, from), Math.max(0, from) + limit);
+  const messages_offset = page[0]?.original_index ?? 0;
+  const end = messages_offset + page.length;
+  return {
+    ...session,
+    messages: page,
+    messages_offset,
+    total_messages: messages.length,
+    messages_truncated: messages_offset > 0 || end < messages.length,
+    next_message_offset: end < messages.length ? end : null,
+    runs: runs.slice(-100),
+    runs_truncated: runs.length > 100,
+    approvals: approvals.slice(-20),
+    approvals_truncated: approvals.length > 20,
   };
 }
 
@@ -145,9 +177,9 @@ const jsonText = (value: unknown): string =>
 const CHUNK_LIMIT = 64 * 1024;
 
 /** One page of `content`, as `chunk` of native_view.rs cuts it. */
-function chunk(
+export function chunk(
   content: string | null,
-  { offset = 0, limit = CHUNK_LIMIT }: { offset?: number; limit?: number },
+  { offset = 0, limit = CHUNK_LIMIT }: { offset?: number; limit?: number } = {},
 ): ContentChunk {
   if (content === null)
     return {

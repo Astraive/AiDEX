@@ -442,7 +442,11 @@ mod tests {
             assert_eq!(rebase(path, old, new), expected, "{path}");
         }
         let drive = tempfile::tempdir().unwrap();
-        let place = |path: &str| drive.path().join(path).to_string_lossy().into_owned();
+        // With the separator of this system throughout.
+        let place = |path: &str| {
+            let path: std::path::PathBuf = path.split('/').collect();
+            drive.path().join(path).to_string_lossy().into_owned()
+        };
         for folder in ["b/app", "b/lib"] {
             fs::create_dir_all(place(folder)).unwrap();
         }

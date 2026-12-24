@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EventEnvelope } from "@aidex/client/dto/daemon";
+import { EPHEMERAL_EVENTS } from "@aidex/client/dto/events";
 import { cursorUnusable, reconnectDelay, runDelta, sessionStreamStep, type SessionStreamStep } from "./sessionEvents";
 
 const SESSION = "conversation-a";
@@ -33,7 +34,7 @@ function follow(cursor: number, notifications: [method: string, data: unknown][]
 }
 
 test("ephemeral events are delivered but never advance the cursor", () => {
-  for (const type of ["agent.delta", "agent.run_delta", "process.output"]) {
+  for (const type of EPHEMERAL_EVENTS) {
     const result = step(envelope(type, 57, { agent_id: "run-1", text: "partial" }), 41);
     assert.equal(result.kind, "event", type);
     assert.equal(result.kind === "event" && result.durable, false, type);
