@@ -1,0 +1,163 @@
+.frame {
+  position: relative;
+  display: flex;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--aidex-color-bg);
+}
+
+/* The slot keeps the sidebar at full width and clips it while it collapses. */
+.sidebar {
+  /* --aidex-sidebar-width is set on this slot, so it follows a drag. */
+  --_sidebar-width: clamp(var(--aidex-sidebar-min-width), var(--aidex-sidebar-width), var(--aidex-sidebar-max-width));
+
+  display: flex;
+  flex: none;
+  width: var(--_sidebar-width);
+}
+
+.sidebar > * {
+  flex: none;
+  width: var(--_sidebar-width);
+  max-width: 100%;
+}
+
+.sidebarDocked .sidebar {
+  overflow: hidden;
+  transition: width var(--aidex-duration-panel) var(--aidex-ease);
+}
+
+.sidebarDocked .sidebar > * {
+  max-width: none;
+}
+
+.sidebarDocked[data-sidebar="closed"] .sidebar {
+  width: 0;
+  visibility: hidden;
+  transition:
+    width var(--aidex-duration-panel) var(--aidex-ease),
+    visibility 0s linear var(--aidex-duration-panel);
+}
+
+.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.resizing .sidebar {
+  transition: none;
+}
+
+/*
+ * Floating: the sidebar lies over everything beside it, above a scrim. At rest it has no transform or
+ * filter (fixed-position descendants stay viewport-relative); it slides only while it opens or closes.
+ */
+.sidebarFloating .sidebar {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  z-index: var(--aidex-z-sidebar-overlay);
+  max-width: calc(100% - var(--aidex-space-10));
+  box-shadow: var(--aidex-popup-shadow);
+  transition:
+    translate var(--aidex-duration-panel) var(--aidex-ease),
+    opacity var(--aidex-duration-panel) var(--aidex-ease);
+}
+
+.sidebarFloating[data-sidebar="closed"] .sidebar {
+  translate: calc(-1 * var(--aidex-space-4)) 0;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    translate var(--aidex-duration-panel) var(--aidex-ease),
+    opacity var(--aidex-duration-panel) var(--aidex-ease),
+    visibility 0s linear var(--aidex-duration-panel);
+}
+
+.scrim {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--aidex-z-sidebar-overlay) - 1);
+  background: color-mix(in srgb, var(--aidex-color-bg) 60%, transparent);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--aidex-duration-panel) var(--aidex-ease),
+    visibility 0s linear var(--aidex-duration-panel);
+}
+
+.scrim[data-open] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity var(--aidex-duration-panel) var(--aidex-ease);
+}
+
+/* The main region and the panel. It is a stacking context, so a floating sidebar covers a floating panel. */
+.workspace {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.panel {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--_panel-width);
+  border-inline-start: 1px solid var(--aidex-color-border-subtle);
+  background: var(--aidex-color-surface);
+}
+
+.panelFloating .panel {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  z-index: var(--aidex-z-sidebar-overlay);
+  width: min(var(--_panel-width), 100%);
+  box-shadow: var(--aidex-popup-shadow);
+}
+
+/* Expanded: the panel covers the main region, which keeps its size and scroll position underneath. */
+.workspace[data-expanded] .panel {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  border-inline-start: 0;
+  box-shadow: none;
+}
+
+.workspace[data-expanded] .main {
+  visibility: hidden;
+}
+
+.panelDocked[data-expanded] .main {
+  margin-inline-end: var(--_panel-width);
+}
+
+/*
+ * The scrolling page region: the `aidex-main` size container, the containing block for absolutely
+ * positioned page parts (e.g. visually hidden legends), with a stable gutter for the thin scrollbar.
+ */
+.content {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  container: aidex-main / inline-size;
+}

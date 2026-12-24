@@ -15,7 +15,6 @@ import {
   type CommandMenuSection,
   type ToastMessage,
 } from "../../src/components/overlay";
-import { AppShell } from "../../src/desktop";
 import { CopyIcon, FolderIcon, LockIcon, PlusIcon, SettingsIcon, TrashIcon } from "../../src/icons";
 import {
   Button,
@@ -97,7 +96,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 /** What a page shortcut asks before it acts, written down when F2 is pressed. */
-function Layers() {
+export function Layers() {
   const [seen, setSeen] = useState("not asked");
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -753,6 +752,7 @@ function Notifying() {
   const { notify } = useToastManager();
   const [kept, setKept] = useState<ToastMessage[]>([]);
   const [viewing, setViewing] = useState(false);
+  const [archived, setArchived] = useState(false);
   return (
     <Section title="Notifications and images">
       <Stack direction="row" gap={3} align="center" wrap>
@@ -761,11 +761,19 @@ function Notifying() {
           Notify a problem
         </Button>
         <Button onClick={() => notify("An update is ready.")}>Notify an update</Button>
+        <Button
+          onClick={() => {
+            setArchived(true);
+            notify("Notes archived.", "info", { label: "Undo", onAction: () => setArchived(false) });
+          }}
+        >
+          Archive
+        </Button>
         <Button onClick={() => setKept([{ id: "kept", message: "Kept by its owner." }])}>Keep a message</Button>
         <Button onClick={() => setViewing(true)}>View image</Button>
       </Stack>
       <Text tone="muted">
-        Kept: {kept.length}
+        Kept: {kept.length}. {archived ? "In the archive" : "Not archived"}
       </Text>
       <ToastRegion toasts={kept} onDismiss={(id) => setKept((toasts) => toasts.filter((toast) => toast.id !== id))} />
       <ImageLightbox
@@ -798,41 +806,5 @@ export function Overlays() {
         <Leaving />
       </Grid>
     </ToastProvider>
-  );
-}
-
-/** The desktop frame in a narrow window, with a menu and a dialog opened from its floating sidebar. */
-export function Shell() {
-  const [open, setOpen] = useState(false);
-  const [asking, setAsking] = useState(false);
-  const toggleRef = useRef<HTMLButtonElement>(null);
-  return (
-    <div style={{ position: "relative", height: 480 }}>
-      <AppShell
-        rail={<nav aria-label="Main" />}
-        sidebarMode="overlay"
-        sidebarOpen={open}
-        onSidebarOpenChange={setOpen}
-        sidebarToggleRef={toggleRef}
-        sidebar={
-          <Stack gap={3}>
-            <Menu>
-              <MenuTrigger render={<Button>Sidebar menu</Button>} />
-              <MenuPopup>
-                <MenuItem onClick={() => setAsking(true)}>Rename</MenuItem>
-              </MenuPopup>
-            </Menu>
-            <Dialog open={asking} title="Rename" onClose={() => setAsking(false)}>
-              <TextField label="New name" />
-            </Dialog>
-          </Stack>
-        }
-      >
-        <Button ref={toggleRef} onClick={() => setOpen(true)}>
-          Show sidebar
-        </Button>
-        <Layers />
-      </AppShell>
-    </div>
   );
 }

@@ -922,6 +922,19 @@ test.describe("notifications", () => {
     await expect(details).toHaveCount(0);
   });
 
+  test("offer one action, which runs once and closes them", async ({ gallery }) => {
+    const archive = gallery.getByRole("button", { name: "Archive", exact: true });
+    await archive.click();
+    await expect(gallery.getByText(/In the archive/)).toBeVisible();
+    await gallery.keyboard.press("F6");
+    await expect(notices(gallery)).toBeFocused();
+    await gallery.keyboard.press("Tab");
+    await expect(button(gallery, "Undo")).toBeFocused();
+    await gallery.keyboard.press("Enter");
+    await expect(gallery.getByText(/Not archived/)).toBeVisible();
+    await expect(notices(gallery)).toHaveCount(0);
+  });
+
   test("the oldest closes for good when there are too many", async ({ gallery }) => {
     await button(gallery, "Notify an update").click();
     await button(gallery, "Notify a problem").click();
@@ -940,7 +953,7 @@ test.describe("notifications", () => {
     await button(gallery, "Keep a message").click();
     await expect(notices(gallery)).toHaveText("Kept by its owner.");
     await gallery.getByRole("button", { name: "Dismiss notification" }).click();
-    await expect(gallery.getByText("Kept: 0")).toBeVisible();
+    await expect(gallery.getByText(/^Kept: 0/)).toBeVisible();
     await expect(notices(gallery)).toHaveCount(0);
   });
 });
@@ -955,34 +968,6 @@ test("the image viewer fills the window, and Escape returns to its button", asyn
   await gallery.keyboard.press("Escape");
   await expect(viewer).toHaveCount(0);
   await expect(button(gallery, "View image")).toBeFocused();
-});
-
-test.describe("floating sidebar", () => {
-  test.use({ section: "shell" });
-
-  test("Escape closes what its menu and dialog opened before it", async ({ gallery }) => {
-    await button(gallery, "Show sidebar").click();
-    const menuButton = button(gallery, "Sidebar menu");
-    await expect(menuButton).toBeFocused();
-    await gallery.keyboard.press("F2");
-    await expect(gallery.getByText(/^Layers:/)).toHaveText("Layers: 1 open, page free");
-    await gallery.keyboard.press("Enter");
-    await expect(gallery.getByRole("menu")).toBeVisible();
-    await gallery.keyboard.press("Escape");
-    await expect(gallery.getByRole("menu")).toHaveCount(0);
-    await expect(menuButton).toBeFocused();
-
-    await gallery.keyboard.press("Enter");
-    await gallery.keyboard.press("Enter");
-    await expect(gallery.getByRole("dialog").getByLabel("New name")).toBeFocused();
-    await gallery.keyboard.press("Escape");
-    await expect(gallery.getByRole("dialog")).toHaveCount(0);
-    await expect(menuButton).toBeFocused();
-
-    await gallery.keyboard.press("Escape");
-    await expect(menuButton).not.toBeInViewport();
-    await expect(button(gallery, "Show sidebar")).toBeFocused();
-  });
 });
 
 test.describe("appearance", () => {

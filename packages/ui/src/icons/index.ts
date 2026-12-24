@@ -8,6 +8,7 @@ export {
   EyeOffIcon,
   MoreHorizontalIcon,
   PanelLeftIcon,
+  PanelRightIcon,
   PaperclipIcon,
   PlusCircleIcon,
   RotateCcwIcon,

@@ -14,7 +14,7 @@
 | `@aidex/ui/components` | Product components, data display, and content display. Every family below, plus page headings and `Brand`. |
 | `@aidex/ui/components/<family>` | One family on its own: `attachments`, `composer`, `content`, `data`, `diff`, `feedback`, `model-picker`, `overlay`, `plugins`, `settings`, `spaces`, `terminal`. |
 | `@aidex/ui/chat` | Transcript parts that take plain props and know nothing about the core; see [Chat](#chat). |
-| `@aidex/ui/shell` | Page headings and the brand mark. |
+| `@aidex/ui/shell` | The desktop frame with its sidebar and panel, page headings and the brand mark; see [`src/shell/README.md`](src/shell/README.md). |
 | `@aidex/ui/postcss.config` | The PostCSS setup each app re-exports from its own `postcss.config.mjs`. |
 | `@aidex/ui/desktop` | Desktop frames: shell, navigation, page layouts. |
 | `@aidex/ui/installer` | Installer wizard frame. |
@@ -104,7 +104,7 @@ Every component accepts its root element's props (including `ref` and `className
 | `Skeleton` | `lines` (3); decorative, so say "Loading" nearby |
 | `MediaItem` | `media`, `title`, `description`, `trailing`, `titleLevel`, `size` md · lg |
 | `InfoCard` | `icon`, `status`, `label`, `value`, `detail` |
-| `ToastProvider` + `useToastManager` | App-wide toasts: `timeout` (5000ms), `limit` (3; one more closes the oldest for good), `dismissLabel`. `useToastManager()` gives `notify(message, tone?)` (returns the id) and `dismiss(id)`. Toasts pause while hovered or focused and while the window is in the background; `danger` ones are announced assertively; F6 moves focus to them; Escape on a focused one, or a swipe right or down, dismisses it. They sit above dialogs, and pressing one never closes a popover or dialog |
+| `ToastProvider` + `useToastManager` | App-wide toasts: `timeout` (5000ms), `limit` (3; one more closes the oldest for good), `dismissLabel`. `useToastManager()` gives `notify(message, tone?, action?)` (returns the id; `action` is `{ label, onAction }`, e.g. Undo, and closes the toast) and `dismiss(id)`. Toasts pause while hovered or focused and while the window is in the background; `danger` ones are announced assertively; F6 moves focus to them; Escape on a focused one, or a swipe right or down, dismisses it. They sit above dialogs, and pressing one never closes a popover or dialog |
 | `ToastRegion` | `toasts: { id, message, tone? }[]`, `onDismiss`, `dismissLabel`: the same toasts for an owner that keeps the list and the timing itself |
 | `List` + `ListRow` | `ListRow`: `media`, `title`, `subtitle`, `meta: ReactNode[]`, `trailing`, `selected`, `onSelect` (whole row becomes a button). In a list wider than 760px the meta are aligned columns (`List` `metaWidth`, 120px by default) and the title column keeps at least 10rem, the meta cells shrinking first; at 760px or less they wrap under the subtitle. Titles and subtitles wrap between words |
 | `KeyValueList` | `items: { label, value }[]` |

@@ -13,6 +13,7 @@ import {
 import {
   createToaster,
   Toast,
+  ToastAction,
   ToastClose,
   ToastContent,
   ToastRegion as BaseToastRegion,
@@ -39,9 +40,12 @@ export type ToastProviderProps = {
   dismissLabel?: string;
 };
 
+/** One thing to do about a toast while it shows, e.g. Undo. Pressing it closes the toast. */
+export type ToastActionOption = { label: string; onAction: () => void };
+
 export type ToastManager = {
   /** Shows a toast and returns its id. `danger` toasts are announced assertively. */
-  notify: (message: string, tone?: ToastTone) => string;
+  notify: (message: string, tone?: ToastTone, action?: ToastActionOption) => string;
   dismiss: (id: string) => void;
 };
 
@@ -71,6 +75,7 @@ function ToastList({ manager, limit, dismissLabel }: { manager: Manager; limit: 
             <ToastContent className="py-(--aidex-space-2) pr-(--aidex-space-2) pl-(--aidex-space-4)">
               <Icon className={`size-4 shrink-0 ${color}`} aria-hidden="true" />
               <ToastTitle className="min-w-0 flex-1 font-normal wrap-anywhere" />
+              <ToastAction />
               <ToastClose aria-label={dismissLabel}>
                 <XIcon aria-hidden="true" />
               </ToastClose>
@@ -98,9 +103,9 @@ export function ToastProvider({
   const [manager] = useState(() => createToaster<string>());
   const api = useMemo<ToastManager>(
     () => ({
-      notify: (message, tone = "info") => {
+      notify: (message, tone = "info", action) => {
         const { type, priority } = TONES[tone];
-        const id = manager(message, { type, priority, duration: timeout });
+        const id = manager(message, { type, priority, duration: timeout, action });
         // UI SDK would hold back the ones over the limit and show them later, after newer ones.
         for (const old of manager.toasts().slice(limit)) manager.dismiss(old.id);
         return id;
