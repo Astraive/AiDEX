@@ -526,7 +526,8 @@ pub struct FileDiff {
     pub offset: u32,
     pub next_offset: Option<u32>,
     pub total_bytes: u32,
-    /// Added and removed lines; `null` when the patch is larger than AiDEX reads.
+    /// Added and removed lines; `null` for binary files, conflicts, and a patch larger
+    /// than AiDEX reads.
     pub additions: Option<u32>,
     pub deletions: Option<u32>,
     pub binary: bool,
@@ -551,7 +552,10 @@ impl FileDiff {
         limit: Option<u32>,
     ) -> Self {
         let parsed = Patch::parse(patch);
-        let (additions, deletions) = parsed.counts();
+        let binary = parsed.has("Binary files");
+        // The patch of a conflict compares with both sides at once.
+        let conflict = parsed.has("diff --cc ") || parsed.has("* Unmerged path ");
+        let counts = (!binary && !conflict).then(|| parsed.counts());
         let too_large = patch.len() > MAX_PATCH_BYTES;
         let text = if too_large {
             String::new()
@@ -582,9 +586,9 @@ impl FileDiff {
             offset: count(start),
             next_offset: (end < text.len()).then(|| count(end)),
             total_bytes: count(if too_large { patch.len() } else { text.len() }),
-            additions: Some(additions),
-            deletions: Some(deletions),
-            binary: parsed.has("Binary files"),
+            additions: counts.map(|(added, _)| added),
+            deletions: counts.map(|(_, removed)| removed),
+            binary,
             too_large,
             edited_later: false,
             hunks: Vec::new(),

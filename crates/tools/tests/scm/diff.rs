@@ -219,6 +219,10 @@ fn renames_binaries_and_submodules_are_marked() {
         (&patch["binary"], &patch["hunks"]),
         (&json!(true), &json!([]))
     );
+    assert_eq!(
+        (&patch["additions"], &patch["deletions"]),
+        (&Value::Null, &Value::Null)
+    );
     let patch = repo.file(staged, "lib");
     assert!(
         patch["text"]
@@ -248,6 +252,11 @@ fn a_conflicted_file_is_listed_once_with_its_markers() {
     let patch = repo.file(unstaged, "f.txt");
     assert!(patch["text"].as_str().unwrap().contains("<<<<<<<"));
     assert_eq!(patch["hunks"], json!([]));
+    // It compares with both sides at once, so there is no one number of lines.
+    assert_eq!(
+        (&patch["additions"], &patch["deletions"]),
+        (&Value::Null, &Value::Null)
+    );
 }
 
 #[test]
