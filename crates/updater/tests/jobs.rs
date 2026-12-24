@@ -380,6 +380,34 @@ fn a_job_does_not_undo_an_active_version_whose_signer_it_does_not_know() {
 }
 
 #[test]
+fn a_package_folder_that_is_gone_or_has_a_link_for_a_manifest_is_named() {
+    let fixture = Fixture::new();
+    let dir = fixture.bundle_dir("v1", &Spec::new("0.1.0"), true);
+    let source = UpdateSource::Directory(dir.clone());
+    // After the job found it, and before it looked into it.
+    let faulty = jobs(&fixture).with_faults(move |reached| {
+        if reached == Checkpoint::JournalStaging {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        Ok(())
+    });
+    let job = run(&faulty, &source, fixture.root());
+    assert_eq!(failure(&job), (JobErrorCode::NoPackage, "source_not_found"));
+
+    #[cfg(unix)]
+    {
+        let dir = fixture.bundle_dir("linked", &Spec::new("0.1.0"), true);
+        let elsewhere = fixture.out.path().join("manifest");
+        fs::rename(dir.join(MANIFEST_FILE_NAME), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join(MANIFEST_FILE_NAME)).unwrap();
+        let linked = UpdateSource::Directory(dir);
+        let job = run(&jobs(&fixture), &linked, fixture.root());
+        assert_eq!(failure(&job), (JobErrorCode::Damaged, "tampered"));
+    }
+    assert_eq!(installed(&fixture), (None, vec![], vec![]));
+}
+
+#[test]
 fn the_version_that_is_there_decides_what_a_job_does() {
     let fixture = Fixture::new();
     let jobs = jobs(&fixture);

@@ -6,9 +6,9 @@ use std::{
 };
 
 use aidex_bundle::{
-    CurrentPointer, InstallSource, JournalOperation, JournalState, LauncherPlacement,
-    SignatureState, TargetPointer, UPDATE_ID_PREFIX, UpdateJournal, VersionRef, archive, layout,
-    pointer_dir, required_free_bytes, steps,
+    CurrentPointer, InstallSource, IntegrityProblem, JournalOperation, JournalState,
+    LauncherPlacement, SignatureState, TargetPointer, UPDATE_ID_PREFIX, UpdateJournal, VersionRef,
+    archive, layout, pointer_dir, required_free_bytes, steps,
 };
 use aidex_core::EntityId;
 use aidex_events::EventKind;
@@ -265,7 +265,15 @@ impl Updater {
         let policy = self.policy(options.allow_unsigned)?;
         if let InstallSource::Directory(dir) = &package.install {
             // Refuse it now rather than after copying it; what is copied is checked again.
-            self.verify_manifest(dir, &policy, None)?;
+            self.verify_manifest(dir, &policy, None)
+                .map_err(|error| match error {
+                    // The folder, or its manifest, was there when it was located.
+                    UpdateError::Tampered {
+                        problem: IntegrityProblem::Missing,
+                        ..
+                    } => UpdateError::SourceNotFound { path: dir.clone() },
+                    other => other,
+                })?;
         }
         let checksum = package.check_sums(&mut |bytes| watch.advance(bytes))?;
 
@@ -360,6 +368,7 @@ impl Updater {
         let candidate = staged.candidate.info();
         if let (UpdateAction::UpToDate, Some(entry)) = (action, &current) {
             watch.cancel.close()?;
+            attempt.presence.require()?;
             let _ = remove_any(&staging);
             // Reinstalling is how a launcher that was lost comes back.
             let mut warnings = Vec::new();
@@ -368,7 +377,6 @@ impl Updater {
             op.finish(
                 JournalState::Aborted,
                 format!("{} is already active and intact", manifest.version),
-            attempt.presence.require()?;
             )?;
             return Ok(ApplyReport {
                 update_id: id,

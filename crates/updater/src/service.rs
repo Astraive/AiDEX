@@ -266,7 +266,8 @@ impl Updater {
         policy: &SignaturePolicy,
         pinned: Option<&str>,
     ) -> Result<(BundleManifest, String, SignatureState), UpdateError> {
-        let bytes = read_manifest_bytes(dir)?;
+        let bytes =
+            read_manifest_bytes(dir).map_err(|error| UpdateError::from_package(error, &[]))?;
         let manifest_sha256 = sha256_hex(&bytes);
         if let Some(pinned) = pinned
             && pinned != manifest_sha256
