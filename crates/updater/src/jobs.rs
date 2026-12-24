@@ -2,9 +2,11 @@
 //!
 //! A job is [`Updater::apply_monitored`] with the strictest options: the package must be
 //! signed by a key this build trusts, and neither an unsigned nor an older one is ever
-//! accepted. Before it, the job finishes or undoes what an interrupted install left, so
-//! starting again is always the way to continue. After it, the job checks that the launcher
-//! would start the version it installed.
+//! accepted. A build that trusts no key does not touch the drive. Before the install, the
+//! job finishes or undoes what an interrupted one left, so starting again is the way to
+//! continue; only a program that does not know the signer of the interrupted version leaves
+//! it as it is and says so. Afterwards the job checks that the launcher would start the
+//! version it installed.
 //!
 //! Every job leaves a receipt in the drive's `.aidex/runtime/install-jobs/`, without any
 //! path of the computer. Receipts are a history, not a journal: a drive that is full or
@@ -141,6 +143,9 @@ impl From<&UpdateError> for JobError {
             UpdateError::NoTrustedKey => {
                 "This build of AiDEX has no release key, so it cannot install anything."
             }
+            UpdateError::RecoveryUntrusted { .. } => {
+                "An earlier installation on this drive did not finish, and this version of AiDEX does not know its signer. Run the setup that started it again."
+            }
             UpdateError::LauncherMissing => {
                 "The new version is installed, but its launcher could not be written. Try again."
             }
@@ -172,6 +177,7 @@ fn code(error: &UpdateError) -> JobErrorCode {
         UpdateError::Busy { .. } => JobErrorCode::Busy,
         UpdateError::Signature(SignatureError::Unsigned) => JobErrorCode::NotSigned,
         UpdateError::NoTrustedKey
+        | UpdateError::RecoveryUntrusted { .. }
         | UpdateError::Signature(
             SignatureError::UnknownKey { .. }
             | SignatureError::RevokedKey { .. }
@@ -566,11 +572,14 @@ fn install(
     job: &Job,
     fault: Option<&Fault>,
 ) -> Result<Installed, UpdateError> {
+    let options = ApplyOptions::default();
+    // First of all: a program that can install nothing has no business on the drive.
+    updater.require_trust(&options)?;
     // Another program may be using the drive, so this must not take over its lock.
     updater.recover_as(false)?;
     let report = updater.apply_monitored(
         source,
-        &ApplyOptions::default(),
+        &options,
         Monitor {
             cancel: &job.cancel,
             progress: &mut |progress| job.progress(progress),

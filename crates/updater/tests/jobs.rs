@@ -4,12 +4,12 @@
 mod common;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::Arc,
     time::Duration,
 };
 
@@ -22,23 +22,11 @@ use aidex_updater::{
     UpdateSource, Updater,
     jobs::{InstallJob, InstallJobs, JobErrorCode, JobState},
 };
-use common::{Fixture, Spec, host, raw_archive, sign, write_bundle};
-
-/// Long enough for a loaded machine; every wait ends as soon as the job does.
-const PATIENCE: Duration = Duration::from_secs(120);
-
-fn jobs(fixture: &Fixture) -> InstallJobs {
-    InstallJobs::new(common::config(fixture.trust()))
-}
-
-/// Run a job to its end.
-fn run(jobs: &InstallJobs, source: &UpdateSource, root: &Path) -> InstallJob {
-    let started = jobs.start(source.clone(), root).unwrap();
-    assert_eq!(started.state, JobState::Running);
-    let ended = jobs.wait(&started.id, PATIENCE).unwrap();
-    assert_ne!(ended.state, JobState::Running, "{ended:?}");
-    ended
-}
+use common::{
+    Fixture, Spec, host,
+    jobs::{PATIENCE, Stepped, jobs, run},
+    raw_archive, sign, write_bundle,
+};
 
 fn failure(job: &InstallJob) -> (JobErrorCode, &str) {
     assert_eq!(job.state, JobState::Failed, "{job:?}");
@@ -312,6 +300,85 @@ fn a_revoked_key_and_a_build_without_a_release_key_install_nothing() {
     assert_eq!(installed(&fixture), (None, vec![], vec![]));
 }
 
+/// All that is on the drive but receipts, the lock and the record of who has it.
+fn contents(fixture: &Fixture) -> BTreeMap<String, Option<Vec<u8>>> {
+    let mut tree = fixture.tree();
+    tree.retain(|path, _| !path.starts_with(".aidex/runtime") && path != "app/update.lock");
+    tree
+}
+
+/// A first install of `source` whose program ends at `checkpoint`.
+fn interrupt_at(fixture: &Fixture, source: &UpdateSource, checkpoint: Checkpoint) {
+    let faulty = jobs(fixture).with_faults(move |reached| {
+        if reached == checkpoint {
+            Err(Interrupted)
+        } else {
+            Ok(())
+        }
+    });
+    let job = run(&faulty, source, fixture.root());
+    assert_eq!(job.state, JobState::Interrupted, "{job:?}");
+}
+
+#[test]
+fn a_build_without_a_release_key_leaves_an_interrupted_install_as_it_is() {
+    for checkpoint in Checkpoint::APPLY {
+        let context = checkpoint.as_str();
+        let fixture = Fixture::new();
+        let source = UpdateSource::Directory(fixture.bundle_dir("v1", &Spec::new("0.1.0"), true));
+        interrupt_at(&fixture, &source, checkpoint);
+        let before = contents(&fixture);
+
+        let keyless = InstallJobs::new(common::config(TrustStore::empty()));
+        let job = run(&keyless, &source, fixture.root());
+        assert_eq!(
+            failure(&job),
+            (JobErrorCode::UntrustedKey, "no_trusted_key"),
+            "{context}"
+        );
+        assert_eq!(contents(&fixture), before, "{context}");
+
+        let again = run(&jobs(&fixture), &source, fixture.root());
+        assert_eq!(again.state, JobState::Completed, "{context}: {again:?}");
+        assert_eq!(fixture.active_version().as_deref(), Some("0.1.0"));
+    }
+}
+
+/// Setup of another publisher, which trusts its own key only.
+#[test]
+fn a_job_does_not_undo_an_active_version_whose_signer_it_does_not_know() {
+    for checkpoint in Checkpoint::APPLY {
+        let context = checkpoint.as_str();
+        let fixture = Fixture::new();
+        let ours = UpdateSource::Directory(fixture.bundle_dir("v1", &Spec::new("0.1.0"), true));
+        interrupt_at(&fixture, &ours, checkpoint);
+        let before = contents(&fixture);
+
+        let other = Fixture::new();
+        let theirs = UpdateSource::Directory(other.bundle_dir("v2", &Spec::new("0.2.0"), true));
+        let job = run(&jobs(&other), &theirs, fixture.root());
+        let unfinished = [Checkpoint::PointerSwitched, Checkpoint::LaunchersPlaced];
+        if !unfinished.contains(&checkpoint) {
+            // Nothing that anyone may still need is in the way.
+            assert_eq!(job.state, JobState::Completed, "{context}: {job:?}");
+            continue;
+        }
+        assert_eq!(
+            failure(&job),
+            (JobErrorCode::UntrustedKey, "recovery_untrusted"),
+            "{context}"
+        );
+        let message = &job.error.as_ref().unwrap().message;
+        assert!(message.contains("did not finish"), "{message}");
+        assert_eq!(contents(&fixture), before, "{context}");
+        assert_eq!(fixture.active_version().as_deref(), Some("0.1.0"));
+
+        let again = run(&jobs(&fixture), &ours, fixture.root());
+        assert_eq!(again.state, JobState::Completed, "{context}: {again:?}");
+        assert_eq!(fixture.active_version().as_deref(), Some("0.1.0"));
+    }
+}
+
 #[test]
 fn the_version_that_is_there_decides_what_a_job_does() {
     let fixture = Fixture::new();
@@ -391,42 +458,6 @@ fn a_job_does_not_claim_success_without_a_launcher() {
     let job = run(&jobs(&fixture), &v2, fixture.root());
     assert_eq!(job.state, JobState::Completed, "{job:?}");
     assert!(aidex_bundle::is_aidex_launcher(&launcher).unwrap());
-}
-
-/// Jobs that stop at every checkpoint until they are told to go on.
-struct Stepped {
-    jobs: InstallJobs,
-    reached: mpsc::Receiver<Checkpoint>,
-    go: mpsc::Sender<()>,
-}
-
-impl Stepped {
-    fn new(fixture: &Fixture) -> Self {
-        let (tell, reached) = mpsc::channel();
-        let (go, wait) = mpsc::channel();
-        let wait = Mutex::new((tell, wait));
-        let jobs = jobs(fixture).with_faults(move |checkpoint| {
-            let (tell, wait) = &*wait.lock().unwrap();
-            // Nobody listens any more once the test has seen enough.
-            let _ = tell.send(checkpoint);
-            let _ = wait.recv();
-            Ok(())
-        });
-        Self { jobs, reached, go }
-    }
-
-    /// Let the job run until it is at `checkpoint`.
-    fn until(&self, checkpoint: Checkpoint) {
-        while self.reached.recv_timeout(PATIENCE).unwrap() != checkpoint {
-            self.go.send(()).unwrap();
-        }
-    }
-
-    /// Let the job run to its end.
-    fn finish(self, id: &str) -> InstallJob {
-        drop((self.reached, self.go));
-        self.jobs.wait(id, PATIENCE).unwrap()
-    }
 }
 
 #[test]
@@ -706,15 +737,7 @@ fn an_interrupted_first_install_leaves_nothing_or_the_new_version() {
         let context = checkpoint.as_str();
         let fixture = Fixture::new();
         let v1 = UpdateSource::Directory(fixture.bundle_dir("v1", &Spec::new("0.1.0"), true));
-        let faulty = jobs(&fixture).with_faults(move |reached| {
-            if reached == checkpoint {
-                Err(Interrupted)
-            } else {
-                Ok(())
-            }
-        });
-        let job = run(&faulty, &v1, fixture.root());
-        assert_eq!(job.state, JobState::Interrupted, "{context}: {job:?}");
+        interrupt_at(&fixture, &v1, checkpoint);
         let expected = checkpoint.after_switch().then_some("0.1.0");
         assert_eq!(fixture.active_version().as_deref(), expected, "{context}");
         let again = run(&jobs(&fixture), &v1, fixture.root());

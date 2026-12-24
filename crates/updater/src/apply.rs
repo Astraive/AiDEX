@@ -138,7 +138,7 @@ impl Updater {
     }
 
     /// Refuse to look at any package if this build could not trust it anyway.
-    fn require_trust(&self, options: &ApplyOptions) -> Result<(), UpdateError> {
+    pub(crate) fn require_trust(&self, options: &ApplyOptions) -> Result<(), UpdateError> {
         if !options.allow_unsigned && self.config.trust.keys().next().is_none() {
             return Err(UpdateError::NoTrustedKey);
         }

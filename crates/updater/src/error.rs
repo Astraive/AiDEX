@@ -35,6 +35,11 @@ pub enum UpdateError {
     RecoveryRequired {
         state: JournalState,
     },
+    /// A previous operation activated a version whose signer this build does not know, and
+    /// did not finish. Only a program that knows the signer can finish or undo it.
+    RecoveryUntrusted {
+        key_id: String,
+    },
     /// This host has no bundle target name.
     UnsupportedHost,
     /// No bundle is installed for the target.
@@ -177,6 +182,7 @@ impl UpdateError {
             Self::NoTrustedKey => "no_trusted_key",
             Self::LauncherMissing => "launcher_missing",
             Self::RecoveryRequired { .. } => "recovery_required",
+            Self::RecoveryUntrusted { .. } => "recovery_untrusted",
             Self::UnsupportedHost => "unsupported_host",
             Self::NotInstalled { .. } => "not_installed",
             Self::NoPrevious { .. } => "no_previous",
@@ -222,6 +228,7 @@ impl UpdateError {
             | Self::UnsafeArchive { .. }
             | Self::Signature(_)
             | Self::NoTrustedKey
+            | Self::RecoveryUntrusted { .. }
             | Self::Tampered { .. }
             | Self::MissingCriticalFile { .. } => true,
             Self::Bundle(error) => matches!(
@@ -252,6 +259,7 @@ impl UpdateError {
             | Self::HostExtraction => ServiceErrorCode::IncompatibleVersion,
             Self::Busy { .. }
             | Self::RecoveryRequired { .. }
+            | Self::RecoveryUntrusted { .. }
             | Self::ChecksumMismatch { .. }
             | Self::ChecksumMissing { .. }
             | Self::UnsafeArchive { .. }
@@ -296,6 +304,10 @@ impl fmt::Display for UpdateError {
                 f,
                 "an earlier update stopped during `{}`; it is recovered when the daemon starts (restart the daemon, then retry)",
                 state.as_str()
+            ),
+            Self::RecoveryUntrusted { key_id } => write!(
+                f,
+                "an earlier update to a version signed by key {key_id} did not finish, and this build of AiDEX does not know that key; the program that started the update can finish it"
             ),
             Self::UnsupportedHost => f.write_str("this host platform has no AiDEX bundle target"),
             Self::NotInstalled { target } => {

@@ -11,24 +11,25 @@
 //! | none, `committed`, `aborted` | nothing to undo |
 //! | `staging`, `verified`, `self_test` | the pointer was never touched: roll back (restore `before` if it differs, remove staging) |
 //! | `switching`, pointer selects `to` and `to` verifies | roll forward: place launchers, copy provenance, mark `committed`, prune |
+//! | `switching`, pointer selects `to`, whose signer this program does not know | nothing: only a program that knows the signer can tell whether `to` is whole ([`UpdateError::RecoveryUntrusted`]) |
 //! | `switching`, anything else | roll back: restore the target's `before` entry (or the whole `before` pointer if `current.json` is unreadable), remove the version directory the operation created |
 //! | unreadable journal | set it aside as `update-journal.json.corrupt-<ms>`; the pointer is left as is |
 //!
-//! In every case `app/current.json` ends up selecting either the version that was
+//! In every other case `app/current.json` ends up selecting either the version that was
 //! active before the operation or the new, fully verified one.
 
 use std::fs;
 
 use aidex_bundle::{
     BundleError, CurrentPointer, JOURNAL_FILE_NAME, JournalOperation, JournalState,
-    LOCK_RECORD_FILE_NAME, POINTER_FILE_NAME, UpdateJournal, VersionRef, pointer_dir,
-    required_free_bytes, stale_temporaries,
+    LOCK_RECORD_FILE_NAME, POINTER_FILE_NAME, SignatureError, UpdateJournal, VersionRef,
+    pointer_dir, required_free_bytes, stale_temporaries,
 };
 use aidex_core::{EntityId, Timestamp};
 use aidex_events::EventKind;
 use serde::{Deserialize, Serialize};
 
-use crate::{UpdateError, Updater, drive::Presence};
+use crate::{UpdateError, Updater, drive::Presence, service::Candidate};
 
 /// What recovery did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -91,7 +92,7 @@ impl Updater {
         let presence = Presence::of(&self.paths)?;
         let result = self
             .lock("recovery", alone)
-            .and_then(|(_lock, left_behind)| self.run_recover(left_behind))
+            .and_then(|(_lock, left_behind)| self.run_recover(&presence, left_behind))
             .map_err(|error| presence.explain(error, required_free_bytes(0)));
         if let Err(error) = &result {
             self.emit_failed(None, "recover", error);
@@ -99,7 +100,11 @@ impl Updater {
         result
     }
 
-    fn run_recover(&self, left_behind: Option<String>) -> Result<RecoveryReport, UpdateError> {
+    fn run_recover(
+        &self,
+        presence: &Presence,
+        left_behind: Option<String>,
+    ) -> Result<RecoveryReport, UpdateError> {
         let app = self.app()?;
         let mut report = RecoveryReport::new();
         if let Some(holder) = left_behind {
@@ -151,10 +156,15 @@ impl Updater {
         report.update_id = Some(journal.id.clone());
         report.operation = Some(journal.operation);
         report.interrupted_state = Some(journal.state);
-        if journal.state == JournalState::Switching && self.switch_completed(&journal) {
-            self.roll_forward(&mut journal, &mut report)?;
-        } else {
-            self.roll_back(&mut journal, &mut report)?;
+        let switched = self.switched_to(&journal)?;
+        // Reading a whole version takes a while, and a drive that went away meanwhile looks
+        // like a damaged one.
+        presence.require()?;
+        match switched {
+            Some((to, candidate)) => {
+                self.roll_forward(&mut journal, to, &candidate, &mut report)?;
+            }
+            None => self.roll_back(&mut journal, &mut report)?,
         }
         Ok(report)
     }
@@ -169,44 +179,54 @@ impl Updater {
             .and_then(|pointer| pointer.get(self.target).map(|entry| entry.current()));
     }
 
-    /// The pointer selects the journal's `to` bundle and that bundle verifies.
-    fn switch_completed(&self, journal: &UpdateJournal) -> bool {
-        let Some(to) = &journal.to else {
-            return false;
+    /// The journal's `to` bundle, if the pointer selects it and it verifies. `None` means
+    /// that it is not the active version or not whole, so it may be undone. Fails if this
+    /// program cannot tell.
+    fn switched_to(
+        &self,
+        journal: &UpdateJournal,
+    ) -> Result<Option<(VersionRef, Candidate)>, UpdateError> {
+        let Some(to) = journal
+            .to
+            .clone()
+            .filter(|_| journal.state == JournalState::Switching)
+        else {
+            return Ok(None);
         };
         let Ok(Some(pointer)) = self.load_pointer() else {
-            return false;
+            return Ok(None);
         };
         let selected = pointer.get(self.target).is_some_and(|entry| {
             entry.dir == to.dir && entry.manifest_sha256 == to.manifest_sha256
         });
-        if !selected {
-            return false;
-        }
+        let (true, Ok(dir)) = (selected, self.version_path(&to.dir)) else {
+            return Ok(None);
+        };
         // An unsigned bundle was accepted only through the development opt-in; keeping
         // the pointer is harmless because the launcher still refuses it without one.
-        let Ok(policy) = self.policy(journal.signer_key_id.is_none()) else {
-            return false;
-        };
-        self.version_path(&to.dir).is_ok_and(|dir| {
-            self.verify_dir(&dir, &policy, Some(&to.manifest_sha256), &mut |_| true)
-                .is_ok()
-        })
+        let policy = self.policy(journal.signer_key_id.is_none())?;
+        match self.verify_dir(&dir, &policy, Some(&to.manifest_sha256), &mut |_| true) {
+            Ok(candidate) => Ok(Some((to, candidate))),
+            // Another program accepted this very signer. Not knowing it says nothing
+            // about the version, which may be the only one on the drive.
+            Err(UpdateError::Signature(SignatureError::UnknownKey { key_id }))
+                if journal.signer_key_id.as_ref() == Some(&key_id) =>
+            {
+                Err(UpdateError::RecoveryUntrusted { key_id })
+            }
+            Err(_) => Ok(None),
+        }
     }
 
     fn roll_forward(
         &self,
         journal: &mut UpdateJournal,
+        to: VersionRef,
+        candidate: &Candidate,
         report: &mut RecoveryReport,
     ) -> Result<(), UpdateError> {
-        let to = journal.to.clone().ok_or(UpdateError::NotInstalled {
-            target: self.target,
-        })?;
         let dir = self.version_path(&to.dir)?;
-        let policy = self.policy(journal.signer_key_id.is_none())?;
-        let candidate = self.verify_dir(&dir, &policy, Some(&to.manifest_sha256), &mut |_| true)?;
-        let manifest = candidate.manifest();
-        self.place_launchers(&dir, manifest, &mut report.warnings);
+        self.place_launchers(&dir, candidate.manifest(), &mut report.warnings);
         if journal.operation == JournalOperation::Apply
             && let Ok(name) = to.dir_name()
         {
@@ -362,4 +382,56 @@ fn file_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use aidex_bundle::{Target, TrustStore, sha256_hex};
+    use aidex_drive::{DrivePaths, InitOptions, init_with};
+
+    use super::*;
+    use crate::UpdaterConfig;
+
+    #[test]
+    fn a_drive_that_goes_away_during_recovery_is_not_rolled_back() {
+        let root = tempfile::tempdir().unwrap();
+        let options = InitOptions {
+            require_removable: false,
+        };
+        init_with(root.path(), options).unwrap();
+        let paths = DrivePaths::open(root.path()).unwrap();
+        let config = UpdaterConfig::new(TrustStore::empty());
+        let updater = Updater::new(paths, Target::LinuxX64, config);
+        let to = VersionRef {
+            version: "0.1.0".into(),
+            dir: pointer_dir("0.1.0-linux-x64"),
+            manifest_sha256: sha256_hex(b""),
+        };
+        let mut pointer = CurrentPointer::default();
+        pointer.switch(updater.target, to.clone());
+        updater.app().unwrap();
+        pointer.store(&updater.pointer_file()).unwrap();
+        let mut journal = UpdateJournal::new(
+            EntityId::generate(aidex_bundle::UPDATE_ID_PREFIX).unwrap(),
+            JournalOperation::Apply,
+            updater.target,
+            JournalState::Switching,
+            None,
+        );
+        journal.to = Some(to);
+        journal.store(&updater.journal_file()).unwrap();
+
+        let presence = Presence::of(&updater.paths).unwrap();
+        let manifest = root.path().join(aidex_drive::MANIFEST_FILE_NAME);
+        let content = fs::read(&manifest).unwrap();
+        fs::remove_file(&manifest).unwrap();
+        let error = updater.run_recover(&presence, None).unwrap_err();
+        assert!(matches!(error, UpdateError::DriveRemoved), "{error}");
+        assert_eq!(updater.load_pointer().unwrap(), Some(pointer));
+
+        // It is back, and its version really is missing.
+        fs::write(&manifest, content).unwrap();
+        let report = updater.recover().unwrap();
+        assert_eq!(report.outcome, RecoveryOutcome::RolledBack);
+    }
 }

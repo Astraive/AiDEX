@@ -3,7 +3,10 @@
 
 #![allow(dead_code)]
 
+pub mod jobs;
+
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -367,6 +370,31 @@ impl Fixture {
             .collect();
         names.sort();
         names
+    }
+
+    /// Every file (with its content) and folder on the drive, by its path with `/`.
+    pub fn tree(&self) -> BTreeMap<String, Option<Vec<u8>>> {
+        fn walk(dir: &Path, prefix: &str, tree: &mut BTreeMap<String, Option<Vec<u8>>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = format!("{prefix}{}", path.file_name().unwrap().to_str().unwrap());
+                let metadata = fs::symlink_metadata(&path).unwrap();
+                if metadata.is_dir() {
+                    walk(&path, &format!("{name}/"), tree);
+                    tree.insert(name, None);
+                } else {
+                    // Windows lets nobody read a file that is locked, and those are empty.
+                    let content = match metadata.len() {
+                        0 => Vec::new(),
+                        _ => fs::read(&path).unwrap(),
+                    };
+                    tree.insert(name, Some(content));
+                }
+            }
+        }
+        let mut tree = BTreeMap::new();
+        walk(self.root(), "", &mut tree);
+        tree
     }
 
     pub fn event_names(&self) -> Vec<&'static str> {
