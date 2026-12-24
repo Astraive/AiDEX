@@ -110,17 +110,17 @@ pub(super) fn digest(file: &Path) -> Result<String, RuntimeError> {
     }
     Ok(text(&sum))
 }
-/// Make the conversation continue in `workspace` from the point `digest` was
-/// taken at, and return its id. Entries after that point belong to a run whose
-/// messages AiDEX sends again, so they go, unless `keep_later`.
-pub(super) fn reopen(
-    file: &Path,
-    digest: &str,
-    keep_later: bool,
-    workspace: &str,
-) -> Result<String, RuntimeError> {
+/// What a conversation has now, and how much of it is from before the point a
+/// digest was taken at.
+struct Saved {
+    entries: usize,
+    /// How long they are together.
+    length: u64,
+    kept: usize,
+}
+fn saved(file: &Path, digest: &str) -> Result<Saved, RuntimeError> {
     let mut conversation = Conversation::read(file)?;
-    let (mut sum, mut entries, mut length) = (start(&conversation.id), 0, 0u64);
+    let (mut sum, mut entries, mut length) = (start(&conversation.id), 0, 0);
     let mut kept = (text(&sum) == digest).then_some(0);
     while let Some(entry) = conversation.next()? {
         sum.update(&entry);
@@ -130,22 +130,37 @@ pub(super) fn reopen(
             kept = Some(entries);
         }
     }
-    let Some(mut kept) = kept else {
-        return Err(unreadable());
+    Ok(Saved {
+        entries,
+        length,
+        kept: kept.ok_or_else(unreadable)?,
+    })
+}
+/// Make the conversation continue in `workspace` from the point `digest` was
+/// taken at, and return its id. Entries after that point belong to a run whose
+/// messages AiDEX sends again, so they go, unless `keep_later`.
+pub(super) fn reopen(
+    file: &Path,
+    digest: &str,
+    keep_later: bool,
+    workspace: &str,
+) -> Result<String, RuntimeError> {
+    let saved = saved(file, digest)?;
+    let kept = if keep_later {
+        saved.entries
+    } else {
+        saved.kept
     };
-    if keep_later {
-        kept = entries;
-    }
     // First, so that a move that is cut short is not taken for a whole one.
     move_subagents(file, workspace)?;
     let conversation = Conversation::read(file)?;
     let header = moved(&conversation.header, workspace);
     let head = conversation.title.as_ref().map_or(0, Vec::len) as u64;
     let whole = fs::metadata(file).map_err(|_| unreadable())?.len();
-    if header == conversation.header && kept == entries {
+    if header == conversation.header && kept == saved.entries {
         let line = serde_json::to_vec(&header).unwrap_or_default().len() as u64;
         // Nothing after the last whole entry either.
-        if head + line + 1 + length == whole {
+        if head + line + 1 + saved.length == whole {
             return Ok(conversation.id);
         }
     }
@@ -178,6 +193,8 @@ fn replace(
     drop(out);
     // Windows does not replace a file that is open.
     drop(conversation);
+    #[cfg(all(test, target_os = "linux"))]
+    assert!(!tests::open(file), "{} is open", file.display());
     fs::rename(&staged, file).map_err(unavailable)
 }
 /// Make every subagent of the conversation in `main` work in `workspace` too.
@@ -294,6 +311,15 @@ mod tests {
         let text = fs::read_to_string(file).unwrap();
         assert!(text.ends_with('\n'));
         text.lines().map(str::to_owned).collect()
+    }
+    /// Whether this process has `file` open.
+    #[cfg(target_os = "linux")]
+    pub(super) fn open(file: &Path) -> bool {
+        let file = file.canonicalize().unwrap();
+        let handles = fs::read_dir("/proc/self/fd").unwrap().flatten();
+        handles
+            .filter_map(|handle| fs::read_link(handle.path()).ok())
+            .any(|path| path == file)
     }
     #[test]
     fn a_moved_conversation_names_the_new_folder_and_keeps_its_digest() {
