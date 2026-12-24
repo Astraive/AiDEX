@@ -6,6 +6,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    ops::RangeInclusive,
     path::Path,
 };
 
@@ -23,8 +24,15 @@ use crate::{
 
 /// File name of the manifest at the top of a bundle directory.
 pub const MANIFEST_FILE_NAME: &str = "bundle.json";
-/// The manifest schema this build writes and reads.
-pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
+/// The newest manifest schema. This build reads every version up to it and writes the
+/// oldest one that has what a bundle needs ([`BundleManifest::normalize`]), so that an
+/// older AiDEX can install the bundles it understands and names the others unsupported.
+///
+/// - 1: the first one.
+/// - 2: the file role `agent`.
+pub const MANIFEST_SCHEMA_VERSION: u32 = 2;
+/// The schema that brought [`FileRole::Agent`].
+const AGENT_SCHEMA_VERSION: u32 = 2;
 /// The only accepted `product` value.
 pub const PRODUCT_NAME: &str = "aidex";
 /// Upper bound on `bundle.json` size; larger files are rejected unread.
@@ -216,7 +224,7 @@ impl StatePaths {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BundleManifest {
-    /// Always [`MANIFEST_SCHEMA_VERSION`].
+    /// At most [`MANIFEST_SCHEMA_VERSION`].
     pub schema_version: u32,
     /// Always [`PRODUCT_NAME`].
     pub product: String,
@@ -253,7 +261,7 @@ const REQUIRED_BINARIES: [(FileRole, &str); 4] = [
 impl BundleManifest {
     /// Parse and validate `bundle.json` bytes.
     pub fn from_json(bytes: &[u8]) -> Result<Self, DocumentError> {
-        let manifest: Self = parse_versioned(bytes, MANIFEST_SCHEMA_VERSION)?;
+        let manifest: Self = parse_versions(bytes, 1..=MANIFEST_SCHEMA_VERSION)?;
         manifest.validate()?;
         Ok(manifest)
     }
@@ -269,12 +277,21 @@ impl BundleManifest {
         Ok(bytes)
     }
 
-    /// Sort files by path and licenses by component, version, and source.
+    /// Sort files by path and licenses by component, version, and source, and use the
+    /// oldest schema that has the roles of the files.
     pub fn normalize(&mut self) {
+        self.schema_version = self.needed_schema();
         self.files.sort_by(|a, b| a.path.cmp(&b.path));
         self.licenses.sort_by(|a, b| {
             (&a.component, &a.version, &a.source).cmp(&(&b.component, &b.version, &b.source))
         });
+    }
+
+    fn needed_schema(&self) -> u32 {
+        match self.file(FileRole::Agent) {
+            Some(_) => AGENT_SCHEMA_VERSION,
+            None => 1,
+        }
     }
 
     /// The first file with `role` (each required binary role has exactly one).
@@ -295,7 +312,7 @@ impl BundleManifest {
     /// Check every semantic rule of the schema.
     pub fn validate(&self) -> Result<(), DocumentError> {
         let invalid = |reason: String| DocumentError::Invalid(reason);
-        if self.schema_version != MANIFEST_SCHEMA_VERSION {
+        if !(1..=MANIFEST_SCHEMA_VERSION).contains(&self.schema_version) {
             return Err(DocumentError::UnsupportedSchema {
                 found: Some(u64::from(self.schema_version)),
                 supported: MANIFEST_SCHEMA_VERSION,
@@ -319,6 +336,12 @@ impl BundleManifest {
             return Err(invalid("min_drive_schema must be at least 1".into()));
         }
         self.state.validate()?;
+        if self.schema_version < self.needed_schema() {
+            return Err(invalid(format!(
+                "role agent needs schema version {AGENT_SCHEMA_VERSION}, not {}",
+                self.schema_version
+            )));
+        }
         self.validate_files()?;
         self.validate_licenses()
     }
@@ -424,12 +447,20 @@ fn check_text(what: &str, value: &str) -> Result<(), DocumentError> {
     Ok(())
 }
 
-/// Parse a JSON object whose `schema_version` must equal `supported`, then decode it
-/// strictly. The version is checked first so a newer document reports
-/// [`DocumentError::UnsupportedSchema`] rather than an unknown-field error.
+/// [`parse_versions`] for a document with one schema.
 pub(crate) fn parse_versioned<T: DeserializeOwned>(
     bytes: &[u8],
     supported: u32,
+) -> Result<T, DocumentError> {
+    parse_versions(bytes, supported..=supported)
+}
+
+/// Parse a JSON object whose `schema_version` must be in `supported`, then decode it
+/// strictly. The version is checked first so a newer document reports
+/// [`DocumentError::UnsupportedSchema`] rather than an unknown-field error.
+fn parse_versions<T: DeserializeOwned>(
+    bytes: &[u8],
+    supported: RangeInclusive<u32>,
 ) -> Result<T, DocumentError> {
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| DocumentError::Malformed(error.to_string()))?;
@@ -437,7 +468,11 @@ pub(crate) fn parse_versioned<T: DeserializeOwned>(
         return Err(DocumentError::Malformed("expected a JSON object".into()));
     }
     let found = value.get("schema_version").and_then(Value::as_u64);
-    if found != Some(u64::from(supported)) {
+    let known = found
+        .and_then(|found| u32::try_from(found).ok())
+        .is_some_and(|found| supported.contains(&found));
+    if !known {
+        let supported = *supported.end();
         return Err(DocumentError::UnsupportedSchema { found, supported });
     }
     serde_json::from_value(value).map_err(|error| DocumentError::Malformed(error.to_string()))

@@ -114,9 +114,9 @@ Guarantees:
 
 The launcher binary is `aidex-launcher` inside bundles because `AiDEX.exe` and `aidex.exe` are the same file on case-insensitive filesystems (NTFS, exFAT, FAT32, default APFS). `app` is the drive manifest's `app` path; other layout paths come from `aidex-drive.json` as described in [`portable/layouts/README.md`](../layouts/README.md).
 
-## `bundle.json` (schema 1)
+## `bundle.json` (schemas 1 and 2)
 
-A closed schema: every object rejects unknown fields, and a document with another `schema_version` is reported as unsupported (not as malformed). Rust types: `aidex_bundle::{BundleManifest, BundleFile, FileRole, LicenseEntry, StatePaths}`.
+A closed schema: every object rejects unknown fields, and a document with another `schema_version` is reported as unsupported (not as malformed). Schema 2 adds the role `agent`; nothing else differs. The packager writes schema 1 for a bundle without an agent, so an older AiDEX can still install it and refuses one with an agent as unsupported. Rust types: `aidex_bundle::{BundleManifest, BundleFile, FileRole, LicenseEntry, StatePaths}`.
 
 ```json
 {
@@ -149,7 +149,7 @@ A closed schema: every object rejects unknown fields, and a document with anothe
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version` | Always `1` for this format. |
+| `schema_version` | `2` when a file has the role `agent`, else `1`. |
 | `product` | Always `aidex`. |
 | `version` | Product version (the `aidex-cli` package version): starts with a digit, `[0-9A-Za-z.+-]`, at most 64 bytes. |
 | `git_commit`, `source_dirty` | Source commit and whether tracked or untracked files differed from it (`null` when built outside git). |
