@@ -153,6 +153,16 @@ describe("the text of an answer", () => {
     assert.equal(joined.whole, saved);
   });
 
+  it("takes nothing for late after output was lost", () => {
+    const text = new LiveText(false);
+    text.save("Now the tests.", true);
+    text.interrupt();
+    text.append("Now the ");
+    // Whatever was written before this has to be saved first.
+    assert.equal(text.whole, "Now the tests.");
+    assert.equal(text.isWaiting, true);
+  });
+
   it("holds nothing back once the run goes on", () => {
     const text = new LiveText(false);
     text.save("Done. Now the tests.", true);
@@ -175,14 +185,16 @@ describe("the text of an answer", () => {
     assert.equal(text.whole, "The tests run.The tests pass.The");
 
     // Or as soon as it is saved, or the start of it.
-    for (const again of ["Done.", "Do", "Done. All"]) {
+    for (const again of ["Done.", "Do", "Done. Now"]) {
       const saved = new LiveText(false);
       saved.save("Done. Now the tests.", true);
       saved.append("Done.");
       saved.save(`Done. Now the tests.${again}`, false);
       saved.settle();
-      saved.append(" All pass.");
-      assert.equal(saved.whole, "Done. Now the tests.Done. All pass.");
+      saved.append(" Now");
+      assert.equal(saved.whole, "Done. Now the tests.Done. Now");
+      saved.append(" all pass.");
+      assert.equal(saved.whole, "Done. Now the tests.Done. Now all pass.");
     }
   });
 
