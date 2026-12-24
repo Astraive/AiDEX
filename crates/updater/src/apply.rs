@@ -20,7 +20,7 @@ use crate::{
     drive::{Presence, first_write},
     journalled::{Journalled, remove_any},
     monitor::Watch,
-    service::Candidate,
+    service::{Candidate, verify_manifest},
     source::{self, Package},
     version::decide,
 };
@@ -139,10 +139,10 @@ impl Updater {
 
     /// Refuse to look at any package if this build could not trust it anyway.
     pub(crate) fn require_trust(&self, options: &ApplyOptions) -> Result<(), UpdateError> {
-        if !options.allow_unsigned && self.config.trust.keys().next().is_none() {
-            return Err(UpdateError::NoTrustedKey);
+        if options.allow_unsigned {
+            return Ok(());
         }
-        Ok(())
+        self.config.require_key()
     }
 
     /// Apply `source`: stage, verify, self-test, switch `app/current.json`, commit,
@@ -265,15 +265,14 @@ impl Updater {
         let policy = self.policy(options.allow_unsigned)?;
         if let InstallSource::Directory(dir) = &package.install {
             // Refuse it now rather than after copying it; what is copied is checked again.
-            self.verify_manifest(dir, &policy, None)
-                .map_err(|error| match error {
-                    // The folder, or its manifest, was there when it was located.
-                    UpdateError::Tampered {
-                        problem: IntegrityProblem::Missing,
-                        ..
-                    } => UpdateError::SourceNotFound { path: dir.clone() },
-                    other => other,
-                })?;
+            verify_manifest(dir, self.target, &policy, None).map_err(|error| match error {
+                // The folder, or its manifest, was there when it was located.
+                UpdateError::Tampered {
+                    problem: IntegrityProblem::Missing,
+                    ..
+                } => UpdateError::SourceNotFound { path: dir.clone() },
+                other => other,
+            })?;
         }
         let checksum = package.check_sums(&mut |bytes| watch.advance(bytes))?;
 

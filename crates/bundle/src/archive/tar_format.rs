@@ -9,7 +9,7 @@ use std::{
 use flate2::{Compression, GzBuilder, read::GzDecoder};
 use tar::{Archive, Builder, EntryType, Header};
 
-use super::{Extractor, Member, unsafe_entry};
+use super::{ExtractLimits, Extractor, Member, Visitor, too_many_entries, unsafe_entry};
 use crate::BundleError;
 
 pub(super) fn write(
@@ -77,6 +77,35 @@ pub(super) fn unpacked_bytes(archive: &Path) -> Option<u64> {
     file.seek(SeekFrom::End(-4)).ok()?;
     file.read_exact(&mut size).ok()?;
     Some(packed.max(u32::from_le_bytes(size).into()))
+}
+
+/// Read the files in the order of the archive, which has no index.
+pub(super) fn visit_files(
+    archive: &Path,
+    limits: &ExtractLimits,
+    visit: Visitor<'_>,
+) -> Result<(), BundleError> {
+    let file = File::open(archive)
+        .map_err(|e| BundleError::io(format!("cannot open `{}`", archive.display()), e))?;
+    let corrupt = |e: std::io::Error| BundleError::Archive(format!("corrupt entry: {e}"));
+    // Skipping a file unpacks it as well, so an archive without an end must have one here.
+    let unpacked = GzDecoder::new(BufReader::new(file)).take(limits.max_total_bytes);
+    let mut tar = Archive::new(unpacked);
+    for (index, entry) in tar.entries().map_err(corrupt)?.enumerate() {
+        if index >= limits.max_entries {
+            return Err(too_many_entries(limits));
+        }
+        let mut entry = entry.map_err(corrupt)?;
+        if entry.header().entry_type() != EntryType::Regular {
+            continue;
+        }
+        let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+        let size = entry.size();
+        if !visit(&name, size, &mut entry)? {
+            break;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn extract(archive: &Path, sink: &mut Extractor<'_>) -> Result<(), BundleError> {

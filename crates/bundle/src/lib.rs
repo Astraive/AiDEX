@@ -61,7 +61,7 @@ pub use signature::{
     KeySource, PublicKeyFile, REVOCATIONS_FILE_NAME, Revocation, RevocationList, SIGNATURE_CONTEXT,
     SIGNATURE_FILE_NAME, SIGNATURE_SCHEMA_VERSION, SignaturePolicy, SignatureState, SigningKeyFile,
     TrustStore, TrustedKey, key_id_for, read_signature, revocations_path, sign_manifest,
-    signed_message, verify_signature, write_signature,
+    signed_message, verify_signature, verify_signature_bytes, write_signature,
 };
 pub use sums::{SHA256SUMS_FILE_NAME, Sha256Sums};
 pub use target::{Target, UnknownTarget};

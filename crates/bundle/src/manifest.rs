@@ -287,6 +287,16 @@ impl BundleManifest {
         self.files.iter().find(|file| file.path == path)
     }
 
+    /// The program of the desktop app. A bundle may have none and hold only the command line.
+    pub fn desktop(&self) -> Option<&BundleFile> {
+        let name = self.target.executable_name("aidex-desktop");
+        self.files.iter().find(|file| {
+            file.role == FileRole::Desktop
+                && file.executable
+                && file.path.rsplit('/').next() == Some(name.as_str())
+        })
+    }
+
     /// The sizes of all listed files together.
     pub fn total_bytes(&self) -> u64 {
         self.files

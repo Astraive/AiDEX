@@ -6,6 +6,7 @@ Signed, staged, self-tested AiDEX updates with an atomic pointer switch, crash r
 
 - `Updater::new(DrivePaths, Target, UpdaterConfig)` / `Updater::for_host(paths, config)`, `.with_events(Arc<dyn EventSink>)` (`update.*` events, best effort), `.in_daemon()` (the updater of the daemon that runs on the drive; any other one prunes nothing while there is a daemon).
 - `UpdaterConfig { trust: TrustStore, self_test: Arc<dyn SelfTest>, limits: UpdateLimits { max_archive_bytes (2 GiB), extract: ExtractLimits } }`; `UpdaterConfig::builtin()` (compiled-in trust + `ProcessSelfTest`), `new(trust)`, `with_self_test`, `with_limits`. The drive's `manifests/revoked-keys.json` is added to the trust store at every operation.
+- `UpdaterConfig::inspect(&UpdateSource, Target, Option<&DrivePaths>) -> PackageInfo { path, candidate, files, installed_bytes, required_free_bytes, desktop }`: who signed a package, for which computer it is, and what it needs, read from its `bundle.json` and `bundle.sig` only; refuses what an install would refuse because of them, and writes nothing, also not to a drive. `PackageInfo::action_over(current)` compares it with the version that is installed.
 - `check(&UpdateSource, &ApplyOptions) -> CheckReport { source, package, checksum, candidate: CandidateInfo, current, previous, action }` — stages and verifies, changes nothing.
 - `apply(&UpdateSource, &ApplyOptions) -> ApplyReport { update_id, action, checksum, candidate, from, to, self_test, launchers, pruned, warnings, restart_required }` and `apply_with(.., hook)`. `apply_monitored(.., Monitor { cancel: &CancelToken, progress: &mut dyn FnMut(Progress { phase, bytes_done, bytes_total }), checkpoint })` reports every block it reads or writes and stops at the next one after `CancelToken::cancel()`, which returns `false` once the new version is being activated.
 - `jobs::InstallJobs::{builtin, new(UpdaterConfig)}`: the same install in the background, for setup programs. `start(source, drive_root)`, `status(id)`, `wait(id, timeout)`, `cancel(id)`, `history(drive_root)` → `InstallJob { id, drive_root, started_at, state: running | completed | failed | cancelled | interrupted, phase: check | copy | verify | test | activate, bytes_done, bytes_total, report, error }`. See [Install jobs](#install-jobs).
@@ -57,7 +58,7 @@ A job recovers what an interrupted install left, applies the package, and checks
 | `damaged` | The signature, manifest, archive, or a file is not what was published. |
 | `incompatible`, `not_newer`, `no_package`, `self_test_failed`, `occupied`, `failed` | As their names say; `reason` is the finer one. |
 
-Receipts of jobs are in `.aidex/runtime/install-jobs/<id>.json`, without paths of the computer. They are only a history: recovery uses the journal.
+Receipts of jobs are in `.aidex/runtime/install-jobs/<id>.json`, without paths of the computer. They are only a history: recovery uses the journal. The end of a job removes all but the newest 20 (`KEEP_RECEIPTS`).
 
 ## Guarantees
 
@@ -71,7 +72,7 @@ Receipts of jobs are in `.aidex/runtime/install-jobs/<id>.json`, without paths o
 
 - Offline/manual packages only (`LocalFile`, `Directory`); no HTTPS feed. A future feed must still verify the signature (never trust TLS alone).
 - One update target per `Updater` (the host's in the daemon); bundles for other targets on the same drive are updated from those hosts. The self-test cannot run foreign binaries.
-- On a file system without locks, a crash leaves the drive `busy` until the daemon starts on it; only the daemon may take over the record there. Receipts of jobs are not pruned.
+- On a file system without locks, a crash leaves the drive `busy` until the daemon starts on it; only the daemon may take over the record there.
 - On Windows an unplugged drive is recognized by its missing manifest only, not by its device.
 - Revocation lists are additive and unsigned (removing an entry from a drive is possible for someone who can write the drive; compiled-in revocations cover that). Updates do not yet deliver revocation lists.
 - `doctor`/status report the signer of the active bundle; there is no transparency log or provenance attestation (SLSA) yet.

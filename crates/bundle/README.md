@@ -19,7 +19,7 @@ The portable bundle contract shared by the packager, the drive-root launcher, an
 - Crash-safe file helpers: `write_atomic`, `write_atomic_with(path, bytes, before_rename)` (fault injection), `stale_temporaries(dir, name)`, `sync_dir`; `CurrentPointer::store_with`.
 - `LAUNCHER_MARKER`, `is_aidex_launcher(path)`, `unix_entry_script(app_relative)`; `layout::*` names and path helpers (`pointer_path`, `versions_dir`, `launcher_path`, `bin_path`, ...).
 - `Sha256Sums` (`parse`, `load`, `get`, `set`, `render`, `store`) for `sha256sum`-compatible checksum files; `sha256_hex`, `sha256_file`, `is_sha256_hex`.
-- Feature `archive` (packager and updater; the launcher does not enable it): `archive::{write_archive, extract_archive, ExtractLimits, ArchiveFormat, archive_file_name, bundle_root_name}`.
+- Feature `archive` (packager and updater; the launcher does not enable it): `archive::{write_archive, extract_archive, read_head, ExtractLimits, ArchiveFormat, archive_file_name, bundle_root_name}`. `read_head` returns `bundle.json` and `bundle.sig` without unpacking anything; `verify_signature_bytes` checks them.
 - `BundleError` with `kind() -> BundleErrorKind::{Drive, NotInstalled, Incompatible, Integrity, Untrusted, Occupied, InvalidInput, Aborted, Io}` and `code() -> aidex_core::ServiceErrorCode`; `DocumentError::{UnsupportedSchema, Malformed, Invalid}`; `IntegrityProblem::{Missing, NotRegularFile, Link, SizeMismatch, DigestMismatch, Unlisted, ManifestPin}`; `SignatureError::{Unsigned, Malformed, ManifestMismatch, UnknownKey, RevokedKey, KeyNotValid, BadSignature}` with a stable `reason()`; typed archive refusals `ArchiveEntry { name, reason }` (traversal, absolute, link, device, duplicate, outside the root) and `ArchiveLimit`.
 
 ## Guarantees
