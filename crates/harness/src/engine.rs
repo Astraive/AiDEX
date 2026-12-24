@@ -4,7 +4,7 @@ use crate::{
     children::check_child_limit,
     extensions::{Extensions, NoExtensions},
     native_tools::{ExtensionPlan, McpTarget},
-    runtimes::RuntimeLaunch,
+    runtimes::{RuntimeLaunch, TurnState},
 };
 use aidex_core::{CancelToken, EntityId, WorkspacePath};
 use aidex_events::{EventKind, EventScope, EventSink};
@@ -65,6 +65,9 @@ pub(crate) struct LiveRun {
     /// asked for, kept through its approval continuations, which go on with
     /// the same process: a request id is matched only among these.
     pub approvals: Vec<String>,
+    /// What waits for the run's turn in an external runtime, kept through its
+    /// approval continuations like the approvals.
+    pub turn: TurnState,
 }
 pub struct NativeEngine {
     pub(crate) store: Arc<SessionStore>,
@@ -92,6 +95,9 @@ pub struct NativeEngine {
     /// steps go to them without those. In memory only, kept and dropped
     /// with the run's attachment bytes.
     pub(crate) refused_earlier: Mutex<HashMap<String, HashSet<String>>>,
+    /// The open runtime session of each conversation that had a turn, with the
+    /// runtime it belongs to. Holding one keeps no process alive.
+    pub(crate) sessions: Mutex<HashMap<String, (String, SharedRuntimeSession)>>,
 }
 impl NativeEngine {
     pub fn new(
@@ -139,6 +145,7 @@ impl NativeEngine {
             offered_mcp: Mutex::new(HashMap::new()),
             attachment_cache: Mutex::new(HashMap::new()),
             refused_earlier: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
         })
     }
     /// The skills, web, and MCP services this engine was built with.
@@ -479,12 +486,12 @@ impl NativeEngine {
             .map(|r| r.provider.clone())
             .unwrap_or_default();
         // An approval continuation goes on with the paused launch's process.
-        let approvals = match launch {
+        let (approvals, turn) = match launch {
             RuntimeLaunch::Approval => live
-                .get(&run.id)
-                .map(|r| r.approvals.clone())
+                .get_mut(&run.id)
+                .map(|r| (r.approvals.clone(), std::mem::take(&mut r.turn)))
                 .unwrap_or_default(),
-            _ => Vec::new(),
+            _ => Default::default(),
         };
         let tool = match &prelude {
             Some((PendingPlan::Tool(prepared), _, _)) => prepared.context.cancel.clone(),
@@ -514,6 +521,7 @@ impl NativeEngine {
                 executing: true,
                 runtime: None,
                 approvals,
+                turn,
             },
         );
         drop(live);
@@ -594,12 +602,16 @@ impl NativeEngine {
             // entry goes now, unless an approval already relaunched the
             // run under a new generation.
             let mut live = relock(&engine.live);
-            if !paused
-                && live
-                    .get(&run.id)
-                    .is_some_and(|r| r.generation == generation)
-            {
-                live.remove(&run.id);
+            let entry = live.get(&run.id);
+            let over = if !paused && entry.is_some_and(|r| r.generation == generation) {
+                live.remove(&run.id)
+            } else {
+                None
+            };
+            drop(live);
+            // What the runtime asked while the run was being stopped.
+            if let Some(over) = over {
+                engine.close_removed(&run.session_id, &run.id, over);
             }
         });
         if let Err(error) = spawned {
@@ -764,6 +776,7 @@ impl NativeEngine {
                 let _ = self.fail_task_graphs(id);
                 let _ = self.cancel_children(&r.session_id, id);
             }
+            self.close_questions(&r.session_id, id);
             self.drop_paused(id);
             if let Some((runtime, reference)) = finished
                 && let Some(runtime) = relock(&self.runtimes).get(&runtime).cloned()
@@ -780,7 +793,11 @@ impl NativeEngine {
                 reason: "native run failed; details in encrypted run history".into(),
             }),
             RunStatus::Cancelled => Some(EventKind::TaskCancelled { task_id }),
-            _ => None,
+            RunStatus::Interrupted => Some(EventKind::RunInterrupted {
+                run_id: task_id,
+                reason: "the run stopped before it ended; details in encrypted run history".into(),
+            }),
+            RunStatus::Pending | RunStatus::WaitingApproval => None,
         };
         if let Some(e) = event {
             self.emit(&r.session_id, e);

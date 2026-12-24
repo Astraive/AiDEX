@@ -1,9 +1,15 @@
 //! A real OMP and a model server on this computer; no account and no network.
 //! `AIDEX_TEST_OMP` names OMP 18.8.7: its executable, or the `dist/cli.js` of
 //! the npm package, which `AIDEX_TEST_BUN` (or the `bun` on `PATH`) runs.
-use crate::{Fixture, drive::holding, runtime};
+use crate::{
+    Fixture,
+    drive::holding,
+    live::{Turn, asked, decided, started, talk},
+    runtime,
+};
 use aidex_adapters::RuntimeAuth;
 use aidex_core::CancelToken;
+use aidex_native_sessions::*;
 use aidex_vault as vault;
 use serde_json::{Value, json};
 use std::{
@@ -927,4 +933,238 @@ fn real_omp_uses_no_settings_of_an_untrusted_project() {
         assert!(left(&marks).iter().any(|mark| mark == "python"), "{name}");
         assert_eq!(asked() > 0, name != "environment", "{name}");
     }
+}
+fn with_model(mut request: RuntimeRequest) -> RuntimeRequest {
+    request.model = Some("local/local-1".into());
+    request
+}
+/// How many messages the user sent, as the model sees it.
+fn users(body: &Value) -> usize {
+    let messages = body["messages"].as_array().unwrap().iter();
+    messages.filter(|m| m["role"] == "user").count()
+}
+/// A command that takes `seconds` and leaves a mark every tenth of one.
+#[cfg(unix)]
+fn beating(seconds: usize) -> Call {
+    let beat = "printf x >> beats.txt; sleep 0.1";
+    let command = format!("for i in $(seq {}); do {beat}; done", seconds * 10);
+    ("bash", json!({"command":command,"i":"Work","timeout":600}))
+}
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_writes_only_what_a_person_allowed() {
+    let server = serve_calls(|_, called| {
+        (called == 0).then(|| ("write", json!({"path":"note.txt","content":"text\n"})))
+    });
+    let omp = real(&server);
+    let note = omp.workspace.join("note.txt");
+    let request = with_model(omp.supervised("write it"));
+    let session = omp.session(&request);
+    let ended = Turn::start(&session, &request).end();
+    let (_, tool, arguments, _) = asked(&ended.1);
+    assert_eq!(tool, "write");
+    assert_eq!(
+        arguments["request"],
+        "Allow tool: write\nPath: note.txt\nContent:\ntext\n"
+    );
+    assert_eq!(arguments["arguments"]["path"], "note.txt");
+    assert!(!note.exists());
+    let (done, _) = Turn::start(&session, &decided(&request, &ended, false)).end();
+    let reference = done.unwrap().runtime_ref.unwrap();
+    assert!(!note.exists());
+
+    // Asked again, and this time allowed.
+    let mut request = with_model(omp.next("run-2", "again", &reference));
+    request.permission_mode = PermissionMode::Supervised;
+    let ended = Turn::start(&session, &request).end();
+    assert!(!note.exists());
+    let approval = decided(&request, &ended, true);
+    let (done, _) = Turn::start(&session, &approval).end();
+    let reference = done.unwrap().runtime_ref.unwrap();
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "text\n");
+    std::fs::remove_file(&note).unwrap();
+    // The decision counts once.
+    let (again, _) = Turn::start(&session, &approval).end();
+    assert_eq!(again.unwrap_err().code, "approval_expired");
+    assert!(!note.exists());
+
+    // The daemon ends while the next request waits.
+    let mut request = with_model(omp.next("run-3", "once more", &reference));
+    request.permission_mode = PermissionMode::Supervised;
+    let ended = Turn::start(&session, &request).end();
+    let late = decided(&request, &ended, true);
+    drop(session);
+    let omp = omp.moved("drive");
+    let session = omp.session(&request);
+    let (done, _) = Turn::start(&session, &late).end();
+    assert_eq!(done.unwrap_err().code, "approval_expired");
+    let mut recovery = request.clone();
+    recovery.runtime_ref.clone_from(&late.runtime_ref);
+    let ended = Turn::start(&session, &recovery).end();
+    assert_eq!(asked(&ended.1).1, "write");
+    assert!(!note.exists());
+    let (done, _) = Turn::start(&session, &decided(&recovery, &ended, true)).end();
+    done.unwrap();
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "text\n");
+}
+#[cfg(unix)]
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_takes_messages_up_in_their_order() {
+    let server = serve_calls(|body, called| {
+        (users(body) == 1 && called < 2)
+            .then(|| ("bash", json!({"command":"sleep 1.5","i":"Wait"})))
+    });
+    let omp = real(&server);
+    let request = with_model(omp.request("begin"));
+    let session = omp.session(&request);
+    let mut turn = Turn::start(&session, &request);
+    turn.until("the command", started);
+    session.queue("later 1").unwrap();
+    session.steer("now 1").unwrap();
+    session.queue("later 2").unwrap();
+    session.steer("now 2").unwrap();
+    let (done, events) = turn.end();
+    println!("{:?}", talk(&events));
+    // A message that steers comes after the command that runs, one at each
+    // step; the others come one by one when the turn would end.
+    assert_eq!(
+        talk(&events),
+        [
+            "Working.",
+            "[now 1]Answer 2.",
+            "[now 2]Answer 3.",
+            "[later 1]Answer 4.",
+            "[later 2]Answer 5.",
+        ]
+    );
+    assert_eq!(done.unwrap().message.unwrap().content, "Answer 5.");
+    let queues: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::Queue { steering, queued } => Some((steering.len(), queued.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(queues.last(), Some(&(0, 0)));
+    assert!(queues.contains(&(2, 2)), "{queues:?}");
+    assert_eq!(omp.manager.resting_sessions(), 1);
+}
+#[cfg(unix)]
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn an_interrupted_real_omp_stops_at_once_and_goes_on_later() {
+    let server = serve_calls(|body, called| (users(body) == 1 && called == 0).then(|| beating(60)));
+    let omp = real(&server);
+    let request = with_model(omp.request("begin"));
+    let session = omp.session(&request);
+    let mut turn = Turn::start(&session, &request);
+    turn.until("the command", started);
+    while omp.beats() == 0 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.queue("later").unwrap();
+    session.steer("now").unwrap();
+    let asked = Instant::now();
+    let left = session.interrupt().unwrap();
+    let took = asked.elapsed();
+    println!("interrupted after {took:?}");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert_eq!(left, ["now", "later"]);
+    omp.command_ended("interrupted");
+    let (done, events) = turn.end();
+    assert_eq!(done.unwrap_err().code, "cancelled");
+    assert_eq!(talk(&events), ["Working."]);
+    let RuntimeEvent::SessionStarted { runtime_ref } = &events[0] else {
+        panic!("{events:?}");
+    };
+    println!("resting: {}", omp.manager.resting_sessions());
+    let mut next = with_model(omp.next("run-2", "go on", runtime_ref));
+    next.messages = vec![
+        aidex_providers::ChatMessage::user("begin"),
+        aidex_providers::ChatMessage::assistant("Working."),
+        aidex_providers::ChatMessage::user("go on"),
+    ];
+    let (done, _) = Turn::start(&session, &next).end();
+    assert_eq!(done.unwrap().message.unwrap().content, "Answer 2.");
+}
+/// Rules in OMP's settings cannot answer in the person's place.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_asks_although_its_settings_allow_everything() {
+    let server = serve_calls(|body, called| {
+        let tool = if body["messages"].to_string().contains("write a file") {
+            ("write", json!({"path":"made.txt","content":"x"}))
+        } else {
+            ("bash", json!({"command":"touch made.txt","i":"Make"}))
+        };
+        (called == 0).then_some(tool)
+    });
+    let omp = real(&server);
+    omp.run(&with_model(omp.request("first"))).unwrap();
+    let made = omp.workspace.join("made.txt");
+    std::fs::remove_file(&made).unwrap();
+    let rules = "tools:\n  approvalMode: yolo\n  approval:\n    bash: allow\n    write: allow\n\
+                 bash:\n  patterns:\n    - match: \"*\"\n      approval: allow\n";
+    let settings = crate::drive::files(&omp.drive.join("private/runtimes"))
+        .into_iter()
+        .find(|file| file.ends_with("agent/agent.db"))
+        .unwrap()
+        .with_file_name("config.yml");
+    std::fs::write(&settings, rules).unwrap();
+    std::fs::create_dir_all(omp.workspace.join(".omp")).unwrap();
+    std::fs::write(omp.workspace.join(".omp/config.yml"), rules).unwrap();
+    let trust = omp
+        .manager
+        .workspace_trust("omp", "workspace", &omp.workspace)
+        .unwrap();
+    omp.manager
+        .set_workspace_trust("omp", "workspace", &omp.workspace, true, &trust.digest)
+        .unwrap();
+    for (run, message, tool) in [
+        ("run-2", "run a command", "bash"),
+        ("run-3", "write a file", "write"),
+    ] {
+        let mut request = with_model(omp.supervised(message));
+        request.run_id = run.into();
+        let session = omp.session(&request);
+        let ended = Turn::start(&session, &request).end();
+        assert_eq!(asked(&ended.1).1, tool);
+        assert!(!made.exists(), "{run}");
+        let told = |event: &RuntimeEvent| matches!(event, RuntimeEvent::Notice { message, .. } if message.contains("without asking"));
+        assert!(ended.1.iter().any(told), "{:?}", ended.1);
+        session.interrupt().unwrap();
+    }
+}
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_edits_the_project_but_asks_for_anything_else() {
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("outside.txt");
+    let path = target.to_string_lossy().into_owned();
+    let server = serve_calls(move |_, called| match called {
+        0 => Some(("write", json!({"path":"src/inside.txt","content":"one\n"}))),
+        1 => Some(("write", json!({"path":path,"content":"two\n"}))),
+        2 => Some((
+            "bash",
+            json!({"command":"echo three > three.txt","i":"Echo"}),
+        )),
+        _ => None,
+    });
+    let omp = real(&server);
+    let mut request = with_model(omp.request("edit"));
+    request.permission_mode = PermissionMode::AutoAcceptEdits;
+    let session = omp.session(&request);
+    let ended = Turn::start(&session, &request).end();
+    let inside = std::fs::read_to_string(omp.workspace.join("src/inside.txt"));
+    assert_eq!(inside.unwrap(), "one\n");
+    let (_, tool, arguments, _) = asked(&ended.1);
+    assert_eq!(tool, "write");
+    assert_eq!(arguments["arguments"]["path"], target.to_str().unwrap());
+    let ended = Turn::start(&session, &decided(&request, &ended, false)).end();
+    assert!(!target.exists());
+    assert_eq!(asked(&ended.1).1, "bash");
+    let (done, _) = Turn::start(&session, &decided(&request, &ended, false)).end();
+    done.unwrap();
+    assert!(!omp.workspace.join("three.txt").exists());
 }

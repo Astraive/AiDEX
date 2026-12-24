@@ -11,7 +11,7 @@
 use super::credentials::proxy_secrets;
 use super::home::{Home, Opening, Session};
 use crate::state::error;
-use aidex_native_sessions::RuntimeError;
+use aidex_native_sessions::{PermissionMode, RuntimeError};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -62,12 +62,14 @@ pub(crate) struct Launch {
 }
 /// Prepare a launch in `workspace` with the files of the process itself in
 /// `temporary`, the launch's private folder on the host. Only in a `trusted`
-/// workspace does OMP load what the project brings.
+/// workspace does OMP load what the project brings. Under every `permission`
+/// but full access it asks before it runs a tool that can change something.
 pub(crate) fn launch(
     home: Home,
     temporary: &Path,
     workspace: &Path,
     trusted: bool,
+    permission: PermissionMode,
     opening: &Opening,
 ) -> Result<Launch, RuntimeError> {
     let unavailable = |_| error("state_unavailable", "Runtime home unavailable");
@@ -107,6 +109,13 @@ pub(crate) fn launch(
         // A depth of 0 means no subagents.
         overlay["task"] = json!({"maxRecursionDepth": 0});
     }
+    let asks = permission != PermissionMode::FullAccess;
+    if asks {
+        // Rules in OMP's own settings, which a trusted project can bring too,
+        // would answer in the person's place.
+        overlay["tools"] = json!({"approval": null});
+        overlay["bash"]["patterns"] = json!([]);
+    }
     std::fs::write(&settings, overlay.to_string()).map_err(unavailable)?;
     let session = Session::open(
         home.clone(),
@@ -125,6 +134,8 @@ pub(crate) fn launch(
         "--no-lsp".into(),
         "--config".into(),
         argument(&settings),
+        "--approval-mode".into(),
+        if asks { "always-ask" } else { "yolo" }.into(),
     ];
     if !trusted {
         args.push("--no-extensions".into());

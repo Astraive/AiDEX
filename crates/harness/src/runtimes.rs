@@ -1,5 +1,9 @@
 //! Injected external execution with the same encrypted history and approvals.
 mod detail;
+mod live;
+
+pub(crate) use live::TurnState;
+pub use live::{Delivery, OpenQuestions, RuntimeSessionState};
 
 use crate::{
     NativeEngine,
@@ -54,6 +58,7 @@ impl NativeEngine {
             replacement.insert(descriptor.id, executor);
         }
         *relock(&self.runtimes) = replacement;
+        self.drop_sessions(None);
         Ok(result)
     }
     pub fn synchronize_runtimes(
@@ -76,6 +81,7 @@ impl NativeEngine {
         check_descriptor(id, &runtime.descriptor())?;
         self.refuse_active_external(Some(id))?;
         relock(&self.runtimes).insert(id.into(), runtime);
+        self.drop_sessions(Some(id));
         Ok(())
     }
     pub fn register_runtime(
@@ -486,7 +492,7 @@ impl NativeEngine {
                     .err()
                     .map(ToString::to_string)
                     .unwrap_or_default();
-                self.withdraw_turn(run, index)?;
+                self.withdraw_turn(run, attempt.index)?;
                 self.transition(
                     id,
                     RunStatus::Interrupted,
@@ -509,7 +515,7 @@ impl NativeEngine {
                     .err()
                     .map(ToString::to_string)
                     .unwrap_or_default();
-                self.withdraw_turn(run, index.filter(|_| !resumed))?;
+                self.withdraw_turn(run, attempt.index.filter(|_| !resumed))?;
                 self.expire_decision(run, &request)?;
                 if cancel.is_stopped() {
                     self.transition(id, RunStatus::Cancelled, None)?;
@@ -537,6 +543,11 @@ impl NativeEngine {
                     RunStatus::Cancelled,
                     Some(aidex_events::redact_text(&error.to_string()).into_owned()),
                 )?;
+                return Ok(false);
+            }
+            // The turn was interrupted, and its session goes on without it.
+            Err(error) if error.code == TURN_INTERRUPTED && !cancel.is_stopped() => {
+                self.transition(id, RunStatus::Cancelled, None)?;
                 return Ok(false);
             }
             Err(error) => return Err(error.to_string()),
@@ -575,7 +586,8 @@ impl NativeEngine {
                     .clone()
                     .unwrap_or_else(|| ChatMessage::assistant(attempt.partial.clone()));
                 r.transcript.push(message.clone());
-                if let Some(slot) = index.and_then(|index| s.messages.get_mut(index)) {
+                let slot = attempt.index.and_then(|index| s.messages.get_mut(index));
+                if let Some(slot) = slot {
                     *slot = message;
                 }
             }
@@ -607,8 +619,8 @@ impl NativeEngine {
         }
         Ok(paused)
     }
-    /// One call of [`RuntimeExecutor::execute`] for `request`, handling the
-    /// events it reports. Its text goes to the root run's placeholder
+    /// One turn of the runtime for `request`, in the conversation's open session
+    /// when the runtime has one, handling the events it reports. Its text goes to the root run's placeholder
     /// `slot.0`, after the text `slot.1` it already holds (an approval
     /// continuation's paused turn).
     fn attempt_runtime(
@@ -638,9 +650,34 @@ impl NativeEngine {
         };
         let mut problem = None;
         let mut reported = false;
-        let result = runtime.execute(
-            request,
-            &mut |event| {
+        let session = match self.open_session(runtime, request) {
+            Ok(session) => session,
+            Err(error) => {
+                return Attempt {
+                    result: Err(error),
+                    problem,
+                    reported,
+                    paused: false,
+                    partial: turn.partial,
+                    index,
+                    approval: None,
+                };
+            }
+        };
+        if let Some(session) = &session
+            && let Some(effort) = self.prepare_effort(session.as_ref(), request)
+        {
+            let notice = RuntimeEvent::Notice {
+                level: aidex_events::NoticeLevel::Warning,
+                message: format!(
+                    "The selected model has no thinking level \"{effort}\", so it uses its own."
+                ),
+                source: None,
+            };
+            let _ = self.runtime_event(&mut turn, &notice);
+        }
+        let result = {
+            let on_event = &mut |event: &RuntimeEvent| {
                 reported = true;
                 if cancel.is_stopped() || problem.is_some() {
                     return RuntimeControl::Pause;
@@ -652,9 +689,12 @@ impl NativeEngine {
                         RuntimeControl::Pause
                     }
                 }
-            },
-            cancel,
-        );
+            };
+            match &session {
+                Some(session) => session.send(request, on_event, cancel),
+                None => runtime.execute(request, on_event, cancel),
+            }
+        };
         // Only a completed turn's message replaces what was streamed: any
         // other ending keeps the text since the last save. A store that
         // cannot be written (a locked vault) does not change that ending.
@@ -670,6 +710,7 @@ impl NativeEngine {
             reported,
             paused: turn.paused,
             partial: turn.partial,
+            index: turn.index,
             approval: turn.approval,
         }
     }
@@ -754,6 +795,13 @@ impl NativeEngine {
                 {
                     self.flush_partial(turn)?;
                 }
+                Ok(RuntimeControl::Continue)
+            }
+            RuntimeEvent::UserMessage { text } => {
+                if turn.paused {
+                    return Err("runtime took a message up while an approval was pending".into());
+                }
+                self.take_message(turn, text)?;
                 Ok(RuntimeControl::Continue)
             }
             RuntimeEvent::ToolProgress {
@@ -960,23 +1008,67 @@ impl NativeEngine {
             | RuntimeEvent::Queue { .. }
             | RuntimeEvent::Question { .. }
             | RuntimeEvent::Notice { .. } => {
-                // A question is only ever live, so no saved state ends the
-                // snooze for it. Best effort: the event is what asks the user.
-                if let RuntimeEvent::Question {
-                    status: aidex_events::QuestionStatus::Asked,
-                    ..
-                } = event
-                {
-                    let _ = self.store.wake(session);
+                let detail = match &turn.agent_id {
+                    Some(run) => detail::live_detail(run, event)?,
+                    None => None,
+                };
+                match event {
+                    RuntimeEvent::Question {
+                        request_id,
+                        status,
+                        questions,
+                    } => {
+                        if !self.note_question(id, request_id, *status, questions) {
+                            return Ok(RuntimeControl::Continue);
+                        }
+                        // A question is only ever live, so no saved state ends
+                        // the snooze for it. Best effort: the event is what asks
+                        // the user.
+                        if *status == aidex_events::QuestionStatus::Asked {
+                            let _ = self.store.wake(session);
+                        }
+                    }
+                    RuntimeEvent::Queue { steering, queued } => {
+                        self.note_queue(id, steering, queued);
+                    }
+                    _ => {}
                 }
-                if let (Some(scope), Some(run)) = (&turn.scope, &turn.agent_id)
-                    && let Some(detail) = detail::live_detail(run, event)?
-                {
+                if let (Some(scope), Some(detail)) = (&turn.scope, detail) {
                     let _ = self.events.emit(scope.clone(), detail);
                 }
                 Ok(RuntimeControl::Continue)
             }
         }
+    }
+    /// The runtime took up a message the user sent while it worked: it goes into
+    /// the history after the reply so far, and the reply goes on after it.
+    fn take_message(&self, turn: &mut Turn, text: &str) -> Result<(), String> {
+        self.store.update(&turn.run.session_id, |s| {
+            turn.write_partial(s);
+            let run = s
+                .runs
+                .iter_mut()
+                .find(|run| run.id == turn.run.id)
+                .ok_or("run not found")?;
+            if !turn.partial.is_empty() {
+                let reply = ChatMessage::assistant(turn.partial.clone());
+                run.transcript.push(reply);
+            }
+            run.transcript.push(ChatMessage::user(text));
+            if let Some(index) = &mut turn.index {
+                // The reply has no text yet: the message takes its place.
+                if turn.partial.is_empty() && *index + 1 == s.messages.len() {
+                    s.messages.pop();
+                }
+                s.messages.push(ChatMessage::user(text));
+                *index = s.messages.len();
+                s.messages.push(ChatMessage::assistant(""));
+            }
+            Ok(())
+        })?;
+        turn.partial.clear();
+        turn.saved = 0;
+        Ok(())
     }
     /// Forget the run's and the conversation's saved reference, which the
     /// runtime refused ([`Self::drop_reference`]), and turn `refused` into a
@@ -1107,6 +1199,9 @@ const OFFLINE_REFUSED: &str = "offline_refused";
 /// `RuntimeError.code` of an approval continuation whose paused process is
 /// gone: adapters return it before the decision is sent, so nothing ran.
 const APPROVAL_EXPIRED: &str = "approval_expired";
+/// `RuntimeError.code` of a turn that was stopped. Without a stop of its run,
+/// a client interrupted the turn alone ([`NativeEngine::interrupt`]).
+const TURN_INTERRUPTED: &str = "cancelled";
 /// The error of a run whose paused process ended before its approval was
 /// answered ([`RuntimeExecutor::awaits_decision`]), and of `respond` then.
 /// Its words map to `conflict` on the wire.
@@ -1194,7 +1289,10 @@ struct Attempt {
     /// Whether the runtime reported any event.
     reported: bool,
     paused: bool,
+    /// The text since the last message of the user, and the root run's
+    /// placeholder that holds it.
     partial: String,
+    index: Option<usize>,
     /// `approval.created` of the approval the runtime paused for, emitted
     /// once the run waits.
     approval: Option<EventKind>,

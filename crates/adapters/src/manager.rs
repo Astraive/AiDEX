@@ -35,6 +35,8 @@ pub struct RuntimeManager {
     /// replaced but the engine may still hold: their parked launches are
     /// released with the current ones.
     made: Mutex<Vec<Weak<ExternalRuntime>>>,
+    /// The processes that stay open between the turns of a conversation.
+    sessions: Arc<omp::Pool>,
     /// Whether the last model-list probe of a runtime succeeded, per
     /// configuration signature: what `health` reports while a launch of the
     /// same managed account is live.
@@ -173,6 +175,7 @@ impl RuntimeManager {
             idle_limit: crate::transport::IDLE_LIMIT,
             executors: Mutex::new(BTreeMap::new()),
             made: Mutex::new(Vec::new()),
+            sessions: Arc::default(),
             probes: Mutex::new(BTreeMap::new()),
             swept,
             accounts,
@@ -237,7 +240,10 @@ impl RuntimeManager {
         digest: &str,
     ) -> Result<WorkspaceTrust, RuntimeError> {
         let driver = self.trusting(id)?;
-        omp::decide_trust(&self.state, driver, id, workspace_id, root, trusted, digest)
+        let trust =
+            omp::decide_trust(&self.state, driver, id, workspace_id, root, trusted, digest)?;
+        self.sessions.close(|_| true);
+        Ok(trust)
     }
     /// The driver of a runtime that asks before it runs what a project brings.
     fn trusting(&self, id: &str) -> Result<Driver, RuntimeError> {
@@ -266,7 +272,7 @@ impl RuntimeManager {
     /// sign-in or import bound the account would do. Sign out first.
     pub fn save(&self, mut config: RuntimeConfig) -> Result<RuntimeConfig, RuntimeError> {
         let _guard = self.configs.lock()?;
-        if !self.sandbox.registry().is_empty() {
+        if !self.idle() {
             return Err(error(
                 "runtime_busy",
                 "Stop active external runtimes before changing configuration",
@@ -324,7 +330,7 @@ impl RuntimeManager {
         // A login that finished now would bind an account to the runtime
         // being removed.
         self.accounts.cancel(Some(id))?;
-        if !self.sandbox.registry().is_empty() {
+        if !self.idle() {
             return Err(error(
                 "runtime_busy",
                 "Stop active external runtimes before removing configuration",
@@ -386,7 +392,7 @@ impl RuntimeManager {
         Ok(out)
     }
     fn make(&self, config: RuntimeConfig) -> Arc<ExternalRuntime> {
-        let executor = Arc::new(ExternalRuntime::new(
+        let runtime = ExternalRuntime::new(
             config,
             self.state.clone(),
             self.configs.clone(),
@@ -394,7 +400,8 @@ impl RuntimeManager {
             self.sandbox.clone(),
             self.network.clone(),
             self.idle_limit,
-        ));
+        );
+        let executor = Arc::new(runtime.sharing(self.sessions.clone()));
         let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
         made.retain(|executor| executor.strong_count() > 0);
         made.push(Arc::downgrade(&executor));
@@ -410,7 +417,8 @@ impl RuntimeManager {
             .collect()
     }
     /// Release every launch parked for an approval decision, in every
-    /// executor: their trees are stopped, a credential the vendor refreshed
+    /// executor, and end every process that waits for the next turn of its
+    /// conversation: their trees are stopped, a credential the vendor refreshed
     /// is kept when the vault still allows it, and their temporary homes
     /// (restored native snapshots and managed credentials) are removed before
     /// this returns. For a vault lock, an emergency stop and going offline,
@@ -418,7 +426,18 @@ impl RuntimeManager {
     /// `Resume` launches from their saved references. Returns how many were
     /// released.
     pub fn release_paused(&self) -> usize {
+        self.sessions.close(|_| true);
         self.made().iter().map(|e| e.release_paused()).sum()
+    }
+    /// End the processes that only wait for the next turn of their
+    /// conversation, and return whether none runs then.
+    fn idle(&self) -> bool {
+        self.sessions.close(|_| true);
+        self.sandbox.registry().is_empty()
+    }
+    /// How many processes wait for the next turn of their conversation.
+    pub fn resting_sessions(&self) -> usize {
+        self.sessions.resting()
     }
     /// Release the launch parked for `run_id`, in whichever executor holds
     /// it (a cancelled, failed or abandoned run; see
@@ -441,7 +460,7 @@ impl RuntimeManager {
         let Some(runtime) = reference.get("runtime_id").and_then(Value::as_str) else {
             return false;
         };
-        crate::runtime::forget_snapshot(&self.state, runtime, reference)
+        crate::runtime::forget_snapshot(&self.state, &self.sessions, runtime, reference)
     }
     /// Remove the snapshot a daemon from before branch-scoped snapshots kept
     /// for `session` of `runtime` (`runtime-<digest(runtime:session)>.sealed`),
@@ -679,7 +698,7 @@ impl RuntimeManager {
     ) -> Result<RuntimeAccountStatus, RuntimeError> {
         let config = self.resolved(id)?;
         self.accounts.supported(&config)?;
-        if !self.sandbox.registry().is_empty() {
+        if !self.idle() {
             return Err(error(
                 "runtime_busy",
                 "Stop active external runtimes before importing an account",
@@ -725,7 +744,7 @@ impl RuntimeManager {
             ));
         }
         self.accounts.cancel(Some(id))?;
-        if !self.sandbox.registry().is_empty() {
+        if !self.idle() {
             return Err(error(
                 "runtime_busy",
                 "Stop active runtimes before signing out",

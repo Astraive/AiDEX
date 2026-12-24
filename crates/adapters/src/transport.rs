@@ -38,15 +38,17 @@ impl Idle {
         *self.since.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
     }
     pub fn over(&self) -> bool {
-        let silent = self
-            .since
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .elapsed();
-        if silent >= self.limit {
+        let since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
+        if since.elapsed() >= self.limit {
             self.over.store(true, Ordering::SeqCst);
         }
         self.over.load(Ordering::SeqCst)
+    }
+    /// Start the count again, unless it is over already.
+    pub fn again(&self) -> bool {
+        let mut since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
+        *since = Instant::now();
+        !self.over.load(Ordering::SeqCst)
     }
 }
 /// Protocol output one launch may produce. The process capture buffer gets
@@ -55,7 +57,7 @@ impl Idle {
 pub(crate) const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 pub(crate) struct Transport {
     pub process: Arc<ManagedProcess>,
-    idle: Arc<Idle>,
+    pub idle: Arc<Idle>,
     /// Bytes of output the launch may produce in total.
     limit: u64,
     /// What a line that is no frame means, for a vendor that says some things

@@ -1,6 +1,7 @@
 //! OMP through its own RPC protocol, against `peer.py` replaying the start of
 //! a recorded session, and (ignored by default) against a real OMP.
 mod drive;
+mod live;
 mod real;
 mod trust;
 use aidex_adapters::*;

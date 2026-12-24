@@ -16,6 +16,8 @@ const TEXT_BYTES: usize = 15 * 1024;
 const LIST_ITEMS: usize = 100;
 /// Most bytes of one text in those lists.
 const LIST_TEXT_BYTES: usize = 1024;
+/// Most bytes of the waiting messages in one event, both queues together.
+const QUEUE_BYTES: usize = 32 * 1024;
 /// Most bytes of the questions of one request. They are refused rather than
 /// cut, as is a single text the event log would cut: the user cannot answer
 /// what is not shown.
@@ -74,11 +76,14 @@ pub(super) fn live_detail(
             tool_calls: *tool_calls,
             tokens: *tokens,
         },
-        RuntimeEvent::Queue { steering, queued } => EventKind::AgentQueue {
-            agent_id,
-            steering: bounded_messages(steering),
-            queued: bounded_messages(queued),
-        },
+        RuntimeEvent::Queue { steering, queued } => {
+            let (steering, queued) = bounded_queue(steering, queued);
+            EventKind::AgentQueue {
+                agent_id,
+                steering,
+                queued,
+            }
+        }
         RuntimeEvent::Question {
             request_id,
             status,
@@ -101,6 +106,7 @@ pub(super) fn live_detail(
         },
         RuntimeEvent::SessionStarted { .. }
         | RuntimeEvent::TextDelta { .. }
+        | RuntimeEvent::UserMessage { .. }
         | RuntimeEvent::ToolProgress { .. }
         | RuntimeEvent::ApprovalRequest { .. } => return Ok(None),
     }))
@@ -129,16 +135,21 @@ fn tool_text(part: ToolDetailPart, text: &str) -> (String, bool) {
     (kept.to_owned(), true)
 }
 
-fn bounded_text(text: &str) -> String {
-    truncate_text(&redact_text(text), LIST_TEXT_BYTES).into_owned()
+fn bounded_text(text: &str, bytes: usize) -> String {
+    truncate_text(&redact_text(text), bytes).into_owned()
 }
 
-fn bounded_messages(messages: &[String]) -> Vec<String> {
-    messages
-        .iter()
-        .take(LIST_ITEMS)
-        .map(|message| bounded_text(message))
-        .collect()
+/// Both queues within [`QUEUE_BYTES`]. A client takes a message that is gone
+/// from its queue for one the agent took up, so a long queue shows less of each
+/// message instead of fewer messages.
+fn bounded_queue(steering: &[String], queued: &[String]) -> (Vec<String>, Vec<String>) {
+    let items = steering.len().min(LIST_ITEMS) + queued.len().min(LIST_ITEMS);
+    let each = LIST_TEXT_BYTES.min(QUEUE_BYTES / items.max(1));
+    let bounded = |messages: &[String]| {
+        let shown = messages.iter().take(LIST_ITEMS);
+        shown.map(|message| bounded_text(message, each)).collect()
+    };
+    (bounded(steering), bounded(queued))
 }
 
 /// The first [`LIST_ITEMS`] items with the phases that hold them.
@@ -154,13 +165,13 @@ fn bounded_todos(phases: &[TodoPhase]) -> Vec<TodoPhase> {
             .iter()
             .take(left)
             .map(|item| TodoItem {
-                text: bounded_text(&item.text),
+                text: bounded_text(&item.text, LIST_TEXT_BYTES),
                 status: item.status,
             })
             .collect();
         left -= items.len();
         kept.push(TodoPhase {
-            name: bounded_text(&phase.name),
+            name: bounded_text(&phase.name, LIST_TEXT_BYTES),
             items,
         });
     }

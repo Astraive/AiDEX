@@ -318,6 +318,8 @@ pub(crate) struct Session {
     pub file: PathBuf,
     /// The id OMP has to report for it.
     pub id: String,
+    /// It has messages, which OMP has to have too.
+    pub continued: bool,
     lock: Option<fs::File>,
     /// OMP's process state in the launch's temporary folder, and the settings
     /// folder on the drive its lasting parts belong to.
@@ -392,6 +394,7 @@ impl Session {
         let mut session = Self {
             home,
             folder: path,
+            continued: saved && cwd::has_messages(&file)?,
             file,
             id,
             lock: Some(lock),
@@ -493,6 +496,20 @@ impl Session {
     /// What identifies the conversation as it is now, wherever the drive is.
     pub fn digest(&self) -> Result<String, RuntimeError> {
         cwd::digest(&self.file)
+    }
+    /// Whether the process can stay open although its turn is over: nothing it
+    /// wrote has to be cleaned of a credential now.
+    pub fn clean(&self) -> bool {
+        let free = |folder: &Path| {
+            files(folder).is_ok_and(|mut files| {
+                files.retain(|file| *file != self.folder.join(LOCK));
+                credentials::free_of(&files, &self.secrets)
+            })
+        };
+        free(&self.folder)
+            && free(&self.state)
+            && (!cfg!(windows) || free(&self.agent.join(MEMORIES)))
+            && credentials::vacant(&self.agent.join("agent.db"))
     }
     /// Settle what the ended process leaves on the drive: its memories come
     /// back, no file keeps a credential it was given, and a conversation

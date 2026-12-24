@@ -41,8 +41,9 @@ fn probe_limit(driver: Driver) -> Duration {
 /// Ends a reply whose background work went silent and was stopped.
 const STOPPED_WORK: &str =
     "Work was still running in the background. It sent nothing for too long, so AiDEX stopped it.";
+/// A request that waits for a decision, with the frame that answers it either
+/// way.
 struct Pending {
-    wire: Value,
     request_id: String,
     reference: Value,
     fingerprint: String,
@@ -53,7 +54,7 @@ struct Pending {
 /// the account and auth configuration, and the credential the launch used.
 /// Every field is value-free resume metadata that `aidex_events::redact_text`
 /// leaves unchanged; the harness refuses a reference it would alter.
-struct Evidence {
+pub(crate) struct Evidence {
     snapshot: String,
     /// Digest of the last snapshot this launch saved; `None` while none of its
     /// snapshots can be resumed (the reference is then not resumable).
@@ -181,10 +182,29 @@ impl CredentialSync {
         std::mem::take(&mut self.progress().fresh)
     }
 }
-struct Live {
+/// Which run a process works for now, and what stops that run. A process that
+/// stays open for several turns changes both.
+struct Work {
+    run_id: String,
+    cancel: CancelToken,
+}
+type SharedWork = Arc<Mutex<Work>>;
+fn work(shared: &SharedWork) -> std::sync::MutexGuard<'_, Work> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+/// What a process was started with and cannot change: another turn needs the
+/// same.
+#[derive(PartialEq, Eq)]
+struct Scope {
+    workspace: PathBuf,
+    permission: PermissionMode,
+    trusted: bool,
+}
+/// A started process with everything that belongs to it.
+pub(crate) struct Live {
     // Fields drop in order: the process ends, then what OMP leaves on the
     // drive is settled, then the temporary folder goes.
-    transport: Transport,
+    pub transport: Transport,
     protocol: Protocol,
     /// OMP's conversation on the drive; `None` for every other driver.
     omp: Option<omp::Session>,
@@ -204,9 +224,16 @@ struct Live {
     /// launch, so a later launch of the same run reusing a wire id never
     /// matches an earlier approval.
     launch: String,
-    /// The launch's cancellation: a parked launch whose cancellation stopped
-    /// is not waiting any more.
-    cancel: CancelToken,
+    /// The run it works for. A parked launch whose cancellation stopped is not
+    /// waiting any more.
+    work: SharedWork,
+    scope: Scope,
+    /// The programs that were running before the first turn: those of the
+    /// vendor itself.
+    own_programs: BTreeSet<u32>,
+    /// The turn of an open conversation; `None` for a process that ends with
+    /// its turn.
+    turn: Option<Box<omp::Turn>>,
     pending: Option<Pending>,
     text: String,
     tools: BTreeSet<String>,
@@ -214,6 +241,29 @@ struct Live {
 impl Live {
     fn home(&self) -> PathBuf {
         self.profile.path().join("home")
+    }
+    /// Whether the process can wait for another turn: it runs, nothing the
+    /// turn started is left, and nothing it wrote has to be cleaned first.
+    fn can_rest(&self) -> bool {
+        self.turn.is_some()
+            && self.transport.process.is_running()
+            && !self.left_programs()
+            && self.omp.as_ref().is_some_and(omp::Session::clean)
+    }
+    /// Whether a program the turn started still runs. One that is just ending
+    /// gets a moment.
+    fn left_programs(&self) -> bool {
+        let until = Instant::now() + Duration::from_millis(300);
+        loop {
+            let left = match self.transport.process.tree_pids() {
+                Ok(tree) => tree.iter().any(|pid| !self.own_programs.contains(pid)),
+                Err(_) => true,
+            };
+            if !left || Instant::now() >= until {
+                return left;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
     /// Save a credential the vendor refreshed and scrub it from later frames.
     fn keep_credential(&mut self) {
@@ -245,8 +295,11 @@ impl Live {
 /// let other launches of the account start. Dropping the launch afterwards
 /// removes its temporary home with the restored snapshot and credential, and
 /// zeroizes the secrets it held.
-fn abandon(live: &mut Live) {
+pub(crate) fn abandon(live: &mut Live) {
     live.transport.stop();
+    if let Some(turn) = &mut live.turn {
+        turn.stopped();
+    }
     if let Some(omp) = &mut live.omp {
         omp.close();
     }
@@ -264,23 +317,31 @@ fn take_parked(parked: &Parked, run_id: &str, evict: impl FnOnce(&Live) -> bool)
         None
     }
 }
+/// The parts of a launch its watcher looks at. They do not keep it.
+struct Watched {
+    process: Weak<ManagedProcess>,
+    parked: Weak<Parked>,
+    conversation: Option<Weak<omp::Conversation>>,
+    work: SharedWork,
+    credential: Option<Weak<CredentialSync>>,
+}
 /// Watch one launch until it is dropped. Its tree is killed once its
 /// cancellation stops, the gate closes (a vault lock, emergency stop or
 /// going offline) or it was silent for its idle limit, also while it waits
 /// for an approval; a credential the
 /// vendor refreshes is saved as it appears; and a launch parked for an
-/// approval whose tree ended (killed, exited or silent for too long) is
-/// released here, since no thread drives it. Only the entry of this very
-/// launch is released, never a newer launch of the same run.
-fn watch(
-    process: Weak<ManagedProcess>,
-    parked: Weak<Parked>,
-    run_id: String,
-    cancel: CancelToken,
-    network: NetworkGate,
-    idle: Arc<Idle>,
-    credential: Option<Weak<CredentialSync>>,
-) {
+/// approval, or one that rests between two turns, whose tree ended (killed,
+/// exited or silent for too long) is released here, since no thread drives
+/// it. Only the entry of this very launch is released, never a newer launch
+/// of the same run.
+fn watch(watched: Watched, network: NetworkGate, idle: Arc<Idle>) {
+    let Watched {
+        process,
+        parked,
+        conversation,
+        work: current,
+        credential,
+    } = watched;
     let mut killed = false;
     let mut polled = Instant::now();
     loop {
@@ -288,7 +349,8 @@ fn watch(
             return;
         };
         let running = tree.is_running();
-        if running && !killed && (cancel.is_stopped() || !network() || idle.over()) {
+        let cancelled = work(&current).cancel.is_stopped();
+        if running && !killed && (cancelled || !network() || idle.over()) {
             let _ = tree.kill_tree();
             killed = true;
         }
@@ -298,15 +360,21 @@ fn watch(
                 sync.sync(false);
             }
         }
-        if (killed || !running)
-            && let Some(parked) = parked.upgrade()
-            && let Some(mut live) = take_parked(&parked, &run_id, |live| {
-                Arc::ptr_eq(&live.transport.process, &tree)
-            })
-        {
-            drop(tree);
-            abandon(&mut live);
-            return;
+        if killed || !running {
+            let this = |live: &Live| Arc::ptr_eq(&live.transport.process, &tree);
+            let run_id = work(&current).run_id.clone();
+            let ended = parked
+                .upgrade()
+                .and_then(|parked| take_parked(&parked, &run_id, this))
+                .or_else(|| {
+                    let conversation = conversation.as_ref()?.upgrade()?;
+                    conversation.take(|rest| this(&rest.live)).map(|r| r.live)
+                });
+            if let Some(mut live) = ended {
+                drop(tree);
+                abandon(&mut live);
+                return;
+            }
         }
         drop(tree);
         std::thread::sleep(Duration::from_millis(25));
@@ -314,7 +382,12 @@ fn watch(
 }
 /// Remove the branch snapshot, or the OMP conversation, `reference` names when
 /// it is one of `runtime`'s; anything else is left alone.
-pub(crate) fn forget_snapshot(state: &State, runtime: &str, reference: &Value) -> bool {
+pub(crate) fn forget_snapshot(
+    state: &State,
+    sessions: &omp::Pool,
+    runtime: &str,
+    reference: &Value,
+) -> bool {
     let Some(name) = reference.get("snapshot_id").and_then(Value::as_str) else {
         return false;
     };
@@ -323,9 +396,12 @@ pub(crate) fn forget_snapshot(state: &State, runtime: &str, reference: &Value) -
     {
         return false;
     }
+    // A process that rests has its conversation open.
+    sessions.close(|live| live.evidence.snapshot == name);
     let sealed = state.root.join(name).is_file() && state.remove(name).is_ok();
     omp::Home::of(&state.root, runtime).forget(name) || sealed
 }
+#[derive(Clone)]
 pub struct ExternalRuntime {
     pub(crate) config: RuntimeConfig,
     state: Arc<State>,
@@ -337,7 +413,19 @@ pub struct ExternalRuntime {
     /// How long a launch may stay silent.
     idle_limit: Duration,
     live: Arc<Parked>,
+    /// The processes of every runtime that stay open between turns.
+    pub(crate) sessions: Arc<omp::Pool>,
 }
+/// How a turn ended.
+enum End {
+    /// It waits for a decision.
+    Paused(RuntimeResponse),
+    Completed,
+    /// The user stopped it, and the process can go on.
+    Interrupted,
+}
+/// What is told at the start of a process that asks before it runs a tool.
+const SUBAGENTS: &str = "Agents that OMP starts itself run their tools without asking.";
 /// Digest of what decides a runtime's credential: its driver, managed
 /// profile and auth configuration (a reference's `config_digest`).
 fn config_digest(config: &RuntimeConfig) -> String {
@@ -388,7 +476,13 @@ impl ExternalRuntime {
             network,
             idle_limit,
             live: Arc::new(Mutex::new(BTreeMap::new())),
+            sessions: Arc::default(),
         }
+    }
+    /// Keep open processes in `sessions`, which other runtimes use too.
+    pub(crate) fn sharing(mut self, sessions: Arc<omp::Pool>) -> Self {
+        self.sessions = sessions;
+        self
     }
     /// Release the launch of `run_id` parked for an approval decision (a
     /// cancelled, failed or abandoned run): stop its tree, keep a credential
@@ -429,13 +523,13 @@ impl ExternalRuntime {
     /// runtime's branch snapshots (`runtime-<digest(id)>-<branch>.sealed`)
     /// are removed. Best effort; returns whether one was named and is gone.
     pub fn forget_snapshot(&self, reference: &Value) -> bool {
-        forget_snapshot(&self.state, &self.config.id, reference)
+        forget_snapshot(&self.state, &self.sessions, &self.config.id, reference)
     }
     /// Whether a launch parked for an approval still waits for its decision:
     /// its tree runs, its cancellation did not stop and the gate is `open`
     /// (read before the live map is locked).
     fn waiting(live: &Live, open: bool) -> bool {
-        open && live.transport.process.is_running() && !live.cancel.is_stopped()
+        open && live.transport.process.is_running() && !work(&live.work).cancel.is_stopped()
     }
     /// Refuse a launch of an executor whose runtime's saved driver, managed
     /// profile or auth changed since it was made (`account_changed`), or
@@ -612,11 +706,14 @@ impl ExternalRuntime {
         }
         Ok(())
     }
+    /// Start a process and, to `begin` a turn, send it. With a `turn` of an
+    /// open conversation the process can stay open after it.
     fn launch(
         &self,
         r: &RuntimeRequest,
         cancel: &CancelToken,
         begin: bool,
+        turn: Option<Box<omp::Turn>>,
         on_event: Option<&mut dyn FnMut(&RuntimeEvent) -> RuntimeControl>,
     ) -> Result<Live, RuntimeError> {
         if !(self.network)() {
@@ -742,6 +839,11 @@ impl ExternalRuntime {
         }
         let cwd = PathBuf::from(&r.workspace.as_ref().unwrap().root);
         let mut omp = None;
+        let mut scope = Scope {
+            workspace: cwd.clone(),
+            permission: r.permission_mode,
+            trusted: false,
+        };
         if self.config.driver == Driver::Omp {
             let opening = match &evidence.snapshot_digest {
                 _ if !begin => omp::Opening::New(None),
@@ -760,7 +862,15 @@ impl ExternalRuntime {
             let workspace = &r.workspace.as_ref().unwrap().workspace_id;
             // A list of models needs nothing a project brings.
             let trusted = begin && omp::trusted(&self.state, self.config.driver, workspace, &cwd)?;
-            omp = Some(omp::launch(home, profile.path(), &cwd, trusted, &opening)?);
+            scope.trusted = trusted;
+            omp = Some(omp::launch(
+                home,
+                profile.path(),
+                &cwd,
+                trusted,
+                r.permission_mode,
+                &opening,
+            )?);
         }
         let start = omp.as_ref().map_or(&cwd, |omp| &omp.cwd);
         let mut request = SandboxRequest::new(SandboxLevel::Brokered, start, profile.path())
@@ -879,6 +989,9 @@ impl ExternalRuntime {
             session.secrets = secrets.clone();
             protocol.omp.conversation = session.file.clone();
             protocol.omp.session = session.id.clone();
+            protocol.omp.continued = session.continued;
+            protocol.omp.live = turn.is_some();
+            protocol.omp.effort = turn.as_ref().and_then(|turn| turn.wanted_effort());
             session
         });
         if matches!(self.config.driver, Driver::ClaudeCode | Driver::Cursor) {
@@ -939,7 +1052,13 @@ impl ExternalRuntime {
             credential,
             responded: false,
             launch: uuid(),
-            cancel: cancel.clone(),
+            work: Arc::new(Mutex::new(Work {
+                run_id: r.run_id.clone(),
+                cancel: cancel.clone(),
+            })),
+            scope,
+            own_programs: BTreeSet::new(),
+            turn,
             pending: None,
             text: String::new(),
             tools: BTreeSet::new(),
@@ -947,19 +1066,18 @@ impl ExternalRuntime {
         // The original cancellation token remains effective while execute has
         // returned WaitingApproval. The watcher owns only weak handles, and the
         // gate also closes when the vault locks or an emergency stop begins.
-        let watched = (
-            Arc::downgrade(&live.transport.process),
-            Arc::downgrade(&self.live),
-            r.run_id.clone(),
-            cancel.clone(),
-            self.network.clone(),
-            idle,
-            live.credential.as_ref().map(Arc::downgrade),
-        );
-        std::thread::spawn(move || {
-            let (process, parked, run_id, cancel, network, idle, credential) = watched;
-            watch(process, parked, run_id, cancel, network, idle, credential);
-        });
+        let watched = Watched {
+            process: Arc::downgrade(&live.transport.process),
+            parked: Arc::downgrade(&self.live),
+            conversation: live
+                .turn
+                .as_ref()
+                .map(|turn| Arc::downgrade(turn.conversation())),
+            work: live.work.clone(),
+            credential: live.credential.as_ref().map(Arc::downgrade),
+        };
+        let network = self.network.clone();
+        std::thread::spawn(move || watch(watched, network, idle));
         if let Err(e) = self.start_turn(&mut live, r, cancel, begin, on_event) {
             abandon(&mut live);
             // A session that could not be reopened because the launch was
@@ -989,7 +1107,10 @@ impl ExternalRuntime {
         begin: bool,
         mut on_event: Option<&mut dyn FnMut(&RuntimeEvent) -> RuntimeControl>,
     ) -> Result<(), RuntimeError> {
-        live.protocol.initialize(&mut live.transport, cancel)?;
+        // One that rested since its last turn is past that.
+        if live.protocol.session.is_empty() {
+            live.protocol.initialize(&mut live.transport, cancel)?;
+        }
         if !begin {
             return Ok(());
         }
@@ -1001,10 +1122,16 @@ impl ExternalRuntime {
             evidence,
             legacy_snapshot,
             checkpointed,
+            own_programs,
+            turn,
             ..
         } = live;
+        let process = transport.process.clone();
         protocol.begin(transport, r, cancel, &mut |protocol| {
             *checkpointed = true;
+            if turn.is_some() && own_programs.is_empty() {
+                own_programs.extend(process.tree_pids().unwrap_or_default());
+            }
             if !self.resumable() {
                 return Ok(());
             }
@@ -1034,14 +1161,124 @@ impl ExternalRuntime {
                 }
             }
             Ok(())
-        })
+        })?;
+        if let Some(turn) = &mut live.turn {
+            let message = r.messages.last().map(|m| m.content.clone());
+            turn.message = message.unwrap_or_default();
+            turn.runs(&live.protocol.omp);
+        }
+        Ok(())
     }
+    /// Go on with the process that rests in the turn's conversation, if this
+    /// turn continues what it has and needs what it was started with. `Err`
+    /// gives the turn back for a new process.
+    fn wake(
+        &self,
+        r: &RuntimeRequest,
+        cancel: &CancelToken,
+        turn: Box<omp::Turn>,
+        on_event: &mut dyn FnMut(&RuntimeEvent) -> RuntimeControl,
+    ) -> Result<Result<Live, RuntimeError>, Box<omp::Turn>> {
+        let Some(mut rest) = turn.conversation().take(|_| true) else {
+            return Err(turn);
+        };
+        let Some(request) = self.continues(&rest, r) else {
+            abandon(&mut rest.live);
+            return Err(turn);
+        };
+        let mut live = rest.live;
+        *work(&live.work) = Work {
+            run_id: r.run_id.clone(),
+            cancel: cancel.clone(),
+        };
+        live.evidence.run_id.clone_from(&r.run_id);
+        live.checkpointed = false;
+        live.text.clear();
+        live.tools.clear();
+        live.protocol.omp.continued = true;
+        live.protocol.omp.effort = turn.wanted_effort();
+        live.turn = Some(turn);
+        match self.start_turn(&mut live, &request, cancel, true, Some(on_event)) {
+            Ok(()) => Ok(Ok(live)),
+            Err(e) => {
+                live.transport.stop();
+                // Nothing of the turn was reported or sent, so a new process
+                // can start it.
+                let again = !live.checkpointed && !cancel.is_stopped() && (self.network)();
+                let turn = live.turn.take_if(|_| again);
+                abandon(&mut live);
+                turn.map_or(Ok(Err(e)), Err)
+            }
+        }
+    }
+    /// The request for a process that rests, `None` when it does not fit.
+    fn continues(&self, rest: &omp::Rest, r: &RuntimeRequest) -> Option<RuntimeRequest> {
+        let live = &rest.live;
+        let reference = r.runtime_ref.as_ref()?;
+        let workspace = r.workspace.as_ref()?;
+        let root = PathBuf::from(&workspace.root);
+        let same = [
+            "runtime_id",
+            "session_id",
+            "native_session_id",
+            "native_branch_id",
+            "snapshot_id",
+            "snapshot_digest",
+            "account_revision",
+            "config_digest",
+            "credential_binding",
+        ]
+        .iter()
+        .all(|key| reference[key] == rest.reference[key]);
+        let trusted = || {
+            let trust = omp::trusted(
+                &self.state,
+                self.config.driver,
+                &workspace.workspace_id,
+                &root,
+            );
+            trust.is_ok_and(|trusted| trusted == live.scope.trusted)
+        };
+        // OMP's own choice of a model cannot be selected again.
+        let model = r.model.is_some() || live.protocol.omp.model.is_none();
+        let fits = r.operation == RuntimeOperation::Resume
+            // Recovering a run takes a new look at what it did.
+            && reference["run_id"] != r.run_id
+            && same
+            && model
+            && live.scope.workspace == root
+            && live.scope.permission == r.permission_mode
+            && trusted()
+            && live
+                .evidence
+                .credential_binding
+                .verify(&self.config.auth, &self.state, &self.auth)
+                .is_ok()
+            && (self.network)()
+            && live.transport.process.is_running()
+            && live.transport.idle.again();
+        if !fits {
+            return None;
+        }
+        let mut request = r.clone();
+        if let Some(message) = &rest.interrupted {
+            // The process has the interrupted turn as it was. When that turn
+            // is not in the conversation any more, it has to go there too.
+            let kept = r.messages.first().is_some_and(|m| m.content == *message);
+            if !kept || r.messages.len() < 2 {
+                return None;
+            }
+            request.messages.drain(..r.messages.len() - 1);
+        }
+        Some(request)
+    }
+    /// What the vendor asks for in `v`, for a runtime with JSON-RPC requests.
     fn approval(
         &self,
         live: &Live,
         r: &RuntimeRequest,
         v: &Value,
-    ) -> Result<Option<Pending>, RuntimeError> {
+    ) -> Result<Option<(Pending, RuntimeEvent)>, RuntimeError> {
         if !is_approval_request(v) {
             return Ok(None);
         }
@@ -1060,10 +1297,6 @@ impl ExternalRuntime {
                 "Invalid native approval request ID",
             ));
         }
-        // Vendors number requests per connection, so a later launch of the
-        // same run (a recovery resume) reuses wire ids: the id the harness
-        // sees is scoped to this launch, and only the reply uses the wire id.
-        let request_id = format!("{}:{}", live.launch, wire);
         let tool = if method == "session/request_permission" {
             params
                 .pointer("/toolCall/title")
@@ -1072,12 +1305,6 @@ impl ExternalRuntime {
         } else {
             method
         };
-        let tool = aidex_events::redact_text(tool).into_owned();
-        let mut reference = self.reference(&live.protocol, &live.evidence);
-        reference["native_request_id"] = wire.clone();
-        reference["approval_digest"] = json!(digest(params.to_string().as_bytes()));
-        let arguments = sanitize_json(params.clone());
-        let fingerprint=digest(json!({"runtime":self.config.id,"session":r.session_id,"run":r.run_id,"workspace":r.workspace,"permission":r.permission_mode,"request":request_id,"tool":tool,"arguments":arguments,"reference":reference}).to_string().as_bytes());
         let (allow, deny) = if method == "session/request_permission" {
             let options = params["options"]
                 .as_array()
@@ -1105,14 +1332,90 @@ impl ExternalRuntime {
         } else {
             (json!({"decision":"accept"}), json!({"decision":"decline"}))
         };
-        Ok(Some(Pending {
-            wire,
+        let answer = |result: Value| json!({"jsonrpc":"2.0","id":wire,"result":result});
+        let answers = (answer(allow), answer(deny));
+        Ok(Some(self.pending(live, r, &wire, tool, params, answers)))
+    }
+    /// A request for a decision about a call of `tool`, which the frames
+    /// `answers` allow and deny. The harness computes the same fingerprint
+    /// from the event.
+    fn pending(
+        &self,
+        live: &Live,
+        r: &RuntimeRequest,
+        wire: &Value,
+        tool: &str,
+        params: &Value,
+        answers: (Value, Value),
+    ) -> (Pending, RuntimeEvent) {
+        // Vendors number requests per connection, so a later launch of the
+        // same run (a recovery resume) reuses wire ids: the id the harness
+        // sees is scoped to this launch, and only the reply uses the wire id.
+        let request_id = format!("{}:{}", live.launch, wire);
+        let tool = aidex_events::redact_text(tool).into_owned();
+        let mut reference = self.reference(&live.protocol, &live.evidence);
+        reference["native_request_id"] = wire.clone();
+        reference["approval_digest"] = json!(digest(params.to_string().as_bytes()));
+        let arguments = sanitize_json(params.clone());
+        let fingerprint=digest(json!({"runtime":self.config.id,"session":r.session_id,"run":r.run_id,"workspace":r.workspace,"permission":r.permission_mode,"request":request_id,"tool":tool,"arguments":arguments,"reference":reference}).to_string().as_bytes());
+        let event = RuntimeEvent::ApprovalRequest {
+            request_id: request_id.clone(),
+            tool_name: tool,
+            arguments,
+            summary: "Review vendor tool request before execution".into(),
+            runtime_ref: reference.clone(),
+        };
+        let (allow, deny) = answers;
+        let pending = Pending {
             request_id,
             reference,
             fingerprint,
             allow,
             deny,
-        }))
+        };
+        (pending, event)
+    }
+    /// What the vendor asks for in `v`. AiDEX answers some of it itself.
+    fn requested(
+        &self,
+        live: &mut Live,
+        r: &RuntimeRequest,
+        v: &Value,
+    ) -> Result<Option<(Pending, RuntimeEvent)>, RuntimeError> {
+        if self.config.driver != Driver::Omp {
+            if is_approval_request(v) {
+                self.requests(live);
+            }
+            return self.approval(live, r, v);
+        }
+        let calls = &mut live.protocol.omp.calls;
+        calls.observe(v);
+        let Some(ask) = calls.ask(v) else {
+            return Ok(None);
+        };
+        let interrupted = live.turn.as_ref().is_some_and(|turn| turn.interrupted());
+        let edits = live.scope.permission == PermissionMode::AutoAcceptEdits;
+        if interrupted || (edits && ask.edits_only(&live.scope.workspace)) {
+            live.transport.send(ask.answer(!interrupted))?;
+            return Ok(None);
+        }
+        self.requests(live);
+        let answers = (ask.answer(true), ask.answer(false));
+        Ok(Some(self.pending(
+            live,
+            r,
+            &v["id"],
+            &ask.tool,
+            &ask.arguments(),
+            answers,
+        )))
+    }
+    /// The vendor asks for a decision: the reference to continue from covers
+    /// the native state it is about.
+    fn requests(&self, live: &mut Live) {
+        self.refresh_snapshot(live);
+        live.responded();
+        live.keep_credential();
     }
     /// Run the turn to completion or to an approval pause. A paused launch
     /// is parked for the decision until it is answered, released
@@ -1128,7 +1431,13 @@ impl ExternalRuntime {
         cancel: &CancelToken,
     ) -> Result<RuntimeResponse, RuntimeError> {
         match self.turn(&mut live, r, on_event, cancel) {
-            Ok(response) if response.status == RuntimeStatus::WaitingApproval => {
+            Ok(End::Paused(response)) => {
+                if let Some(turn) = &mut live.turn
+                    && !turn.pauses(&live.protocol.omp)
+                {
+                    abandon(&mut live);
+                    return Err(error("cancelled", "The turn was interrupted"));
+                }
                 let replaced = self
                     .live
                     .lock()
@@ -1139,7 +1448,11 @@ impl ExternalRuntime {
                 }
                 Ok(response)
             }
-            Ok(response) => Ok(response),
+            Ok(End::Completed) => Ok(self.finish(live)),
+            Ok(End::Interrupted) => {
+                self.finish(live);
+                Err(error("cancelled", "The turn was interrupted"))
+            }
             Err(e) => {
                 abandon(&mut live);
                 Err(e)
@@ -1152,7 +1465,7 @@ impl ExternalRuntime {
         r: &RuntimeRequest,
         on_event: &mut dyn FnMut(&RuntimeEvent) -> RuntimeControl,
         cancel: &CancelToken,
-    ) -> Result<RuntimeResponse, RuntimeError> {
+    ) -> Result<End, RuntimeError> {
         loop {
             if !(self.network)() {
                 live.transport.stop();
@@ -1161,7 +1474,15 @@ impl ExternalRuntime {
                     "External runtimes were paused: offline mode, a locked vault or an emergency stop",
                 ));
             }
-            let v = match live.protocol.next(&mut live.transport, cancel) {
+            let step = match &mut live.turn {
+                Some(turn) => turn.next(&mut live.protocol.omp, &mut live.transport, cancel),
+                None => live
+                    .protocol
+                    .next(&mut live.transport, cancel)
+                    .map(omp::Step::Frame),
+            };
+            let interrupted = live.turn.as_ref().is_some_and(|turn| turn.interrupted());
+            let v = match step {
                 // The reply is complete; what went silent is work the vendor
                 // left running behind it. The user learns that it was stopped.
                 Err(e) if e.code == "idle_timeout" && live.protocol.answered() => {
@@ -1169,9 +1490,12 @@ impl ExternalRuntime {
                     let text = format!("{gap}{STOPPED_WORK}");
                     live.text.push_str(&text);
                     on_event(&RuntimeEvent::TextDelta { text });
-                    return Ok(self.finish(live));
+                    return Ok(End::Completed);
                 }
-                frame => frame?,
+                Ok(omp::Step::Settled) if interrupted => return Ok(End::Interrupted),
+                Ok(omp::Step::Settled) => return Ok(End::Completed),
+                Ok(omp::Step::Frame(frame)) => frame,
+                Err(e) => return Err(e),
             };
             if live
                 .credential
@@ -1213,41 +1537,18 @@ impl ExternalRuntime {
                     }
                 }
             }
-            if is_approval_request(&v) {
-                // The paused reference covers the native state the decision continues.
-                self.refresh_snapshot(live);
-                live.responded();
-                live.keep_credential();
-            }
-            if let Some(pending) = self.approval(live, r, &v)? {
-                let method = v["method"].as_str().unwrap();
-                let tool_name = if method == "session/request_permission" {
-                    v.pointer("/params/toolCall/title")
-                        .and_then(Value::as_str)
-                        .unwrap_or("external_tool")
-                } else {
-                    method
-                };
-                let event = RuntimeEvent::ApprovalRequest {
-                    request_id: pending.request_id.clone(),
-                    tool_name: aidex_events::redact_text(tool_name).into_owned(),
-                    arguments: sanitize_json(v["params"].clone()),
-                    summary: "Review vendor tool request before execution".into(),
-                    runtime_ref: pending.reference.clone(),
-                };
-                let control = on_event(&event);
-                if control == RuntimeControl::Pause {
+            if let Some((pending, event)) = self.requested(live, r, &v)? {
+                if on_event(&event) == RuntimeControl::Pause {
                     let reference = self.reference(&live.protocol, &live.evidence);
                     live.pending = Some(pending);
-                    return Ok(RuntimeResponse {
+                    return Ok(End::Paused(RuntimeResponse {
                         status: RuntimeStatus::WaitingApproval,
                         runtime_ref: Some(reference),
                         message: None,
-                    });
+                    }));
                 }
                 // A Continue callback is observation, never an implicit approval grant.
-                live.transport
-                    .send(json!({"jsonrpc":"2.0","id":pending.wire,"result":pending.deny}))?;
+                live.transport.send(pending.deny)?;
                 continue;
             }
             if let Some(refusal) = live.protocol.refusal(&v) {
@@ -1273,6 +1574,8 @@ impl ExternalRuntime {
                             ));
                         }
                     }
+                    // The reply starts again after it.
+                    RuntimeEvent::UserMessage { .. } => live.text.clear(),
                     RuntimeEvent::ToolProgress {
                         call_id,
                         status: RuntimeToolStatus::Started | RuntimeToolStatus::Requested,
@@ -1294,26 +1597,47 @@ impl ExternalRuntime {
                     return Err(error("interrupted", "Runtime stopped by event consumer"));
                 }
             }
-            if live.protocol.completed(&v)? {
+            let completed = match live.protocol.completed(&v) {
+                // OMP reports a turn that was stopped as one that failed.
+                Err(_) if interrupted => true,
+                completed => completed?,
+            };
+            if completed {
+                if let Some(turn) = &mut live.turn {
+                    // A message can still have come in.
+                    turn.settle();
+                    continue;
+                }
                 if live.text.is_empty()
                     && let Some(text) = v["result"].as_str()
                 {
                     live.text = aidex_events::redact_text(text).into_owned();
                 }
-                return Ok(self.finish(live));
+                return Ok(End::Completed);
             }
         }
     }
-    /// End a completed turn: stop its tree and keep what it leaves.
-    fn finish(&self, live: &mut Live) -> RuntimeResponse {
-        live.transport.stop();
+    /// End a turn: keep what it leaves, and stop its tree unless the process
+    /// can wait for the next one.
+    fn finish(&self, mut live: Live) -> RuntimeResponse {
+        let rests = live.can_rest();
+        if !rests {
+            live.transport.stop();
+        }
+        if let Some(turn) = &mut live.turn {
+            turn.stopped();
+        }
         if let Some(omp) = &mut live.omp {
             omp.referenced = true;
-            omp.close();
+            if !rests {
+                omp.close();
+            }
         }
+        // What the harness continues after a turn that was interrupted.
+        let earlier = self.reference(&live.protocol, &live.evidence);
         // The vendor's work already ran: a snapshot that cannot be saved
         // leaves the turn completed with a reference that is not resumable.
-        self.refresh_snapshot(live);
+        self.refresh_snapshot(&mut live);
         live.responded();
         live.keep_credential();
         if let Some(sync) = &live.credential {
@@ -1323,121 +1647,34 @@ impl ExternalRuntime {
         // Frames are scrubbed one by one; the assembled text is scrubbed
         // again for a credential split across streamed fragments.
         let text = live.transport.scrub_text(std::mem::take(&mut live.text));
+        if rests
+            && live.evidence.snapshot_digest.is_some()
+            && let Some(turn) = live.turn.take()
+        {
+            work(&live.work).cancel = CancelToken::new();
+            let reference = if turn.interrupted() {
+                earlier
+            } else {
+                reference.clone()
+            };
+            turn.rest(live, reference, &self.sessions);
+        } else {
+            abandon(&mut live);
+        }
         RuntimeResponse {
             status: RuntimeStatus::Completed,
             runtime_ref: Some(reference),
             message: Some(aidex_providers::ChatMessage::assistant(text)),
         }
     }
-    pub(crate) fn discover_models(
-        &self,
-        r: &RuntimeRequest,
-    ) -> Result<Vec<crate::RuntimeModel>, RuntimeError> {
-        // Start no turn: protocol initialization and model/list cannot invoke model tools.
-        let cancel = CancelToken::new().with_timeout(probe_limit(self.config.driver));
-        let mut probe = r.clone();
-        probe.messages.clear();
-        let mut live = self.launch_probe(&probe, &cancel)?;
-        let result = live.protocol.models(&mut live.transport, &cancel);
-        // The CLI may refresh its credential while it starts.
-        abandon(&mut live);
-        result
-    }
-    fn launch_probe(&self, r: &RuntimeRequest, cancel: &CancelToken) -> Result<Live, RuntimeError> {
-        self.launch(r, cancel, false, None)
-    }
-}
-/// The program a runtime starts and where it was found. Only OMP is looked
-/// for; every other runtime names its program, on the drive if the path is
-/// relative.
-pub(crate) fn executable(
-    config: &RuntimeConfig,
-    drive: &Path,
-) -> Option<(PathBuf, omp::ExecutableSource)> {
-    if config.driver == Driver::Omp {
-        return omp::resolve(&config.executable, drive, |name| std::env::var_os(name));
-    }
-    let named = drive.join(&config.executable);
-    Some((named, omp::ExecutableSource::Configured))
-}
-fn is_approval_request(v: &Value) -> bool {
-    v.get("id").is_some()
-        && matches!(
-            v["method"].as_str().unwrap_or(""),
-            "item/commandExecution/requestApproval"
-                | "item/fileChange/requestApproval"
-                | "session/request_permission"
-                | "approval/request"
-        )
-}
-impl RuntimeExecutor for ExternalRuntime {
-    fn descriptor(&self) -> RuntimeDescriptor {
-        let info = self.config.driver.info();
-        RuntimeDescriptor {
-            id: self.config.id.clone(),
-            name: info.name,
-            modes: info.modes,
-            permission_modes: info.permission_modes,
-            supports_resume: self.resumable(),
-            supports_approvals: !matches!(
-                self.config.driver,
-                Driver::Pi | Driver::Omp | Driver::ClaudeCode | Driver::Cursor | Driver::Muse
-            ),
-        }
-    }
-    fn validate(&self, r: &RuntimeRequest) -> Result<(), RuntimeError> {
-        if self.state.login_pending(&self.config.id)? {
-            return Err(error(
-                "auth_pending",
-                "Complete or cancel the pending official login before starting a native turn",
-            ));
-        }
-        if !self.config.enabled {
-            return Err(error("runtime_disabled", "Runtime is disabled"));
-        }
-        if r.mode != Mode::Agent {
-            return Err(error(
-                "mode_unsupported",
-                "This runtime currently supports agent mode only",
-            ));
-        }
-        if r.permission_mode != PermissionMode::FullAccess {
-            return Err(error(
-                "scope_unsupported",
-                "Verified confinement is unavailable; select explicit full access",
-            ));
-        }
-        if r.workspace
-            .as_ref()
-            .is_none_or(|w| !PathBuf::from(&w.root).is_dir())
-        {
-            return Err(error(
-                "workspace_required",
-                "A selected existing workspace is required",
-            ));
-        }
-        if r.max_steps == 0
-            || r.max_steps > 128
-            || r.max_tokens == 0
-            || r.max_tokens > 32768
-            || r.instructions.len() > 32768
-            || r.messages.iter().map(|m| m.content.len()).sum::<usize>() > 1024 * 1024
-        {
-            return Err(error("invalid_request", "Runtime request bounds exceeded"));
-        }
-        if r.operation == RuntimeOperation::Resume && !self.resumable() {
-            return Err(error(
-                "resume_unsupported",
-                "Pi native session restore is not implemented",
-            ));
-        }
-        Ok(())
-    }
-    fn execute(
+    /// Run one turn. With a `conversation` its process can be one that is open
+    /// already, and it stays open afterwards.
+    pub(crate) fn run(
         &self,
         r: &RuntimeRequest,
         on_event: &mut dyn FnMut(&RuntimeEvent) -> RuntimeControl,
         cancel: &CancelToken,
+        conversation: Option<&Arc<omp::Conversation>>,
     ) -> Result<RuntimeResponse, RuntimeError> {
         self.validate(r)?;
         let open = (self.network)();
@@ -1498,9 +1735,17 @@ impl RuntimeExecutor for ExternalRuntime {
                 return Err(e);
             }
             let pending = live.pending.take().unwrap();
-            if let Err(e) = live.transport.send(json!({"jsonrpc":"2.0","id":pending.wire,"result":if decision.approved{pending.allow}else{pending.deny}})) {
+            let answer = if decision.approved {
+                pending.allow
+            } else {
+                pending.deny
+            };
+            if let Err(e) = live.transport.send(answer) {
                 abandon(&mut live);
                 return Err(e);
+            }
+            if let Some(turn) = &live.turn {
+                turn.runs(&live.protocol.omp);
             }
             live
         } else {
@@ -1526,9 +1771,168 @@ impl RuntimeExecutor for ExternalRuntime {
                     "Native run already waits for approval",
                 ));
             }
-            self.launch(r, cancel, true, Some(on_event))?
+            let turn = match conversation {
+                Some(conversation) => Some(Box::new(conversation.begin(&r.run_id, cancel)?)),
+                None => None,
+            };
+            let woken = match turn {
+                Some(turn) => match self.wake(r, cancel, turn, on_event) {
+                    Ok(live) => Ok(live?),
+                    Err(turn) => Err(Some(turn)),
+                },
+                None => Err(None),
+            };
+            match woken {
+                Ok(live) => live,
+                Err(turn) => {
+                    if turn.is_some() {
+                        self.sessions.make_room();
+                    }
+                    let live = self.launch(r, cancel, true, turn, Some(on_event))?;
+                    if live.scope.trusted && live.scope.permission != PermissionMode::FullAccess {
+                        on_event(&RuntimeEvent::Notice {
+                            level: aidex_events::NoticeLevel::Info,
+                            message: SUBAGENTS.into(),
+                            source: None,
+                        });
+                    }
+                    live
+                }
+            }
         };
         self.drive(live, r, on_event, cancel)
+    }
+    pub(crate) fn discover_models(
+        &self,
+        r: &RuntimeRequest,
+    ) -> Result<Vec<crate::RuntimeModel>, RuntimeError> {
+        // Start no turn: protocol initialization and model/list cannot invoke model tools.
+        let cancel = CancelToken::new().with_timeout(probe_limit(self.config.driver));
+        let mut probe = r.clone();
+        probe.messages.clear();
+        let mut live = self.launch_probe(&probe, &cancel)?;
+        let result = live.protocol.models(&mut live.transport, &cancel);
+        // The CLI may refresh its credential while it starts.
+        abandon(&mut live);
+        result
+    }
+    fn launch_probe(&self, r: &RuntimeRequest, cancel: &CancelToken) -> Result<Live, RuntimeError> {
+        self.launch(r, cancel, false, None, None)
+    }
+}
+/// The program a runtime starts and where it was found. Only OMP is looked
+/// for; every other runtime names its program, on the drive if the path is
+/// relative.
+pub(crate) fn executable(
+    config: &RuntimeConfig,
+    drive: &Path,
+) -> Option<(PathBuf, omp::ExecutableSource)> {
+    if config.driver == Driver::Omp {
+        return omp::resolve(&config.executable, drive, |name| std::env::var_os(name));
+    }
+    let named = drive.join(&config.executable);
+    Some((named, omp::ExecutableSource::Configured))
+}
+fn is_approval_request(v: &Value) -> bool {
+    v.get("id").is_some()
+        && matches!(
+            v["method"].as_str().unwrap_or(""),
+            "item/commandExecution/requestApproval"
+                | "item/fileChange/requestApproval"
+                | "session/request_permission"
+                | "approval/request"
+        )
+}
+impl RuntimeExecutor for ExternalRuntime {
+    fn descriptor(&self) -> RuntimeDescriptor {
+        let info = self.config.driver.info();
+        RuntimeDescriptor {
+            id: self.config.id.clone(),
+            name: info.name,
+            modes: info.modes,
+            permission_modes: info.permission_modes,
+            supports_resume: self.resumable(),
+            supports_approvals: !matches!(
+                self.config.driver,
+                Driver::Pi | Driver::ClaudeCode | Driver::Cursor | Driver::Muse
+            ),
+        }
+    }
+    fn validate(&self, r: &RuntimeRequest) -> Result<(), RuntimeError> {
+        if self.state.login_pending(&self.config.id)? {
+            return Err(error(
+                "auth_pending",
+                "Complete or cancel the pending official login before starting a native turn",
+            ));
+        }
+        if !self.config.enabled {
+            return Err(error("runtime_disabled", "Runtime is disabled"));
+        }
+        if r.mode != Mode::Agent {
+            return Err(error(
+                "mode_unsupported",
+                "This runtime currently supports agent mode only",
+            ));
+        }
+        if !self
+            .config
+            .driver
+            .info()
+            .permission_modes
+            .contains(&r.permission_mode)
+        {
+            return Err(error(
+                "scope_unsupported",
+                "Verified confinement is unavailable; select explicit full access",
+            ));
+        }
+        if r.workspace
+            .as_ref()
+            .is_none_or(|w| !PathBuf::from(&w.root).is_dir())
+        {
+            return Err(error(
+                "workspace_required",
+                "A selected existing workspace is required",
+            ));
+        }
+        if r.max_steps == 0
+            || r.max_steps > 128
+            || r.max_tokens == 0
+            || r.max_tokens > 32768
+            || r.instructions.len() > 32768
+            || r.messages.iter().map(|m| m.content.len()).sum::<usize>() > 1024 * 1024
+        {
+            return Err(error("invalid_request", "Runtime request bounds exceeded"));
+        }
+        if r.operation == RuntimeOperation::Resume && !self.resumable() {
+            return Err(error(
+                "resume_unsupported",
+                "Pi native session restore is not implemented",
+            ));
+        }
+        Ok(())
+    }
+    fn execute(
+        &self,
+        r: &RuntimeRequest,
+        on_event: &mut dyn FnMut(&RuntimeEvent) -> RuntimeControl,
+        cancel: &CancelToken,
+    ) -> Result<RuntimeResponse, RuntimeError> {
+        self.run(r, on_event, cancel, None)
+    }
+    fn capabilities(&self) -> RuntimeCapabilities {
+        if self.config.driver == Driver::Omp {
+            omp::capabilities()
+        } else {
+            RuntimeCapabilities::default()
+        }
+    }
+    fn open_session(&self, r: &RuntimeRequest) -> Result<SharedRuntimeSession, RuntimeError> {
+        if self.config.driver != Driver::Omp {
+            return Err(RuntimeError::unsupported("open sessions"));
+        }
+        self.validate(r)?;
+        Ok(Arc::new(omp::OpenSession::new(self.clone(), &r.session_id)))
     }
     fn release(&self, run_id: &str) {
         self.release_run(run_id);
