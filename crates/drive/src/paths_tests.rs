@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(unix)]
+use super::create_private_dir;
 use super::{DrivePaths, platform_runtime_name, runtime_name_for};
 use crate::{DriveError, DriveLayout, DriveManifest, MANIFEST_FILE_NAME, ops::initialize_at};
 
@@ -193,6 +195,63 @@ fn ensure_dir_refuses_symlinked_components() {
         initialize_at(paths.root()),
         Err(DriveError::UnsafeComponent(_))
     ));
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
+#[test]
+fn private_directories_are_created_for_their_owner_only() {
+    let (drive, paths) = v2_drive();
+    initialize_at(paths.root()).unwrap();
+    let nested = paths.ensure_dir(&paths.vault().join("records")).unwrap();
+    let state = paths.ensure_dir(&paths.runtime_state()).unwrap();
+    let private = drive.path().join("private");
+    for path in [
+        &private,
+        &paths.vault(),
+        &paths.identity(),
+        &paths.sessions(),
+        &paths.config(),
+        &paths.memory(),
+        &paths.index(),
+        &nested,
+        &state,
+    ] {
+        assert_eq!(mode(path), 0o700, "{}", path.display());
+    }
+
+    // Everything else keeps the user's defaults, which a plain directory shows.
+    let plain = drive.path().join("plain");
+    fs::create_dir(&plain).unwrap();
+    for path in [paths.app(), paths.models(), paths.workspaces()] {
+        assert_eq!(mode(&path), mode(&plain), "{}", path.display());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_private_directory_is_created_once_and_an_existing_one_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let (drive, paths) = v2_drive();
+    let target = drive.path().join("target");
+    create_private_dir(&target).unwrap();
+    assert_eq!(mode(&target), 0o700);
+    assert_eq!(
+        create_private_dir(&target).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+
+    let private = drive.path().join("private");
+    fs::create_dir(&private).unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o750)).unwrap();
+    paths.ensure_dir(&paths.vault()).unwrap();
+    assert_eq!(mode(&private), 0o750);
+    assert_eq!(mode(&paths.vault()), 0o700);
 }
 
 #[cfg(unix)]

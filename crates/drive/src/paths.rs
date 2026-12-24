@@ -3,7 +3,7 @@
 use std::{
     ffi::OsStr,
     fs,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     path::{Component, Path, PathBuf},
 };
 
@@ -14,6 +14,16 @@ use crate::{
 
 /// Drive-relative directory for daemon runtime metadata (endpoint, capability).
 const RUNTIME_STATE_DIR: [&str; 2] = [".aidex", "runtime"];
+
+/// Who may enter a directory AiDEX creates. Only Unix file systems with permissions
+/// make a difference; an existing directory keeps the mode it has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Access {
+    /// Nobody but the user who creates it.
+    Owner,
+    /// Whatever the user's defaults say.
+    Default,
+}
 
 /// Absolute locations of every directory declared by a drive's schema-v2 layout.
 ///
@@ -174,7 +184,8 @@ impl DrivePaths {
     /// `dir` may be absolute (it must lie under [`Self::root`] exactly as spelled; derive
     /// it from an accessor) or drive-relative. Traversal components, unmanaged
     /// locations, and existing symbolic links, junctions, or non-directories beneath the
-    /// root are rejected.
+    /// root are rejected. On Unix, private and runtime-state directories are created for
+    /// their owner only (mode 0700).
     pub fn ensure_dir(&self, dir: &Path) -> Result<PathBuf, DriveError> {
         let unmanaged = || DriveError::UnmanagedPath(dir.to_path_buf());
         let relative = if dir.is_absolute() {
@@ -199,16 +210,42 @@ impl DrivePaths {
                     .zip(&segments)
                     .all(|(expected, actual)| OsStr::new(expected) == *actual)
         };
-        let managed = is_beneath(&RUNTIME_STATE_DIR)
-            || self
-                .layout
-                .entries()
-                .any(|(_, path)| is_beneath(&path.as_str().split('/').collect::<Vec<_>>()));
+        let is_runtime_state = is_beneath(&RUNTIME_STATE_DIR);
+        let mut managed = is_runtime_state;
+        let mut private = is_runtime_state;
+        for (name, path) in self.layout.entries() {
+            if is_beneath(&path.as_str().split('/').collect::<Vec<_>>()) {
+                managed = true;
+                private |= DriveLayout::is_private(name);
+            }
+        }
         if !managed {
             return Err(unmanaged());
         }
-        create_dirs_beneath(&self.root, segments)
+        let access = if private {
+            Access::Owner
+        } else {
+            Access::Default
+        };
+        create_dirs_beneath(&self.root, segments, access)
     }
+}
+
+/// Create the directory `path`, which must not exist, so that only its owner can enter
+/// it (mode 0700 on Unix; elsewhere the parent's permissions apply).
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    create_dir(path, Access::Owner)
+}
+
+fn create_dir(path: &Path, access: Access) -> io::Result<()> {
+    #[cfg(unix)]
+    if access == Access::Owner {
+        use std::os::unix::fs::DirBuilderExt;
+        return fs::DirBuilder::new().mode(0o700).create(path);
+    }
+    #[cfg(not(unix))]
+    let _ = access;
+    fs::create_dir(path)
 }
 
 /// Create each missing directory below a trusted `root`, refusing any existing
@@ -216,13 +253,15 @@ impl DrivePaths {
 pub(crate) fn create_dirs_beneath<'a>(
     root: &Path,
     segments: impl IntoIterator<Item = &'a OsStr>,
+    access: Access,
 ) -> Result<PathBuf, DriveError> {
     let mut current = root.to_path_buf();
     for segment in segments {
         current.push(segment);
         let created = match fs::symlink_metadata(&current) {
             Ok(_) => false,
-            Err(error) if error.kind() == ErrorKind::NotFound => match fs::create_dir(&current) {
+            Err(error) if error.kind() == ErrorKind::NotFound => match create_dir(&current, access)
+            {
                 Ok(()) => true,
                 // A concurrent creator won the race; inspect what it created.
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => false,

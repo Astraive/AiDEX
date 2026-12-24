@@ -8,8 +8,8 @@
 use crate::error::SetupError;
 use aidex_core::ServiceErrorCode;
 use aidex_drive::{
-    init_with, resolve_root, status_with, volume_for, DrivePaths, DriveStatus, InitOptions,
-    RemovableStatus, StatusOptions, VolumeInfo, CURRENT_SCHEMA_VERSION,
+    create_private_dir, init_with, resolve_root, status_with, volume_for, DrivePaths, DriveStatus,
+    InitOptions, RemovableStatus, StatusOptions, VolumeInfo, CURRENT_SCHEMA_VERSION,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -258,7 +258,8 @@ pub fn initialize_normal(base: &Path) -> Result<InitReport, SetupError> {
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(&root).map_err(|error| {
+            // Other people who use this computer must not read what AiDEX keeps here.
+            create_private_dir(&root).map_err(|error| {
                 SetupError::internal(format!(
                     "cannot create normal install target {}: {error}",
                     root.display()
@@ -478,6 +479,21 @@ mod tests {
             "keep this file"
         );
         assert!(root.join("aidex-drive.json").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_normal_target_is_for_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        initialize_normal(base.path()).unwrap();
+        for folder in ["AiDEX", "AiDEX/private", "AiDEX/private/sessions"] {
+            let mode = fs::metadata(base.path().join(folder))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{folder}");
+        }
     }
 
     #[test]

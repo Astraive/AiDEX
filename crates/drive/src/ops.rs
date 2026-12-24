@@ -9,10 +9,10 @@ use std::{
 };
 
 use crate::{
-    CURRENT_SCHEMA_VERSION, DriveError, DriveManifest, MANIFEST_FILE_NAME, RelativePath,
+    CURRENT_SCHEMA_VERSION, DriveError, DriveLayout, DriveManifest, MANIFEST_FILE_NAME,
     StoredManifest,
     migration::migrate_v1_manifest,
-    paths::create_dirs_beneath,
+    paths::{Access, create_dirs_beneath},
     platform::{available_bytes, is_windows_drive_root, require_removable},
     staged::{remove_staged, sync_directory, write_staged},
 };
@@ -179,8 +179,13 @@ pub(crate) fn initialize_at(root: &Path) -> Result<(), DriveError> {
     };
     writable_probe(root)?;
 
-    for (_, relative) in manifest.layout.entries() {
-        create_owned_dir(root, relative)?;
+    for (name, relative) in manifest.layout.entries() {
+        let access = if DriveLayout::is_private(name) {
+            Access::Owner
+        } else {
+            Access::Default
+        };
+        create_dirs_beneath(root, relative.as_str().split('/').map(OsStr::new), access)?;
     }
 
     install_manifest(root, &manifest, &mut |staged, live| {
@@ -229,10 +234,6 @@ fn install_manifest(
     };
     remove_staged(&staged);
     result
-}
-
-fn create_owned_dir(root: &Path, relative: &RelativePath) -> Result<(), DriveError> {
-    create_dirs_beneath(root, relative.as_str().split('/').map(OsStr::new)).map(drop)
 }
 
 fn status_at(
