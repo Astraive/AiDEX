@@ -149,12 +149,16 @@ struct Decision {
     trusted: bool,
     decided_at: Timestamp,
 }
+/// The saved decisions. A record that cannot be read has none, so nothing runs
+/// because of it, and the next decision starts a new one.
 fn decisions(state: &State) -> Result<Vec<Decision>, RuntimeError> {
-    let Some(bytes) = state.read(RECORD)? else {
-        return Ok(vec![]);
-    };
-    serde_json::from_slice(&bytes)
-        .map_err(|_| error("state_corrupt", "The saved trust decisions are invalid"))
+    match state.read(RECORD) {
+        Ok(bytes) => Ok(bytes
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()),
+        Err(e) if e.code == "state_corrupt" => Ok(vec![]),
+        Err(e) => Err(e),
+    }
 }
 fn decision(
     state: &State,

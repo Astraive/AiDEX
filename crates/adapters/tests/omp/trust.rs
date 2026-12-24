@@ -235,6 +235,24 @@ fn a_decision_is_for_one_workspace_and_moves_with_the_drive() {
     omp.vault.lock();
     assert_eq!(set(&omp.trust_code()), Err("vault_locked".into()));
 }
+/// A record nobody can read any more has no decision in it. It stops nothing
+/// but the programs of a project.
+#[test]
+fn a_broken_record_trusts_nothing_and_can_be_replaced() {
+    let omp = peer("normal");
+    project(&omp.workspace);
+    omp.decide(true);
+    assert!(omp.loads_the_project());
+    let record = omp.drive.join("private/workspace-trust.sealed");
+    let whole = fs::read(&record).unwrap();
+    for broken in [&whole[..whole.len() / 2], b"", b"{}"] {
+        fs::write(&record, broken).unwrap();
+        assert_eq!(omp.trust().state, TrustState::Undecided);
+        assert!(!omp.loads_the_project());
+        assert_eq!(omp.decide(true).state, TrustState::Trusted);
+        assert!(omp.loads_the_project());
+    }
+}
 impl Fixture {
     fn trust_code(&self) -> String {
         let trust = self
