@@ -86,6 +86,7 @@ if driver=='omp':
         if frame['type']=='response': break
         send(frame)
     if scenario.startswith('live'):
+        sys.dont_write_bytecode=True
         import omp_live
         omp_live.serve({'send':send,'flag':flag,'workspace':workspace,'save':save,'scenario':scenario,'session':conversation['id']})
     while True:
