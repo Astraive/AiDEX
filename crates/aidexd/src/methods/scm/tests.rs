@@ -253,6 +253,42 @@ fn the_call_of_the_user_is_the_approval() {
 }
 
 #[test]
+fn a_submodule_the_repository_ignores_is_shown_where_it_is_committed() {
+    let (Some(library), Some(f)) = (Fixture::new(), Fixture::new()) else {
+        return;
+    };
+    let url = library.root.to_str().unwrap();
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    git(&f.root, &[&add[..], &[url, "lib"]].concat());
+    git(&f.root, &["commit", "-qm", "add lib"]);
+    let paths = |target: Value| {
+        let files = f.ok("scm.diff", json!({ "target": target }))["files"].clone();
+        let files = files.as_array().unwrap().iter();
+        files.map(|file| file["path"].clone()).collect::<Vec<_>>()
+    };
+    let staged = json!({"kind": "staged"});
+    for settings in [".gitmodules", ".git/config"] {
+        git(
+            &f.root,
+            &["config", "-f", settings, "submodule.lib.ignore", "all"],
+        );
+        git(&f.root, &["commit", "-qam", "settings", "--allow-empty"]);
+        git(
+            &f.root.join("lib"),
+            &["commit", "-q", "--allow-empty", "-m", "moved"],
+        );
+        git(&f.root, &["add", "--force", "lib"]);
+        assert_eq!(paths(staged.clone()), ["lib"], "{settings}");
+        let patch = f.ok("scm.diff_file", json!({"target": staged, "path": "lib"}));
+        assert!(patch["text"].as_str().unwrap().contains("+Subproject"));
+        let commit = json!({"expected": f.state(), "message": "moved"});
+        f.ok("scm.commit", commit);
+        let commit = json!({"kind": "commit", "rev": "HEAD"});
+        assert_eq!(paths(commit), ["lib"], "{settings}");
+    }
+}
+
+#[test]
 fn what_policy_denies_stays_denied() {
     let Some(f) = Fixture::new() else { return };
     f.policy(
