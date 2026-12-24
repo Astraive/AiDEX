@@ -300,6 +300,7 @@ export class RunModel {
       case "approval.expired":
       case "approval.cancelled": {
         const { approval_id, stored_call_id } = event.data;
+        if (this.#approvals.get(approval_id)?.status === "pending") this.#text.goOn();
         if (stored_call_id !== undefined) this.#asked.set(approval_id, stored_call_id);
         // It moves to that call from wherever it was shown.
         this.#parts.clear();
@@ -361,6 +362,7 @@ export class RunModel {
     if (stored !== undefined) {
       this.#savedIds.set(id, stored);
       this.#taken.add(stored);
+      if (this.#calls.some((call) => call.id === stored && !call.result)) this.#text.goOn();
     }
     const known = this.#followed.get(id);
     if (!known) {

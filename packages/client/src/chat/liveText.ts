@@ -39,11 +39,13 @@ export class LiveText {
   #saved = "";
   #live: Stretch;
   /**
-   * Output since the run was found resting, for as long as it can be something that is saved and
-   * only came late.
+   * What was saved when the run was found resting, without what came of it since: output can still
+   * be the rest of it, and only be late. Undefined once all output is new.
    */
-  #held?: string;
-  /** What was held back last and left out, because the saved text ends with it. */
+  #late?: string;
+  /** Output that is part of `#late` so far, and not shown a second time. */
+  #held = "";
+  /** What was held back last and left out. */
   #leftOut = "";
   /** The answer ended, and only what is saved of it counts. */
   #isSettled = false;
@@ -54,20 +56,32 @@ export class LiveText {
   }
 
   append(text: string): void {
-    if (this.#held === undefined) {
+    if (this.#late === undefined) {
       this.#live.text += text;
       return;
     }
     this.#held += text;
-    if (!this.#saved.includes(this.#held)) this.settle();
+    if (!this.#late.includes(this.#held)) this.settle();
   }
 
   /** The run did something else, so all that it wrote before that has arrived. */
   settle(): void {
-    if (!this.#held) return;
-    if (this.#saved.endsWith(this.#held)) this.#leftOut = this.#held;
-    else this.#live.text += this.#held;
-    this.#held = undefined;
+    if (this.#late === undefined || !this.#held) return;
+    const at = this.#late.indexOf(this.#held);
+    if (at === -1) {
+      this.#live.text += this.#held;
+      this.#late = undefined;
+    } else {
+      this.#leftOut = this.#held;
+      this.#late = this.#late.slice(at + this.#held.length);
+    }
+    this.#held = "";
+  }
+
+  /** An event told of what the run was resting for: all that it wrote before that has arrived. */
+  goOn(): void {
+    this.settle();
+    this.#late = undefined;
   }
 
   /**
@@ -77,9 +91,13 @@ export class LiveText {
   save(saved: string, resting: boolean): void {
     if (saved !== this.#saved) {
       this.settle();
-      // The run said the same again: it is saved twice now.
-      if (this.#isAtEnd && saved.startsWith(this.#saved + this.#leftOut))
+      const since = saved.startsWith(this.#saved) ? saved.slice(this.#saved.length) : "";
+      const isAgain = since.startsWith(this.#leftOut) || this.#leftOut.startsWith(since);
+      // What was left out was not late: the run said the same again, and it is saved twice now.
+      if (since && this.#leftOut && isAgain && this.#isAtEnd) {
         this.#live.text += this.#leftOut;
+        this.#late = undefined;
+      }
       this.#leftOut = "";
     }
     const { text, start } = this.#live;
@@ -88,7 +106,7 @@ export class LiveText {
     this.#saved = saved;
     if (!resting || this.#live.start !== undefined || !saved.endsWith(this.#live.text)) return;
     this.#live.start = saved.length - this.#live.text.length;
-    this.#held = "";
+    this.#late = saved;
   }
 
   /**
@@ -105,7 +123,8 @@ export class LiveText {
     // What was marked in the old stretch keeps its place.
     this.#live.start ??= Math.max(0, this.#saved.length - this.#live.text.length);
     this.#live = { text: "" };
-    this.#held = undefined;
+    this.#late = undefined;
+    this.#held = "";
     this.#leftOut = "";
   }
 

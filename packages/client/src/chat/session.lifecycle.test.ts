@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { EventEnvelope } from "../dto/daemon";
 import type { Approval } from "../dto/sessions";
 import { commandCall } from "../testing/desktop/approvalRecords";
+import { call } from "../testing/desktop/nativeView";
 import { approvalOf } from "./messages";
 import {
   assertEmpty,
@@ -46,6 +47,49 @@ async function unanswered({ deaf = false } = {}) {
   const { runs } = await chats.daemon.call("conversation.get", { id: "session_CHAT" });
   const sent = () => session.chat.messages.filter((message) => textOf(message) === "Go on");
   return { ...chats, session, sent, run: runs.at(-1)?.id as string };
+}
+
+/** Chats whose events are on their way until a test lets them `arrive`: a read can be faster. */
+function delayed() {
+  const opened = openDaemon();
+  let late: { type: string; deliver: () => void }[] = [];
+  const registry = createChatRegistry({
+    ...opened.daemon,
+    subscribe: (method, params, handlers) =>
+      opened.daemon.subscribe(method, params, {
+        ...handlers,
+        onData: (data, kind) => {
+          const type = (data as Partial<EventEnvelope>).event?.type ?? kind;
+          late.push({ type, deliver: () => handlers.onData(data, kind) });
+        },
+      }),
+  });
+  /** `only`: events of this type. */
+  const arrive = (only?: string) => {
+    const arrived = late.filter(({ type }) => only === undefined || type === only);
+    late = late.filter((event) => !arrived.includes(event));
+    for (const { deliver } of arrived) deliver();
+    return settle();
+  };
+  return { ...opened, registry, arrive };
+}
+
+/** A chat that joins the run of another program while that waits, before its events arrive. */
+async function joined(play: (script: ReturnType<typeof delayed>["script"], run: string) => void) {
+  const chats = delayed();
+  const session = chats.registry.open("session_CHAT");
+  await until(() => session.state.phase === "ready");
+  const params = { session_id: "session_CHAT", command_id: "other", content: "Go on" };
+  const { id: run } = await chats.daemon.call("message.send", params);
+  play(chats.script, run);
+  await chats.arrive("task.started");
+  const answer = () => outline(session.chat.lastMessage);
+  const approve = async () => {
+    const asked = toolsOf(session.chat.lastMessage).find(({ approval }) => approval);
+    assert.ok(asked);
+    await session.respond(approvalOf(asked) as Approval, true);
+  };
+  return { ...chats, session, run, answer, approve };
 }
 
 describe("a conversation that is let go of", () => {
@@ -453,56 +497,61 @@ describe("following", () => {
   });
 
   it("says nothing twice that was written before it joined a run that waits", async () => {
-    // Events that are on their way for longer than it takes to read the conversation.
-    const late: { type: string; deliver: () => void }[] = [];
-    const { daemon, script } = openDaemon();
-    const registry = createChatRegistry({
-      ...daemon,
-      subscribe: (method, params, handlers) =>
-        daemon.subscribe(method, params, {
-          ...handlers,
-          onData: (data, kind) => {
-            const type = (data as Partial<EventEnvelope>).event?.type ?? kind;
-            late.push({ type, deliver: () => handlers.onData(data, kind) });
-          },
-        }),
+    const { session, script, run, answer, arrive, approve } = await joined((script, run) => {
+      for (const text of ["I'll run ", "the ", "tests."]) script.stream(run, text);
+      const command = { ...newCommand(run), outcome: { result: "3 pass" } };
+      script.callTools(run, [command], "I'll run the tests.");
     });
-    const arrive = (type?: string) => {
-      const next = late.filter((event) => type === undefined || event.type === type);
-      late.splice(0, late.length, ...late.filter((event) => !next.includes(event)));
-      for (const { deliver } of next) deliver();
-    };
-    const session = registry.open("session_CHAT");
-    await until(() => session.state.phase === "ready");
-
-    // Another program asks, and its run writes until it needs an approval.
-    const params = { session_id: "session_CHAT", command_id: "other", content: "Go on" };
-    const { id: run } = await daemon.call("message.send", params);
-    for (const text of ["I'll run ", "the ", "tests."]) script.stream(run, text);
-    const command = { ...newCommand(run), outcome: { result: "3 pass" } };
-    script.callTools(run, [command], "I'll run the tests.");
-    arrive("task.started");
-    const answer = () => outline(session.chat.lastMessage);
     const asked = ["text: I'll run the tests.", "shell_exec: approval-requested"];
-    await until(() => answer().length === asked.length);
-    arrive();
-    await settle();
+    assert.deepEqual(answer(), asked);
+    await arrive();
     assert.deepEqual(answer(), asked);
 
-    await session.respond(approvalOf(toolsOf(session.chat.lastMessage)[0]) as Approval, true);
+    await approve();
     script.proceed(run);
     script.stream(run, "They ");
     script.stream(run, "pass.");
-    arrive();
+    await arrive();
     const done = ["text: I'll run the tests.", "shell_exec: output-available", "text: They pass."];
-    await until(() => answer().at(-1) === done.at(-1));
     assert.deepEqual(answer(), done);
 
     // Nothing more of it is saved, so what is shown now stays.
     script.finish(run, { status: "cancelled" });
-    arrive();
-    await until(() => session.chat.status === "ready");
+    await arrive();
+    assert.equal(session.chat.status, "ready");
     assert.deepEqual(answer(), done);
+  });
+
+  it("says nothing twice when several steps of the run come late, and shows all that is new", async () => {
+    for (const named of [true, false]) {
+      const look = { call: call("t0", "fs_read", { path: "a.ts" }) };
+      const { session, script, run, answer, arrive, approve } = await joined((script, run) => {
+        script.stream(run, "First I look. ");
+        script.callTools(run, [look], "First I look. ");
+        script.begin(run, { named });
+        script.answer(run, "12 lines");
+        script.stream(run, "Now I run it.");
+        script.callTools(run, [{ ...newCommand(run), outcome: { result: "3 pass" } }], "Now I run it.");
+      });
+      const before = ["text: First I look. ", "fs_read: output-available", "text: Now I run it."];
+      const asked = [...before, "shell_exec: approval-requested"];
+      assert.deepEqual(answer(), asked);
+      await arrive();
+      assert.deepEqual(answer(), asked);
+
+      // The request was answered, so these are the same words once more.
+      await approve();
+      script.proceed(run);
+      script.stream(run, "Now I run it.");
+      await arrive();
+      const done = [...before, "shell_exec: output-available", "text: Now I run it."];
+      assert.deepEqual(answer(), done);
+      script.finish(run, { status: "cancelled" });
+      await arrive();
+      await session.load();
+      assert.equal(session.chat.status, "ready");
+      assert.deepEqual(answer(), done);
+    }
   });
 
   it("keeps what was heard just before the connection was lost", async () => {

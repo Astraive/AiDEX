@@ -125,6 +125,45 @@ describe("the text of an answer", () => {
     assert.equal(stopped.whole, "Now the tests.");
   });
 
+  it("leaves out each stretch that comes late, and what comes after them is new", () => {
+    const saved = "First I look. Now I run it.";
+    for (const ends of [true, false]) {
+      const text = new LiveText(false);
+      text.save(saved, true);
+      for (const stretch of [["First ", "I look. "], ["Now I run ", "it."]]) {
+        for (const output of stretch) text.append(output);
+        text.settle();
+      }
+      assert.equal(text.whole, saved);
+      // All of the saved text came, so not even the same words are late any more.
+      if (ends) text.append("Now I run it.");
+      else text.append("First ");
+      assert.equal(text.whole, `${saved}${ends ? "Now I run it." : "First "}`);
+      text.end(false);
+      assert.equal(text.whole, `${saved}${ends ? "Now I run it." : "First "}`);
+    }
+
+    // Followed from the middle of the first stretch on, with the second one still on its way.
+    const joined = new LiveText(false);
+    joined.save(saved, true);
+    joined.append("look. ");
+    joined.settle();
+    joined.append("Now I ");
+    joined.end(false);
+    assert.equal(joined.whole, saved);
+  });
+
+  it("holds nothing back once the run goes on", () => {
+    const text = new LiveText(false);
+    text.save("Done. Now the tests.", true);
+    text.append("tests.");
+    text.goOn();
+    text.append("Done.");
+    assert.equal(text.whole, "Done. Now the tests.Done.");
+    text.end(false);
+    assert.equal(text.whole, "Done. Now the tests.Done.");
+  });
+
   it("shows new output that starts like something saved as soon as it differs", () => {
     const text = new LiveText(false);
     text.save("The tests run.", true);
@@ -135,19 +174,16 @@ describe("the text of an answer", () => {
     text.append("The");
     assert.equal(text.whole, "The tests run.The tests pass.The");
 
-    const stopped = new LiveText(false);
-    stopped.save("Done. Now the tests.", true);
-    stopped.append("Done.");
-    stopped.end(false);
-    assert.equal(stopped.whole, "Done. Now the tests.Done.");
-
-    const saved = new LiveText(false);
-    saved.save("Done. Now the tests.", true);
-    saved.append("Done.");
-    saved.save("Done. Now the tests.Done.", false);
-    saved.settle();
-    saved.append("All pass.");
-    assert.equal(saved.whole, "Done. Now the tests.Done.All pass.");
+    // Or as soon as it is saved, or the start of it.
+    for (const again of ["Done.", "Do", "Done. All"]) {
+      const saved = new LiveText(false);
+      saved.save("Done. Now the tests.", true);
+      saved.append("Done.");
+      saved.save(`Done. Now the tests.${again}`, false);
+      saved.settle();
+      saved.append(" All pass.");
+      assert.equal(saved.whole, "Done. Now the tests.Done. All pass.");
+    }
   });
 
   it("goes on after a line the run said again", () => {
@@ -183,11 +219,14 @@ describe("the text of an answer", () => {
     assert.ok(text.isHere(before));
     text.append("Done.");
     assert.ok(!text.isHere(before));
+    const late = text.here();
+    assert.ok(text.isHere(late));
+    assert.equal(text.positionOf(late), "Done. Now the tests.".length);
+    text.append(" Now they pass.");
     const place = text.here();
-    assert.ok(text.isHere(place));
-    text.append("Now");
+    text.append("Done.");
     assert.ok(!text.isHere(place));
-    assert.equal(text.positionOf(place), "Done. Now the tests.Done.".length);
+    assert.equal(text.positionOf(place), "Done. Now the tests. Now they pass.".length);
   });
 
   it("takes the saved text when output was lost or came twice", () => {
