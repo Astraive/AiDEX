@@ -227,7 +227,7 @@ fn branch_names_can_end_in_letters_of_any_script() {
     let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
         return;
     };
-    for name in ["menü", "修正/一", "neu🎉"] {
+    for name in ["menü", "修正/一", "neu🎉", "語\u{3000}"] {
         repo.ok("scm.create_branch", repo.now(json!({ "name": name })));
         assert_eq!(repo.state()["branch"], name);
         repo.ok("scm.switch", repo.now(json!({"branch": "main"})));
@@ -253,6 +253,14 @@ fn a_new_branch_takes_the_changes_along() {
         repo.refused("scm.create_branch", repo.now(json!({"name": "main"}))),
         "branch_exists"
     );
+    // Git keeps branches as files, so `main` cannot be a folder as well.
+    for switch in [true, false] {
+        let input = json!({"name": "main/more", "switch": switch});
+        assert_eq!(
+            repo.refused("scm.create_branch", repo.now(input)),
+            "branch_exists"
+        );
+    }
     // Another start replaces files, so there it is like switching.
     repo.git(&["branch", "old", "main"]);
     repo.git(&["commit", "-qm", "b"]);

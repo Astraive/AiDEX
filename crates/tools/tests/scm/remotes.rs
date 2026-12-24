@@ -70,7 +70,7 @@ fn as_previewed(preview: &Value) -> Value {
 fn a_branch_named_in_any_script_is_pushed_and_fetched() {
     let Some(remote) = Remote::new() else { return };
     let repo = &remote.repo;
-    for name in ["menü", "修正/一"] {
+    for name in ["menü", "修正/一", "語\u{3000}"] {
         repo.git(&["switch", "-qc", name]);
         let oid = remote.commit(name);
         let preview = repo.ok("scm.push_preview", json!({}));

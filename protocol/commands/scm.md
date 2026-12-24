@@ -57,7 +57,7 @@ Refusals carry `data.reason`:
 
 | Code | `data.reason` |
 | --- | --- |
-| `conflict` | `stale`, `no_changes`, `conflicted`, `uncommitted_changes`, `would_overwrite` (files that are not committed are in the way, ignored ones too; the message names them), `detached_head`, `commits_without_branch`, `operation_in_progress`, `branch_exists`, `branch_in_use` (another working tree of the repository has it checked out), `destination_changed`, `plan_mismatch` (the remote's settings changed during the call), `nothing_to_push`, `push_rejected` |
+| `conflict` | `stale`, `no_changes`, `conflicted`, `uncommitted_changes`, `would_overwrite` (files that are not committed are in the way, ignored ones too; the message names them), `detached_head`, `commits_without_branch`, `operation_in_progress`, `branch_exists` (or one whose name is in the way: `a` and `a/b` cannot both exist), `branch_in_use` (another working tree of the repository has it checked out), `destination_changed`, `plan_mismatch` (the remote's settings changed during the call), `nothing_to_push`, `push_rejected` |
 | `not_found` | `branch_not_found`, `revision_not_found`, `no_base`, `remote_not_found`, `turn_not_found`, `not_a_repository` |
 | `invalid_argument` | `invalid_input`, `identity_unknown` (pass `author`), `hunks_not_selectable`, `nested_repository` (the path is an untracked repository), `too_large` (more changed files than AiDEX reads) |
 | `permission_denied` | `git_refused` (the repository's settings name a program or lead a transfer elsewhere), `unclear_destination`, `sign_in_required`, `escapes_root` (the path's folder leads outside the workspace) |

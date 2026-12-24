@@ -15,7 +15,7 @@ use crate::{InputError, ToolError};
 /// Longest branch name accepted.
 const MAX_BRANCH_BYTES: usize = 200;
 
-/// Branch names as git accepts them, letters of any script included.
+/// Branch names as git accepts them, characters of any script included.
 pub(super) fn check_branch(field: &str, name: &str) -> Result<(), ToolError> {
     let part = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock");
     let valid = name.len() <= MAX_BRANCH_BYTES
@@ -24,9 +24,7 @@ pub(super) fn check_branch(field: &str, name: &str) -> Result<(), ToolError> {
         && !matches!(name, "@" | "HEAD")
         && !name.contains("..")
         && !name.contains("@{")
-        && !name.contains(|ch: char| {
-            ch.is_whitespace() || ch.is_control() || "~^:?*[\\\u{fffd}".contains(ch)
-        })
+        && !name.contains(|ch: char| ch.is_ascii_control() || " ~^:?*[\\\u{fffd}".contains(ch))
         && name.split('/').all(part);
     if valid {
         Ok(())
@@ -146,9 +144,9 @@ fn switch(call: &Call<'_>, args: &[&str]) -> Result<(), ToolError> {
         let says = |phrases: [&str; 2]| phrases.iter().any(|phrase| stderr.contains(phrase));
         if says(["would be overwritten", "would lose"]) {
             ScmProblem::WouldOverwrite.with(format!(
-                "The other branch would replace files here that are not committed: {}. Move \
-                 them away first.",
-                listed(stderr)
+                "The other branch would replace files here that are not committed. Move them \
+                 away first{}.",
+                named(stderr)
             ))
         } else if says(["already used by worktree", "already checked out at"]) {
             ScmProblem::BranchInUse
@@ -162,19 +160,17 @@ fn switch(call: &Call<'_>, args: &[&str]) -> Result<(), ToolError> {
 /// Most names in the message of a refusal.
 const MAX_NAMES: usize = 3;
 
-/// The files git names in `stderr`, each on a line that starts with a tab.
-fn listed(stderr: &str) -> String {
-    let names: Vec<_> = stderr
-        .lines()
-        .filter_map(|line| line.strip_prefix('\t'))
-        .map(|name| format!("`{}`", label(name)))
-        .collect();
-    let more = names.len().saturating_sub(MAX_NAMES);
-    let mut listed = names[..names.len() - more].join(", ");
-    if more > 0 {
-        listed.push_str(&format!(" and {more} more"));
+/// The files git names in `stderr`, each on a line that starts with a tab, as the end of a
+/// sentence. Status leaves ignored ones out, so a message has to say which they are.
+fn named(stderr: &str) -> String {
+    let mut files = stderr.lines().filter_map(|line| line.strip_prefix('\t'));
+    let names = files.by_ref().take(MAX_NAMES);
+    let names: Vec<_> = names.map(|name| format!("`{}`", label(name))).collect();
+    if names.is_empty() {
+        return String::new();
     }
-    listed
+    let more = files.next().map_or("", |_| " and more");
+    format!(": {}{more}", names.join(", "))
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -256,6 +252,14 @@ fn create(call: &Call<'_>, input: CreateInput) -> Result<CreateOutput, ToolError
     } else {
         "--no-track"
     };
+    let in_the_way = |error| match error {
+        ToolError::ProcessFailed { stderr, .. } if stderr.contains("; cannot create ") => {
+            ScmProblem::BranchExists.with(format!(
+                "The name of another branch is in the way of `{name}`. Choose another name."
+            ))
+        }
+        other => other,
+    };
     if input.switch {
         if oid == head {
             can_switch(call, &snapshot)?;
@@ -264,13 +268,14 @@ fn create(call: &Call<'_>, input: CreateInput) -> Result<CreateOutput, ToolError
         }
         let mut args = vec!["--create", name, track];
         args.extend(start);
-        switch(call, &args)?;
+        switch(call, &args).map_err(in_the_way)?;
     } else {
         let Some(start) = start else {
             return Err(ScmProblem::RevisionNotFound
                 .with("There are no commits yet, so a branch has nothing to start from."));
         };
-        call.write(owned(&["branch", track, name, start]), None)?;
+        call.write(owned(&["branch", track, name, start]), None)
+            .map_err(in_the_way)?;
     }
     Ok(CreateOutput {
         state: Snapshot::read(call, Untracked::None)?.state,
@@ -281,11 +286,28 @@ fn create(call: &Call<'_>, input: CreateInput) -> Result<CreateOutput, ToolError
 
 #[cfg(test)]
 mod tests {
-    use super::check_branch;
+    use super::{check_branch, named};
+
+    #[test]
+    fn a_refusal_names_a_few_files() {
+        assert_eq!(named("error: x would be overwritten"), "");
+        assert_eq!(named("error:\n\t.env\nAborting"), ": `.env`");
+        assert_eq!(
+            named("error:\n\ta\n\tb c\n\td\n\te\nAborting"),
+            ": `a`, `b c`, `d` and more"
+        );
+    }
 
     #[test]
     fn branch_names_follow_the_rules_of_git() {
-        for good in ["main", "feature/x-1", "release_2.0", "größe", "修正/一"] {
+        for good in [
+            "main",
+            "feature/x-1",
+            "release_2.0",
+            "größe",
+            "修正/一",
+            "語\u{3000}",
+        ] {
             assert!(check_branch("branch", good).is_ok(), "{good}");
         }
         for bad in [

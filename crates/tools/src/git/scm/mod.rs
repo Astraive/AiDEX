@@ -289,9 +289,9 @@ struct Output {
 }
 
 impl Output {
-    /// The output as one trimmed line (an object id, a ref name).
+    /// The output as one line (an object id, a ref name, which may end in a wide space).
     fn line(&self) -> String {
-        String::from_utf8_lossy(&self.bytes).trim().to_owned()
+        String::from_utf8_lossy(self.bytes.trim_ascii()).into_owned()
     }
 }
 
@@ -347,9 +347,8 @@ impl Call<'_> {
     ) -> Result<String, ToolError> {
         let options = Self::options(true);
         let outcome = run_with_env(self.ctx, self.plan, self.permit, args, options, stdin, env)?;
-        Ok(String::from_utf8_lossy(&outcome.output.stdout.bytes)
-            .trim()
-            .to_owned())
+        let bytes = outcome.output.stdout.bytes;
+        Ok(String::from_utf8_lossy(bytes.trim_ascii()).into_owned())
     }
 
     /// The commit `rev` names, or `None` when nothing does. `rev` is a full ref name, an
