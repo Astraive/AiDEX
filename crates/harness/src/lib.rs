@@ -25,3 +25,4 @@ pub use extensions::{
     SkillEntry, SkillText, SkillTrust, WebHit, WebPage, WebStatus,
 };
 pub use inspect::InspectError;
+pub use launcher::ScratchSweep;

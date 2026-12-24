@@ -43,7 +43,7 @@ Rpc { code, message, data } | Io | Protocol`; `rpc_kind()` maps `Rpc` codes back
 to `ErrorCode`. Every error type has a stable `code() -> aidex_core::ServiceErrorCode`.
 
 Embedding and tests: `Daemon::with_options(root, DaemonOptions { transport, poll_interval, drive_present, updater })`
-(`updater: Option<aidex_updater::UpdaterConfig>` injects a trust store and self-test; `None` uses the built-in trust store),
+(`drive_present: Option<DriveProbe>` replaces the drive check; `updater: Option<aidex_updater::UpdaterConfig>` injects a trust store and self-test; `None` uses the built-in trust store),
 `daemon.router_mut()` for extra methods, `daemon.start()` → `DaemonHandle`
 (`endpoint()`, `stop()`, `wait()`; dropping it stops the daemon), and
 `Client::connect_endpoint(handle.endpoint(), ClientInfo::new(..))` to skip the
@@ -104,7 +104,10 @@ handlers without sockets.
   16 MiB per connection, 64 subscriptions per connection, 5 s handshake.
   Slow consumers are disconnected instead of buffering without limit.
 - The daemon stops (closing connections and removing its endpoint) on
-  `daemon.stop` or when the drive disappears.
+  `daemon.stop` or when the drive disappears: the manifest no longer opens, or
+  the path leads somewhere else than at start (another device or root folder,
+  as after an unplug that leaves an empty mount point; on Windows, other
+  creation times).
 - Updates: right after publishing its endpoint (so this daemon owns the drive)
   and before serving, the daemon runs `Updater::recover`, finishing or rolling
   back an interrupted update; `update.apply`/`update.rollback` switch

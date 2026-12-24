@@ -1,8 +1,9 @@
 //! `aidex doctor`: host, active drive, daemon, and Oh My Pi diagnostics.
 //!
-//! Exits 0 only when the drive is healthy, Oh My Pi is available, and an installed
-//! bundle (if any) verifies; the daemon check is informational. `integrity` reports
-//! the installed bundle's version, signer key id, verification, and SBOM.
+//! Exits 0 when the drive is healthy and an installed bundle (if any) verifies.
+//! The daemon check is informational, and so is Oh My Pi: external agents are
+//! optional. `integrity` reports the installed bundle's version, signer key id,
+//! verification, and SBOM.
 
 use crate::{
     commands::{
@@ -63,6 +64,11 @@ struct DoctorReport {
     /// The installed bundle for this host (critical files and signature, as the
     /// launcher checks them); `null` without an active drive.
     integrity: Option<IntegrityReport>,
+}
+
+/// Whether AiDEX itself is healthy. Missing external agents do not count.
+fn healthy(drive: &DriveCheck, integrity: Option<&IntegrityReport>) -> bool {
+    drive.ok && integrity.is_none_or(|report| !report.installed || report.verified)
 }
 
 pub fn run(output: Output) -> Result<Exit, CliError> {
@@ -133,11 +139,8 @@ pub fn run(output: Output) -> Result<Exit, CliError> {
         .as_ref()
         .ok()
         .map(|root| local_integrity(root, VerifyScope::Critical, false));
-    let integrity_ok = integrity
-        .as_ref()
-        .is_none_or(|report| !report.installed || report.verified);
     let report = DoctorReport {
-        ok: drive.ok && runtime.available && integrity_ok,
+        ok: healthy(&drive, integrity.as_ref()),
         cli_version: env!("CARGO_PKG_VERSION"),
         host: HostReport {
             os: host.os,
@@ -164,10 +167,10 @@ pub fn run(output: Output) -> Result<Exit, CliError> {
             _ => println!("Daemon: not running"),
         }
         match (&report.oh_my_pi.version, &report.oh_my_pi.error) {
-            (Some(version), _) => println!("Oh My Pi: available ({version})"),
+            (Some(version), _) => println!("Oh My Pi (optional): available ({version})"),
             (None, error) => {
                 println!(
-                    "Oh My Pi: unavailable ({})",
+                    "Oh My Pi (optional): unavailable ({})",
                     error.as_deref().unwrap_or("unknown error")
                 );
                 eprintln!("{}", install_hint());
@@ -179,4 +182,24 @@ pub fn run(output: Output) -> Result<Exit, CliError> {
     } else {
         Exit::Failure
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drive(ok: bool) -> DriveCheck {
+        DriveCheck {
+            ok,
+            status: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn health_depends_on_the_drive_and_the_bundle_only() {
+        // No installed bundle, or no report at all: the drive decides.
+        assert!(healthy(&drive(true), None));
+        assert!(!healthy(&drive(false), None));
+    }
 }
