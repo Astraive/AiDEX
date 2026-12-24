@@ -22,7 +22,7 @@ def serve(peer):
     def respond(r,**fields): send({'type':'response','id':r['id'],'command':r['type'],'success':True,**fields})
     def waiting(): send({'type':'queue_update','steering':now['steering'],'followUp':now['followUp']})
     def handle(line):
-        with open(os.path.join(workspace,'omp-received.jsonl'),'a',newline='') as f: f.write(line)
+        with open(os.path.join(workspace,'omp-received.jsonl'),'a',encoding='utf-8',newline='') as f: f.write(line)
         r=json.loads(line); kind=r['type']
         if kind=='prompt': return r
         if kind=='extension_ui_response':
