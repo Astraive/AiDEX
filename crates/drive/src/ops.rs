@@ -136,7 +136,10 @@ pub fn init_with(root: impl AsRef<Path>, options: InitOptions) -> Result<DriveSt
         require_removable(&root)?;
     }
     let free = available_bytes(&root)?;
-    if free < MIN_FREE_BYTES {
+    // The manifest comes last, so where one is, the folders were created.
+    let stored = read_stored_manifest(&root.join(MANIFEST_FILE_NAME));
+    let initialized = matches!(stored, Ok((StoredManifest::V2(_), _)));
+    if free < MIN_FREE_BYTES && !initialized {
         return Err(DriveError::LowSpace {
             available: free,
             required: MIN_FREE_BYTES,
