@@ -235,6 +235,11 @@ fn a_conversation_continues_after_the_drive_moved() {
     let omp = peer("normal");
     let reference = omp.first_turn();
     let old = omp.workspace.to_string_lossy().into_owned();
+    // A subagent has a conversation of its own, beside the one it belongs to.
+    let main = omp.conversations().remove(0);
+    let subagent = |main: &Path| main.with_file_name("aidex").join("Looker.jsonl");
+    fs::create_dir(main.with_file_name("aidex")).unwrap();
+    fs::copy(&main, subagent(&main)).unwrap();
     let omp = omp.moved("another place on ünother host");
     let mut request = omp.next("run-2", "and now?", &reference);
     let place = omp.workspace.to_string_lossy().into_owned();
@@ -249,6 +254,11 @@ fn a_conversation_continues_after_the_drive_moved() {
         assert_eq!(said(&launch)[..2], ["\nuser: hello", "hello world"]);
     }
     assert!(holding(&omp.runtimes(), &old).is_empty());
+    let subagent = fs::read_to_string(subagent(&omp.conversations()[0])).unwrap();
+    let mut lines = subagent.lines();
+    let header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(header["cwd"], json!(place));
+    assert_eq!(lines.count(), 2);
 }
 /// The file is only replaced while nobody writes to it.
 #[test]

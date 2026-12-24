@@ -6,6 +6,10 @@
 //! place that still exists. So before OMP opens one, AiDEX writes down where
 //! the workspace is now. The file is replaced as a whole, and only while no
 //! process has it open.
+//!
+//! Each subagent has such a file of its own, in a folder named after the one
+//! that started it. OMP opens it again when somebody writes to that subagent.
+use super::home::files;
 use crate::{protocol::uuid, state::error};
 use aidex_core::Timestamp;
 use aidex_native_sessions::RuntimeError;
@@ -132,7 +136,9 @@ pub(super) fn reopen(
     if keep_later {
         kept = entries;
     }
-    let mut conversation = Conversation::read(file)?;
+    // First, so that a move that is cut short is not taken for a whole one.
+    move_subagents(file, workspace)?;
+    let conversation = Conversation::read(file)?;
     let header = moved(&conversation.header, workspace);
     let head = conversation.title.as_ref().map_or(0, Vec::len) as u64;
     let whole = fs::metadata(file).map_err(|_| unreadable())?.len();
@@ -143,24 +149,59 @@ pub(super) fn reopen(
             return Ok(conversation.id);
         }
     }
+    let id = conversation.id.clone();
+    replace(file, &header, conversation, |conversation, out| {
+        for _ in 0..kept {
+            let entry = conversation.next()?.ok_or_else(unreadable)?;
+            out.write_all(&entry).map_err(unavailable)?;
+        }
+        Ok(())
+    })?;
+    Ok(id)
+}
+/// Put a file in the place of `file` that has `header` and the entries
+/// `write` takes over.
+fn replace(
+    file: &Path,
+    header: &Value,
+    mut conversation: Conversation,
+    write: impl FnOnce(&mut Conversation, &mut BufWriter<fs::File>) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
     let staged = file.with_extension("jsonl.new");
     let mut out = BufWriter::new(fs::File::create(&staged).map_err(unavailable)?);
-    let mut write = |bytes: &[u8]| out.write_all(bytes).map_err(unavailable);
-    if let Some(title) = &conversation.title {
-        write(title)?;
-    }
-    write(format!("{header}\n").as_bytes())?;
-    for _ in 0..kept {
-        write(&conversation.next()?.ok_or_else(unreadable)?)?;
-    }
+    out.write_all(conversation.title.as_deref().unwrap_or_default())
+        .and_then(|()| writeln!(out, "{header}"))
+        .map_err(unavailable)?;
+    write(&mut conversation, &mut out)?;
     let out = out.into_inner().map_err(|e| unavailable(e.into_error()))?;
     out.sync_all().map_err(unavailable)?;
     drop(out);
-    let id = std::mem::take(&mut conversation.id);
     // Windows does not replace a file that is open.
     drop(conversation);
-    fs::rename(&staged, file).map_err(unavailable)?;
-    Ok(id)
+    fs::rename(&staged, file).map_err(unavailable)
+}
+/// Make every subagent of the conversation in `main` work in `workspace` too.
+/// AiDEX keeps no digest of their files, so nothing else of them changes.
+fn move_subagents(main: &Path, workspace: &str) -> Result<(), RuntimeError> {
+    let subagents = files(main.parent().unwrap_or(main));
+    let subagents = subagents
+        .iter()
+        .filter(|file| *file != main && file.extension().is_some_and(|ending| ending == "jsonl"));
+    for file in subagents {
+        fs::File::open(file).map_err(unavailable)?;
+        // What has no header is no conversation, and OMP opens none from it.
+        let Ok(conversation) = Conversation::read(file) else {
+            continue;
+        };
+        let header = moved(&conversation.header, workspace);
+        if header != conversation.header {
+            replace(file, &header, conversation, |conversation, out| {
+                let copied = io::copy(&mut conversation.entries, out);
+                copied.map(|_| ()).map_err(unavailable)
+            })?;
+        }
+    }
+    Ok(())
 }
 /// The header with the workspace where it is now, and the other folders of
 /// the conversation where they moved with it.
@@ -274,6 +315,43 @@ mod tests {
         let written = modified();
         reopen(&file, &saved, false, "/new/work").unwrap();
         assert_eq!(modified(), written);
+    }
+    #[test]
+    fn the_subagents_of_a_conversation_move_with_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let main = conversation(folder.path(), &header("/old/work"), 1, "");
+        let saved = digest(&main).unwrap();
+        // One that started another, whose last line OMP did not finish.
+        let first = folder.path().join("aidex");
+        let second = first.join("Looker/Scout");
+        for folder in [&first, &second] {
+            fs::create_dir_all(folder).unwrap();
+            let file = conversation(folder, &header("/old/work"), 2, r#"{"type":"mess"#);
+            fs::rename(file, folder.join("Agent.jsonl")).unwrap();
+        }
+        let first = first.join("Agent.jsonl");
+        let output = folder.path().join("aidex/rows.jsonl");
+        let rows = "{\"cwd\":\"/old/work\"}\nnot a line of JSON";
+        fs::write(&output, rows).unwrap();
+        let before = fs::read_to_string(&first).unwrap();
+        reopen(&main, &saved, false, "/new/work").unwrap();
+        let expected = before.replace("/old/work", "/new/work");
+        for file in [&first, &second.join("Agent.jsonl")] {
+            let after = fs::read_to_string(file).unwrap();
+            // The order of what is in the header does not matter.
+            let (mut after, mut expected): (Vec<_>, Vec<_>) =
+                (after.split('\n').collect(), expected.split('\n').collect());
+            let parsed =
+                |lines: &mut Vec<&str>| -> Value { serde_json::from_str(lines.remove(1)).unwrap() };
+            assert_eq!(parsed(&mut after), parsed(&mut expected));
+            assert_eq!(after, expected);
+        }
+        assert_eq!(fs::read_to_string(&output).unwrap(), rows);
+        assert_eq!(files(folder.path()).len(), 4);
+        // Also when the conversation itself was moved before.
+        fs::write(&first, before).unwrap();
+        reopen(&main, &saved, false, "/new/work").unwrap();
+        assert!(!fs::read_to_string(&first).unwrap().contains("/old/work"));
     }
     #[test]
     fn only_a_recovered_run_keeps_what_came_after_the_saved_point() {
