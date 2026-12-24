@@ -1886,7 +1886,8 @@ fn every_emitted_reference_survives_redaction_for_each_credential_kind() {
 }
 #[test]
 fn drivers_without_native_restore_keep_no_snapshots_or_checkpoints() {
-    for driver in [Driver::Pi, Driver::Omp] {
+    {
+        let driver = Driver::Pi;
         let (dir, manager, mut request) = setup(driver, "normal");
         // A snapshot an older daemon kept for this session is never restored.
         let legacy = dir

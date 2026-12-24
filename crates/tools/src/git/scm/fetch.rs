@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Call, Effect, ScmTool, owned,
+    Call, Effect, ScmTool, is_object_id, owned,
     remotes::{TRANSFER_OPTIONS, explain, known_destination, transfer_options, transfer_plan},
 };
 use crate::{
@@ -144,7 +144,9 @@ fn tracked(call: &Call<'_>) -> Result<BTreeMap<String, String>, ToolError> {
 }
 
 /// Refuse a remote whose configuration has a fetch move something else than the copies
-/// of its branches and tags.
+/// of its branches and tags, or ask for a commit by its id. Such a fetch needs no list of
+/// branches, so git goes on with a server that answers in version 2 of the protocol (see
+/// [`TRANSFER_OPTIONS`]).
 fn refuse_local_targets(call: &Call<'_>, remote: &str) -> Result<(), ToolError> {
     let key = format!("remote.{remote}.fetch");
     let Some(output) = call.read_optional(owned(&["config", "--null", "--get-all", &key]))? else {
@@ -158,6 +160,16 @@ fn refuse_local_targets(call: &Call<'_>, remote: &str) -> Result<(), ToolError> 
                 || target.starts_with("refs/tags/")
         })
     };
+    let names_commit = |refspec: &&str| {
+        let source = refspec.split(':').next().unwrap_or_default();
+        is_object_id(source.trim_start_matches('+'))
+    };
+    if let Some(refspec) = refspecs.split_terminator('\0').find(names_commit) {
+        return Err(ToolError::GitRefused(format!(
+            "this repository sets `{key}` to `{refspec}`, a single commit instead of branches; \
+             fetch in a terminal instead"
+        )));
+    }
     match refspecs.split_terminator('\0').find(|it| !own(it)) {
         Some(refspec) => Err(ToolError::GitRefused(format!(
             "this repository sets `{key}` to `{refspec}`, so a fetch would change more than the \

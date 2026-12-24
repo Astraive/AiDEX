@@ -184,11 +184,12 @@ pub enum BundleErrorKind {
     /// The bundle is unsigned (and that is not allowed), or its signature is not valid
     /// for a trusted, unrevoked key; nothing was run.
     Untrusted,
-    /// A drive-root path holds a file that is not an AiDEX launcher.
+    /// Something is in the way: a drive-root path holds a file that is not an AiDEX
+    /// launcher, or another install is running.
     Occupied,
     /// The install source or archive is not a usable bundle.
     InvalidInput,
-    /// An install observer stopped the install.
+    /// The caller stopped the install.
     Aborted,
     /// An unexpected filesystem error.
     Io,
@@ -264,6 +265,12 @@ pub enum BundleError {
     /// An archive over the entry-count or size limits.
     ArchiveLimit(String),
     Aborted(InstallStep),
+    /// The caller's [`Meter`](crate::Meter) stopped a copy or a hash.
+    Cancelled,
+    /// Another install, update, or rollback is changing the drive.
+    Busy {
+        holder: String,
+    },
     Io {
         context: String,
         error: io::Error,
@@ -314,13 +321,13 @@ impl BundleError {
             | Self::VersionMismatch { .. }
             | Self::Integrity { .. } => BundleErrorKind::Integrity,
             Self::Signature { .. } => BundleErrorKind::Untrusted,
-            Self::Occupied { .. } => BundleErrorKind::Occupied,
+            Self::Occupied { .. } | Self::Busy { .. } => BundleErrorKind::Occupied,
             Self::Trust(_)
             | Self::InvalidSource(_)
             | Self::Archive(_)
             | Self::ArchiveEntry { .. }
             | Self::ArchiveLimit(_) => BundleErrorKind::InvalidInput,
-            Self::Aborted(_) => BundleErrorKind::Aborted,
+            Self::Aborted(_) | Self::Cancelled => BundleErrorKind::Aborted,
             Self::Io { .. } => BundleErrorKind::Io,
         }
     }
@@ -423,6 +430,11 @@ impl fmt::Display for BundleError {
                 write!(f, "bundle archive exceeds the extraction limits: {reason}")
             }
             Self::Aborted(step) => write!(f, "install stopped before step `{step}`"),
+            Self::Cancelled => f.write_str("the operation was cancelled"),
+            Self::Busy { holder } => write!(
+                f,
+                "another install, update, or rollback is in progress on this drive ({holder})"
+            ),
             Self::Io { context, error } => write!(f, "{context}: {error}"),
         }
     }

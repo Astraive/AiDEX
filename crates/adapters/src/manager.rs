@@ -212,6 +212,43 @@ impl RuntimeManager {
             .find(|c| c.id == id)
             .ok_or_else(|| error("not_found", "Runtime configuration not found"))
     }
+    /// What the workspace at `root` would have the runtime run, and what was
+    /// decided about it. Only OMP has such a decision.
+    pub fn workspace_trust(
+        &self,
+        id: &str,
+        workspace_id: &str,
+        root: &Path,
+    ) -> Result<WorkspaceTrust, RuntimeError> {
+        let driver = self.trusting(id)?;
+        omp::trust(&self.state, driver, id, workspace_id, root)
+    }
+    /// Save whether what the workspace at `root` would run is trusted.
+    /// `digest` is the one [`Self::workspace_trust`] gave for what the person
+    /// saw; `conflict` when the workspace has something else by now. It counts
+    /// from the next launch on, for every runtime of the same driver, and only
+    /// until one of the files changes.
+    pub fn set_workspace_trust(
+        &self,
+        id: &str,
+        workspace_id: &str,
+        root: &Path,
+        trusted: bool,
+        digest: &str,
+    ) -> Result<WorkspaceTrust, RuntimeError> {
+        let driver = self.trusting(id)?;
+        omp::decide_trust(&self.state, driver, id, workspace_id, root, trusted, digest)
+    }
+    /// The driver of a runtime that asks before it runs what a project brings.
+    fn trusting(&self, id: &str) -> Result<Driver, RuntimeError> {
+        match self.get(id)?.driver {
+            Driver::Omp => Ok(Driver::Omp),
+            _ => Err(error(
+                "trust_unsupported",
+                "This runtime does not ask whether a workspace is trusted",
+            )),
+        }
+    }
     /// How many times this manager wrote the configuration list: a save, a
     /// removal, or a login or import that bound an account (a login binds
     /// from its worker thread, outside any call). Executors taken before the
@@ -311,6 +348,7 @@ impl RuntimeManager {
         }
         // Nothing resumes the removed runtime's native sessions any more.
         self.state.remove_runtime_snapshots(id)?;
+        omp::Home::of(&self.state.root, id).remove()?;
         self.configs.write(&configs)?;
         self.executors
             .lock()
@@ -423,8 +461,8 @@ impl RuntimeManager {
     }
     pub fn health(&self, id: &str) -> Result<RuntimeHealth, RuntimeError> {
         let config = self.get(id)?;
-        let executable = self.executable(&config.executable)?;
-        let installed = executable.is_file();
+        let executable = crate::runtime::executable(&config, &self.root);
+        let installed = executable.as_ref().is_some_and(|(path, _)| path.is_file());
         let mut status = if installed {
             "installed_auth_unverified"
         } else {
@@ -486,6 +524,7 @@ impl RuntimeManager {
             protocol_ready,
             authenticated,
             status,
+            executable_source: executable.map(|(_, source)| source),
             limitations: config.driver.info().limitations,
         })
     }

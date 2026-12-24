@@ -1,4 +1,9 @@
-import type { RuntimeConfig, RuntimeDriver, RuntimeDriverInfo } from "../../dto/runtime";
+import type {
+  RuntimeConfig,
+  RuntimeDriver,
+  RuntimeDriverInfo,
+  WorkspaceTrust,
+} from "../../dto/runtime";
 import type { RuntimeMethods } from "../../methods/runtime";
 import { find, refuse, type Handlers } from "../handlers";
 import type { DesktopState } from "./state";
@@ -81,6 +86,17 @@ export function runtimeHandlers(state: DesktopState): Handlers<RuntimeMethods> {
     return config;
   };
 
+  // The workspaces of the mock host bring nothing for OMP to run.
+  const decisions = new Map<string, Pick<WorkspaceTrust, "state" | "decided_at">>();
+  const trust = (id: string, workspace_id: string): WorkspaceTrust => {
+    if (byId(id).driver !== "omp")
+      refuse("unavailable", "This runtime does not ask whether a workspace is trusted", {
+        reason: "trust_unsupported",
+      });
+    const decision = decisions.get(workspace_id) ?? { state: "undecided" };
+    return { id, workspace_id, digest: "0".repeat(64), items: [], ...decision };
+  };
+
   return {
     "runtime.catalog": () => catalog,
     "runtime.list": () => {
@@ -104,6 +120,7 @@ export function runtimeHandlers(state: DesktopState): Handlers<RuntimeMethods> {
         protocol_ready: installed,
         authenticated: false,
         status: installed ? "protocol_ready_auth_unverified" : "binary_missing",
+        executable_source: "configured",
         limitations: [],
       };
     },
@@ -120,5 +137,17 @@ export function runtimeHandlers(state: DesktopState): Handlers<RuntimeMethods> {
       evidence: "none",
       status: "auth_required",
     }),
+    "runtime.workspace_trust.get": ({ id, workspace_id }) => trust(id, workspace_id),
+    "runtime.workspace_trust.set": ({ id, workspace_id, trusted, digest }) => {
+      if (digest !== trust(id, workspace_id).digest)
+        refuse("conflict", "The workspace changed. Look at what it would run again.", {
+          reason: "conflict",
+        });
+      decisions.set(workspace_id, {
+        state: trusted ? "trusted" : "untrusted",
+        decided_at: new Date().toISOString(),
+      });
+      return trust(id, workspace_id);
+    },
   };
 }

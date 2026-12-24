@@ -1,5 +1,7 @@
 use std::{fs, path::Path};
 
+#[cfg(unix)]
+use super::unix::{disk_of, disks_behind};
 use super::{
     RemovableStatus, VolumeInfo, probe_manifest,
     unix::{
@@ -88,6 +90,72 @@ fn windows_classification_accepts_display_names_and_raw_cim_numbers() {
     assert_eq!(classify("", ""), RemovableStatus::Unknown);
 }
 
+/// A laptop whose eMMC storage holds Windows and a data volume, an SD card in its slot,
+/// and a USB disk; then the same USB disk as the one Windows started from.
+#[test]
+fn volumes_on_the_disk_windows_runs_from_are_fixed_whatever_its_bus() {
+    let status = |rows: &str| -> Vec<(RemovableStatus, bool)> {
+        parse(rows, Some("C:"))
+            .unwrap()
+            .iter()
+            .map(|volume| (volume.removable, volume.system))
+            .collect()
+    };
+    let emmc = r#"[
+      {"letter":"C","drive_type":"Fixed","bus_type":"SD","system_disk":true,"size":1,"free":1},
+      {"letter":"D","drive_type":"Fixed","bus_type":"MMC","system_disk":true,"size":1,"free":1},
+      {"letter":"S","drive_type":"Fixed","bus_type":"SD","system_disk":false,"size":1,"free":1},
+      {"letter":"T","drive_type":"Fixed","bus_type":"USB","system_disk":false,"size":1,"free":1}
+    ]"#;
+    assert_eq!(
+        status(emmc),
+        [
+            (RemovableStatus::Fixed, true),
+            (RemovableStatus::Fixed, false),
+            (RemovableStatus::Removable, false),
+            (RemovableStatus::UsbFixed, false),
+        ]
+    );
+    // The system letter is enough when the disk could not be asked.
+    let usb = r#"[
+      {"letter":"C","drive_type":"Fixed","bus_type":"USB","size":1,"free":1},
+      {"letter":"D","drive_type":"Fixed","bus_type":"USB","system_disk":true,"size":1,"free":1}
+    ]"#;
+    assert_eq!(
+        status(usb),
+        [
+            (RemovableStatus::Fixed, true),
+            (RemovableStatus::Fixed, false)
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_volume_leads_to_the_disks_behind_it() {
+    use std::os::unix::fs::symlink;
+    let sysfs = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(sysfs.path()).unwrap();
+    let disk = root.join("usb2/block/sda");
+    for partition in ["sda1", "sda2"] {
+        fs::create_dir_all(disk.join(partition)).unwrap();
+        fs::write(disk.join(partition).join("partition"), "1").unwrap();
+    }
+    assert_eq!(disk_of(&disk.join("sda1")), disk);
+    assert_eq!(disk_of(&disk), disk);
+
+    // A logical volume in an encrypted partition: dm-1 on dm-0 on sda2.
+    for (mapped, part) in [("dm-0", disk.join("sda2")), ("dm-1", root.join("dm-0"))] {
+        fs::create_dir_all(root.join(mapped).join("slaves")).unwrap();
+        symlink(&part, root.join(mapped).join("slaves/part")).unwrap();
+    }
+    assert_eq!(
+        disks_behind(&root.join("dm-1")),
+        std::slice::from_ref(&disk)
+    );
+    assert_eq!(disks_behind(&disk.join("sda1")), [disk]);
+}
+
 #[test]
 fn windows_parse_handles_empty_output_and_rejects_garbage() {
     assert!(parse("", None).unwrap().is_empty());
@@ -159,10 +227,13 @@ fn diskutil_fixed_media_is_not_mistaken_for_removable_media() {
     assert_eq!(info.filesystem.as_deref(), Some("APFS"));
     assert_eq!(classify_diskutil(&info), RemovableStatus::Fixed);
 
-    let ssd = "   Volume Name:               T7\n   Protocol:                  USB\n   Removable Media:           Fixed\n";
+    let ssd = "   Part of Whole:             disk4\n   Volume Name:               T7\n   Protocol:                  USB\n   Removable Media:           Fixed\n";
+    let info = parse_diskutil(ssd);
+    assert_eq!(info.whole_disk.as_deref(), Some("disk4"));
+    assert_eq!(classify_diskutil(&info), RemovableStatus::UsbFixed);
     assert_eq!(
-        classify_diskutil(&parse_diskutil(ssd)),
-        RemovableStatus::UsbFixed
+        classify_diskutil(&info).on_system_disk(true),
+        RemovableStatus::Fixed
     );
 
     let card =
@@ -237,8 +308,15 @@ fn manifest_probe_reports_presence_and_supported_schema_without_writing() {
     assert_eq!(fs::read(&manifest).unwrap(), before);
 
     let directory = tempfile::tempdir().unwrap();
-    fs::create_dir(directory.path().join(MANIFEST_FILE_NAME)).unwrap();
+    let taken = directory.path().join(MANIFEST_FILE_NAME);
+    fs::create_dir(&taken).unwrap();
     assert_eq!(probe_manifest(directory.path()), (true, None));
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&taken).unwrap();
+        std::os::unix::fs::symlink("nowhere", &taken).unwrap();
+        assert_eq!(probe_manifest(directory.path()), (true, None));
+    }
 }
 
 #[test]

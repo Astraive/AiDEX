@@ -7,7 +7,10 @@ mod common;
 
 use std::fs;
 
-use aidex_bundle::{InstallSource, InstallStep, JournalState, UpdateJournal, journal_path, layout};
+use aidex_bundle::{
+    InstallSource, InstallStep, JournalState, KeyPair, SIGNATURE_FILE_NAME, SignaturePolicy,
+    TrustStore, UpdateJournal, install_signed, journal_path, layout, revocations_path,
+};
 use aidex_updater::{
     ApplyOptions, Checkpoint, Interrupted, RecoveryOutcome, RollbackOptions, UpdateError,
     UpdateSource,
@@ -375,6 +378,54 @@ fn a_switch_whose_new_version_was_damaged_meanwhile_rolls_back() {
     assert_recovered(&fixture, "0.1.0", "damaged new version");
 }
 
+#[test]
+fn a_version_of_an_unknown_signer_is_left_to_a_program_that_knows_it() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let v2 = UpdateSource::LocalFile(fixture.package("v2", &Spec::new("0.2.0")));
+    let _ = fixture
+        .updater()
+        .apply_with(&v2, &ApplyOptions::default(), &mut |checkpoint| {
+            if checkpoint == Checkpoint::PointerSwitched {
+                Err(Interrupted)
+            } else {
+                Ok(())
+            }
+        });
+    let before = fixture.tree();
+    let keyless = fixture.updater_with(common::config(TrustStore::empty()));
+    for _ in 0..2 {
+        let error = keyless.recover().unwrap_err();
+        assert_eq!(error.reason(), "recovery_untrusted");
+        assert!(error.to_string().contains(fixture.key.key_id()), "{error}");
+        let mut after = fixture.tree();
+        // The record of the program that ended is all that goes.
+        after.insert("app/update.lock".into(), before["app/update.lock"].clone());
+        assert_eq!(after, before);
+    }
+
+    // Neither does a list of revoked keys that cannot be read say anything about it.
+    let revoked = revocations_path(&fixture.paths());
+    fs::create_dir_all(revoked.parent().unwrap()).unwrap();
+    fs::write(&revoked, "{").unwrap();
+    fixture.updater().recover().unwrap_err();
+    assert_eq!(fixture.pointer_bytes(), before["app/current.json"]);
+    assert_eq!(fixture.version_dirs().len(), 2);
+    fs::remove_file(&revoked).unwrap();
+
+    // Signed by someone else meanwhile, it is not the version that was accepted.
+    let dir = fixture
+        .root()
+        .join("app/versions")
+        .join(format!("0.2.0-{}", host()));
+    let signature = fs::read(dir.join(SIGNATURE_FILE_NAME)).unwrap();
+    common::sign(&dir, &KeyPair::generate("stranger").unwrap());
+    assert_ne!(fs::read(dir.join(SIGNATURE_FILE_NAME)).unwrap(), signature);
+    let report = fixture.updater().recover().unwrap();
+    assert_eq!(report.outcome, RecoveryOutcome::RolledBack);
+    assert_recovered(&fixture, "0.1.0", "signed by someone else");
+}
+
 /// A staging folder as a killed installer leaves it, beside entries that only
 /// look similar and are not AiDEX's to remove. No two names differ only in case,
 /// because macOS and Windows would take them for the same folder.
@@ -407,22 +458,44 @@ fn a_killed_installers_staging_folder_is_removed_at_the_next_start() {
     assert_eq!(report.removed, ["staging/stage_01J9Z3N5Q7R9T1V3X5Z7B9D1F3"]);
 }
 
-/// A start or an update beside a running install must leave its files alone.
+/// A start or an update beside a running install says so and leaves its files alone.
 #[test]
-fn a_running_installs_staging_folder_is_not_removed() {
+fn nothing_else_touches_a_drive_while_an_install_runs() {
     let fixture = Fixture::new();
     fixture.install("0.1.0");
     let v2 = fixture.package("v2", &Spec::new("0.2.0"));
-    let report =
-        aidex_bundle::install_with(&InstallSource::Archive(v2), fixture.root(), &mut |step| {
+    let source = UpdateSource::LocalFile(v2.clone());
+    let options = ApplyOptions::default();
+    let policy = SignaturePolicy::require(fixture.trust());
+    let mut seen = 0;
+    let report = install_signed(
+        &InstallSource::Archive(v2),
+        fixture.root(),
+        &policy,
+        &mut |step| {
             if step == InstallStep::Verify {
-                let report = fixture.updater().recover().unwrap();
-                assert!(report.removed.is_empty(), "{:?}", report.removed);
+                let updater = fixture.updater();
+                let app = fixture.app_files();
+                for error in [
+                    updater.recover().unwrap_err(),
+                    updater.apply(&source, &options).unwrap_err(),
+                    updater.check(&source, &options).unwrap_err(),
+                    updater.rollback(&Default::default()).unwrap_err(),
+                ] {
+                    assert!(
+                        matches!(&error, UpdateError::Busy { holder } if holder.starts_with("install stage_")),
+                        "{error}"
+                    );
+                    seen += 1;
+                }
                 assert_eq!(fixture.staging_entries().len(), 1);
+                assert_eq!(fixture.app_files(), app);
             }
             Ok(())
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
+    assert_eq!(seen, 4);
     assert_eq!(report.version.as_str(), "0.2.0");
     assert!(fixture.staging_entries().is_empty());
 }

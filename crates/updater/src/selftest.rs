@@ -33,6 +33,19 @@ pub trait SelfTest: Send + Sync {
         manifest: &BundleManifest,
         drive_root: &Path,
     ) -> Result<SelfTestReport, UpdateError>;
+
+    /// [`run`](Self::run) that fails with [`UpdateError::Cancelled`] soon after `stop`
+    /// says so. A check that is quick need not implement it.
+    fn run_until(
+        &self,
+        bundle_dir: &Path,
+        manifest: &BundleManifest,
+        drive_root: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<SelfTestReport, UpdateError> {
+        let _ = stop;
+        self.run(bundle_dir, manifest, drive_root)
+    }
 }
 
 /// What a self-test ran.
@@ -96,6 +109,16 @@ impl SelfTest for ProcessSelfTest {
         manifest: &BundleManifest,
         drive_root: &Path,
     ) -> Result<SelfTestReport, UpdateError> {
+        self.run_until(bundle_dir, manifest, drive_root, &|| false)
+    }
+
+    fn run_until(
+        &self,
+        bundle_dir: &Path,
+        manifest: &BundleManifest,
+        drive_root: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<SelfTestReport, UpdateError> {
         if Target::host() != Some(manifest.target) {
             return Err(UpdateError::SelfTestFailed {
                 command: "aidex --version".into(),
@@ -139,7 +162,7 @@ impl SelfTest for ProcessSelfTest {
             // The drive root is the working directory: the staging directory is
             // renamed into `app/versions/` right after, which Windows refuses while
             // it is any process's working directory.
-            let ran = self.spawn(program, args, &bin, drive_root, drive_root, name)?;
+            let ran = self.spawn(program, args, &bin, drive_root, name, stop)?;
             record(name, &ran);
             if ran.exit_code != Some(0) || !ran.stdout.contains(version.as_str()) {
                 return Err(failure(
@@ -150,14 +173,7 @@ impl SelfTest for ProcessSelfTest {
             }
         }
         let name = "aidex doctor --json";
-        let ran = self.spawn(
-            &cli,
-            &["doctor", "--json"],
-            &bin,
-            drive_root,
-            drive_root,
-            name,
-        )?;
+        let ran = self.spawn(&cli, &["doctor", "--json"], &bin, drive_root, name, stop)?;
         record(name, &ran);
         let report_version = serde_json::from_str::<serde_json::Value>(ran.stdout.trim())
             .ok()
@@ -179,9 +195,9 @@ impl ProcessSelfTest {
         program: &Path,
         args: &[&str],
         bin: &Path,
-        cwd: &Path,
         drive_root: &Path,
         name: &str,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Ran, UpdateError> {
         let started = Instant::now();
         let inherited = std::env::var_os("PATH").unwrap_or_default();
@@ -191,7 +207,7 @@ impl ProcessSelfTest {
         .unwrap_or(inherited);
         let mut child = Command::new(plain(program))
             .args(args)
-            .current_dir(plain(cwd))
+            .current_dir(plain(drive_root))
             .env("AIDEX_DRIVE_ROOT", plain(drive_root))
             .env("PATH", path)
             .stdin(Stdio::null())
@@ -228,6 +244,11 @@ impl ProcessSelfTest {
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status),
+                Ok(None) if stop() => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(UpdateError::Cancelled);
+                }
                 Ok(None) if started.elapsed() >= self.timeout => {
                     let _ = child.kill();
                     let _ = child.wait();

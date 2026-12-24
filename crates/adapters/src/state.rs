@@ -47,9 +47,10 @@ pub(crate) fn temp_base() -> PathBuf {
     std::env::temp_dir().join("aidex-rt")
 }
 /// The lock file a daemon holds for as long as its temporary root is in use.
+/// It is empty until the daemon has its lock.
 const TEMP_LOCK: &str = "daemon.lock";
-/// A root whose lock file is younger than this is never swept: its daemon
-/// may be between creating the lock file and taking its lock.
+/// A root whose empty lock file is younger than this is never swept: its
+/// daemon may be between creating the lock file and taking its lock.
 pub(crate) const TEMP_SWEEP_GRACE: Duration = Duration::from_secs(60);
 /// One daemon's parent of temporary homes. Its lock is held until it is
 /// dropped, so a later daemon can tell a crashed daemon's root from a live one.
@@ -133,7 +134,11 @@ impl TempRoot {
             .create_new(true)
             .write(true)
             .open(dir.path().join(TEMP_LOCK))
-            .and_then(|lock| fs2::FileExt::try_lock_exclusive(&lock).map(|()| lock));
+            .and_then(|lock| {
+                fs2::FileExt::try_lock_exclusive(&lock)?;
+                lock.set_len(1)?;
+                Ok(lock)
+            });
         match lock {
             Ok(lock) => Ok(Self {
                 _lock: lock,
@@ -161,8 +166,8 @@ fn age(metadata: &std::fs::Metadata) -> Option<Duration> {
 /// crash, kill, power loss or pulled drive left mid-launch or mid-login
 /// (restored credentials and decrypted native history). Best effort: links
 /// and reparse points are never followed or removed, a root whose lock file
-/// (or, without one, the root itself) is younger than `grace` is left alone,
-/// and nothing fails over a root that cannot be removed. On Unix a base
+/// is empty (or, without one, the root itself) and younger than `grace` is
+/// left alone, and nothing fails over a root that cannot be removed. On Unix a base
 /// another user owns is not touched. The base itself is removed once no root
 /// is left in it. Returns how many roots were removed.
 pub(crate) fn sweep_stale_temp_roots(base: &Path, grace: Duration) -> usize {
@@ -205,7 +210,7 @@ fn sweep_roots(base: &Path, grace: Duration, ours: fn(&std::fs::Metadata) -> boo
         }
         let lock = path.join(TEMP_LOCK);
         match std::fs::symlink_metadata(&lock) {
-            Ok(m) if unsafe_link(&m) || !m.is_file() || recent(&m) => continue,
+            Ok(m) if unsafe_link(&m) || !m.is_file() || (m.len() == 0 && recent(&m)) => continue,
             Ok(_) => {
                 let Ok(file) = std::fs::OpenOptions::new().write(true).open(&lock) else {
                     continue;
@@ -952,6 +957,10 @@ mod snapshot_tests {
         drop(holder);
         assert_eq!(sweep_stale_temp_roots(base.path(), TEMP_SWEEP_GRACE), 1);
         assert!(!held.exists());
+        // A daemon that had its lock and was killed at once.
+        std::fs::write(starting.join(TEMP_LOCK), "1").unwrap();
+        assert_eq!(sweep_stale_temp_roots(base.path(), TEMP_SWEEP_GRACE), 1);
+        assert!(!starting.exists());
         assert!(live.dir.path().exists());
         let path = live.dir.path().to_owned();
         drop(live);

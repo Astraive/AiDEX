@@ -12,13 +12,33 @@ use crate::Checkpoint;
 /// Why an update, check, rollback, or recovery did not complete.
 #[derive(Debug)]
 pub enum UpdateError {
-    /// Another update or rollback holds the drive's update lock.
+    /// Another install, update, or rollback holds the drive's lock.
     Busy {
         holder: String,
     },
+    /// The [`CancelToken`](crate::CancelToken) stopped the install; nothing was switched.
+    Cancelled,
+    /// The drive has less free space than the operation needs.
+    LowSpace {
+        available: u64,
+        required: u64,
+    },
+    /// The drive cannot be written.
+    ReadOnly,
+    /// The drive was unplugged, or another one is in its place.
+    DriveRemoved,
+    /// This build trusts no signing key, so it can accept no package.
+    NoTrustedKey,
+    /// The version is active, but nothing on the drive starts it.
+    LauncherMissing,
     /// A previous operation did not finish; recovery must run first.
     RecoveryRequired {
         state: JournalState,
+    },
+    /// A previous operation activated a version whose signer this build does not know, and
+    /// did not finish. Only a program that knows the signer can finish or undo it.
+    RecoveryUntrusted {
+        key_id: String,
     },
     /// This host has no bundle target name.
     UnsupportedHost,
@@ -129,6 +149,7 @@ impl UpdateError {
     /// Map a bundle error raised while checking a package to its typed refusal.
     pub(crate) fn from_package(error: BundleError, critical: &[String]) -> Self {
         match error {
+            BundleError::Cancelled | BundleError::Busy { .. } => Self::from(error),
             BundleError::Signature { error, .. } => Self::Signature(error),
             BundleError::Integrity {
                 path,
@@ -154,7 +175,14 @@ impl UpdateError {
     pub fn reason(&self) -> &'static str {
         match self {
             Self::Busy { .. } => "busy",
+            Self::Cancelled => "cancelled",
+            Self::LowSpace { .. } => "low_space",
+            Self::ReadOnly => "read_only",
+            Self::DriveRemoved => "drive_removed",
+            Self::NoTrustedKey => "no_trusted_key",
+            Self::LauncherMissing => "launcher_missing",
             Self::RecoveryRequired { .. } => "recovery_required",
+            Self::RecoveryUntrusted { .. } => "recovery_untrusted",
             Self::UnsupportedHost => "unsupported_host",
             Self::NotInstalled { .. } => "not_installed",
             Self::NoPrevious { .. } => "no_previous",
@@ -199,6 +227,8 @@ impl UpdateError {
             | Self::ChecksumMissing { .. }
             | Self::UnsafeArchive { .. }
             | Self::Signature(_)
+            | Self::NoTrustedKey
+            | Self::RecoveryUntrusted { .. }
             | Self::Tampered { .. }
             | Self::MissingCriticalFile { .. } => true,
             Self::Bundle(error) => matches!(
@@ -229,15 +259,20 @@ impl UpdateError {
             | Self::HostExtraction => ServiceErrorCode::IncompatibleVersion,
             Self::Busy { .. }
             | Self::RecoveryRequired { .. }
+            | Self::RecoveryUntrusted { .. }
             | Self::ChecksumMismatch { .. }
             | Self::ChecksumMissing { .. }
             | Self::UnsafeArchive { .. }
             | Self::Signature(_)
+            | Self::NoTrustedKey
             | Self::Tampered { .. }
             | Self::MissingCriticalFile { .. }
             | Self::SelfTestFailed { .. } => ServiceErrorCode::Conflict,
-            Self::Interrupted(_) => ServiceErrorCode::Unavailable,
-            Self::Io { .. } => ServiceErrorCode::Internal,
+            Self::ReadOnly => ServiceErrorCode::PermissionDenied,
+            Self::Cancelled | Self::LowSpace { .. } | Self::DriveRemoved | Self::Interrupted(_) => {
+                ServiceErrorCode::Unavailable
+            }
+            Self::LauncherMissing | Self::Io { .. } => ServiceErrorCode::Internal,
         }
     }
 }
@@ -247,12 +282,32 @@ impl fmt::Display for UpdateError {
         match self {
             Self::Busy { holder } => write!(
                 f,
-                "another update or rollback is in progress on this drive ({holder})"
+                "another install, update, or rollback is in progress on this drive ({holder})"
             ),
+            Self::Cancelled => f.write_str("the operation was cancelled"),
+            Self::LowSpace {
+                available,
+                required,
+            } => write!(
+                f,
+                "the drive has {available} bytes free, but {required} bytes are needed; the version that is installed is kept for a rollback"
+            ),
+            Self::ReadOnly => f.write_str("the drive is read-only or may not be written to"),
+            Self::DriveRemoved => f.write_str("the drive was removed; connect it and try again"),
+            Self::NoTrustedKey => f.write_str(
+                "this build of AiDEX contains no release key, so it cannot check who made a package and installs none",
+            ),
+            Self::LauncherMissing => {
+                f.write_str("the new version is installed, but its launcher could not be written")
+            }
             Self::RecoveryRequired { state } => write!(
                 f,
                 "an earlier update stopped during `{}`; it is recovered when the daemon starts (restart the daemon, then retry)",
                 state.as_str()
+            ),
+            Self::RecoveryUntrusted { key_id } => write!(
+                f,
+                "an earlier update to a version signed by key {key_id} did not finish, and this build of AiDEX does not know that key; the program that started the update can finish it"
             ),
             Self::UnsupportedHost => f.write_str("this host platform has no AiDEX bundle target"),
             Self::NotInstalled { target } => {
@@ -358,12 +413,16 @@ impl std::error::Error for UpdateError {
 
 impl From<BundleError> for UpdateError {
     fn from(error: BundleError) -> Self {
-        Self::Bundle(error)
+        match error {
+            BundleError::Cancelled => Self::Cancelled,
+            BundleError::Busy { holder } => Self::Busy { holder },
+            other => Self::Bundle(other),
+        }
     }
 }
 
 impl From<aidex_drive::DriveError> for UpdateError {
     fn from(error: aidex_drive::DriveError) -> Self {
-        Self::Bundle(BundleError::Drive(error))
+        BundleError::Drive(error).into()
     }
 }

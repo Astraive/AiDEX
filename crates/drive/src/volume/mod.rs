@@ -31,7 +31,8 @@ pub enum RemovableStatus {
     /// A fixed disk attached over USB, such as a portable SSD (Samsung T7 and
     /// similar enclosures report themselves as fixed disks).
     UsbFixed,
-    /// An internal or otherwise non-USB fixed disk (SATA, NVMe, virtual, RAID).
+    /// An internal or otherwise non-USB fixed disk (SATA, NVMe, virtual, RAID), or the
+    /// disk the computer is running from, however that one is attached.
     Fixed,
     /// The platform did not report enough to classify the volume.
     Unknown,
@@ -42,6 +43,13 @@ impl RemovableStatus {
     /// a USB-attached fixed disk. Internal and unclassified disks are refused.
     pub fn is_portable(self) -> bool {
         matches!(self, Self::Removable | Self::UsbFixed)
+    }
+
+    /// The status of a volume on the disk that holds the running operating system, if
+    /// `system_disk`: whatever its bus says, it cannot be taken out while the computer
+    /// runs, and AiDEX leaves all of it to the operating system.
+    fn on_system_disk(self, system_disk: bool) -> Self {
+        if system_disk { Self::Fixed } else { self }
     }
 
     /// Stable lowercase identifier (`removable`, `usb_fixed`, `fixed`, `unknown`).
@@ -73,10 +81,11 @@ pub struct VolumeInfo {
     /// The volume holds the running operating system (`%SystemDrive%` on Windows,
     /// `/` elsewhere). It is never eligible for initialization.
     pub system: bool,
-    /// A regular `aidex-drive.json` file exists at the volume root.
+    /// Something named `aidex-drive.json` is at the volume root ([`has_manifest`]). It is a
+    /// usable manifest only when `schema_version` is set.
     pub has_aidex_manifest: bool,
     /// Schema version of that manifest when it parses as a supported schema; `None`
-    /// when there is no manifest or it is malformed or unsupported.
+    /// when there is no manifest, or it is malformed, unsupported, or not a file.
     pub schema_version: Option<u32>,
 }
 
@@ -193,18 +202,19 @@ fn platform_volumes(letter: Option<char>) -> Result<Vec<RawVolume>, DriveError> 
     }
 }
 
+/// Whether something named `aidex-drive.json` is at `root`: a manifest, a damaged one, or
+/// a directory or (dangling) link with its name. [`crate::init`] never writes over any of
+/// them, so none of them makes `root` a new target.
+pub fn has_manifest(root: &Path) -> bool {
+    fs::symlink_metadata(root.join(MANIFEST_FILE_NAME)).is_ok()
+}
+
 /// `(has_aidex_manifest, schema_version)` for a volume root; reads only the manifest.
 fn probe_manifest(root: &Path) -> (bool, Option<u32>) {
-    let path = root.join(MANIFEST_FILE_NAME);
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.is_file() => match read_stored_manifest(&path) {
-            Ok((manifest, _)) => (true, Some(manifest.schema_version())),
-            Err(_) => (true, None),
-        },
-        // A directory or link named like the manifest is not an AiDEX manifest.
-        Ok(_) => (true, None),
-        Err(_) => (false, None),
-    }
+    let schema_version = read_stored_manifest(&root.join(MANIFEST_FILE_NAME))
+        .ok()
+        .map(|(manifest, _)| manifest.schema_version());
+    (has_manifest(root), schema_version)
 }
 
 #[cfg(test)]

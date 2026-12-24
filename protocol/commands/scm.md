@@ -47,7 +47,7 @@ Git runs as it does for the `git.*` tools (`crates/tools/README.md`): with fixed
 
 `scm.push` sends exactly the commit that was previewed and never overwrites commits of the remote. A push of a branch without an upstream makes the remote's branch its upstream. `scm.fetch` changes only `refs/remotes/` and tags, never a local branch or file. Both are refused when the settings define a group of remotes with the remote's name, because git would contact the group. Both are refused while offline mode is on, and turning it on ends the ones that were started, also before they connect.
 
-Everything but the reads is submitted to the execution broker as the local user, so policy, the emergency stop and the event log apply (session ids `ses_source_control` and `ses_source_control_remote`). Policy judges a fetch and a push by the address they go to. Where policy asks for an approval, the call itself is that approval; what policy denies is refused. The tools behind these methods are not in `tool.list` and `tool.invoke` refuses them.
+Everything but the reads is submitted to the execution broker as the local user, so policy, the emergency stop and the event log apply (session ids `ses_source_control` and `ses_source_control_remote`). Policy judges a fetch and a push by the address they go to, so a server that sends git on to another address is refused (`unclear_destination`). Where policy asks for an approval, the call itself is that approval; what policy denies is refused. The tools behind these methods are not in `tool.list` and `tool.invoke` refuses them.
 
 `scm.fetch` and `scm.push` can run for up to 10 minutes. Requests on a connection are handled in order, so a client sends them on a connection of their own.
 

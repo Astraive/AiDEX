@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BundleError, BundleManifest, DocumentError, FileRole, IntegrityProblem, MANIFEST_FILE_NAME,
-    MAX_MANIFEST_BYTES,
-    digest::{sha256_file, sha256_hex},
+    MAX_MANIFEST_BYTES, Meter,
+    digest::{sha256_file_metered, sha256_hex},
     layout::BIN_DIR,
     manifest::BundleFile,
     path::{fold, join_relative},
@@ -113,8 +113,17 @@ pub fn read_manifest(bundle_dir: &Path) -> Result<(BundleManifest, String), Bund
 /// a regular file (no links anywhere on its path) with the recorded size and SHA-256,
 /// and that no unlisted file exists where `scope` forbids one.
 pub fn verify_bundle(bundle_dir: &Path, scope: VerifyScope) -> Result<VerifiedBundle, BundleError> {
+    verify_bundle_metered(bundle_dir, scope, &mut |_| true)
+}
+
+/// [`verify_bundle`] that `meter` follows and can stop.
+pub fn verify_bundle_metered(
+    bundle_dir: &Path,
+    scope: VerifyScope,
+    meter: Meter<'_>,
+) -> Result<VerifiedBundle, BundleError> {
     let (manifest, manifest_sha256) = read_manifest(bundle_dir)?;
-    let verified_files = verify_files(bundle_dir, &manifest, scope)?;
+    let verified_files = verify_files(bundle_dir, &manifest, scope, meter)?;
     Ok(VerifiedBundle {
         dir: bundle_dir.to_path_buf(),
         manifest,
@@ -157,7 +166,10 @@ pub fn verify_role(bundle: &VerifiedBundle, role: FileRole) -> Result<Vec<PathBu
     }
     files
         .into_iter()
-        .map(|file| verify_file(&bundle.dir, file).map(|()| join_relative(&bundle.dir, &file.path)))
+        .map(|file| {
+            verify_file(&bundle.dir, file, &mut |_| true)
+                .map(|()| join_relative(&bundle.dir, &file.path))
+        })
         .collect()
 }
 
@@ -166,6 +178,7 @@ pub(crate) fn verify_files(
     bundle_dir: &Path,
     manifest: &BundleManifest,
     scope: VerifyScope,
+    meter: Meter<'_>,
 ) -> Result<usize, BundleError> {
     let listed = listed_paths(manifest);
     match scope {
@@ -177,14 +190,14 @@ pub(crate) fn verify_files(
     let mut count = 0;
     for file in &manifest.files {
         if scope == VerifyScope::All || file.role.is_critical() {
-            verify_file(bundle_dir, file)?;
+            verify_file(bundle_dir, file, meter)?;
             count += 1;
         }
     }
     Ok(count)
 }
 
-fn verify_file(bundle_dir: &Path, file: &BundleFile) -> Result<(), BundleError> {
+fn verify_file(bundle_dir: &Path, file: &BundleFile, meter: Meter<'_>) -> Result<(), BundleError> {
     let fail = |problem| BundleError::integrity(bundle_dir, file.path.as_str(), problem);
     let segments: Vec<&str> = file.path.split('/').collect();
     let mut current = bundle_dir.to_path_buf();
@@ -216,8 +229,7 @@ fn verify_file(bundle_dir: &Path, file: &BundleFile) -> Result<(), BundleError> 
             }));
         }
     }
-    let (digest, size) = sha256_file(&current)
-        .map_err(|error| BundleError::io(format!("cannot read `{}`", current.display()), error))?;
+    let (digest, size) = sha256_file_metered(&current, meter)?;
     if size != file.size {
         return Err(fail(IntegrityProblem::SizeMismatch {
             expected: file.size,

@@ -289,3 +289,42 @@ fn a_manifest_written_by_another_init_is_kept() {
     .unwrap();
     assert_eq!(fs::read(&manifest_path).unwrap(), before);
 }
+
+#[test]
+fn free_space_is_known_for_a_folder_and_a_missing_one_is_an_error() {
+    let root = temp_root("space");
+    assert!(available_bytes(&root).unwrap() > 0);
+    assert!(available_bytes(&root.join("missing")).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_full_or_read_only_drive_is_told_apart_from_other_write_errors() {
+    use std::io;
+    let root = temp_root("write-errors");
+    let failed = |kind: io::ErrorKind| {
+        DriveError::writing(
+            &root.join("missing/file"),
+            "cannot write".into(),
+            &kind.into(),
+        )
+    };
+    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+        assert!(
+            matches!(
+                failed(kind),
+                DriveError::LowSpace { available, required } if available > 0 && required > available
+            ),
+            "{kind:?}"
+        );
+    }
+    assert!(matches!(
+        failed(io::ErrorKind::ReadOnlyFilesystem),
+        DriveError::ReadOnly(_)
+    ));
+    assert!(matches!(
+        failed(io::ErrorKind::PermissionDenied),
+        DriveError::Io(message) if message.starts_with("cannot write: ")
+    ));
+    fs::remove_dir_all(root).unwrap();
+}

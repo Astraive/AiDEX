@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf};
 
 use aidex_bundle::{
     BundleError, BundleErrorKind, CurrentPointer, InstallSource, IntegrityProblem, Target,
-    VerifyScope, install, layout, resolve_active,
+    VerifyScope, layout, resolve_active,
 };
 use aidex_drive::DrivePaths;
 use serde_json::Value;
@@ -22,7 +22,7 @@ impl Installed {
     fn new(target: Target) -> Self {
         let drive = common::temp_drive();
         let (source, bundle) = common::bundle(target, "0.1.0", "a");
-        let report = install(&InstallSource::Directory(bundle), drive.path()).unwrap();
+        let report = common::install(&InstallSource::Directory(bundle), drive.path()).unwrap();
         let dir = drive.path().join("app").join(&report.dir);
         Self {
             drive,
@@ -160,7 +160,8 @@ fn a_bundle_for_another_target_is_refused() {
     let installed = Installed::new(common::host());
     let other = common::other_than(installed.target);
     let (_source, foreign) = common::bundle(other, "0.1.0", "x");
-    let report = install(&InstallSource::Directory(foreign), installed.drive.path()).unwrap();
+    let report =
+        common::install(&InstallSource::Directory(foreign), installed.drive.path()).unwrap();
     // Point the host entry at the other target's bundle.
     installed.edit_pointer(|entry| {
         entry["dir"] = report.dir.clone().into();

@@ -2,13 +2,13 @@
 
 use aidex_bundle::{
     JournalOperation, JournalState, LauncherPlacement, SignatureState, UPDATE_ID_PREFIX,
-    UpdateJournal, VersionRef,
+    UpdateJournal, VersionRef, required_free_bytes,
 };
 use aidex_core::EntityId;
 use aidex_events::EventKind;
 use serde::{Deserialize, Serialize};
 
-use crate::{Checkpoint, Hook, UpdateError, Updater, journalled::Journalled, lock::DriveLock};
+use crate::{Checkpoint, Hook, UpdateError, Updater, drive::Presence, journalled::Journalled};
 
 /// Options for [`Updater::rollback`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -47,23 +47,25 @@ impl Updater {
         hook: Hook<'_>,
     ) -> Result<RollbackReport, UpdateError> {
         let _gate = self.gate()?;
-        self.ensure_no_pending()?;
-        let app = self.app()?;
+        let presence = Presence::of(&self.paths)?;
         let id = EntityId::generate(UPDATE_ID_PREFIX).map_err(|error| {
             UpdateError::io(
                 "cannot name the rollback",
                 std::io::Error::other(error.to_string()),
             )
         })?;
-        let lock = DriveLock::acquire(&app, &id)?;
-        let result = self.run_rollback(&id, options, hook);
+        let small = required_free_bytes(0);
+        let (lock, _) = self
+            .lock(&format!("rollback {}", id.as_str()), false)
+            .map_err(|error| presence.explain(error, small))?;
+        self.ensure_no_pending()?;
+        let result = self
+            .run_rollback(&id, options, hook, &presence)
+            .map_err(|error| presence.explain(error, small));
         match &result {
             Err(UpdateError::Interrupted(_)) => lock.abandon(),
-            Err(error) => {
-                self.emit_failed(Some(&id), "rollback", error);
-                lock.release();
-            }
-            Ok(_) => lock.release(),
+            Err(error) => self.emit_failed(Some(&id), "rollback", error),
+            Ok(_) => {}
         }
         result
     }
@@ -73,6 +75,7 @@ impl Updater {
         id: &EntityId,
         options: &RollbackOptions,
         hook: Hook<'_>,
+        presence: &Presence,
     ) -> Result<RollbackReport, UpdateError> {
         let not_installed = || UpdateError::NotInstalled {
             target: self.target,
@@ -88,7 +91,7 @@ impl Updater {
             &previous_dir,
             &policy,
             Some(&previous.manifest_sha256),
-            false,
+            &mut |_| true,
         )?;
         if candidate.manifest().version != previous.version {
             return Err(UpdateError::Bundle(
@@ -119,7 +122,7 @@ impl Updater {
             op.write_pointer(&pointer, &self.pointer_file())
         })();
         if let Err(error) = switched {
-            if !matches!(error, UpdateError::Interrupted(_)) {
+            if !matches!(error, UpdateError::Interrupted(_)) && presence.require().is_ok() {
                 // The pointer was not replaced; close the journal.
                 let _ = op.finish(JournalState::Aborted, format!("rollback refused: {error}"));
             }

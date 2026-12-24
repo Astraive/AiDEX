@@ -12,9 +12,9 @@ use std::{
 };
 
 use aidex_bundle::{
-    InstallSource, MANIFEST_FILE_NAME, SHA256SUMS_FILE_NAME, Sha256Sums, Target,
-    archive::{ArchiveFormat, archive_file_name},
-    sha256_file, validate_version,
+    InstallSource, MANIFEST_FILE_NAME, Meter, SHA256SUMS_FILE_NAME, Sha256Sums, Target,
+    archive::{ArchiveFormat, archive_file_name, unpacked_bytes},
+    read_manifest, sha256_file_metered, validate_version,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,19 +65,23 @@ pub enum ChecksumStatus {
     NotApplicable,
 }
 
-/// A source narrowed down to one package.
+/// A source narrowed down to one package. Nothing in it was checked yet.
 #[derive(Clone, Debug)]
-pub(crate) struct ResolvedSource {
+pub(crate) struct Package {
     pub install: InstallSource,
-    pub package: PathBuf,
-    pub checksum: ChecksumStatus,
+    pub path: PathBuf,
+    /// The bytes it puts on the drive, if it says so.
+    pub unpacked_bytes: u64,
+    /// The archive's `SHA256SUMS`, and the bytes to hash because of it.
+    sums: Option<PathBuf>,
+    pub hashed_bytes: u64,
 }
 
-pub(crate) fn resolve(
+pub(crate) fn locate(
     source: &UpdateSource,
     target: Target,
     limits: &UpdateLimits,
-) -> Result<ResolvedSource, UpdateError> {
+) -> Result<Package, UpdateError> {
     match source {
         UpdateSource::LocalFile(path) => archive(path, limits),
         UpdateSource::Directory(dir) => {
@@ -85,10 +89,14 @@ pub(crate) fn resolve(
                 return Err(UpdateError::SourceNotFound { path: dir.clone() });
             }
             if dir.join(MANIFEST_FILE_NAME).is_file() {
-                return Ok(ResolvedSource {
+                return Ok(Package {
                     install: InstallSource::Directory(dir.clone()),
-                    package: dir.clone(),
-                    checksum: ChecksumStatus::NotApplicable,
+                    path: dir.clone(),
+                    // A manifest that cannot be read is refused when it is staged.
+                    unpacked_bytes: read_manifest(dir)
+                        .map_or(0, |(manifest, _)| manifest.total_bytes()),
+                    sums: None,
+                    hashed_bytes: 0,
                 });
             }
             let newest = newest_package(dir, target)?.ok_or_else(|| UpdateError::NoPackage {
@@ -100,7 +108,7 @@ pub(crate) fn resolve(
     }
 }
 
-fn archive(path: &Path, limits: &UpdateLimits) -> Result<ResolvedSource, UpdateError> {
+fn archive(path: &Path, limits: &UpdateLimits) -> Result<Package, UpdateError> {
     let metadata = fs::symlink_metadata(path).map_err(|_| UpdateError::SourceNotFound {
         path: path.to_path_buf(),
     })?;
@@ -126,42 +134,53 @@ fn archive(path: &Path, limits: &UpdateLimits) -> Result<ResolvedSource, UpdateE
             ),
         });
     }
-    let checksum = check_sums(path)?;
-    Ok(ResolvedSource {
-        install: InstallSource::Archive(path.to_path_buf()),
-        package: path.to_path_buf(),
-        checksum,
-    })
-}
-
-fn check_sums(archive: &Path) -> Result<ChecksumStatus, UpdateError> {
-    let sums_path = archive
+    let sums = path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(SHA256SUMS_FILE_NAME);
-    if !sums_path.is_file() {
-        return Ok(ChecksumStatus::Absent);
+    let sums = sums.is_file().then_some(sums);
+    Ok(Package {
+        install: InstallSource::Archive(path.to_path_buf()),
+        path: path.to_path_buf(),
+        // More than that is refused while extracting.
+        unpacked_bytes: unpacked_bytes(path)
+            .unwrap_or(0)
+            .min(limits.extract.max_total_bytes),
+        hashed_bytes: sums.as_ref().map_or(0, |_| metadata.len()),
+        sums,
+    })
+}
+
+impl Package {
+    /// Compare an archive with the `SHA256SUMS` next to it.
+    pub fn check_sums(&self, meter: Meter<'_>) -> Result<ChecksumStatus, UpdateError> {
+        let Some(sums) = &self.sums else {
+            return Ok(match &self.install {
+                InstallSource::Directory(_) => ChecksumStatus::NotApplicable,
+                InstallSource::Archive(_) => ChecksumStatus::Absent,
+            });
+        };
+        let name = self
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| UpdateError::InvalidSource("the package name is not UTF-8".into()))?
+            .to_owned();
+        let sums = Sha256Sums::load(sums)?;
+        let expected = sums
+            .get(&name)
+            .ok_or_else(|| UpdateError::ChecksumMissing { file: name.clone() })?
+            .to_owned();
+        let (actual, _) = sha256_file_metered(&self.path, meter)?;
+        if actual != expected {
+            return Err(UpdateError::ChecksumMismatch {
+                file: name,
+                expected,
+                actual,
+            });
+        }
+        Ok(ChecksumStatus::Verified)
     }
-    let name = archive
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| UpdateError::InvalidSource("the package name is not UTF-8".into()))?
-        .to_owned();
-    let sums = Sha256Sums::load(&sums_path)?;
-    let expected = sums
-        .get(&name)
-        .ok_or_else(|| UpdateError::ChecksumMissing { file: name.clone() })?
-        .to_owned();
-    let (actual, _) = sha256_file(archive)
-        .map_err(|error| UpdateError::io(format!("cannot read `{}`", archive.display()), error))?;
-    if actual != expected {
-        return Err(UpdateError::ChecksumMismatch {
-            file: name,
-            expected,
-            actual,
-        });
-    }
-    Ok(ChecksumStatus::Verified)
 }
 
 /// The highest-versioned `aidex-<version>-<target>.<ext>` regular file in `dir`.

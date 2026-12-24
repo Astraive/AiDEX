@@ -2,7 +2,7 @@
 
 use std::{
     fs::File,
-    io::{BufReader, BufWriter},
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -68,7 +68,18 @@ pub(super) fn write(
         .map_err(|e| BundleError::io(format!("cannot sync `{}`", out.display()), e))
 }
 
-pub(super) fn extract(archive: &Path, sink: &mut Extractor) -> Result<(), BundleError> {
+/// The size of the tar file inside, from the last four bytes of the gzip file. They hold
+/// it modulo 4 GiB, but nothing is unpacked to less than its packed size.
+pub(super) fn unpacked_bytes(archive: &Path) -> Option<u64> {
+    let mut file = File::open(archive).ok()?;
+    let packed = file.metadata().ok()?.len();
+    let mut size = [0_u8; 4];
+    file.seek(SeekFrom::End(-4)).ok()?;
+    file.read_exact(&mut size).ok()?;
+    Some(packed.max(u32::from_le_bytes(size).into()))
+}
+
+pub(super) fn extract(archive: &Path, sink: &mut Extractor<'_>) -> Result<(), BundleError> {
     let file = File::open(archive)
         .map_err(|e| BundleError::io(format!("cannot open `{}`", archive.display()), e))?;
     let mut tar = Archive::new(GzDecoder::new(BufReader::new(file)));

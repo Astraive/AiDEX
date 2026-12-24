@@ -202,10 +202,8 @@ impl VaultService {
     }
 
     pub fn status(&self) -> VaultStatus {
-        let idle = self.config().idle_timeout;
         let mut session = self.session();
-        self.inner
-            .expire_if_idle(&mut session, idle, Instant::now());
+        let idle = self.inner.expire_if_idle(&mut session, Instant::now());
         let base = VaultStatus {
             state: VaultState::Missing,
             vault_id: None,
@@ -277,10 +275,9 @@ impl VaultService {
     /// Returns whether the vault is unlocked. It never unlocks and never reads the
     /// vault file, and a session already past its idle period still ends here.
     pub fn keep_alive(&self) -> bool {
-        let idle = self.config().idle_timeout;
         let mut session = self.session();
         let now = Instant::now();
-        self.inner.expire_if_idle(&mut session, idle, now);
+        self.inner.expire_if_idle(&mut session, now);
         match session.as_mut() {
             Some(current) => {
                 current.last_used = now;
@@ -489,10 +486,9 @@ impl VaultService {
         &self,
         operation: impl FnOnce(&mut UnlockedVault) -> Result<T, VaultError>,
     ) -> Result<T, VaultError> {
-        let idle = self.config().idle_timeout;
         let mut session = self.session();
         let now = Instant::now();
-        self.inner.expire_if_idle(&mut session, idle, now);
+        self.inner.expire_if_idle(&mut session, now);
         let Some(current) = session.as_mut() else {
             return Err(match Vault::open(&self.inner.dir) {
                 Ok(_) => VaultError::Locked,
@@ -549,7 +545,11 @@ impl Inner {
         Some(revoked_handles)
     }
 
-    fn expire_if_idle(&self, session: &mut Option<Session>, idle: Option<Duration>, now: Instant) {
+    /// End the session (with its lock held) when it was idle for too long; returns the
+    /// idle timeout. That is read only here, under the session's lock: one read earlier
+    /// may be over by the time the lock is free, and would end a later session.
+    fn expire_if_idle(&self, session: &mut Option<Session>, now: Instant) -> Option<Duration> {
+        let idle = lock_or_recover(&self.config).idle_timeout;
         let expired = match (session.as_ref(), idle) {
             (Some(current), Some(timeout)) => {
                 now.saturating_duration_since(current.last_used) >= timeout
@@ -559,6 +559,7 @@ impl Inner {
         if expired {
             self.end_session(session, LockReason::Idle);
         }
+        idle
     }
 }
 
@@ -579,9 +580,8 @@ fn auto_lock_loop(inner: &Weak<Inner>, notices: &LockNotices) {
                 notices.deliver();
                 return;
             };
-            let idle = lock_or_recover(&inner.config).idle_timeout;
             let mut session = inner.session();
-            inner.expire_if_idle(&mut session, idle, Instant::now());
+            let idle = inner.expire_if_idle(&mut session, Instant::now());
             idle.map_or(MAX_TICK, |timeout| (timeout / 4).clamp(MIN_TICK, MAX_TICK))
         };
         notices.deliver();
@@ -963,6 +963,23 @@ mod tests {
         service.set_idle_timeout(Some(Duration::from_millis(50)));
         assert!(!service.keep_alive());
         assert_eq!(wait_for(&notices, 2)[1].reason, LockReason::Idle);
+    }
+
+    #[test]
+    fn an_idle_timeout_that_was_replaced_ends_no_session() {
+        let (_root, service, _name, _scope, _handle) = service_with_secret();
+        let notices = observe(&service);
+        // The background check has had its first look, and comes again while the session
+        // is in use.
+        thread::sleep(Duration::from_millis(100));
+        let session = service.session();
+        service.set_idle_timeout(Some(Duration::from_millis(1)));
+        thread::sleep(MAX_TICK + Duration::from_millis(200));
+        service.set_idle_timeout(None);
+        drop(session);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(service.status().state, VaultState::Unlocked);
+        assert!(notices.lock().unwrap().is_empty());
     }
 
     #[test]

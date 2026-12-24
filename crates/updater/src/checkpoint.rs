@@ -2,7 +2,7 @@
 //!
 //! [`crate::Updater::apply_with`] and [`crate::Updater::rollback_with`] call a hook at
 //! every checkpoint. A hook that returns [`Interrupted`] makes the operation stop
-//! right there *without any cleanup* — the lock file, journal, staging directory,
+//! right there *without any cleanup* — the lock record, journal, staging directory,
 //! partially placed files, and any temporary file stay exactly as a power loss would
 //! leave them — and [`crate::Updater::recover`] must then restore a valid version.
 

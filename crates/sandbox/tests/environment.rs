@@ -160,3 +160,29 @@ fn stdin_bytes_reach_the_target_after_the_plan() {
             .contains("line-from-parent")
     );
 }
+
+#[test]
+fn a_home_of_its_own_replaces_the_scratch_home_and_stays_writable() {
+    let workspace = workspace();
+    let home = workspace.outside.join("kept");
+    std::fs::create_dir(&home).expect("home");
+    let sandbox = sandbox();
+    let request = request(sandbox.capabilities().max_level.expect("level"), &workspace);
+    let plan = sandbox
+        .negotiate(&request.clone().with_home(&home))
+        .expect("plan");
+    let script = if cfg!(windows) {
+        "echo %USERPROFILE%& echo kept> \"%USERPROFILE%\\note\""
+    } else {
+        "echo \"$HOME\"; echo kept > \"$HOME/note\""
+    };
+    let process = sandbox.spawn(&plan, shell(&plan, script)).expect("spawn");
+    assert!(finish(&process).success());
+    let stdout = process.output_so_far().stdout.text();
+    assert_eq!(stdout.trim(), plan.home_dir.to_str().unwrap(), "{stdout}");
+    assert!(home.join("note").is_file());
+    assert!(!workspace.scratch.join("home").exists());
+
+    let missing = request.with_home(workspace.outside.join("missing"));
+    assert!(sandbox.negotiate(&missing).is_err());
+}
