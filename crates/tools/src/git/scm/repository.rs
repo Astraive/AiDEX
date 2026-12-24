@@ -56,6 +56,14 @@ pub(super) fn has_message(ctx: &ToolContext) -> bool {
         .any(|name| fs::symlink_metadata(git.join(name)).is_ok())
 }
 
+/// Whether the untracked folder `path` is another repository. Git lists both alike when it
+/// does not look into folders.
+pub(super) fn is_repository(ctx: &ToolContext, path: &str) -> bool {
+    let git = ctx.root.root().join(path).join(".git");
+    fs::symlink_metadata(&git)
+        .is_ok_and(|found| found.is_file() || fs::symlink_metadata(git.join("HEAD")).is_ok())
+}
+
 /// Hooks git would run for a commit.
 pub(super) const COMMIT_HOOKS: [&str; 5] = [
     "pre-commit",

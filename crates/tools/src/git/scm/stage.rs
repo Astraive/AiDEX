@@ -52,7 +52,16 @@ pub(super) struct Changed {
     pub state: RepositoryState,
 }
 
-pub(super) fn stage_tool() -> Result<ScmTool<StageInput, Changed>, ToolError> {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Staged {
+    state: RepositoryState,
+    /// Other repositories in the folders that were staged. They were left out, because
+    /// this one could only record which commit they are at, without their files.
+    skipped_repositories: Vec<String>,
+}
+
+pub(super) fn stage_tool() -> Result<ScmTool<StageInput, Staged>, ToolError> {
     ScmTool::new(
         "scm.stage",
         "Stage files or single hunks of the working tree for the next commit.",
@@ -60,11 +69,14 @@ pub(super) fn stage_tool() -> Result<ScmTool<StageInput, Changed>, ToolError> {
         |ctx, input| plan(ctx, input, "stage"),
         |call, input| {
             let snapshot = Snapshot::expect(call, &input.expected, Untracked::Files)?;
-            match &input.hunks {
-                Some(hunks) => apply(call, hunks, false)?,
+            let skipped_repositories = match &input.hunks {
+                Some(hunks) => apply(call, hunks, false).map(|()| Vec::new())?,
                 None => stage_files(call, &input, &snapshot)?,
-            }
-            changed(call)
+            };
+            Ok(Staged {
+                state: changed(call)?.state,
+                skipped_repositories,
+            })
         },
     )
 }
@@ -158,12 +170,20 @@ fn named<'a>(
 /// Options for reading pathspecs from standard input, which has room for all of them.
 const PATHS_FROM_STDIN: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 
-fn as_stdin(paths: &[WorkspacePath]) -> Vec<u8> {
-    let specs: Vec<String> = pathspec_args(paths).into_iter().skip(1).collect();
-    specs.join("\0").into_bytes()
+fn pathspecs(paths: &[WorkspacePath]) -> Vec<String> {
+    pathspec_args(paths).into_iter().skip(1).collect()
 }
 
-fn stage_files(call: &Call<'_>, input: &StageInput, snapshot: &Snapshot) -> Result<(), ToolError> {
+fn as_stdin(pathspecs: &[String]) -> Option<Vec<u8>> {
+    Some(pathspecs.join("\0").into_bytes())
+}
+
+/// Stage what `input` names and return the repositories that were left out.
+fn stage_files(
+    call: &Call<'_>,
+    input: &StageInput,
+    snapshot: &Snapshot,
+) -> Result<Vec<String>, ToolError> {
     let entries = named(
         input,
         snapshot,
@@ -177,17 +197,48 @@ fn stage_files(call: &Call<'_>, input: &StageInput, snapshot: &Snapshot) -> Resu
             entry.path
         )));
     }
-    let (paths, _) = entry_paths(call.ctx, &input.paths)?;
+    let nested: Vec<&String> = entries
+        .iter()
+        .filter(|entry| entry.is_nested_repository())
+        .map(|entry| &entry.path)
+        .collect();
+    // One that was named, is all there is, or has a name git cannot be told to leave out.
+    let refused = nested.iter().find(|path| {
+        input.paths.contains(path)
+            || nested.len() == entries.len()
+            || path.contains(char::REPLACEMENT_CHARACTER)
+    });
+    if let Some(path) = refused {
+        return Err(ScmProblem::NestedRepository.with(format!(
+            "`{path}` is another repository, so its files cannot be committed here. Add it as a \
+             submodule or to `.gitignore`."
+        )));
+    }
     let mut args = owned(&["add", "--all"]);
+    let mut stdin = None;
+    let (paths, _) = entry_paths(call.ctx, &input.paths)?;
     if input.all {
         refuse_uncontained_submodules(call.ctx, call.plan, call.permit, &[])?;
-        return call.write(args, None);
     }
     for paths in paths.chunks(100) {
         refuse_uncontained_submodules(call.ctx, call.plan, call.permit, paths)?;
     }
-    args.extend(owned(&PATHS_FROM_STDIN));
-    call.write(args, Some(as_stdin(&paths)))
+    if !input.all || !nested.is_empty() {
+        let mut specs = if input.all {
+            vec![".".to_owned()]
+        } else {
+            pathspecs(&paths)
+        };
+        specs.extend(
+            nested
+                .iter()
+                .map(|path| format!(":(exclude,literal){path}")),
+        );
+        args.extend(owned(&PATHS_FROM_STDIN));
+        stdin = as_stdin(&specs);
+    }
+    call.write(args, stdin)?;
+    Ok(nested.into_iter().cloned().collect())
 }
 
 fn unstage_files(
@@ -224,7 +275,7 @@ fn unstage_files(
         paths.extend(entry_paths(call.ctx, names)?.0);
     }
     args.extend(owned(&PATHS_FROM_STDIN));
-    call.write(args, Some(as_stdin(&paths)))
+    call.write(args, as_stdin(&pathspecs(&paths)))
 }
 
 /// Apply the chosen hunks to the index, or take them back out of it.

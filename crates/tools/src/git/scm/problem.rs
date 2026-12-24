@@ -32,6 +32,8 @@ pub enum ScmProblem {
     IdentityUnknown,
     /// These hunks cannot be staged one by one.
     HunksNotSelectable,
+    /// The path is another repository that is no submodule of this one.
+    NestedRepository,
     RemoteNotFound,
     /// The repository's settings leave open where the remote leads.
     UnclearDestination,
@@ -61,7 +63,9 @@ impl ScmProblem {
             Self::BranchNotFound | Self::RevisionNotFound | Self::NoBase | Self::RemoteNotFound => {
                 ServiceErrorCode::NotFound
             }
-            Self::IdentityUnknown | Self::HunksNotSelectable => ServiceErrorCode::InvalidArgument,
+            Self::IdentityUnknown | Self::HunksNotSelectable | Self::NestedRepository => {
+                ServiceErrorCode::InvalidArgument
+            }
             Self::UnclearDestination | Self::SignInRequired => ServiceErrorCode::PermissionDenied,
             Self::RemoteUnreachable => ServiceErrorCode::Unavailable,
         }
@@ -83,6 +87,7 @@ impl ScmProblem {
             Self::NoBase => "no_base",
             Self::IdentityUnknown => "identity_unknown",
             Self::HunksNotSelectable => "hunks_not_selectable",
+            Self::NestedRepository => "nested_repository",
             Self::RemoteNotFound => "remote_not_found",
             Self::UnclearDestination => "unclear_destination",
             Self::DestinationChanged => "destination_changed",

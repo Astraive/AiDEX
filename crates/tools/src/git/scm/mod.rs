@@ -122,6 +122,14 @@ fn entry_path(
     Ok((path, absolute))
 }
 
+/// Whether a call can name the listed `path` (and `orig_path`): its name may be one that
+/// workspace paths leave out, or a folder that held it may lead outside by now.
+fn is_selectable(ctx: &ToolContext, path: &str, orig_path: Option<&str>) -> bool {
+    [Some(path), orig_path].into_iter().flatten().all(|path| {
+        !path.contains(char::REPLACEMENT_CHARACTER) && entry_path(ctx, "path", path).is_ok()
+    })
+}
+
 /// [`entry_path`] of every path a call names, with the facts of the call.
 fn entry_paths(
     ctx: &ToolContext,

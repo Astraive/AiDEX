@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 use super::{
     Call, Effect, MAX_OUTPUT_BYTES, Output, Page, ScmProblem, ScmTool,
     identity::{Identity, identity},
-    owned, page,
-    repository::{COMMIT_HOOKS, Operation, skipped_hooks},
+    is_selectable, owned, page,
+    repository::{COMMIT_HOOKS, Operation, is_repository, skipped_hooks},
     repository_only,
 };
 use crate::{ToolError, fs::hex};
@@ -55,11 +55,19 @@ pub(super) struct StatusEntry {
     pub worktree: String,
     /// The path is another repository inside this one.
     pub submodule: bool,
+    /// Calls can name the path. Otherwise the entry is only staged or unstaged together
+    /// with the others, or not at all when it is an untracked repository.
+    pub selectable: bool,
 }
 
 impl StatusEntry {
     pub fn is_staged(&self) -> bool {
         !matches!(self.kind, EntryState::Untracked | EntryState::Unmerged) && self.index != "."
+    }
+
+    /// Another repository that is no submodule. Its files are not part of this one.
+    pub fn is_nested_repository(&self) -> bool {
+        self.submodule && self.kind == EntryState::Untracked
     }
 
     /// Whether `path` names this entry or a folder that holds it.
@@ -107,7 +115,15 @@ impl Snapshot {
             },
         ]))?;
         refuse_cut(&output)?;
-        Ok(Self::parse(&output.bytes))
+        let mut snapshot = Self::parse(&output.bytes);
+        if matches!(untracked, Untracked::Folders) {
+            for entry in &mut snapshot.entries {
+                if entry.is_nested_repository() {
+                    entry.submodule = is_repository(call.ctx, &entry.path);
+                }
+            }
+        }
+        Ok(snapshot)
     }
 
     /// The current state, refused as stale unless it is the `expected` one.
@@ -180,7 +196,8 @@ impl Snapshot {
                     worktree: "?".into(),
                     // Git names an untracked repository like a folder even when it lists
                     // every untracked file.
-                    submodule: false,
+                    submodule: path.ends_with(b"/"),
+                    selectable: true,
                 });
                 continue;
             }
@@ -196,6 +213,7 @@ impl Snapshot {
                 index,
                 worktree,
                 submodule,
+                selectable: true,
             };
             match kind {
                 EntryState::Renamed => {
@@ -378,7 +396,12 @@ pub(super) fn status_tool() -> Result<ScmTool<StatusInput, StatusOutput>, ToolEr
                 offset,
                 total,
                 next_offset,
-            } = page(&snapshot.entries, input.offset, input.limit, Clone::clone);
+            } = page(&snapshot.entries, input.offset, input.limit, |entry| {
+                let mut entry = entry.clone();
+                entry.selectable = !entry.is_nested_repository()
+                    && is_selectable(call.ctx, &entry.path, entry.orig_path.as_deref());
+                entry
+            });
             Ok(StatusOutput {
                 state: snapshot.state,
                 upstream: snapshot.upstream,

@@ -234,3 +234,100 @@ fn a_stale_state_changes_nothing() {
     repo.git(&["switch", "-qc", "third"]);
     check(&seen);
 }
+
+#[test]
+fn another_repository_is_never_staged_as_a_file() {
+    let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
+        return;
+    };
+    let nested = |path: &str| {
+        let path = repo.path().join(path);
+        std::fs::create_dir_all(&path).unwrap();
+        common::init_repo(&path, &[("inner.txt", "1\n")]);
+    };
+    nested("lib");
+    let unstaged = json!({"kind": "unstaged"});
+    let status = repo.status();
+    let entry = find(&status["entries"], "lib");
+    assert_eq!(
+        (&entry["submodule"], &entry["selectable"]),
+        (&json!(true), &json!(false))
+    );
+    let diff = repo.ok("scm.diff", json!({ "target": unstaged }));
+    let file = find(&diff["files"], "lib");
+    assert_eq!(
+        (&file["submodule"], &file["selectable"]),
+        (&json!(true), &json!(false))
+    );
+    let before = repo.fingerprint();
+    let show = json!({"target": unstaged, "path": "lib"});
+    assert_eq!(repo.refused("scm.diff_file", show), "nested_repository");
+    for input in [json!({"paths": ["lib"]}), json!({"all": true})] {
+        assert_eq!(
+            repo.refused("scm.stage", repo.now(input)),
+            "nested_repository"
+        );
+    }
+    assert_eq!(repo.fingerprint(), before);
+
+    // With other changes around it, it is left out and named.
+    nested("folder/tool");
+    repo.write("folder/new.txt", "n\n");
+    repo.write("a.txt", "b\n");
+    let status = repo.status();
+    let folder = find(&status["entries"], "folder");
+    assert_eq!(
+        (&folder["submodule"], &folder["selectable"]),
+        (&json!(false), &json!(true))
+    );
+    let done = repo.ok("scm.stage", repo.now(json!({"paths": ["folder"]})));
+    assert_eq!(done["skipped_repositories"], json!(["folder/tool"]));
+    assert_eq!(staged_names(&repo), "folder/new.txt\n");
+    let done = repo.ok("scm.stage", repo.now(json!({"all": true})));
+    assert_eq!(done["skipped_repositories"], json!(["folder/tool", "lib"]));
+    assert_eq!(done["state"], repo.state());
+    assert_eq!(staged_names(&repo), "a.txt\nfolder/new.txt\n");
+    repo.write("a.txt", "c\n");
+    let done = repo.ok("scm.stage", repo.now(json!({"paths": ["a.txt"]})));
+    assert_eq!(done["skipped_repositories"], json!([]));
+}
+
+fn staged_names(repo: &Repo) -> String {
+    repo.git(&["diff", "--cached", "--name-only"])
+}
+
+/// Workspace paths leave out names that mean something else on Windows, and nothing is
+/// read through a folder that leads outside.
+#[cfg(unix)]
+#[test]
+fn entries_that_calls_cannot_name_are_marked() {
+    let Some(repo) = Repo::new(&[("a.txt", "a\n"), ("gone/b.txt", "b\n"), ("c.txt", "c\n")]) else {
+        return;
+    };
+    let odd = ["a:b.txt", "back\\slash.txt", "tab\t.txt", "line\nbreak.txt"];
+    for name in odd {
+        repo.write(name, "x\n");
+    }
+    repo.write("plain.txt", "x\n");
+    repo.git(&["mv", "c.txt", "c:d.txt"]);
+    std::fs::remove_dir_all(repo.path().join("gone")).unwrap();
+    let (_dir, outside) = common::outside_dir();
+    std::os::unix::fs::symlink(&outside, repo.path().join("gone")).unwrap();
+
+    let status = repo.status();
+    let diff = repo.ok("scm.diff", json!({"target": {"kind": "unstaged"}}));
+    for list in [&status["entries"], &diff["files"]] {
+        for name in odd.into_iter().chain(["gone/b.txt"]) {
+            assert_eq!(find(list, name)["selectable"], false, "{name}");
+        }
+        assert_eq!(find(list, "plain.txt")["selectable"], true);
+    }
+    assert_eq!(find(&status["entries"], "c:d.txt")["selectable"], false);
+    // Together with the others they are staged all the same.
+    repo.ok("scm.stage", repo.now(json!({"all": true})));
+    assert_eq!(repo.git(&["diff", "--name-only"]), "");
+    assert_eq!(
+        repo.git(&["ls-files", "-z"]).split_terminator('\0').count(),
+        odd.len() + 4
+    );
+}

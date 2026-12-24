@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Call, Effect, MAX_PATCH_BYTES, Page, Planned, ScmProblem, ScmTool, TextFile,
-    branches::default_base, check_commitish, contained, entry_path, entry_paths, owned, page,
-    patch::Patch, repository_only, text_change, text_diff,
+    branches::default_base, check_commitish, contained, entry_path, entry_paths, is_selectable,
+    owned, page, patch::Patch, repository_only, text_change, text_diff,
 };
 use crate::{
     ToolContext, ToolError,
@@ -75,6 +75,8 @@ pub struct FileChange {
     pub binary: bool,
     /// The path is another repository inside this one.
     pub submodule: bool,
+    /// Calls can name the path, so its patch can be shown.
+    pub selectable: bool,
     /// Only for the changes of a turn: the file was edited again since, and those edits
     /// are part of what is shown.
     #[serde(default)]
@@ -236,6 +238,7 @@ fn parse_files(raw: &[u8]) -> Vec<FileChange> {
             deletions: None,
             binary: false,
             submodule: old_mode == "160000" || new_mode == "160000",
+            selectable: true,
             edited_later: false,
         });
     }
@@ -319,6 +322,7 @@ fn untracked_change(ctx: &ToolContext, path: &str, budget: &mut u64) -> FileChan
         deletions: None,
         binary: false,
         submodule: path.ends_with('/'),
+        selectable: true,
         edited_later: false,
     };
     if !change.submodule
@@ -453,16 +457,16 @@ fn list(call: &Call<'_>, input: ListInput) -> Result<FileList, ToolError> {
     let digest = hex(&hash.finalize());
     expect_digest(input.digest.as_deref(), &digest)?;
     let mut budget = COUNTED_BYTES_PER_PAGE;
-    let page = FileList::page(
-        &files,
-        digest,
-        input.offset,
-        input.limit,
-        |file| match file {
+    let page = FileList::page(&files, digest, input.offset, input.limit, |file| {
+        let mut change = match file {
             Listed::Tracked(file) => file.clone(),
             Listed::Untracked(path) => untracked_change(call.ctx, path, &mut budget),
-        },
-    );
+        };
+        let nested = change.submodule && change.kind == ChangeKind::Untracked;
+        change.selectable =
+            !nested && is_selectable(call.ctx, &change.path, change.orig_path.as_deref());
+        change
+    });
     Ok(FileList {
         base: range.base,
         base_name: range.base_name,
@@ -720,7 +724,14 @@ pub(super) fn file_patch(
     }
     if matches!(target, DiffTarget::Unstaged {}) {
         let listed = untracked_files(call, &pathspec_args(&paths[..1]))?;
-        if listed.bytes.strip_suffix(b"\0") == Some(path.as_bytes()) {
+        let listed = listed.bytes.strip_suffix(b"\0").unwrap_or_default();
+        if listed.strip_suffix(b"/") == Some(path.as_bytes()) {
+            return Err(ScmProblem::NestedRepository.with(format!(
+                "`{path}` is another repository. Open it as a workspace of its own to see its \
+                 changes."
+            )));
+        }
+        if listed == path.as_bytes() {
             let content = untracked_content(call.ctx, path, MAX_PATCH_BYTES as u64);
             return Ok(FilePatch {
                 truncated: content.is_none(),

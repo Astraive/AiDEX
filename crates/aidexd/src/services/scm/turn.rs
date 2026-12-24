@@ -198,6 +198,7 @@ fn change(
         deletions,
         binary,
         submodule: false,
+        selectable: true,
         edited_later,
     }
 }
