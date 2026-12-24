@@ -16,6 +16,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[path = "runtimes/live.rs"]
+mod live;
 fn fixture() -> (
     tempfile::TempDir,
     tempfile::TempDir,
