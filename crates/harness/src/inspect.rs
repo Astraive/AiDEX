@@ -79,7 +79,7 @@ impl NativeEngine {
         let context = ToolContext::new(
             EntityId::new("desktop_inspection").map_err(|e| internal(&e))?,
             workspace,
-            call.clone(),
+            call,
             Arc::new(handle.root().clone()),
             Arc::new(aidex_events::NullEventSink),
         );
@@ -101,20 +101,14 @@ impl NativeEngine {
         // Desktop inspection publishes no process events.
         let launcher = Arc::new(NativeLauncher::new(
             self.broker.sandbox.clone(),
-            scratch.clone(),
+            scratch,
             plan.fingerprint(),
             aidex_sandbox::SandboxLevel::Brokered,
             Arc::clone(&context.events),
             context.scope(),
         ));
         let context = context.with_launcher(launcher);
-        let output = tools.execute(
-            &context,
-            &plan,
-            ExecutionPermit::for_plan(&plan, PermitIssuer::ReadOnly),
-        );
-        // The launcher made this for the processes of this one call.
-        let _ = std::fs::remove_dir_all(scratch.join(call.as_str()));
-        Ok(output?.content)
+        let permit = ExecutionPermit::for_plan(&plan, PermitIssuer::ReadOnly);
+        Ok(tools.execute(&context, &plan, permit)?.content)
     }
 }
