@@ -1004,6 +1004,11 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn succeeded(output: ToolOutput) {
+        assert_eq!(output.content["exit_code"], 0, "{}", output.content);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn process_scratch_is_removed_after_success_and_failure() {
         let f = fixture();
@@ -1015,8 +1020,23 @@ mod tests {
         // Read-only entries, as package caches leave them.
         let script = "test -d \"$HOME\" && mkdir -p \"$HOME/cache/pkg\" && \
                       echo kept > \"$HOME/cache/pkg/file\" && chmod -R a-w \"$HOME/cache\"";
-        let output = run(json!({"shell": true, "command": script})).unwrap();
-        assert_eq!(output.content["exit_code"], 0, "{}", output.content);
+        std::fs::write(f._workspace.path().join("fill-cache.sh"), script).unwrap();
+        let from_file = json!({"program": "sh", "args": ["fill-cache.sh"]});
+        let in_line = json!({"shell": true, "command": script});
+        // The policy confines the second one, which not every host can do.
+        assert_eq!(
+            [&from_file, &in_line].map(|command| {
+                f.decision(PermissionMode::FullAccess, "shell_exec", command.clone())
+            }),
+            [(false, false), (false, true)]
+        );
+        run(from_file).map(succeeded).unwrap();
+        assert!(leftovers(&f).is_empty());
+        if sandbox_can_contain(&f.broker.sandbox) {
+            run(in_line).map(succeeded).unwrap();
+        } else {
+            run(in_line).unwrap_err();
+        }
         assert!(leftovers(&f).is_empty());
 
         let output = run(json!({"shell": true, "command": "exit 3"})).unwrap();
