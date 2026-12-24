@@ -67,7 +67,7 @@ export function CreateWorkspacePage() {
           disabled={busy || (source === "host" ? !path.trim() : !name.trim())}
           onClick={() => void create()}
         >
-          Add workspace
+          Add project
         </Button>
       </Stack>
     </PageFrame>

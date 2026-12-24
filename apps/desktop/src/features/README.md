@@ -13,7 +13,7 @@ Live today: `launch` (drive, AiDEX Core, vault create and unlock, host and sandb
 - `diffs`: nothing yet; `checkpoints` shows what changed until AiDEX Core exposes workspace diffs and test runs.
 - `sessions`: All threads (50 per page, with a filter for snoozed, done and archived ones, search within the page, pin, and delete), and the paged stored-message view (`HistoryMessages`) that the Plan and tasks tab and conversations share.
 - `checkpoints`: the Changes tab of the panel: a conversation's checkpoints, 20 per page and newest first, re-read as the conversation's events arrive; a selected checkpoint is compared with the current file and shows its original content, and Restore (after a confirmation) is refused when the file changed since.
-- `agent-center`: AiDEX Native and the configured agent runtimes with their status and the default for new chats, and AiDEX Native's defaults (model, permission, instructions, limits); runtime settings open in Models → Providers.
+- `agent-center`: AiDEX Native and the configured agent runtimes with their status and the default for new chats, and AiDEX Native's defaults (model, permission, instructions, limits); runtime settings open in Settings → Providers.
 - `model-manager`: the shared provider and model catalog, the Providers screen (accounts, agent runtimes and their managed accounts, add wizard), local models, and model details.
 - `extensions`: live skills (search, scope filter, enable, author drive skills), MCP servers (status, start and stop, tools, secrets, logs, `.mcp.json` import), plugins (install, review, trust, enable, uninstall), and web search settings with a test search.
 - `security`: security overview, vault and secrets, sandbox and policies, the audit log, and the approval center.
