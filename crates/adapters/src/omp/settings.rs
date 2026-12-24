@@ -270,8 +270,8 @@ fn skip(mut text: &str) -> &str {
 }
 /// The entry `text` starts with, which is all on one line, and what follows.
 fn scalar(text: &str, flow: bool) -> Option<(String, &str)> {
-    if text.starts_with('\'') {
-        let (entry, rest) = text[1..].split_once('\'')?;
+    if let Some(quoted) = text.strip_prefix('\'') {
+        let (entry, rest) = quoted.split_once('\'')?;
         return (!entry.contains('\n')).then(|| (entry.to_owned(), rest));
     }
     if text.starts_with('"') {
