@@ -378,12 +378,10 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         if config.title.trim().is_empty() {
             config.title = "New conversation".into();
         }
-        view::session(
-            &s.native().store().create(config).map_err(native_error)?,
-            None,
-            None,
-            &view::MessageExtras::default(),
-        )
+        let created = s.native().store().create(config).map_err(native_error)?;
+        let workspace = created.configuration.workspace_id.as_deref();
+        super::conversation_changed(&s, &created.id, workspace);
+        view::session(&created, None, None, &view::MessageExtras::default())
     })?;
     let s = services.clone();
     router.register_passive("conversation.get", move |_, p| {
@@ -409,19 +407,23 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         let deleted = s.native().store().delete(&p.id).map_err(native_error)?;
         if deleted && let Some(detail) = detail {
             forget_conversation_snapshots(&s, &detail);
+            let workspace = detail.configuration.workspace_id.as_deref();
+            super::conversation_changed(&s, &detail.id, workspace);
         }
         to_result(&json!({"deleted":deleted}))
     })?;
     let s = services.clone();
     router.register("conversation.pin", move |_, p| {
         let p: PinParams = parse_params(p)?;
-        s.native()
+        let workspace = s
+            .native()
             .store()
             .update(&p.id, |detail| {
                 detail.pinned = p.pinned;
-                Ok(())
+                Ok(detail.configuration.workspace_id.clone())
             })
             .map_err(native_error)?;
+        super::conversation_changed(&s, &p.id, workspace.as_deref());
         to_result(
             &s.native()
                 .store()
@@ -570,6 +572,8 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
             .map_err(native_error)?;
         // Nothing continues the ended thread: its snapshots go too.
         forget_snapshots(&s, &dropped, &kept);
+        let workspace = p.configuration.workspace_id.as_deref();
+        super::conversation_changed(&s, &p.session_id, workspace);
         to_result(&p.configuration)
     })?;
     let s = services.clone();

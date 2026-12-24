@@ -54,6 +54,12 @@ pub enum EventKind {
         label: Option<String>,
     },
 
+    // --- conversation.* (scope: workspace + session) ---
+    /// What lists show of the conversation in the scope changed: read it again.
+    /// It says nothing more, because the log is not encrypted.
+    #[serde(rename = "conversation.changed")]
+    ConversationChanged {},
+
     // --- task.* ---
     #[serde(rename = "task.created")]
     TaskCreated {
@@ -525,6 +531,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "session.cancelled",
     "session.interrupted",
     "session.checkpointed",
+    "conversation.changed",
     "task.created",
     "task.started",
     "task.completed",
@@ -618,6 +625,7 @@ impl EventKind {
             Self::SessionCancelled {} => "session.cancelled",
             Self::SessionInterrupted { .. } => "session.interrupted",
             Self::SessionCheckpointed { .. } => "session.checkpointed",
+            Self::ConversationChanged {} => "conversation.changed",
             Self::TaskCreated { .. } => "task.created",
             Self::TaskStarted { .. } => "task.started",
             Self::TaskCompleted { .. } => "task.completed",

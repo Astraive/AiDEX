@@ -61,6 +61,8 @@ Results are cut to fit one message: whole entries are left out, and `truncated` 
 
 `conversation.rename`, `archive`, `unarchive`, `snooze`, `settle` and `mark_read` apply once per `command_id` (1-128 bytes, per conversation; the last 64 are remembered). Sending a command again changes nothing, even after later changes, and returns the conversation as it is now; the same id with other arguments is `conflict`. Snoozing ends a settled state, and settling ends a snooze and marks the conversation read.
 
+These changes, `conversation.create`, `fork`, `pin` and `delete`, `agent.configuration.set`, `space.add_conversation` and `space.remove_conversation` publish `conversation.changed` with the conversation in its scope, so every open window can read it again. The event says nothing else about the conversation, because the event log is not encrypted. Failing to store it does not fail the change.
+
 Runs change this state too. A new message ends a snooze and a settled state. A run that starts to wait for an approval, a run that asks a question, and a root run that fails end a snooze. These, and a root run that completes, mark the conversation unread.
 
 `conversation.search` looks for `query`, ignoring case, in titles and in user and assistant messages. It opens histories one at a time, in memory; nothing is indexed or stored. One page searches no more than 200 conversations or about 32 MiB of history, and looks at no more than 1000, counting those `archived` passes over, so a page can hold few or no matches and still have a `next_cursor`: pass it as `cursor` until it is absent. While the vault is locked the result is `{matches: [], locked: true}`.
