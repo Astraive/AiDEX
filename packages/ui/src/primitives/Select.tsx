@@ -2,6 +2,7 @@
 
 import { cn } from "cn";
 import {
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -19,6 +20,7 @@ import {
 } from "#components/ui/select";
 import { createSelectChangeEvent } from "./changeEvent";
 import { FieldShell, useFieldIds } from "./FieldShell";
+import { PopupColors } from "./popupColors";
 import { ignoreHeldKey, returnFocusTo } from "./returnFocus";
 
 export type SelectOption = { value: string; label: string; disabled?: boolean };
@@ -95,6 +97,7 @@ export function Select({
 
   // A native select with no value shows (and holds) its first enabled option.
   const fallback = options.find((option) => !option.disabled)?.value ?? options[0]?.value ?? "";
+  const colors = useContext(PopupColors);
   const [ownValue, setOwnValue] = useState(() => (defaultValue === undefined ? fallback : String(defaultValue)));
   const current = value === undefined ? ownValue : String(value);
   const valueRef = useRef(current);
@@ -175,6 +178,7 @@ export function Select({
         </SelectTrigger>
         <SelectContent
           {...named}
+          {...colors}
           finalFocus={() => returnFocusTo(triggerRef.current)}
           className="max-h-[min(var(--available-height),20rem)] w-auto max-w-[calc(100vw-2rem)] min-w-(--anchor-width) overscroll-contain p-1"
         >

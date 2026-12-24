@@ -3,7 +3,7 @@ import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import { resolveColor, type Rgba } from "../src/tokens/contrast";
-import { block, read } from "../src/tokens/stylesheets";
+import { themeDeclarations } from "../src/tokens/stylesheets";
 
 const OUT = path.join(__dirname, "..", "dist", "e2e", "gallery");
 const ORIGIN = "http://gallery.test";
@@ -75,11 +75,7 @@ export function painted(target: Locator, property: "backgroundColor" | "color" |
 
 /** What the token tests compute for a token, to compare with `painted`. */
 export function token(name: string, theme: Theme, accent?: string): Rgba {
-  const src = path.join(__dirname, "..", "src");
-  const values = new Map(block(read(path.join(src, "tokens", "tokens.css")), ":root").declarations);
-  if (theme === "light") {
-    for (const [key, value] of block(read(path.join(src, "styles.css")), 'html[data-theme="light"]').declarations) values.set(key, value);
-  }
+  const values = themeDeclarations(path.join(__dirname, "..", "src"), theme);
   if (accent) values.set("--aidex-color-accent", accent);
   return resolveColor(`var(--aidex-${name})`, values);
 }

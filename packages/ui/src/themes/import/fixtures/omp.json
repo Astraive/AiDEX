@@ -1,0 +1,49 @@
+{
+  "$schema": "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/theme-schema.json",
+  "name": "tidepool",
+  "vars": {
+    "deep": "#12211f",
+    "shell": "#e3e9e4",
+    "kelp": "#8fce9c",
+    "coral": "#ff9f8f",
+    "sand": "#e7c989",
+    "highlight": "kelp",
+    "mist": 245
+  },
+  "colors": {
+    "accent": "highlight",
+    "border": "coral",
+    "borderAccent": "highlight",
+    "borderMuted": "#2f4541",
+    "success": "kelp",
+    "error": "coral",
+    "warning": "sand",
+    "muted": "#a4b5ae",
+    "dim": "mist",
+    "text": "",
+    "thinkingText": "mist",
+    "selectedBg": "#1f3431",
+    "mdHeading": "sand",
+    "mdLink": 117,
+    "mdCode": "kelp",
+    "toolDiffAdded": "kelp",
+    "toolDiffRemoved": "coral",
+    "syntaxComment": "#9db0a8",
+    "syntaxKeyword": "#c7b4f2",
+    "syntaxFunction": "#9ccbf0",
+    "syntaxString": "kelp",
+    "syntaxNumber": "sand"
+  },
+  "export": { "pageBg": "deep", "cardBg": "#172825", "infoBg": "#1f3431" },
+  "terminal": {
+    "background": "deep",
+    "foreground": "shell",
+    "chrome": "#0e1b19",
+    "widget": "#1a2d2a",
+    "ansi": [
+      "#0e1b19", "coral", "kelp", "sand", "#9ccbf0", "#c7b4f2", "#8fd6d2", "shell",
+      "#8aa098", "#ffb8ab", "#a9dfb4", "#f3dcaa", "#b8dcf7", "#d9ccf8", "#aee5e2", "#ffffff"
+    ]
+  },
+  "symbols": { "preset": "unicode" }
+}
