@@ -376,13 +376,14 @@ fn a_switch_whose_new_version_was_damaged_meanwhile_rolls_back() {
 }
 
 /// A staging folder as a killed installer leaves it, beside entries that only
-/// look similar and are not AiDEX's to remove.
+/// look similar and are not AiDEX's to remove. No two names differ only in case,
+/// because macOS and Windows would take them for the same folder.
 fn leave_install_staging(fixture: &Fixture) {
     let staging = fixture.root().join("app").join("staging");
     for name in [
         "stage_01J9Z3N5Q7R9T1V3X5Z7B9D1F3",
         "stage_notes",
-        "stage_01j9z3n5q7r9t1v3x5z7b9d1f3",
+        "stage_01j9z3n5q7r9t1v3x5z7b9d1f4",
     ] {
         let bundle = staging.join(name).join("bundle");
         fs::create_dir_all(&bundle).unwrap();
@@ -393,7 +394,7 @@ fn leave_install_staging(fixture: &Fixture) {
 fn assert_only_unknown_entries_remain(fixture: &Fixture) {
     let mut left = fixture.staging_entries();
     left.sort();
-    assert_eq!(left, ["stage_01j9z3n5q7r9t1v3x5z7b9d1f3", "stage_notes"]);
+    assert_eq!(left, ["stage_01j9z3n5q7r9t1v3x5z7b9d1f4", "stage_notes"]);
 }
 
 #[test]
