@@ -58,11 +58,15 @@ export async function accessibilityProblems(page: Page): Promise<string[]> {
     .flatMap(({ id, impact, nodes }) => nodes.map((node) => `${impact} ${id}: ${node.html}`));
 }
 
-/** The color as the browser paints it, whatever notation the computed style has. */
-export function painted(target: Locator, property: "backgroundColor" | "color" | "borderTopColor"): Promise<Rgba> {
+/**
+ * The color as the browser paints it, whatever notation the computed style has. Of `boxShadow` it is the
+ * color of a one pixel line drawn inside the edge, transparent when there is none.
+ */
+export function painted(target: Locator, property: "backgroundColor" | "color" | "borderTopColor" | "boxShadow"): Promise<Rgba> {
   return target.evaluate((element, name) => {
     const context = new OffscreenCanvas(1, 1).getContext("2d")!;
-    context.fillStyle = getComputedStyle(element)[name];
+    const value = getComputedStyle(element)[name];
+    context.fillStyle = name === "boxShadow" ? (/([a-z]+\([^)]*\)) 0px 0px 0px 1px inset/.exec(value)?.[1] ?? "transparent") : value;
     context.fillRect(0, 0, 1, 1);
     const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
     return [red, green, blue, alpha / 255] as const;

@@ -1,9 +1,8 @@
 "use client";
 
-import { Select as BaseSelect } from "@base-ui/react/select";
+import { cn } from "cn";
 import {
   useEffect,
-  useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -11,12 +10,16 @@ import {
   type ComponentPropsWithRef,
   type HTMLAttributes,
 } from "react";
-import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "../icons/interface";
-import { cx } from "../utils/cx";
-import fieldStyles from "./field.module.css";
-import { LAYER_ATTRIBUTE, pushLayer } from "./layers";
-import styles from "./Select.module.css";
-import { createSelectChangeEvent } from "./selectEvent";
+import {
+  Select as BaseSelect,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "#components/ui/select";
+import { createSelectChangeEvent } from "./changeEvent";
+import { FieldShell, useFieldIds } from "./FieldShell";
+import { ignoreHeldKey, returnFocusTo } from "./returnFocus";
 
 export type SelectOption = { value: string; label: string; disabled?: boolean };
 
@@ -48,13 +51,22 @@ function passThrough(props: Record<string, unknown>): HTMLAttributes<HTMLButtonE
   return result as HTMLAttributes<HTMLButtonElement>;
 }
 
+const VARIANTS = {
+  field: { size: "default", className: "w-full px-(--aidex-control-pad-x)" },
+  ghost: {
+    size: "sm",
+    className:
+      "w-auto max-w-full border-transparent px-(--aidex-space-2) text-(length:--aidex-text-label) text-(--aidex-color-text-secondary) hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:bg-transparent dark:hover:bg-muted",
+  },
+} as const;
+
 /**
- * A select on Base UI Select, drawn with AiDEX tokens instead of the platform's list: arrow keys,
- * Home/End, typeahead and Enter work, the open list lines the chosen option up with the trigger, and
- * the page behind it is inert. It keeps the native select's API: `onChange` receives an event with
- * `target.value` and `target.name`, `id` names the trigger (so `<label for>` and a SettingRow
- * `controlId` reach it; a label press focuses it without opening), `ref.current.focus()` works, and
- * `name` / `required` take part in forms through a hidden input.
+ * A select drawn with AiDEX tokens instead of the platform's list: arrow keys, Home/End, typeahead and
+ * Enter work, the open list lines the chosen option up with the trigger, and a press outside only
+ * closes it. It keeps the native select's API: `onChange` receives an event with `target.value` and
+ * `target.name`, `id` names the trigger (so `<label for>` and a SettingRow `controlId` reach it; a
+ * label press focuses it without opening), `ref.current.focus()` works, and `name` / `required` take
+ * part in forms.
  */
 export function Select({
   label,
@@ -78,13 +90,8 @@ export function Select({
   "aria-label": ariaLabel,
   ...rest
 }: SelectProps) {
-  const generatedId = useId();
-  const triggerId = id ?? generatedId;
-  const labelId = `${triggerId}-label`;
-  const hintId = hint ? `${triggerId}-hint` : undefined;
+  const ids = useFieldIds(id, { hint }, describedBy);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const [portal, setPortal] = useState<HTMLDivElement | null>(null);
 
   // A native select with no value shows (and holds) its first enabled option.
   const fallback = options.find((option) => !option.disabled)?.value ?? options[0]?.value ?? "";
@@ -125,97 +132,65 @@ export function Select({
     return () => document.removeEventListener("click", onClick, true);
   }, []);
 
-  // Register the open list as a layer, so a popover it opened from leaves Escape to it.
-  useLayoutEffect(() => {
-    if (!open || !portal) return;
-    return pushLayer(portal);
-  }, [open, portal]);
-
-  const labelOf = (selected: unknown) => {
-    const match = options.find((option) => option.value === selected);
-    return (match ?? options.find((option) => option.value === fallback))?.label ?? "";
-  };
+  const shown = options.find((option) => option.value === current) ?? options.find((option) => option.value === fallback);
+  // The list takes the field's name too.
+  const named = ariaLabel ? { "aria-label": ariaLabel } : { "aria-labelledby": ids.labelId };
 
   return (
-    <div className={cx(fieldStyles.root, variant === "ghost" && styles.inline, className)}>
-      <label
-        id={labelId}
-        className={labelVisibility === "visible" ? fieldStyles.label : fieldStyles.visuallyHidden}
-        htmlFor={triggerId}
-      >
-        {label}
-      </label>
-      <BaseSelect.Root
-        id={triggerId}
+    <FieldShell
+      ids={ids}
+      label={label}
+      labelVisibility={labelVisibility}
+      hint={hint}
+      className={cn(variant === "ghost" && "w-auto min-w-0 flex-none", className)}
+    >
+      <BaseSelect
         value={current}
-        items={options}
+        items={options as SelectOption[]}
         name={name}
         form={form}
         autoComplete={autoComplete}
         required={required}
         disabled={disabled}
-        open={open}
-        onOpenChange={setOpen}
+        onOpenChange={(next) => {
+          if (!next) ignoreHeldKey();
+        }}
         onValueChange={(next) => {
-          const nextValue = next === null ? "" : String(next);
-          if (value === undefined) setOwnValue(nextValue);
-          onChange?.(createSelectChangeEvent(nextValue, name ?? ""));
-          onValueChange?.(nextValue);
+          if (next === null) return;
+          if (value === undefined) setOwnValue(next);
+          onChange?.(createSelectChangeEvent(next, name));
+          onValueChange?.(next);
         }}
       >
-        <BaseSelect.Trigger
-          ref={triggerRef}
-          id={triggerId}
-          className={cx(styles.trigger, styles[variant])}
+        <SelectTrigger
           {...passThrough(rest)}
-          aria-label={ariaLabel}
-          aria-labelledby={ariaLabel ? undefined : labelId}
-          aria-describedby={cx(describedBy, hintId) || undefined}
+          {...named}
+          ref={triggerRef}
+          id={ids.controlId}
+          size={VARIANTS[variant].size}
+          className={cn("min-w-0 cursor-pointer", VARIANTS[variant].className)}
+          aria-describedby={ids.describedBy}
         >
-          <BaseSelect.Value className={styles.value}>{labelOf}</BaseSelect.Value>
-          <BaseSelect.Icon className={styles.icon}>
-            <ChevronDownIcon />
-          </BaseSelect.Icon>
-        </BaseSelect.Trigger>
-        <BaseSelect.Portal ref={setPortal} className={styles.portal} {...{ [LAYER_ATTRIBUTE]: "" }}>
-          <BaseSelect.Positioner className={styles.positioner} sideOffset={4} collisionPadding={8}>
-            <BaseSelect.Popup className={styles.popup}>
-              <BaseSelect.ScrollUpArrow className={cx(styles.scrollArrow, styles.scrollUp)}>
-                <ChevronUpIcon />
-              </BaseSelect.ScrollUpArrow>
-              {/* The listbox takes the field's name too (the label is a native `<label>`, not Select.Label). */}
-              <BaseSelect.List
-                className={styles.list}
-                aria-label={ariaLabel}
-                aria-labelledby={ariaLabel ? undefined : labelId}
-              >
-                {options.map((option) => (
-                  <BaseSelect.Item
-                    key={option.value}
-                    value={option.value}
-                    label={option.label}
-                    disabled={option.disabled}
-                    className={styles.item}
-                  >
-                    <BaseSelect.ItemIndicator className={styles.indicator} keepMounted>
-                      <CheckIcon />
-                    </BaseSelect.ItemIndicator>
-                    <BaseSelect.ItemText className={styles.itemText}>{option.label}</BaseSelect.ItemText>
-                  </BaseSelect.Item>
-                ))}
-              </BaseSelect.List>
-              <BaseSelect.ScrollDownArrow className={cx(styles.scrollArrow, styles.scrollDown)}>
-                <ChevronDownIcon />
-              </BaseSelect.ScrollDownArrow>
-            </BaseSelect.Popup>
-          </BaseSelect.Positioner>
-        </BaseSelect.Portal>
-      </BaseSelect.Root>
-      {hint ? (
-        <p id={hintId} className={fieldStyles.hint}>
-          {hint}
-        </p>
-      ) : null}
-    </div>
+          <SelectValue className="min-w-0 *:truncate">{() => <span>{shown?.label ?? ""}</span>}</SelectValue>
+        </SelectTrigger>
+        <SelectContent
+          {...named}
+          finalFocus={() => returnFocusTo(triggerRef.current)}
+          className="max-h-[min(var(--available-height),20rem)] w-auto max-w-[calc(100vw-2rem)] min-w-(--anchor-width) overscroll-contain p-1"
+        >
+          {options.map((option) => (
+            <SelectItem
+              key={option.value}
+              value={option.value}
+              label={option.label}
+              disabled={option.disabled}
+              className="cursor-pointer"
+            >
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </BaseSelect>
+    </FieldShell>
   );
 }

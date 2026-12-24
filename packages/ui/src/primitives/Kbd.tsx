@@ -1,9 +1,9 @@
+import { Kbd as BaseKbd } from "#components/ui/kbd";
 import type { ComponentPropsWithRef } from "react";
-import { cx } from "../utils/cx";
-import styles from "./Kbd.module.css";
 
 export type KbdProps = ComponentPropsWithRef<"kbd">;
 
-export function Kbd({ className, ...props }: KbdProps) {
-  return <kbd className={cx(styles.kbd, className)} {...props} />;
+/** A key or shortcut. Hidden when keyboard hints are off. */
+export function Kbd(props: KbdProps) {
+  return <BaseKbd {...props} />;
 }

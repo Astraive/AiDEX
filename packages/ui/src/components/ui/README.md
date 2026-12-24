@@ -19,6 +19,8 @@ CLI 4.24.1). They are source code to build on, not a dependency.
 - Filled accent controls turn lighter on hover (`bg-primary-hover`) instead of see-through, which kept
   too little contrast on dark surfaces.
 - Tinted destructive surfaces use the same 10% fill (15% on hover) in both themes for the same reason.
+- `button.tsx` reports an error that a press handler throws, or that its promise rejects with, to the page.
+  UI SDK keeps it in the button's state, where nobody would see it.
 - `highlighter.tsx` knows more languages, uses the GitHub themes whose colors all reach 4.5:1, and looks
   names up with `Object.hasOwn`. It stays on the JavaScript regular expression engine: the Oniguruma engine needs
   WebAssembly, which the app's content security policy blocks.

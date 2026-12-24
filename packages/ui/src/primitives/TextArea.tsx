@@ -1,60 +1,44 @@
-import { useId, type ComponentPropsWithRef } from "react";
-import { cx } from "../utils/cx";
-import fieldStyles from "./field.module.css";
-import styles from "./TextArea.module.css";
+import { cn } from "cn";
+import type { ComponentPropsWithRef } from "react";
+import { Textarea } from "#components/ui/textarea";
+import { FieldShell, useFieldIds, type FieldText } from "./FieldShell";
 
-export type TextAreaProps = ComponentPropsWithRef<"textarea"> & {
-  label: string;
-  labelVisibility?: "visible" | "hidden";
-  hint?: string;
-  error?: string;
-  /** Monospace text, for prompts, configuration, and skill definitions. */
-  monospace?: boolean;
-  /** Applied to the outer wrapper, not the textarea. */
-  className?: string;
-};
+export type TextAreaProps = ComponentPropsWithRef<"textarea"> &
+  FieldText & {
+    /** Monospace text, for prompts, configuration, and skill definitions. */
+    monospace?: boolean;
+    /** Applied to the outer wrapper, not the textarea. */
+    className?: string;
+  };
 
 /** Multi-line text field with label, hint, and error, styled to the field system. */
 export function TextArea({
   label,
-  labelVisibility = "visible",
+  labelVisibility,
   hint,
   error,
   monospace = false,
   className,
   id,
   rows = 5,
+  "aria-describedby": describedBy,
   ...textareaProps
 }: TextAreaProps) {
-  const generatedId = useId();
-  const textareaId = id ?? generatedId;
-  const hintId = `${textareaId}-hint`;
-  const errorId = `${textareaId}-error`;
-  const describedBy = [hint ? hintId : undefined, error ? errorId : undefined].filter(Boolean).join(" ") || undefined;
-
+  const ids = useFieldIds(id, { hint, error }, describedBy);
   return (
-    <div className={cx(fieldStyles.root, className)}>
-      <label className={labelVisibility === "visible" ? fieldStyles.label : fieldStyles.visuallyHidden} htmlFor={textareaId}>
-        {label}
-      </label>
-      <textarea
+    <FieldShell ids={ids} label={label} labelVisibility={labelVisibility} hint={hint} error={error} className={className}>
+      <Textarea
         {...textareaProps}
-        id={textareaId}
+        id={ids.controlId}
         rows={rows}
-        className={cx(styles.textarea, monospace && styles.monospace, error && styles.invalid)}
+        // `rows` sets the height and the user drags it from there; upstream sizes to the content instead.
+        className={cn(
+          "field-sizing-fixed resize-y px-(--aidex-control-pad-x) text-sm",
+          monospace && "font-mono text-(length:--aidex-text-label) leading-[1.54]",
+        )}
         aria-invalid={error ? true : textareaProps["aria-invalid"]}
-        aria-describedby={describedBy}
+        aria-describedby={ids.describedBy}
       />
-      {hint ? (
-        <p id={hintId} className={fieldStyles.hint}>
-          {hint}
-        </p>
-      ) : null}
-      {error ? (
-        <p id={errorId} role="alert" className={fieldStyles.error}>
-          {error}
-        </p>
-      ) : null}
-    </div>
+    </FieldShell>
   );
 }

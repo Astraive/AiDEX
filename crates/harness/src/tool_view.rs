@@ -39,6 +39,19 @@ struct DiffStats {
 /// Per-file fields a model may read: no unified text, no digests.
 const FILE_STATS: [&str; 5] = ["path", "kind", "additions", "deletions", "binary"];
 
+/// Whether `content` is already what a model reads of a `ToolOutput`
+/// envelope with an applied diff.
+pub(crate) fn is_model_view(content: &str) -> bool {
+    matches!(
+        serde_json::from_str::<Value>(content),
+        Ok(Value::Object(view))
+            if view.len() == ENVELOPE.len()
+                && ENVELOPE
+                    .iter()
+                    .all(|k| view.contains_key(if *k == "diff" { "diff_stats" } else { *k }))
+    )
+}
+
 /// `content` as a model reads it: a `ToolOutput` envelope with an applied
 /// diff gets `diff_stats` in its place. `None` for anything else, which the
 /// model reads unchanged.

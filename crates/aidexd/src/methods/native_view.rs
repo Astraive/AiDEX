@@ -164,6 +164,47 @@ pub struct PageParams {
     #[serde(default)]
     pub limit: Option<usize>,
 }
+/// Params of `conversation.list`. Every filter is optional; a conversation
+/// must pass all that are given.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListParams {
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub archived: Option<bool>,
+    /// Whether a snooze is still running.
+    #[serde(default)]
+    pub snoozed: Option<bool>,
+    #[serde(default)]
+    pub settled: Option<bool>,
+    #[serde(default)]
+    pub unread: Option<bool>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+}
+impl ListParams {
+    pub fn filtered(&self) -> bool {
+        self.archived.is_some()
+            || self.snoozed.is_some()
+            || self.settled.is_some()
+            || self.unread.is_some()
+            || self.workspace_id.is_some()
+    }
+    pub fn keeps(&self, s: &aidex_native_sessions::SessionSummary, now: u64) -> bool {
+        let is = |wanted: Option<bool>, value: bool| wanted.is_none_or(|w| w == value);
+        is(self.archived, s.archived_at.is_some())
+            && is(self.snoozed, s.snoozed_until.is_some_and(|t| t > now))
+            && is(self.settled, s.settled_at.is_some())
+            && is(self.unread, s.unread == Some(true))
+            && self
+                .workspace_id
+                .as_ref()
+                .is_none_or(|w| s.workspace_id.as_ref() == Some(w))
+    }
+}
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryParams {

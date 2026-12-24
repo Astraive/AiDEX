@@ -86,6 +86,10 @@ fn full() -> SessionMeta {
             input_tokens: Some(10),
             ..Default::default()
         }),
+        commands: vec![aidex_native_sessions::MetaCommand {
+            id: "command".into(),
+            fingerprint: "arguments".into(),
+        }],
         unknown: Default::default(),
     }
 }
