@@ -85,6 +85,9 @@ if driver=='omp':
     for frame in recorded:
         if frame['type']=='response': break
         send(frame)
+    if scenario.startswith('live'):
+        import omp_live
+        omp_live.serve({'send':send,'flag':flag,'workspace':workspace,'save':save,'scenario':scenario,'session':conversation['id']})
     while True:
         r=command(); kind=r.get('type')
         if kind=='get_state':
