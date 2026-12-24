@@ -107,7 +107,7 @@ for (const { width, height, theme } of looks)
       await button(page, "Install").click();
       await expect(title(page)).toHaveText("AiDEX 0.2.0 is installed");
       await button(page, "Install somewhere else").click();
-      await expect(page.getByText("AiDEX 0.2.0 is installed on")).toBeVisible();
+      await expect(page.getByText("AiDEX 0.2.0 is installed in")).toBeVisible();
     });
 
     test("an upgrade says which version stays as the way back", async ({ page, open }) => {

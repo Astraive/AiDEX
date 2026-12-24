@@ -31,6 +31,6 @@ export function InstallStep({ mode, run, inspection, launch, titleRef }: Install
       );
     case "cancelled":
     case "failed":
-      return <Stopped run={run} inspection={inspection} titleRef={titleRef} />;
+      return <Stopped mode={mode} run={run} inspection={inspection} titleRef={titleRef} />;
   }
 }

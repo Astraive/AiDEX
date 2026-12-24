@@ -23,7 +23,7 @@ function whatHappens({ action, package: details, target }: InstallPlan): string 
     case "upgrade":
       return `Upgrade from ${from} to ${details?.version}. ${from} stays as the way back.`;
     case "up_to_date":
-      return `${details?.version} is there already. Setup checks every file and replaces damaged ones.`;
+      return `Check AiDEX ${details?.version} and replace damaged files`;
     case null:
       return "Nothing until the problem above is solved";
     default:

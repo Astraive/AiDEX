@@ -1,10 +1,11 @@
 import { Notice } from "@aidex/ui/components";
 import type { TargetInspection } from "@aidex/client/dto/installer";
+import { placeName, targetState, type InstallMode } from "../lib/target";
 import { ErrorNotice } from "./ErrorNotice";
 
 /** What a person has to know about the chosen place before AiDEX is installed there. */
-export function TargetNotices({ target }: { target: TargetInspection }) {
-  const { root, eligible, ineligible_reason, health, health_error, installation } = target;
+export function TargetNotices({ mode, target }: { mode: InstallMode; target: TargetInspection }) {
+  const { eligible, ineligible_reason, health, health_error, installation } = target;
   if (!eligible)
     return (
       <Notice tone="danger" variant="banner" role="alert">
@@ -16,12 +17,12 @@ export function TargetNotices({ target }: { target: TargetInspection }) {
     <>
       {installation?.unfinished ? (
         <Notice tone="warning" variant="banner">
-          An earlier installation on {root} did not finish.
+          An earlier installation {placeName(mode, target)} did not finish.
           {installation.version ? ` AiDEX ${installation.version} still works.` : ""} Install again to put it in order.
         </Notice>
       ) : installation?.version ? (
         <Notice tone="success" variant="banner">
-          AiDEX {installation.version} is installed on {root}. An upgrade keeps your data.
+          {targetState(mode, target)} An upgrade keeps your data.
         </Notice>
       ) : null}
       {installation?.running ? (
