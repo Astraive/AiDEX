@@ -52,8 +52,15 @@ request, or part of a call it names) and replaces the one before it, so a client
 that missed some is right again with the next one.
 
 External runtimes report live details to the daemon as `RuntimeEvent`s
-(`crates/native-sessions/README.md`). None of the runtime adapters reports one
-yet, and nothing emits `run.interrupted` yet.
+(`crates/native-sessions/README.md`). OMP reports `agent.queue` and
+`agent.notice` so far, and no other adapter reports any.
+
+`run.interrupted` is sent when a run stops while the daemon runs: its runtime
+cannot go on with the saved conversation, or the runtime's process ended while the
+run waited for an approval. When nothing of a turn happened, what was saved for it
+is taken back before the event is sent. Runs that were active when the vault
+locked or the daemon ended are `interrupted` from the next unlock on, without an
+event: read the conversation again after an unlock.
 
 ## Filters
 
@@ -102,7 +109,8 @@ durable unless marked *ephemeral* or *live detail*.
 Every `tool.*` and `approval.*` event may also have `stored_call_id: text`: the id
 of the tool call in the conversation's stored messages (`ToolCall.id`), chosen by
 the provider or runtime. It is left out when the emitter does not know it or the
-call has none. `call_id` joins the events of one call either way.
+call has none, as for the tools of an external runtime, whose calls are not stored.
+`call_id` joins the events of one call either way.
 
 `token usage` is `{input_tokens, output_tokens, cache_read_tokens,
 cache_write_tokens, cost_micro_usd, context_tokens, context_window}`, each a `u64`

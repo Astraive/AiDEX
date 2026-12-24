@@ -149,6 +149,7 @@ tables all fail. The test reads the first cell of the rows below a
 | [inference.md](inference.md) | `inference.*` | Models that run on this computer |
 | [web.md](web.md) | `web.*` | Web search and fetch |
 | [runtime.md](runtime.md) | `runtime.*` | External agent runtimes and their accounts |
+| [runtime-session.md](runtime-session.md) | `runtime.session.*` | Steering, interrupting and answering a runtime while it works |
 | [conversation.md](conversation.md) | `conversation.*`, `message.*`, `agent.*`, `run.*`, `approval.*`, `history.*`, `checkpoint.*`, `execution.*` | Conversations and the runs in them |
 | [spaces.md](spaces.md) | `space.*` | Groups of conversations with shared instructions and defaults |
 | [attachments.md](attachments.md) | `attachment.*` | Files sent with a message |
