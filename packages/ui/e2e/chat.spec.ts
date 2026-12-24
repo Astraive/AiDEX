@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { accentPresets } from "../src/themes/accents";
+import { settledColors } from "./colors";
 import { LONG_CODE, LONG_LINE } from "./gallery/chat/script";
 import { accessibilityProblems, expect, pick, test, type Theme } from "./gallery";
 
@@ -322,18 +323,20 @@ test("a change that a diff view would not show whole is text, and a file without
 });
 
 test("no theme changes how an approval looks", async ({ gallery: page }) => {
-  const first = section(page, "Approvals").locator('[data-slot="approval-card"]').nth(1);
-  await expect(first.locator("[data-line]").first()).toBeVisible();
-  const look = () =>
-    first.evaluate((element) => {
-      // The diff draws its lines in a shadow root.
-      const parts = (root: Element | ShadowRoot): Element[] =>
-        [...root.querySelectorAll("*")].flatMap((part) => (part.shadowRoot ? [part, ...parts(part.shadowRoot)] : [part]));
-      return [element, ...parts(element)].map((part) => {
-        const { color, backgroundColor, borderTopColor } = getComputedStyle(part);
-        return [part.tagName, color, backgroundColor, borderTopColor].join(" ");
-      });
-    });
+  const approvals = section(page, "Approvals");
+  const open = approvals.locator('[data-slot="approval-card"]').nth(1);
+  await expect(open.locator("[data-line]").first()).toBeVisible();
+  // An answered request keeps them too, closed or with its details open.
+  const answered = approvals.locator('[data-aidex-colors]:not([data-slot="approval-card"])');
+  await expect(answered).toHaveCount(3);
+  const denied = answered.filter({ hasText: "Denied" });
+  await denied.getByRole("button", { name: "Change 1 file" }).click();
+  await expect(denied.locator("[data-line]").first()).toBeVisible();
+  const look = async () => ({
+    open: await settledColors(open),
+    approved: await settledColors(answered.filter({ hasText: "Approved" })),
+    denied: await settledColors(denied),
+  });
   for (const theme of THEMES) {
     await pick(page, themeName(theme));
     await pick(page, accentPresets[0].label);
@@ -350,7 +353,7 @@ test("no theme changes how an approval looks", async ({ gallery: page }) => {
     });
     await expect(page.locator("body")).toHaveCSS("color", "rgb(1, 2, 3)");
     const after = await look();
-    expect(after.some((part) => part.startsWith("SPAN"))).toBe(true);
+    expect(after.open.some((part) => part.startsWith("SPAN"))).toBe(true);
     expect(after, theme).toEqual(before);
     await page.evaluate(() => document.documentElement.removeAttribute("style"));
     await pick(page, accentPresets[1].label);

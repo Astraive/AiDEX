@@ -31,7 +31,9 @@ export function blocks(css: string): Block[] {
     for (const decl of match[2].matchAll(/(--aidex-[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
       declarations.push([decl[1], decl[2].trim().replace(/\s+/g, " ")]);
     }
-    result.push({ selector: match[1].trim().replace(/\s+/g, " "), body: match[2], declarations });
+    // A statement such as `@import "…";` may stand before the selector.
+    const selector = match[1].slice(match[1].lastIndexOf(";") + 1).trim().replace(/\s+/g, " ");
+    result.push({ selector, body: match[2], declarations });
   }
   return result;
 }
@@ -40,6 +42,20 @@ export function block(css: string, selector: string): Block {
   const found = blocks(css).find((b) => b.selector === selector);
   if (!found) throw new Error(`missing block ${selector}`);
   return found;
+}
+
+/** The declarations of every block that applies to `selector` by itself or in a list, in order. */
+export function declarationsOf(css: string, selector: string): Block["declarations"] {
+  const found = blocks(css).filter((b) => b.selector.split(/,\s*/).includes(selector));
+  if (found.length === 0) throw new Error(`missing block ${selector}`);
+  return found.flatMap((b) => b.declarations);
+}
+
+/** The declarations of a built-in theme: `:root` of tokens.css, and what the light theme changes. */
+export function themeDeclarations(src: string, theme: "dark" | "light"): Map<string, string> {
+  const root = declarationsOf(read(join(src, "tokens", "tokens.css")), ":root");
+  const light = theme === "light" ? declarationsOf(read(join(src, "styles.css")), 'html[data-theme="light"]') : [];
+  return new Map([...root, ...light]);
 }
 
 /** Every `.css`, `.ts` and `.tsx` file under `dir`. */

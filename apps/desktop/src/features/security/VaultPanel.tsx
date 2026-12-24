@@ -12,6 +12,7 @@ import {
 } from "@aidex/ui/components";
 import { BotIcon, CloudIcon, LockIcon, LockOpenIcon, PencilIcon, PlugIcon, TrashIcon } from "@aidex/ui/icons";
 import { Button, Card, IconBadge, IconButton, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
+import { builtInColors } from "@aidex/ui/themes";
 import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
 import type { SecretMeta, VaultState } from "@aidex/client/dto/vault";
@@ -169,7 +170,7 @@ export function VaultPanel({ status }: Props) {
         </Notice>
       ) : null}
 
-      <Card padding="md">
+      <Card padding="md" {...builtInColors}>
         <Stack gap={4}>
           <MediaItem
             media={<IconBadge tone="accent" icon={unlocked ? <LockOpenIcon /> : <LockIcon />} />}
@@ -232,21 +233,23 @@ export function VaultPanel({ status }: Props) {
                 meta={list ? `${rows.length} stored` : undefined}
               />
               {secrets.error ? <Notice tone="danger">Cannot list secrets: {secrets.error.message}</Notice> : null}
-              <DataTable
-                ref={tableRef}
-                caption="Vault secrets"
-                hideCaption
-                columns={columns}
-                rows={rows}
-                rowKey={(row) => row.secret_ref.secret_id}
-                emptyText={
-                  secrets.error
-                    ? "Secrets are unavailable."
-                    : secrets.loading || !secrets.data
-                      ? "Reading the vault…"
-                      : "No secrets stored yet."
-                }
-              />
+              <Card padding="md" {...builtInColors}>
+                <DataTable
+                  ref={tableRef}
+                  caption="Vault secrets"
+                  hideCaption
+                  columns={columns}
+                  rows={rows}
+                  rowKey={(row) => row.secret_ref.secret_id}
+                  emptyText={
+                    secrets.error
+                      ? "Secrets are unavailable."
+                      : secrets.loading || !secrets.data
+                        ? "Reading the vault…"
+                        : "No secrets stored yet."
+                  }
+                />
+              </Card>
               <Text tone="secondary">
                 Only names, kinds, times, and consumers are shown; values never leave the vault. Agents receive handles, not
                 values, and only the exact consumers listed can resolve them.
@@ -257,7 +260,7 @@ export function VaultPanel({ status }: Props) {
           <section>
             <Stack gap={4}>
               <SectionHeader title="Add a secret" />
-              <Card padding="md">
+              <Card padding="md" {...builtInColors}>
                 <AddSecretForm
                   existingNames={rows.map((row) => row.name)}
                   managed={managed}
@@ -273,7 +276,7 @@ export function VaultPanel({ status }: Props) {
           <section>
             <Stack gap={4}>
               <SectionHeader title="Change passphrase" />
-              <Card padding="md">
+              <Card padding="md" {...builtInColors}>
                 <PassphraseForm unlockedByRecoveryKey={vault?.unlocked_by === "recovery_key"} onChanged={status.refresh} />
               </Card>
             </Stack>
@@ -299,6 +302,7 @@ export function VaultPanel({ status }: Props) {
       </section>
 
       <Dialog
+        builtInColors
         open={replacing !== undefined}
         size="lg"
         title={replacing ? `Replace ${replacing.name}` : "Replace secret"}
@@ -323,6 +327,7 @@ export function VaultPanel({ status }: Props) {
       </Dialog>
 
       <Dialog
+        builtInColors
         open={deleting !== undefined}
         title={deleting ? `Delete ${deleting.name}?` : "Delete secret?"}
         description="The value is erased and every handle issued for it is revoked. Anything configured to use it will need a new secret."

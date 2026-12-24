@@ -5,6 +5,7 @@ import { Controls } from "./Controls";
 import { Current } from "./Current";
 import { Data } from "./Data";
 import { Overlays, Shell } from "./Overlays";
+import { Pinned } from "./Pinned";
 import { Settings } from "./Settings";
 import { Vendored } from "./Vendored";
 
@@ -36,6 +37,7 @@ createRoot(document.getElementById("root")!, {
             <Vendored />
           </Grid>
           <Data />
+          <Pinned />
         </>
       )}
     </Stack>

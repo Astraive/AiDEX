@@ -10,7 +10,9 @@
 /* Dark is the default theme, so only an explicit light theme turns it off. */
 @custom-variant dark (&:is(html:not([data-theme="light"]) *));
 
-:root {
+/* Declared again on surfaces that keep the built-in colors (../tokens/tokens.css), where the tokens differ. */
+:root,
+[data-aidex-colors="built-in"] {
   --background: var(--aidex-color-bg);
   --foreground: var(--aidex-color-text);
   --card: var(--aidex-color-surface);
