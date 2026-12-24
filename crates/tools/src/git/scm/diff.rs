@@ -192,6 +192,11 @@ fn diff_args(output: &[&str], ignore_whitespace: bool, range: &Range) -> Vec<Str
     if ignore_whitespace {
         args.push("--ignore-all-space".to_owned());
     }
+    if !range.args.is_empty() {
+        // A commit has the new commit of a submodule even where the repository's settings
+        // ignore the submodule.
+        args.push("--ignore-submodules=dirty".to_owned());
+    }
     if range.args.first().is_some_and(|arg| arg == "--cached") {
         args.extend(range.args.iter().cloned());
         args.push("--end-of-options".to_owned());
