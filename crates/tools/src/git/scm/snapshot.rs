@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Call, Effect, MAX_OUTPUT_BYTES, Page, ScmProblem, ScmTool,
+    Call, Effect, MAX_OUTPUT_BYTES, Output, Page, ScmProblem, ScmTool,
     identity::{Identity, identity},
     owned, page,
     repository::{COMMIT_HOOKS, Operation, skipped_hooks},
@@ -106,13 +106,7 @@ impl Snapshot {
                 Untracked::Files => "--untracked-files=all",
             },
         ]))?;
-        if output.truncated {
-            return Err(ToolError::TooLarge {
-                what: "the list of changed files".into(),
-                size: output.bytes.len() as u64,
-                limit: MAX_OUTPUT_BYTES as u64,
-            });
-        }
+        refuse_cut(&output)?;
         Ok(Self::parse(&output.bytes))
     }
 
@@ -261,9 +255,54 @@ impl Snapshot {
     }
 }
 
+/// What is staged can only be compared when all of it was read.
+fn refuse_cut(output: &Output) -> Result<(), ToolError> {
+    if output.truncated {
+        return Err(ToolError::TooLarge {
+            what: "the list of changed files".into(),
+            size: output.bytes.len() as u64,
+            limit: MAX_OUTPUT_BYTES as u64,
+        });
+    }
+    Ok(())
+}
+
 fn lossy_path(path: &[u8]) -> String {
     let path = path.strip_suffix(b"/").unwrap_or(path);
     String::from_utf8_lossy(path).into_owned()
+}
+
+/// The digest the state has when `tree` is what would be committed on top of `head`. The
+/// arguments are ids of this repository; `base` is the tree or commit to compare with.
+pub(super) fn tree_digest(
+    call: &Call<'_>,
+    head: Option<&str>,
+    base: &str,
+    tree: &str,
+) -> Result<String, ToolError> {
+    let output = call.read(owned(&[
+        "diff-tree",
+        "-r",
+        "--raw",
+        "-z",
+        "--no-abbrev",
+        "--no-renames",
+        "--ignore-submodules=none",
+        base,
+        tree,
+    ]))?;
+    refuse_cut(&output)?;
+    let mut staged = BTreeMap::new();
+    let mut fields = output.bytes.split(|byte| *byte == 0);
+    while let (Some(record), Some(path)) = (fields.next(), fields.next()) {
+        // `:100644 100755 <old id> <new id> M`
+        let record = String::from_utf8_lossy(record);
+        let parts: Vec<&str> = record.split(' ').collect();
+        if let [_, mode, _, oid, _] = parts[..] {
+            staged.insert(path.to_vec(), format!("{mode} {oid}"));
+        }
+    }
+    Ok(digest(head, &staged))
 }
 
 /// What is staged follows from the commit and the entries that differ from it.

@@ -6,11 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Call, Effect, RepositoryState, ScmProblem, ScmTool,
+    diff::empty_tree,
     identity::{Identity, identity},
-    owned,
-    repository::{COMMIT_HOOKS, Operation, skipped_hooks},
+    label, owned,
+    repository::{COMMIT_HOOKS, Operation, has_message, skipped_hooks},
     repository_only,
-    snapshot::{Snapshot, StatusEntry, Untracked},
+    snapshot::{Snapshot, StatusEntry, Untracked, tree_digest},
 };
 use crate::{InputError, ToolError};
 
@@ -120,22 +121,122 @@ fn commit(call: &Call<'_>, input: CommitInput) -> Result<CommitOutput, ToolError
             ("GIT_COMMITTER_EMAIL", author.email.trim()),
         ]
     });
+    let found = &snapshot.state;
+    let oid = if operation.is_some() || has_message(call.ctx) {
+        finish(call, input.message, &env)?
+    } else {
+        commit_state(call, found, &input.message, &env)?
+    };
+    Ok(CommitOutput {
+        oid,
+        state: Snapshot::read(call, Untracked::None)?.state,
+        skipped_hooks: skipped_hooks(call.ctx, &COMMIT_HOOKS),
+    })
+}
+
+/// Commit the staged changes of `state` and no others, on top of its commit. Another
+/// program can stage, commit, or switch while this runs: what it staged stays staged, and
+/// a branch it moved is left alone.
+fn commit_state(
+    call: &Call<'_>,
+    state: &RepositoryState,
+    message: &str,
+    env: &[(&str, &str)],
+) -> Result<String, ToolError> {
+    let stale = || {
+        ScmProblem::Stale
+            .with("The repository changed just now. Nothing was done; look again first.")
+    };
+    let head = state.head.as_deref();
+    // From here on, the index does not matter any more.
+    let tree = call.write_as(owned(&["write-tree"]), None, &[])?;
+    let base = match head {
+        Some(head) => head.to_owned(),
+        None => empty_tree(call)?,
+    };
+    if tree_digest(call, head, &base, &tree)? != state.index_digest {
+        return Err(stale());
+    }
+    // Signing would run `gpg.program`, which has no keys in the sandbox.
+    let mut args = owned(&["commit-tree", "--no-gpg-sign", "-F", "-"]);
+    args.extend(head.into_iter().flat_map(|head| owned(&["-p", head])));
+    args.push(tree);
+    let message = tidy(message);
+    let subject = label(message.lines().next().unwrap_or_default());
+    let oid = call.write_as(args, Some(message.into_bytes()), env)?;
+
+    let mut args = owned(&["update-ref", "--no-deref", "-m"]);
+    args.push(match head {
+        Some(_) => format!("commit: {subject}"),
+        None => format!("commit (initial): {subject}"),
+    });
+    args.push(match &state.branch {
+        Some(branch) => format!("refs/heads/{branch}"),
+        None => "HEAD".to_owned(),
+    });
+    // Git moves the branch only if it is still where it was; zeros mean that it is new.
+    let old = head.map_or_else(|| "0".repeat(oid.len()), str::to_owned);
+    args.extend([oid.clone(), old]);
+    call.write(args, None).map_err(|error| match error {
+        ToolError::ProcessFailed { stderr, .. }
+            if ["but expected", "already exists", "unable to resolve"]
+                .iter()
+                .any(|phrase| stderr.contains(phrase)) =>
+        {
+            stale()
+        }
+        other => other,
+    })?;
+    Ok(oid)
+}
+
+/// Commit what is staged as the end of a merge or similar, which git keeps notes about:
+/// further parents, the author of a picked commit.
+fn finish(call: &Call<'_>, message: String, env: &[(&str, &str)]) -> Result<String, ToolError> {
     let args = owned(&[
         "commit",
         "--quiet",
         "--no-verify",
-        // Signing would run `gpg.program`, which has no keys in the sandbox.
         "--no-gpg-sign",
         "--no-edit",
         "--no-status",
         "--cleanup=whitespace",
         "--file=-",
     ]);
-    call.write_as(args, Some(input.message.into_bytes()), &env)?;
-    let state = Snapshot::read(call, Untracked::None)?.state;
-    Ok(CommitOutput {
-        oid: state.head.clone().unwrap_or_default(),
-        state,
-        skipped_hooks: skipped_hooks(call.ctx, &COMMIT_HOOKS),
-    })
+    call.write_as(args, Some(message.into_bytes()), env)?;
+    Ok(call.commit_id("HEAD")?.unwrap_or_default())
+}
+
+/// `message` without spaces at the ends of lines, blank lines around it, and more than one
+/// blank line in a row, as `git commit --cleanup=whitespace` has it.
+fn tidy(message: &str) -> String {
+    let mut tidy = String::with_capacity(message.len() + 1);
+    let mut blank = false;
+    for line in message.lines().map(|line| line.trim_ascii_end()) {
+        if line.is_empty() {
+            blank = !tidy.is_empty();
+            continue;
+        }
+        if blank {
+            tidy.push('\n');
+            blank = false;
+        }
+        tidy.push_str(line);
+        tidy.push('\n');
+    }
+    tidy
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tidy;
+
+    #[test]
+    fn messages_are_tidied_like_git_does() {
+        assert_eq!(
+            tidy("\n \nsubject  \r\n\n\n\nbody\t\n# kept\n\n"),
+            "subject\n\nbody\n# kept\n"
+        );
+        assert_eq!(tidy("one"), "one\n");
+    }
 }

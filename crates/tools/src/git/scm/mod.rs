@@ -325,17 +325,21 @@ impl Call<'_> {
 
     /// Run a git that changes the index, refs, or working tree.
     fn write(&self, args: Vec<String>, stdin: Option<Vec<u8>>) -> Result<(), ToolError> {
-        self.write_as(args, stdin, &[])
+        self.write_as(args, stdin, &[]).map(|_| ())
     }
 
+    /// [`write`](Self::write) with further environment variables, and the line it prints.
     fn write_as(
         &self,
         args: Vec<String>,
         stdin: Option<Vec<u8>>,
         env: &[(&str, &str)],
-    ) -> Result<(), ToolError> {
+    ) -> Result<String, ToolError> {
         let options = Self::options(true);
-        run_with_env(self.ctx, self.plan, self.permit, args, options, stdin, env).map(|_| ())
+        let outcome = run_with_env(self.ctx, self.plan, self.permit, args, options, stdin, env)?;
+        Ok(String::from_utf8_lossy(&outcome.output.stdout.bytes)
+            .trim()
+            .to_owned())
     }
 
     /// The commit `rev` names, or `None` when nothing does. `rev` is a full ref name, an

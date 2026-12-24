@@ -47,6 +47,15 @@ impl Operation {
     }
 }
 
+/// Whether git has a message ready for the next commit, from a squashed merge or a change
+/// that was picked without committing it. `git commit` clears it away.
+pub(super) fn has_message(ctx: &ToolContext) -> bool {
+    let git = ctx.root.root().join(".git");
+    ["MERGE_MSG", "SQUASH_MSG"]
+        .iter()
+        .any(|name| fs::symlink_metadata(git.join(name)).is_ok())
+}
+
 /// Hooks git would run for a commit.
 pub(super) const COMMIT_HOOKS: [&str; 5] = [
     "pre-commit",

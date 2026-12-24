@@ -159,7 +159,7 @@ fn not_found(rev: &str) -> impl FnOnce() -> ToolError + '_ {
 }
 
 /// The id of the tree without files, which the first commit is compared with.
-fn empty_tree(call: &Call<'_>) -> Result<String, ToolError> {
+pub(super) fn empty_tree(call: &Call<'_>) -> Result<String, ToolError> {
     let format = call
         .read(owned(&["rev-parse", "--show-object-format"]))?
         .line();
