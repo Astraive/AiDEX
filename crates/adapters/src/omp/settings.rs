@@ -86,6 +86,9 @@ pub(super) fn yaml_extensions(text: &str) -> Result<Vec<String>, Unclear> {
         if content.is_empty() || content.starts_with('#') {
             continue;
         }
+        if hides(content, |name| name == "extensions") {
+            return Err(Unclear);
+        }
         let indent = &line[..line.len() - content.len()];
         let item = content.trim_end() == "-" || content.starts_with("- ");
         if key.is_none() && !start && line.trim_end_matches(BLANK) == "---" {
@@ -125,7 +128,12 @@ pub(super) fn yaml_programs(text: &str) -> Result<Vec<String>, Unclear> {
     let lines = text.split(['\n', '\r']).map(|line| {
         let mut content = line.trim_matches(BLANK);
         while let Some(item) = content.strip_prefix('-').filter(|c| c.starts_with(BLANK)) {
-            content = item.trim_start_matches(BLANK);
+            let item = item.trim_start_matches(BLANK);
+            // What a dash with nothing but a comment is depends on what is above.
+            if item.starts_with('#') {
+                break;
+            }
+            content = item;
         }
         let start = line.trim_end_matches(BLANK).len() - content.len();
         (start, content)
@@ -135,7 +143,10 @@ pub(super) fn yaml_programs(text: &str) -> Result<Vec<String>, Unclear> {
         .partition(|(_, content)| content.starts_with('#'));
     // Such a line can still be the rest of a text in quotes.
     let quoted = comments.iter().filter(|(_, c)| c.contains(['"', '\'']));
-    if quoted.chain(&lines).any(|(_, content)| hides(content)) {
+    if quoted
+        .chain(&lines)
+        .any(|(_, content)| hides(content, runs))
+    {
         return Err(Unclear);
     }
     let mut lines = lines.into_iter().peekable();
@@ -147,7 +158,8 @@ pub(super) fn yaml_programs(text: &str) -> Result<Vec<String>, Unclear> {
         let value = skip(value);
         // A group of settings can follow the key, but no more of its value.
         if let Some((next, content)) = lines.peek() {
-            let key = yaml_key(content).is_some() || ["-", "---", "..."].contains(content);
+            let key = yaml_key(content).is_some_and(|(_, value)| alone(value));
+            let key = key || ["-", "---", "..."].contains(content);
             if !key || *next > start && !value.is_empty() {
                 return Err(Unclear);
             }
@@ -158,7 +170,7 @@ pub(super) fn yaml_programs(text: &str) -> Result<Vec<String>, Unclear> {
                 return Err(Unclear);
             }
             found.push(value);
-        } else if value.starts_with(['&', '*', '!', '|', '>', '{', '[']) {
+        } else if !value.is_empty() && !value.starts_with(path_start) {
             return Err(Unclear);
         } else {
             let mut comment = value.match_indices('#').map(|(at, _)| at);
@@ -174,19 +186,22 @@ pub(super) fn yaml_programs(text: &str) -> Result<Vec<String>, Unclear> {
     found.retain(|program| !program.is_empty());
     Ok(found)
 }
+/// Whether a sign of YAML with `rest` after it stands on its own.
+fn alone(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with(BLANK)
+}
 /// Whether a setting with this name can name a program.
 fn runs(name: &str) -> bool {
     PROGRAMS.iter().any(|at| at.ends_with(&format!("/{name}")))
 }
-/// Whether a line has a key of a program anywhere but at its start, or one that
-/// does not show what it is called.
-fn hides(content: &str) -> bool {
+/// Whether a line has a `wanted` key anywhere but at its start, or one that does
+/// not show what it is called.
+fn hides(content: &str, wanted: impl Fn(&str) -> bool) -> bool {
     // A key or its value on a line of its own.
-    let alone = |rest: &str| rest.is_empty() || rest.starts_with(BLANK);
     if content.starts_with(':') || content.strip_prefix('?').is_some_and(alone) {
         return true;
     }
-    let edge = |c: char| " \t,[]{}".contains(c);
+    let edge = |c: char| " \t,[]{}\"'".contains(c);
     content.match_indices(':').any(|(at, _)| {
         let key = content[..at].trim_end_matches(BLANK);
         let quote = key.chars().last().filter(|c| "\"'".contains(*c));
@@ -195,12 +210,12 @@ fn hides(content: &str) -> bool {
             let start = key.rfind(quote).map_or(0, |at| at + 1);
             let name = &key[start..];
             let plain = name.replace(r"\\", "").replace(r"\/", "");
-            return quote == '"' && plain.contains('\\') || start > 1 && runs(name);
+            return quote == '"' && plain.contains('\\') || start > 1 && wanted(name);
         }
         let start = key.rfind(edge).map_or(0, |at| at + 1);
         let name = &key[start..];
         content[at + 1..].chars().next().is_none_or(edge)
-            && (name.starts_with('*') || start > 0 && runs(name))
+            && (name.starts_with('*') || start > 0 && wanted(name))
     })
 }
 /// The key a line starts with, and what follows its colon.
@@ -217,7 +232,7 @@ fn yaml_key(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let rest = rest.trim_start_matches(BLANK).strip_prefix(':')?;
-    (quote.is_some() || rest.is_empty() || rest.starts_with(BLANK)).then_some((name, rest))
+    (quote.is_some() || alone(rest)).then_some((name, rest))
 }
 /// The entries of a list that starts beside its key or on the lines below it.
 fn yaml_list(value: &str, below: &[&str]) -> Option<Vec<String>> {
@@ -268,6 +283,11 @@ fn skip(mut text: &str) -> &str {
             .map_or("", |(comment, _)| &rest[comment.len()..]);
     }
 }
+/// What a path without quotes starts with. Other signs can mean something else
+/// in YAML.
+fn path_start(c: char) -> bool {
+    c.is_alphanumeric() || "_./~\\".contains(c)
+}
 /// The entry `text` starts with, which is all on one line, and what follows.
 fn scalar(text: &str, flow: bool) -> Option<(String, &str)> {
     if let Some(quoted) = text.strip_prefix('\'') {
@@ -304,9 +324,8 @@ fn scalar(text: &str, flow: bool) -> Option<(String, &str)> {
         [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => &entry[2..],
         _ => entry,
     };
-    let first = |c: char| c.is_alphanumeric() || "_./~\\".contains(c);
     let part = |c: char| c.is_alphanumeric() || " _./~\\+@()$=^-".contains(c);
-    (path.starts_with(first) && path.chars().all(part)).then(|| (entry.to_owned(), rest))
+    (path.starts_with(path_start) && path.chars().all(part)).then(|| (entry.to_owned(), rest))
 }
 /// Every text in a JSON value, whole and in words.
 pub(super) fn strings(value: &Value, names: &mut BTreeSet<String>) {
@@ -410,6 +429,7 @@ mod tests {
             "all: &all\n  extensions: [a]\n<<: *all",
             "{\"<<\": {\"extensions\": [\"a\"]}}",
             "a: &a\n  extensions: [b]\n\"<<\" : *a",
+            "a: {b: c\n}extensions: [d]",
             "a: b\rextensions: [c]",
             "a: b\u{2028}extensions: [c]",
             "%YAML 1.2\n---\nextensions: [a]",
@@ -451,7 +471,7 @@ extensions:\r
             ("shellPath: 'a b'", &["a b"][..]),
             (r#"shellPath: "C:\\a\/b""#, &[r"C:\a/b"]),
             ("a: |\n  a program:\n   shellPath: b", &["b"]),
-            ("{\n\"shellPath\":a b, c: d\n}", &["a b, c: d", "a b"]),
+            ("{\n\"shellPath\":a b, c: d,\ne: f}", &["a b, c: d,", "a b"]),
             (r#"{"python":{"interpreter":"a\u002fb"}}"#, &["a/b"]),
             ("theme: dark", &[]),
         ] {
@@ -471,6 +491,7 @@ extensions:\r
             "shellPath: |-\n  a",
             "shellPath: !!str a b",
             "shellPath: &a b c",
+            "shellPath: ? 'b, c'",
             "a: &a b c\nshellPath: *a",
             "a: &a shellPath\n*a : b c",
             "a: &a shellPath\nb: {*a : b c}",
@@ -480,12 +501,16 @@ extensions:\r
             "a: {? shellPath\n: b c}",
             "a: {shellPath: b c}",
             "a: {'shellPath':b c}",
+            "a: {b: \"c\"shellPath: d e}",
             "a: {b: \"c\n#\", shellPath: b c}",
             "\"shell\\x50ath\": b c",
             "python:\n  \"interp\\x72eter\": b c",
             "python: {interpreter: b c}",
             "{\n  shellPath: b\nc}",
+            "{\n  shellPath: b\n}",
+            "{\n  shellPath: b\n'c' :\"d\"}",
             "python:\n  interpreter: a\n    -  \n",
+            "shellPath: a\n - # b",
             "a: b\r? shellPath\r: b c",
             "{\"python\": {\"<<\": {\"interpreter\": \"a\"}}}",
         ] {
