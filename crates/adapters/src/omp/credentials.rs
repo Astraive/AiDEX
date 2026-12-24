@@ -9,13 +9,12 @@
 //!
 //! A key is found as it was given and as JSON writes it. AiDEX does not find
 //! one a program wrote in another form.
-use super::home::files;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OpenFlags};
 use std::{
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 use zeroize::Zeroizing;
@@ -59,9 +58,9 @@ fn decoded(text: &str) -> Zeroizing<String> {
     }
     Zeroizing::new(String::from_utf8_lossy(&plain).into_owned())
 }
-/// Overwrite each of `secrets` in the files below `folder` with as many
-/// asterisks. Returns whether none is left.
-pub(super) fn mask(folder: &Path, secrets: &[Zeroizing<String>]) -> bool {
+/// Overwrite each of `secrets` in `files` with as many asterisks. Returns
+/// whether none is left.
+pub(super) fn mask(files: &[PathBuf], secrets: &[Zeroizing<String>]) -> bool {
     let mut wanted: Vec<Zeroizing<Vec<u8>>> = vec![];
     for secret in secrets.iter().filter(|secret| secret.len() >= SHORTEST) {
         wanted.push(Zeroizing::new(secret.as_bytes().to_vec()));
@@ -71,10 +70,14 @@ pub(super) fn mask(folder: &Path, secrets: &[Zeroizing<String>]) -> bool {
             wanted.push(Zeroizing::new(encoded.to_vec()));
         }
     }
-    wanted.is_empty()
-        || files(folder)
-            .iter()
-            .all(|file| mask_file(file, &wanted).is_ok())
+    let mut clean = true;
+    for file in files.iter().filter(|_| !wanted.is_empty()) {
+        match mask_file(file, &wanted) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => clean = false,
+            _ => {}
+        }
+    }
+    clean
 }
 fn mask_file(path: &Path, wanted: &[Zeroizing<Vec<u8>>]) -> io::Result<()> {
     const PIECE: usize = 1024 * 1024;
@@ -125,6 +128,24 @@ fn find(text: &[u8], wanted: &[u8]) -> Option<usize> {
     }
     None
 }
+fn open(database: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let database = Connection::open_with_flags(database, flags)?;
+    database.busy_timeout(Duration::from_secs(2))?;
+    Ok(database)
+}
+/// Have SQLite put into a database what a stopped process left beside it, and
+/// remove that. Returns whether it did.
+pub(super) fn settle(database: &Path) -> bool {
+    let settle = || -> rusqlite::Result<i64> {
+        let database = open(database)?;
+        // Reading it takes back a change that was not finished.
+        let table = "SELECT count(*) FROM sqlite_master";
+        database.query_row(table, [], |row| row.get::<_, i64>(0))?;
+        database.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+    };
+    settle() == Ok(0)
+}
 /// Empty OMP's credential table and overwrite what was in it. A database that
 /// is missing or not OMP's has none.
 pub(super) fn clear(database: &Path) -> bool {
@@ -132,9 +153,7 @@ pub(super) fn clear(database: &Path) -> bool {
         return true;
     }
     let clear = || -> rusqlite::Result<()> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let database = Connection::open_with_flags(database, flags)?;
-        database.busy_timeout(Duration::from_secs(2))?;
+        let database = open(database)?;
         let table = "SELECT count(*) FROM sqlite_master WHERE name = 'auth_credentials'";
         let mut rows: i64 = database.query_row(table, [], |row| row.get(0))?;
         if rows > 0 {
@@ -153,6 +172,7 @@ pub(super) fn clear(database: &Path) -> bool {
 }
 #[cfg(test)]
 mod tests {
+    use super::super::home::files;
     use super::*;
     fn secret(text: &str) -> Vec<Zeroizing<String>> {
         vec![Zeroizing::new(text.into())]
@@ -167,7 +187,13 @@ mod tests {
         fs::create_dir(folder.path().join("outputs")).unwrap();
         fs::write(folder.path().join("a.jsonl"), &line).unwrap();
         fs::write(folder.path().join("outputs/0.log"), &long).unwrap();
-        assert!(mask(folder.path(), &secret(key)));
+        // One that cannot be read does not stop the others, and one that is
+        // gone keeps nothing.
+        let mut all = files(folder.path()).unwrap();
+        all.insert(0, folder.path().join("outputs"));
+        assert!(!mask(&all, &secret(key)));
+        all[0] = folder.path().join("gone");
+        assert!(mask(&all, &secret(key)));
         let text = fs::read_to_string(folder.path().join("a.jsonl")).unwrap();
         assert_eq!(text.len(), line.len());
         let text: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -216,7 +242,8 @@ mod tests {
     fn a_value_too_short_to_be_a_key_changes_nothing() {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("a.jsonl"), "{\"type\":\"none\"}").unwrap();
-        assert!(mask(folder.path(), &secret("none")));
+        let files = files(folder.path()).unwrap();
+        assert!(mask(&files, &secret("none")));
         let text = fs::read_to_string(folder.path().join("a.jsonl")).unwrap();
         assert_eq!(text, "{\"type\":\"none\"}");
     }
@@ -238,7 +265,7 @@ mod tests {
             .unwrap();
         drop(database);
         assert!(clear(&path));
-        for file in files(folder.path()) {
+        for file in files(folder.path()).unwrap() {
             let bytes = fs::read(&file).unwrap();
             assert!(find(&bytes, b"opaqueRefreshCredential").is_none());
         }

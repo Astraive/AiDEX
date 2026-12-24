@@ -23,9 +23,11 @@ pub fn files(folder: &Path) -> Vec<PathBuf> {
     }
     found
 }
-/// The files below `folder` that hold `text`.
+/// The files below `folder` that hold `text`. The lock of a conversation has
+/// none, and Windows lets nobody read it while it is held.
 pub fn holding(folder: &Path, text: &str) -> Vec<PathBuf> {
     let mut found = files(folder);
+    found.retain(|file| !file.ends_with("in-use.lock"));
     found.retain(|file| {
         let bytes = fs::read(file).unwrap();
         bytes
@@ -433,7 +435,6 @@ fn keyed(scenario: &str) -> Fixture {
     omp.manager.save(config).unwrap();
     omp
 }
-#[cfg(unix)]
 #[test]
 fn a_key_a_command_printed_does_not_stay_on_the_drive() {
     let omp = keyed("prints_key");
@@ -452,7 +453,7 @@ fn a_key_a_command_printed_does_not_stay_on_the_drive() {
     assert_eq!(holding(&omp.drive, KEY), Vec::<PathBuf>::new());
     // The conversation still continues.
     let request = omp.next("run-2", "and now?", &reference);
-    let _ = omp.follow(&request, &CancelToken::new());
+    omp.follow(&request, &CancelToken::new()).0.unwrap();
     assert_eq!(
         said(&omp.launched())[1],
         format!("KEY={}", "*".repeat(KEY.len()))
@@ -502,6 +503,41 @@ fn memories_come_back_from_the_process_and_go_to_the_next_one() {
     assert_eq!(kept.len(), 1);
     let text = fs::read_to_string(kept[0]).unwrap();
     assert_eq!(text, "\nuser: hello\n\nuser: hello\n");
+}
+/// Each process has a copy of the memories, and takes back only what it changed.
+#[cfg(unix)]
+#[test]
+fn conversations_at_the_same_time_lose_no_memories() {
+    let omp = peer("memory");
+    omp.turn().unwrap();
+    let launch = omp.launched();
+    let place = |name: &str| Path::new(launch["env"][name].as_str().unwrap()).to_owned();
+    let agent = place("HOME").join(place("PI_CONFIG_DIR")).join("agent");
+    let project = agent.join("memories/project");
+    let note = |number: usize| project.join(format!("notes/{number}.md"));
+    fs::create_dir(project.join("notes")).unwrap();
+    for number in 0..200 {
+        fs::write(note(number), format!("note {number}")).unwrap();
+    }
+    let before = files(&project).len();
+    let (conversations, turns) = (3, 6);
+    std::thread::scope(|scope| {
+        for conversation in 0..conversations {
+            let omp = &omp;
+            scope.spawn(move || {
+                for turn in 0..turns {
+                    let mut request = omp.request("hello");
+                    request.session_id = format!("session-{conversation}-{turn}");
+                    omp.follow(&request, &CancelToken::new()).0.unwrap();
+                }
+            });
+        }
+    });
+    for number in 0..200 {
+        let text = fs::read_to_string(note(number)).unwrap();
+        assert_eq!(text, format!("note {number}"));
+    }
+    assert_eq!(files(&project).len(), before + conversations * turns);
 }
 /// A conversation a killed daemon left open is cleaned after the next turn of
 /// any conversation, unless another process still has it.

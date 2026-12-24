@@ -8,7 +8,8 @@
 //!
 //! What belongs to one process, its sockets, logs and temporary files, is in
 //! the launch's temporary folder on the host and goes with it. OMP counts its
-//! memories among those, so they are brought along and taken back.
+//! memories among those, so they are brought along and taken back: file by
+//! file, only what this process changed, and by one process at a time.
 use super::{credentials, cwd};
 use crate::state::{error, unsafe_link};
 use aidex_native_sessions::{RuntimeError, digest};
@@ -16,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -28,7 +29,12 @@ const CONVERSATION: &str = "aidex.jsonl";
 const LOCK: &str = "in-use.lock";
 /// What OMP keeps with its process state although it should last: its
 /// memories and the key of the placeholders its transcripts can contain.
-const KEPT_STATE: [&str; 2] = ["memories", "secret-placeholder.key"];
+const MEMORIES: &str = "memories";
+const PLACEHOLDER_KEY: &str = "secret-placeholder.key";
+/// Locked while a process copies them from or to the drive.
+const MEMORIES_LOCK: &str = "memories.lock";
+/// Copies that are not in their place yet.
+const INCOMING: &str = "incoming";
 /// Only one thread at a time names a home's settings folder.
 static NAMING: Mutex<()> = Mutex::new(());
 fn unavailable(_: io::Error) -> RuntimeError {
@@ -40,9 +46,15 @@ fn unavailable(_: io::Error) -> RuntimeError {
 /// Make `path` a folder only its owner may enter, unless it is one already.
 /// A link would take OMP's files off the drive, so it is refused.
 fn folder(path: &Path) -> Result<(), RuntimeError> {
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     match builder.create(path) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(unavailable(e)),
         _ => {}
@@ -137,12 +149,13 @@ impl Home {
     /// only it uses, which OMP keeps in one place for all conversations.
     fn delete(&self, conversation: &Path) -> bool {
         let images = self.images();
-        let mine = named(conversation, &images);
+        let mine = named(conversation, &images).unwrap_or_default();
         if fs::remove_dir_all(conversation).is_err() {
             return false;
         }
-        if !mine.is_empty() {
-            let shared = named(&self.sessions(), &mine);
+        if !mine.is_empty()
+            && let Ok(shared) = named(&self.sessions(), &mine)
+        {
             for (name, path) in mine {
                 if !shared.contains_key(&name) {
                     let _ = fs::remove_file(path);
@@ -169,7 +182,7 @@ impl Home {
             }
             // Another process may still have it.
             let Ok(lock) = lock(&folder) else { continue };
-            let clean = credentials::mask(&folder, secrets) && lock.set_len(0).is_ok();
+            let clean = clean(&folder, secrets) && lock.set_len(0).is_ok();
             drop(lock);
             if !clean {
                 self.delete(&folder);
@@ -193,6 +206,20 @@ impl Home {
             })
             .collect()
     }
+    /// Have the memories for this process alone as long as the lock lives,
+    /// and a place for what comes to them, where nothing is yet.
+    fn memories(&self) -> io::Result<(fs::File, PathBuf)> {
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join(MEMORIES_LOCK))?;
+        fs2::FileExt::lock_exclusive(&lock)?;
+        // A crash or a pulled drive can have left some.
+        let incoming = self.root.join(INCOMING);
+        remove(&incoming)?;
+        Ok((lock, incoming))
+    }
     /// Delete everything OMP kept for this runtime.
     pub fn remove(&self) -> Result<(), RuntimeError> {
         match fs::symlink_metadata(&self.root) {
@@ -208,16 +235,19 @@ impl Home {
     }
 }
 /// Those of `images` that a conversation below `folder` names.
-fn named(folder: &Path, images: &BTreeMap<String, PathBuf>) -> BTreeMap<String, PathBuf> {
+fn named(
+    folder: &Path,
+    images: &BTreeMap<String, PathBuf>,
+) -> io::Result<BTreeMap<String, PathBuf>> {
     let mut found = BTreeMap::new();
     if images.is_empty() {
-        return found;
+        return Ok(found);
     }
-    for file in files(folder) {
+    for file in files(folder)? {
         if file.extension().is_none_or(|kind| kind != "jsonl") {
             continue;
         }
-        let Ok(text) = fs::read(&file) else { continue };
+        let text = fs::read(&file)?;
         let text = String::from_utf8_lossy(&text);
         for (at, _) in text.match_indices("blob:sha256:") {
             let name = text.get(at + 12..at + 76).unwrap_or_default();
@@ -226,22 +256,45 @@ fn named(folder: &Path, images: &BTreeMap<String, PathBuf>) -> BTreeMap<String, 
             }
         }
     }
-    found
+    Ok(found)
 }
-/// Every file below `folder`. Links are neither listed nor followed.
-pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
+/// Every file below `folder`, none when it is missing. Links are neither
+/// listed nor followed.
+pub(super) fn files(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found = vec![];
     let mut folders = vec![folder.to_owned()];
     while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
-                Ok(kind) if kind.is_file() => found.push(entry.path()),
-                _ => {}
+        let entries = match fs::read_dir(folder) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                found.push(entry.path());
             }
         }
     }
-    found
+    Ok(found)
+}
+/// Whether there is anything at `path`, which can be a link.
+fn exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+/// Take `secrets` out of the files of a conversation this process holds, all
+/// but its lock: Windows lets nobody read a locked file.
+fn clean(conversation: &Path, secrets: &[Zeroizing<String>]) -> bool {
+    files(conversation).is_ok_and(|mut files| {
+        files.retain(|file| *file != conversation.join(LOCK));
+        credentials::mask(&files, secrets)
+    })
 }
 /// Hold a conversation for one process. The system lets go of it when this
 /// daemon ends in any way.
@@ -270,7 +323,8 @@ pub(crate) struct Session {
     /// folder on the drive its lasting parts belong to.
     state: PathBuf,
     agent: PathBuf,
-    brought: BTreeMap<String, String>,
+    /// Digests of the files brought there; `None` until all of them are.
+    brought: Option<BTreeMap<PathBuf, String>>,
     /// What the process was given and must not leave in a file.
     pub secrets: Vec<Zeroizing<String>>,
     /// A saved reference names the conversation, so it outlives this process.
@@ -343,7 +397,7 @@ impl Session {
             lock: Some(lock),
             state,
             agent,
-            brought: BTreeMap::new(),
+            brought: None,
             secrets: vec![],
             referenced: saved,
             closed: false,
@@ -351,39 +405,90 @@ impl Session {
         session.bring().map_err(unavailable)?;
         Ok(session)
     }
-    /// Copy the lasting parts of OMP's process state to where it looks for
+    /// Copy the lasting files of OMP's process state to where it looks for
     /// them. On Windows OMP uses the home for them.
     fn bring(&mut self) -> io::Result<()> {
         if cfg!(windows) {
             return Ok(());
         }
-        settle(&self.agent.join(KEPT_STATE[0]))?;
-        for part in parts(&self.agent) {
-            let from = self.agent.join(&part);
-            if let Some(content) = fingerprint(&from) {
-                copy(&from, &self.state.join(&part))?;
-                self.brought.insert(part, content);
-            }
+        let _lock = self.home.memories()?;
+        let mut brought = BTreeMap::new();
+        for file in kept(&self.agent)? {
+            let content = copy(&self.agent.join(&file), &self.state.join(&file))?;
+            brought.insert(file, content);
         }
+        self.brought = Some(brought);
         Ok(())
     }
-    /// Take back what this process changed. Each part is replaced as a whole,
-    /// so two conversations that end together never mix one database.
-    fn take_back(&self) {
-        if cfg!(windows) {
-            return;
-        }
-        let mut now = parts(&self.state);
-        now.extend(self.brought.keys().cloned());
-        now.sort();
-        now.dedup();
-        for part in now {
-            let from = self.state.join(&part);
-            let content = fingerprint(&from);
-            if content.as_ref() != self.brought.get(&part) {
-                let _ = replace(&from, &self.agent.join(&part), content.is_some());
+    /// Take back the files this process changed, all of them or none, but
+    /// nothing of the `broken` databases. What it did not change is on the
+    /// drive as another process may have left it.
+    fn take_back(&self, broken: &[PathBuf]) -> io::Result<()> {
+        let Some(brought) = self.brought.as_ref().filter(|_| self.state.is_dir()) else {
+            return Ok(());
+        };
+        let whole = |file: &Path| {
+            let database = database(file).unwrap_or_else(|| file.to_owned());
+            !broken.contains(&database)
+        };
+        let mut changed = vec![];
+        for file in kept(&self.state)? {
+            let from = self.state.join(&file);
+            if whole(&from) && brought.get(&file) != Some(&fingerprint(&from)?) {
+                changed.push(file);
             }
         }
+        let mut gone = vec![];
+        for (file, content) in brought {
+            let from = self.state.join(file);
+            if whole(&from) && !exists(&from)? {
+                gone.push((self.agent.join(file), content));
+            }
+        }
+        if changed.is_empty() && gone.is_empty() {
+            return Ok(());
+        }
+        let (_lock, incoming) = self.home.memories()?;
+        // Conversations on the drive already have the first one.
+        if exists(&self.agent.join(PLACEHOLDER_KEY))? {
+            changed.retain(|file| file != Path::new(PLACEHOLDER_KEY));
+        }
+        let copied: io::Result<Vec<_>> = changed
+            .iter()
+            .enumerate()
+            .map(|(at, file)| {
+                let copied = incoming.join(at.to_string());
+                copy(&self.state.join(file), &copied)?;
+                // On the drive before the old one goes.
+                fs::File::open(&copied)?.sync_all()?;
+                Ok((copied, self.agent.join(file)))
+            })
+            .collect();
+        if copied.is_err() {
+            remove(&incoming)?;
+        }
+        let copied = copied?;
+        for (old, content) in gone {
+            // Not when another process wrote to it since.
+            if !fingerprint(&old).is_ok_and(|now| now == *content) {
+                continue;
+            }
+            fs::remove_file(&old)?;
+            let folders = old.ancestors().skip(1);
+            for folder in folders.take_while(|folder| !folder.ends_with(MEMORIES)) {
+                // Only an empty one goes.
+                if fs::remove_dir(folder).is_err() {
+                    break;
+                }
+            }
+        }
+        for (copied, to) in copied {
+            if let Some(folder) = to.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            fs::rename(copied, to)?;
+        }
+        remove(&incoming)
     }
     /// What identifies the conversation as it is now, wherever the drive is.
     pub fn digest(&self) -> Result<String, RuntimeError> {
@@ -397,18 +502,19 @@ impl Session {
         if std::mem::replace(&mut self.closed, true) {
             return;
         }
-        let clean = credentials::mask(&self.folder, &self.secrets);
-        if credentials::mask(&self.state, &self.secrets) {
-            self.take_back();
+        let clean = clean(&self.folder, &self.secrets);
+        let broken = settle(&self.state.join(MEMORIES));
+        let mask = |folder: &Path| {
+            files(folder).is_ok_and(|files| credentials::mask(&files, &self.secrets))
+        };
+        if mask(&self.state) {
+            // Without the drive there is nowhere to take them.
+            let _ = self.take_back(&broken);
         }
         if cfg!(windows) {
             // OMP has its memories and logs in the home there.
-            for left in [
-                self.agent.join(KEPT_STATE[0]),
-                self.agent.with_file_name("logs"),
-            ] {
-                credentials::mask(&left, &self.secrets);
-            }
+            mask(&self.agent.join(MEMORIES));
+            mask(&self.agent.with_file_name("logs"));
         }
         credentials::clear(&self.agent.join("agent.db"));
         if let Some(lock) = self.lock.take() {
@@ -430,78 +536,48 @@ impl Drop for Session {
         self.close();
     }
 }
-/// The lasting parts below `folder`: each project's memories and each shared
-/// store on its own, and the other files.
-fn parts(folder: &Path) -> Vec<String> {
-    let mut found = vec![];
-    for kept in KEPT_STATE {
-        let path = folder.join(kept);
-        if !path.is_dir() {
-            found.push(kept.to_owned());
-            continue;
-        }
-        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
-            if let Ok(name) = entry.file_name().into_string()
-                && !name.ends_with(STAGED)
-            {
-                found.push(format!("{kept}/{name}"));
+/// The files below `folder`, OMP's process state, that last. The paths start
+/// there.
+fn kept(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = files(&folder.join(MEMORIES))?;
+    let key = folder.join(PLACEHOLDER_KEY);
+    if key.is_file() {
+        found.push(key);
+    }
+    let found = found
+        .iter()
+        .filter_map(|file| file.strip_prefix(folder).ok());
+    Ok(found.map(Path::to_owned).collect())
+}
+/// Write what is in a file to `out` and return its digest.
+fn read(file: &Path, out: &mut impl Write) -> io::Result<String> {
+    let mut file = fs::File::open(file)?;
+    let mut content = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        match file.read(&mut buffer)? {
+            0 => return Ok(format!("{:x}", content.finalize())),
+            read => {
+                content.update(&buffer[..read]);
+                out.write_all(&buffer[..read])?;
             }
         }
     }
-    found
 }
-/// Digest of a file, or of a folder's files and their names; `None` without
-/// either.
-fn fingerprint(path: &Path) -> Option<String> {
-    let kind = fs::symlink_metadata(path).ok()?;
-    let mut all = if kind.is_file() {
-        vec![path.to_owned()]
-    } else if kind.is_dir() {
-        files(path)
-    } else {
-        return None;
-    };
-    all.sort();
-    let mut whole = Sha256::new();
-    for file in all {
-        let name = file.strip_prefix(path).unwrap_or(&file).to_string_lossy();
-        whole.update((name.len() as u64).to_be_bytes());
-        whole.update(name.as_bytes());
-        let mut content = Sha256::new();
-        let mut file = fs::File::open(&file).ok()?;
-        let mut buffer = vec![0; 64 * 1024];
-        loop {
-            match file.read(&mut buffer).ok()? {
-                0 => break,
-                read => content.update(&buffer[..read]),
-            }
-        }
-        whole.update(content.finalize());
+fn fingerprint(file: &Path) -> io::Result<String> {
+    read(file, &mut io::sink())
+}
+/// Make a copy of a file only its owner can read, and return its digest.
+fn copy(from: &Path, to: &Path) -> io::Result<String> {
+    if let Some(folder) = to.parent() {
+        fs::create_dir_all(folder)?;
     }
-    Some(format!("{:x}", whole.finalize()))
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    read(from, &mut options.open(to)?)
 }
-/// Copy a file, or a folder's files.
-fn copy(from: &Path, to: &Path) -> io::Result<()> {
-    let all = if from.is_dir() {
-        fs::create_dir_all(to)?;
-        files(from)
-    } else {
-        vec![from.to_owned()]
-    };
-    for file in all {
-        let to = match file.strip_prefix(from) {
-            Ok(rest) if !rest.as_os_str().is_empty() => to.join(rest),
-            _ => to.to_owned(),
-        };
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(&file, to)?;
-    }
-    Ok(())
-}
-/// The name of a copy that is not in its place yet.
-const STAGED: &str = ".aidex-new";
 fn remove(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(kind) if kind.is_dir() => fs::remove_dir_all(path),
@@ -509,36 +585,220 @@ fn remove(path: &Path) -> io::Result<()> {
         Err(_) => Ok(()),
     }
 }
-/// Put `from` in the place of `to`, or only remove `to`. The copy is complete
-/// before the old one goes.
-fn replace(from: &Path, to: &Path, exists: bool) -> io::Result<()> {
-    let mut staged = to.as_os_str().to_owned();
-    staged.push(STAGED);
-    let staged = PathBuf::from(staged);
-    remove(&staged)?;
-    if exists {
-        copy(from, &staged)?;
-    }
-    remove(to)?;
-    if exists {
-        fs::rename(&staged, to)?;
-    }
-    Ok(())
+/// What SQLite puts beside a database while a process has it open.
+const BESIDE: [&str; 3] = ["-wal", "-journal", "-shm"];
+/// The database `file` is beside.
+fn database(file: &Path) -> Option<PathBuf> {
+    let name = file.to_str()?;
+    BESIDE
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .map(PathBuf::from)
 }
-/// Finish the replacements in `folder` a crash or a pulled drive cut short.
-fn settle(folder: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let staged = entry.path();
-        if let Some(name) = entry.file_name().to_str()
-            && let Some(name) = name.strip_suffix(STAGED)
-        {
-            // The old one was still there, so the copy may be incomplete.
-            if fs::symlink_metadata(folder.join(name)).is_ok() {
-                remove(&staged)?;
-            } else {
-                fs::rename(&staged, folder.join(name))?;
-            }
+/// Have each database below `folder` in one file again, and return those that
+/// are broken. A process that was stopped leaves its last changes beside it.
+fn settle(folder: &Path) -> Vec<PathBuf> {
+    let files = files(folder).unwrap_or_default();
+    let mut open: Vec<_> = files.iter().filter_map(|file| database(file)).collect();
+    open.sort();
+    open.dedup();
+    open.retain(|database| database.is_file() && !credentials::settle(database));
+    open
+}
+
+/// On Windows OMP has its memories on the drive.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    /// A drive and the temporary folders of two launches.
+    struct Fixture {
+        root: tempfile::TempDir,
+        home: Home,
+        settings: String,
+    }
+    fn fixture(memories: &[(&str, &str)]) -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("runtimes")).unwrap();
+        let home = Home::of(root.path(), "omp");
+        home.prepare().unwrap();
+        let settings = home.settings_folder().unwrap();
+        let fixture = Fixture {
+            root,
+            home,
+            settings,
+        };
+        for (name, text) in memories {
+            write(&fixture.kept(), name, text);
+        }
+        fixture
+    }
+    fn write(folder: &Path, name: &str, text: &str) {
+        let file = folder.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    impl Fixture {
+        /// OMP's state on the drive.
+        fn kept(&self) -> PathBuf {
+            self.home.path().join(&self.settings).join("agent")
+        }
+        fn open(&self, launch: &str) -> Result<Session, RuntimeError> {
+            let temporary = self.root.path().join(launch);
+            fs::create_dir_all(&temporary).unwrap();
+            let opening = Opening::New(None);
+            Session::open(
+                self.home.clone(),
+                &self.settings,
+                &temporary,
+                "/work",
+                &opening,
+            )
+        }
+        /// The memories on the drive, by name.
+        fn memories(&self) -> BTreeMap<String, String> {
+            let kept = kept(&self.kept()).unwrap().into_iter();
+            kept.map(|file| {
+                let text = fs::read(self.kept().join(&file)).unwrap();
+                (
+                    file.to_string_lossy().into_owned(),
+                    String::from_utf8_lossy(&text).into_owned(),
+                )
+            })
+            .collect()
         }
     }
-    Ok(())
+    fn expected(memories: &[(&str, &str)]) -> BTreeMap<String, String> {
+        let memories = memories.iter();
+        memories
+            .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
+            .collect()
+    }
+    const NOTES: [(&str, &str); 4] = [
+        ("memories/project/MEMORY.md", "what was learned"),
+        ("memories/project/notes/a.md", "a"),
+        ("memories/project/notes/b.md", "b"),
+        ("secret-placeholder.key", "first"),
+    ];
+    #[test]
+    fn a_start_that_fails_leaves_the_memories_on_the_drive_alone() {
+        let drive = fixture(&NOTES);
+        for blocked in ["MEMORY.md", "notes/a.md", "notes/b.md"] {
+            // A folder is in the place of one of the copies.
+            let place = drive.root.path().join(blocked.replace('/', "-"));
+            let place = place.join("state/omp/memories/project").join(blocked);
+            fs::create_dir_all(place).unwrap();
+            let error = drive.open(&blocked.replace('/', "-")).err().unwrap();
+            assert_eq!(error.code, "state_unavailable");
+            assert_eq!(drive.memories(), expected(&NOTES), "{blocked}");
+        }
+    }
+    #[test]
+    fn two_processes_at_a_time_keep_what_the_other_one_learned() {
+        let drive = fixture(&NOTES);
+        let first = drive.open("first").unwrap();
+        let second = drive.open("second").unwrap();
+        let project = "memories/project";
+        write(&first.state, &format!("{project}/first.md"), "1");
+        write(&first.state, &format!("{project}/notes/a.md"), "a, says 1");
+        write(
+            &first.state,
+            &format!("{project}/MEMORY.md"),
+            "learned by 1",
+        );
+        fs::remove_file(first.state.join(project).join("notes/b.md")).unwrap();
+        write(&second.state, &format!("{project}/second.md"), "2");
+        write(
+            &second.state,
+            &format!("{project}/MEMORY.md"),
+            "learned by 2",
+        );
+        // The first one changed it, so it does not go with the second one's.
+        fs::remove_file(second.state.join(project).join("notes/a.md")).unwrap();
+        drop(first);
+        drop(second);
+        let after = [
+            ("memories/project/MEMORY.md", "learned by 2"),
+            ("memories/project/first.md", "1"),
+            ("memories/project/notes/a.md", "a, says 1"),
+            ("memories/project/second.md", "2"),
+            ("secret-placeholder.key", "first"),
+        ];
+        assert_eq!(drive.memories(), expected(&after));
+        // All of a project's memories can go too, and nothing else is left.
+        let last = drive.open("last").unwrap();
+        fs::remove_dir_all(last.state.join("memories")).unwrap();
+        drop(last);
+        assert_eq!(drive.memories(), expected(&after[4..]));
+        let left = fs::read_dir(drive.kept().join("memories")).unwrap();
+        assert_eq!(left.count(), 0);
+        assert!(!drive.home.root.join(INCOMING).exists());
+    }
+    /// A folder that is gone is no process that forgot everything.
+    #[test]
+    fn a_temporary_folder_that_is_gone_takes_no_memories_with_it() {
+        let drive = fixture(&NOTES);
+        let session = drive.open("first").unwrap();
+        fs::remove_dir_all(&session.state).unwrap();
+        drop(session);
+        assert_eq!(drive.memories(), expected(&NOTES));
+    }
+    #[test]
+    fn the_key_of_the_first_transcripts_stays() {
+        let drive = fixture(&NOTES[..3]);
+        let (first, second) = (drive.open("first").unwrap(), drive.open("second").unwrap());
+        write(&first.state, PLACEHOLDER_KEY, "first");
+        write(&second.state, PLACEHOLDER_KEY, "second");
+        drop(first);
+        drop(second);
+        assert_eq!(drive.memories(), expected(&NOTES));
+    }
+    /// OMP is stopped with its database open.
+    #[test]
+    fn a_database_comes_back_in_one_file_with_its_last_changes() {
+        let drive = fixture(&[]);
+        let stopped = |launch: &str, sql: &str| {
+            let session = drive.open(launch).unwrap();
+            let open = drive.root.path().join(launch).join("open");
+            copy_all(&session.state, &open);
+            let database = open.join("memories/store/store.db");
+            fs::create_dir_all(database.parent().unwrap()).unwrap();
+            let database = rusqlite::Connection::open(database).unwrap();
+            database.execute_batch(sql).unwrap();
+            // As the files are while it is open.
+            copy_all(&open, &session.state);
+            assert!(session.state.join("memories/store/store.db-wal").is_file());
+        };
+        stopped(
+            "first",
+            "PRAGMA journal_mode = WAL; CREATE TABLE notes (text TEXT);
+             INSERT INTO notes VALUES ('one')",
+        );
+        stopped("second", "INSERT INTO notes VALUES ('two')");
+        let names: Vec<_> = drive.memories().into_keys().collect();
+        assert_eq!(names, ["memories/store/store.db"]);
+        let database = drive.kept().join(&names[0]);
+        let database = rusqlite::Connection::open(database).unwrap();
+        let count = "SELECT count(*) FROM notes";
+        let count: i64 = database.query_row(count, [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 2);
+    }
+    #[test]
+    fn a_database_that_is_broken_does_not_replace_the_one_on_the_drive() {
+        let store = [("memories/store/store.db", "the last good one")];
+        let drive = fixture(&store);
+        let session = drive.open("first").unwrap();
+        write(&session.state, store[0].0, &"no database ".repeat(1000));
+        write(&session.state, "memories/store/store.db-wal", "and changes");
+        write(&session.state, "memories/project/MEMORY.md", "learned");
+        drop(session);
+        let expected = expected(&[store[0], ("memories/project/MEMORY.md", "learned")]);
+        assert_eq!(drive.memories(), expected);
+    }
+    fn copy_all(from: &Path, to: &Path) {
+        for file in files(from).unwrap() {
+            let to = to.join(file.strip_prefix(from).unwrap());
+            remove(&to).unwrap();
+            copy(&file, &to).unwrap();
+        }
+    }
 }

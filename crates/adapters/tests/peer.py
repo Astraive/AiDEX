@@ -46,9 +46,11 @@ if driver=='omp':
     assert conversation['type']=='session'
     workspace=conversation['cwd']
     state=os.path.join(os.environ['XDG_STATE_HOME'],'omp')
-    agent=os.path.join(os.environ['HOME'],os.environ['PI_CONFIG_DIR'],'agent')
-    memory=os.path.join(state,'memories','project','MEMORY.md')
     assert os.path.isdir(state)
+    agent=os.path.join(os.environ['HOME'],os.environ['PI_CONFIG_DIR'],'agent')
+    # A real OMP looks for the other one on Linux and macOS only.
+    if os.name=='nt': state=agent
+    memory=os.path.join(state,'memories','project','MEMORY.md')
     os.makedirs(agent,exist_ok=True)
     memories=''
     if os.path.exists(memory):
@@ -131,6 +133,8 @@ if driver=='omp':
             if scenario=='memory':
                 os.makedirs(os.path.dirname(memory),exist_ok=True)
                 with open(memory,'a') as f: f.write(r['message']+'\n')
+                # And something only this conversation writes.
+                with open(os.path.join(os.path.dirname(memory),conversation['id']+'.md'),'w') as f: f.write(r['message'])
             if scenario=='prints_key':
                 # What a command printed, in every place OMP writes it to.
                 import sqlite3
@@ -142,7 +146,7 @@ if driver=='omp':
                 for path in(os.path.join(flag('--session-dir'),'aidex','0.bash.log'),memory):
                     with open(path,'w') as f: f.write('KEY=%s\n'%key)
                 database=sqlite3.connect(os.path.join(agent,'agent.db'))
-                database.executescript('PRAGMA journal_mode=WAL; CREATE TABLE auth_credentials(id INTEGER PRIMARY KEY,data TEXT)')
+                database.executescript('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS auth_credentials(id INTEGER PRIMARY KEY,data TEXT)')
                 database.execute('INSERT INTO auth_credentials(data) VALUES (?)',(key,)); database.commit()
             if scenario=='crash': os._exit(1)
             if scenario in('silent','command'): time.sleep(60)

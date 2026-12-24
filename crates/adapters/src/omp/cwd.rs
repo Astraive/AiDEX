@@ -183,7 +183,7 @@ fn replace(
 /// Make every subagent of the conversation in `main` work in `workspace` too.
 /// AiDEX keeps no digest of their files, so nothing else of them changes.
 fn move_subagents(main: &Path, workspace: &str) -> Result<(), RuntimeError> {
-    let subagents = files(main.parent().unwrap_or(main));
+    let subagents = files(main.parent().unwrap_or(main)).map_err(unavailable)?;
     let subagents = subagents
         .iter()
         .filter(|file| *file != main && file.extension().is_some_and(|ending| ending == "jsonl"));
@@ -347,7 +347,7 @@ mod tests {
             assert_eq!(after, expected);
         }
         assert_eq!(fs::read_to_string(&output).unwrap(), rows);
-        assert_eq!(files(folder.path()).len(), 4);
+        assert_eq!(files(folder.path()).unwrap().len(), 4);
         // Also when the conversation itself was moved before.
         fs::write(&first, before).unwrap();
         reopen(&main, &saved, false, "/new/work").unwrap();
