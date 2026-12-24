@@ -403,7 +403,10 @@ mod tests {
         let internal = volume(root, RemovableStatus::Fixed, false);
         let reason = ineligible_reason(Path::new(root), &internal).unwrap();
         assert!(reason.contains("internal disk"), "{reason}");
-        assert!(reason.contains("the disk this computer runs from"), "{reason}");
+        assert!(
+            reason.contains("the disk this computer runs from"),
+            "{reason}"
+        );
         let unknown = volume(root, RemovableStatus::Unknown, false);
         assert!(ineligible_reason(Path::new(root), &unknown).is_some());
 
