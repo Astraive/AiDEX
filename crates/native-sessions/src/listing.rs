@@ -14,7 +14,7 @@ use crate::{
 };
 use aidex_vault::VaultState;
 use chacha20poly1305::XChaCha20Poly1305;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, DatabaseName, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 
@@ -72,12 +72,13 @@ pub(crate) fn delete(db: &Connection, session_id: &str) -> Result<(), StoreError
 struct Row {
     id: String,
     status: String,
-    tag: Vec<u8>,
+    /// Where the history is, for reading its tag.
+    rowid: i64,
     listing: Option<Vec<u8>>,
     meta: Option<Vec<u8>>,
 }
 
-const ROWS: &str = "SELECT s.id,s.status,substr(s.payload,1,24),l.payload,m.payload FROM sessions s
+const ROWS: &str = "SELECT s.id,s.status,s.rowid,l.payload,m.payload FROM sessions s
     LEFT JOIN session_listing l ON l.session_id=s.id
     LEFT JOIN session_meta m ON m.session_id=s.id";
 
@@ -85,10 +86,21 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
         id: row.get(0)?,
         status: row.get(1)?,
-        tag: row.get(2)?,
+        rowid: row.get(2)?,
         listing: row.get(3)?,
         meta: row.get(4)?,
     })
+}
+
+/// The tag of a sealed conversation. Read incrementally: selecting any part of
+/// the column would load the whole history from the drive.
+fn tag(db: &Connection, rowid: i64) -> Result<Vec<u8>, StoreError> {
+    let blob = db
+        .blob_open(DatabaseName::Main, "sessions", "payload", rowid, true)
+        .map_err(|e| e.to_string())?;
+    let mut tag = vec![0; blob.len().min(TAG_BYTES)];
+    blob.read_at_exact(&mut tag, 0).map_err(|e| e.to_string())?;
+    Ok(tag)
 }
 
 impl SessionStore {
@@ -111,6 +123,10 @@ impl SessionStore {
                 .and_then(Iterator::collect::<Result<Vec<_>, _>>)
                 .map_err(|e| e.to_string())?
         };
+        // Nothing to open: a new vault is not asked for a record key.
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
         let cipher = if self.vault.status().state == VaultState::Unlocked {
             Some(cipher(self.key()?.expose())?)
         } else {
@@ -139,7 +155,9 @@ impl SessionStore {
                 }),
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
-        tx.commit().map_err(|e| e.to_string())?;
+        // Only list records made again were written. The entries do not depend
+        // on them being kept (a full drive).
+        let _ = tx.commit();
         Ok(result)
     }
 
@@ -169,6 +187,7 @@ impl SessionStore {
         cipher: &XChaCha20Poly1305,
         row: Row,
     ) -> Result<SessionSummary, StoreError> {
+        let tag = tag(db, row.rowid)?;
         let stored = row
             .listing
             .as_deref()
@@ -178,7 +197,7 @@ impl SessionStore {
                     .ok()
             })
             .and_then(|plain| serde_json::from_slice::<Listing>(&plain).ok())
-            .filter(|listing| listing.body == row.tag);
+            .filter(|listing| listing.body == tag);
         let listing = match stored {
             Some(listing) => listing,
             None => {
@@ -188,8 +207,9 @@ impl SessionStore {
                     .iter()
                     .map(|run| run.updated_at)
                     .fold(s.created_at, u64::max);
-                let listing = Listing::of(&s, &row.tag, updated_at);
-                self.write_listing(db, cipher, &row.id, &listing)?;
+                let listing = Listing::of(&s, &tag, updated_at);
+                // A cache: a drive that cannot be written still lists.
+                let _ = self.write_listing(db, cipher, &row.id, &listing);
                 listing
             }
         };
@@ -312,5 +332,49 @@ impl SessionStore {
             meta.unread = Some(true);
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SessionConfig;
+    use aidex_vault::{KdfParams, SecretString, VaultService, VaultServiceConfig};
+    use rusqlite::limits::Limit;
+    use std::sync::Arc;
+
+    #[test]
+    fn listing_loads_no_history_from_the_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = VaultServiceConfig {
+            kdf: KdfParams::new(8, 1, 1).unwrap(),
+            idle_timeout: None,
+        };
+        let vault = Arc::new(VaultService::open(dir.path().join("vault"), config).unwrap());
+        vault
+            .init(&SecretString::from("fixture-passphrase".to_owned()), false)
+            .unwrap();
+        let store = SessionStore::open(dir.path().join("sessions.sqlite3"), vault).unwrap();
+        let session: SessionConfig = serde_json::from_value(serde_json::json!({
+            "title": "long", "provider_id": "fixture", "model_id": "small"
+        }))
+        .unwrap();
+        let id = store.create(session).unwrap().id;
+        store
+            .update(&id, |s| {
+                let text = "history ".repeat(32 * 1024);
+                s.messages.push(aidex_providers::ChatMessage::user(text));
+                Ok(())
+            })
+            .unwrap();
+        // SQLite now refuses to load any value of the history's size.
+        store
+            .db
+            .lock()
+            .unwrap()
+            .set_limit(Limit::SQLITE_LIMIT_LENGTH, 4096);
+
+        assert_eq!(store.list().unwrap()[0].title.as_deref(), Some("long"));
+        assert!(store.get(&id).is_err(), "the limit refuses the history");
     }
 }

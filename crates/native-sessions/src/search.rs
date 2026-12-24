@@ -10,6 +10,8 @@ use serde::Serialize;
 pub const MAX_SEARCH_QUERY_CHARS: usize = 256;
 /// Most conversations one page opens.
 const SCAN_SESSIONS: usize = 200;
+/// Most conversations one page looks at, counting those a filter passes over.
+const LOOK_SESSIONS: usize = 1000;
 /// A page stops opening conversations once it has read this much.
 const SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const SNIPPET_BEFORE: usize = 40;
@@ -91,9 +93,13 @@ impl SessionStore {
         for (position, (id, size)) in ids.iter().enumerate() {
             // The store is free between conversations, so runs keep saving.
             // One that cannot be read (deleted, damaged) is left out.
-            let found = self
-                .summary(id)
-                .ok()
+            let reads = self.body_reads();
+            let summary = self.summary(id).ok();
+            // Without a list record, telling what it is read its history.
+            if self.body_reads() > reads {
+                bytes += size;
+            }
+            let found = summary
                 .filter(|s| {
                     request
                         .archived
@@ -107,6 +113,7 @@ impl SessionStore {
             page.matches.extend(found);
             if page.matches.len() >= request.limit.max(1)
                 || scanned >= SCAN_SESSIONS
+                || position + 1 >= LOOK_SESSIONS
                 || bytes >= SCAN_BYTES
             {
                 page.next_cursor = (position + 1 < ids.len()).then(|| id.clone());

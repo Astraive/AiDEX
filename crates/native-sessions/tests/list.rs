@@ -297,3 +297,55 @@ fn deleting_a_conversation_removes_its_list_record() {
         .unwrap();
     assert_eq!(rows, 0);
 }
+
+#[test]
+fn a_search_page_is_bounded_when_the_filter_passes_over_everything() {
+    let (_fixture, store) = Fixture::new();
+    for _ in 0..1001 {
+        store.create(config("needle")).unwrap();
+    }
+    let mut request = SearchRequest {
+        query: "needle".into(),
+        limit: 10,
+        archived: Some(true),
+        ..Default::default()
+    };
+
+    let first = store.search(&request).unwrap();
+    assert!(first.matches.is_empty());
+    request.cursor = first.next_cursor;
+    assert!(request.cursor.is_some());
+    let second = store.search(&request).unwrap();
+
+    assert!(second.matches.is_empty() && second.next_cursor.is_none());
+}
+
+#[test]
+fn a_list_record_that_cannot_be_written_does_not_stop_the_list() {
+    // A failed statement, and a failure that takes the transaction with it.
+    for action in ["ABORT", "ROLLBACK"] {
+        let (fixture, store) = Fixture::new();
+        for title in ["one", "two"] {
+            store.create(config(title)).unwrap();
+        }
+        fixture.sql(&format!(
+            "DELETE FROM session_listing;
+             CREATE TRIGGER full BEFORE INSERT ON session_listing
+             BEGIN SELECT RAISE({action}, 'database or disk is full'); END"
+        ));
+
+        let listed = store.list().unwrap();
+
+        let titles: Vec<_> = listed.iter().filter_map(|s| s.title.as_deref()).collect();
+        assert_eq!(titles, ["two", "one"]);
+    }
+}
+
+#[test]
+fn listing_nothing_stores_no_record_key() {
+    let (fixture, store) = Fixture::new();
+
+    assert!(store.list().unwrap().is_empty());
+
+    assert!(fixture.vault.list_secrets().unwrap().is_empty());
+}
