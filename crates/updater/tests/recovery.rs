@@ -7,7 +7,10 @@ mod common;
 
 use std::fs;
 
-use aidex_bundle::{InstallSource, InstallStep, JournalState, UpdateJournal, journal_path, layout};
+use aidex_bundle::{
+    InstallSource, InstallStep, JournalState, SignaturePolicy, UpdateJournal, install_signed,
+    journal_path, layout,
+};
 use aidex_updater::{
     ApplyOptions, Checkpoint, Interrupted, RecoveryOutcome, RollbackOptions, UpdateError,
     UpdateSource,
@@ -407,22 +410,44 @@ fn a_killed_installers_staging_folder_is_removed_at_the_next_start() {
     assert_eq!(report.removed, ["staging/stage_01J9Z3N5Q7R9T1V3X5Z7B9D1F3"]);
 }
 
-/// A start or an update beside a running install must leave its files alone.
+/// A start or an update beside a running install says so and leaves its files alone.
 #[test]
-fn a_running_installs_staging_folder_is_not_removed() {
+fn nothing_else_touches_a_drive_while_an_install_runs() {
     let fixture = Fixture::new();
     fixture.install("0.1.0");
     let v2 = fixture.package("v2", &Spec::new("0.2.0"));
-    let report =
-        aidex_bundle::install_with(&InstallSource::Archive(v2), fixture.root(), &mut |step| {
+    let source = UpdateSource::LocalFile(v2.clone());
+    let options = ApplyOptions::default();
+    let policy = SignaturePolicy::require(fixture.trust());
+    let mut seen = 0;
+    let report = install_signed(
+        &InstallSource::Archive(v2),
+        fixture.root(),
+        &policy,
+        &mut |step| {
             if step == InstallStep::Verify {
-                let report = fixture.updater().recover().unwrap();
-                assert!(report.removed.is_empty(), "{:?}", report.removed);
+                let updater = fixture.updater();
+                let app = fixture.app_files();
+                for error in [
+                    updater.recover().unwrap_err(),
+                    updater.apply(&source, &options).unwrap_err(),
+                    updater.check(&source, &options).unwrap_err(),
+                    updater.rollback(&Default::default()).unwrap_err(),
+                ] {
+                    assert!(
+                        matches!(&error, UpdateError::Busy { holder } if holder.starts_with("install stage_")),
+                        "{error}"
+                    );
+                    seen += 1;
+                }
                 assert_eq!(fixture.staging_entries().len(), 1);
+                assert_eq!(fixture.app_files(), app);
             }
             Ok(())
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
+    assert_eq!(seen, 4);
     assert_eq!(report.version.as_str(), "0.2.0");
     assert!(fixture.staging_entries().is_empty());
 }

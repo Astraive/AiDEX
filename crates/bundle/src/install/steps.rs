@@ -1,5 +1,6 @@
 //! The individual install steps, for callers (the updater) that run them in their own
-//! order with their own journal. [`super::install_with`] composes the same steps.
+//! order with their own journal. [`super::install_signed`] composes the same steps.
+//! Whoever runs them must hold the drive's [`InstallLock`](super::InstallLock).
 
 use std::{
     fs,
@@ -11,7 +12,7 @@ use aidex_drive::DrivePaths;
 
 use super::{place, stage as staging};
 use crate::{
-    BundleError, BundleManifest, InstallSource, VerifiedBundle, VerifyScope,
+    BundleError, BundleManifest, InstallSource, Meter, VerifiedBundle, VerifyScope,
     digest::sha256_hex,
     fsutil::sync_dir,
     path::version_dir_name,
@@ -23,8 +24,12 @@ pub use super::place::{LauncherPlacement, PlacementAction};
 
 /// Copy (directory source) or extract (archive source) `source` into the empty
 /// directory `staging` and return the staged bundle directory. Nothing is verified.
-pub fn stage(source: &InstallSource, staging: &Path) -> Result<PathBuf, BundleError> {
-    staging::stage(source, staging)
+pub fn stage(
+    source: &InstallSource,
+    staging: &Path,
+    meter: Meter<'_>,
+) -> Result<PathBuf, BundleError> {
+    staging::stage(source, staging, meter)
 }
 
 /// Apply the manifest's executable flags (Unix modes 0755 / 0644) to staged files.
@@ -77,8 +82,13 @@ impl CommitPlan {
 /// a verified identical copy when one exists, otherwise a digest-suffixed name, so a
 /// committed directory is never modified. A copy is identical only if its `bundle.sig`
 /// is too: file verification does not cover the signature, and reusing a copy whose
-/// signature is missing, damaged, or outdated would discard the staged one.
-pub fn plan_commit(versions: &Path, bundle: &VerifiedBundle) -> Result<CommitPlan, BundleError> {
+/// signature is missing, damaged, or outdated would discard the staged one. Hashing a
+/// copy that looks identical takes as long as verifying the bundle did.
+pub fn plan_commit(
+    versions: &Path,
+    bundle: &VerifiedBundle,
+    meter: Meter<'_>,
+) -> Result<CommitPlan, BundleError> {
     let manifest = &bundle.manifest;
     let signature = read_signature_bytes(&bundle.dir)?;
     let base = version_dir_name(&manifest.version, manifest.target);
@@ -103,8 +113,12 @@ pub fn plan_commit(versions: &Path, bundle: &VerifiedBundle) -> Result<CommitPla
                     .is_ok_and(|bytes| sha256_hex(&bytes) == bundle.manifest_sha256)
                     && read_signature_bytes(&destination)
                         .is_ok_and(|installed| installed == signature);
-                if identical && verify_files(&destination, manifest, VerifyScope::All).is_ok() {
-                    return Ok(CommitPlan::Reuse(name));
+                if identical {
+                    match verify_files(&destination, manifest, VerifyScope::All, meter) {
+                        Ok(_) => return Ok(CommitPlan::Reuse(name)),
+                        Err(BundleError::Cancelled) => return Err(BundleError::Cancelled),
+                        Err(_) => {}
+                    }
                 }
                 // A different build or signature, or a damaged copy: leave it and try the next name.
             }

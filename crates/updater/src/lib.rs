@@ -16,13 +16,17 @@
 //! or the new valid version; [`Updater::rollback`] swaps `current` and `previous`.
 //! Running processes never swap their own binaries: a switch takes effect on the
 //! next launch.
+//!
+//! [`Updater::apply_monitored`] reports the bytes of an update and can be cancelled until
+//! the new version is activated.
 
 mod apply;
 mod checkpoint;
+mod drive;
 mod error;
 mod finalize;
 mod journalled;
-mod lock;
+mod monitor;
 mod recover;
 mod rollback;
 pub mod sbom;
@@ -32,11 +36,13 @@ mod source;
 mod status;
 mod version;
 
+/// File name of the record of the drive's lock inside `app/`.
+pub use aidex_bundle::LOCK_RECORD_FILE_NAME as LOCK_FILE_NAME;
 pub use apply::{ApplyReport, CheckReport};
 pub use checkpoint::{Checkpoint, Hook, Interrupted};
 pub use error::UpdateError;
 pub use finalize::KEEP_VERSIONS;
-pub use lock::LOCK_FILE_NAME;
+pub use monitor::{CancelToken, Monitor, Phase, Progress};
 pub use recover::{RecoveryOutcome, RecoveryReport};
 pub use rollback::{RollbackOptions, RollbackReport};
 pub use selftest::{ProcessSelfTest, SelfTest, SelfTestCommand, SelfTestFn, SelfTestReport};

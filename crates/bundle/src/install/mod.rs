@@ -11,16 +11,19 @@
 //!
 //! Until `switch_pointer` completes the previous `app/current.json` is untouched, so an
 //! interruption at any earlier point leaves the previously active bundle runnable.
-//! [`install_signed`] additionally checks `bundle.sig` against a [`SignaturePolicy`]
-//! during `verify`; [`install`] and [`install_with`] check integrity only and leave
-//! the trust decision to the launcher, which refuses unsigned bundles by default.
+//! `verify` checks `bundle.sig` against a [`SignaturePolicy`] before anything is committed.
 //! Version directories are never modified once committed; reinstalling the same build
 //! reuses a verified copy with the same `bundle.sig`, and a different build of the same
-//! version (or a repair of a corrupted or differently signed copy) is committed under a digest-suffixed name instead of overwriting.
+//! version (or a repair of a corrupted or differently signed copy) is committed under a
+//! digest-suffixed name instead of overwriting.
+//!
+//! [`install_signed`] is the plain, unjournalled install the packager uses to prepare
+//! drives. Applications install through the updater, which runs the same [`steps`] and can
+//! undo an interrupted one. Both hold the drive's [`InstallLock`] while they work.
 
+mod lock;
 mod place;
 mod stage;
-mod staging_lock;
 pub mod steps;
 
 use std::{
@@ -32,8 +35,8 @@ use aidex_core::EntityId;
 use aidex_drive::{CURRENT_SCHEMA_VERSION, DrivePaths};
 use serde::Serialize;
 
+pub use lock::{InstallLock, LOCK_RECORD_FILE_NAME};
 pub use place::{LauncherPlacement, PlacementAction};
-pub use staging_lock::{StagingLock, lock_staging_for_cleanup};
 
 use crate::{
     BundleError, CurrentPointer, SignaturePolicy, SignatureState, Target, VerifyScope, VersionRef,
@@ -128,40 +131,17 @@ pub struct InstallReport {
     /// The bundle that was active for this target before (rollback candidate).
     pub previous: Option<VersionRef>,
     pub launchers: Vec<LauncherPlacement>,
-    /// How the signature was accepted ([`install_signed`] only).
+    /// How the signature was accepted; always known once a bundle is installed.
     pub signature: Option<SignatureState>,
 }
 
-/// Install `source` onto the initialized drive at `drive_root` (integrity only).
-pub fn install(source: &InstallSource, drive_root: &Path) -> Result<InstallReport, BundleError> {
-    install_with(source, drive_root, &mut |_| Ok(()))
-}
-
-/// [`install`] with an observer that is called before each [`InstallStep`]; returning
-/// an error stops the install there (used for progress, cancellation, and fault tests).
-pub fn install_with(
-    source: &InstallSource,
-    drive_root: &Path,
-    observer: &mut dyn FnMut(InstallStep) -> Result<(), BundleError>,
-) -> Result<InstallReport, BundleError> {
-    install_inner(source, drive_root, None, observer)
-}
-
-/// [`install_with`] that also requires `bundle.sig` to satisfy `policy` before
-/// anything is committed.
+/// Install `source` onto the initialized drive at `drive_root`, if its `bundle.sig`
+/// satisfies `policy`. `observer` is called before each [`InstallStep`]; returning an
+/// error stops the install there.
 pub fn install_signed(
     source: &InstallSource,
     drive_root: &Path,
     policy: &SignaturePolicy,
-    observer: &mut dyn FnMut(InstallStep) -> Result<(), BundleError>,
-) -> Result<InstallReport, BundleError> {
-    install_inner(source, drive_root, Some(policy), observer)
-}
-
-fn install_inner(
-    source: &InstallSource,
-    drive_root: &Path,
-    policy: Option<&SignaturePolicy>,
     observer: &mut dyn FnMut(InstallStep) -> Result<(), BundleError>,
 ) -> Result<InstallReport, BundleError> {
     let paths = DrivePaths::open(drive_root)?;
@@ -178,8 +158,7 @@ fn install_inner(
         )
     })?;
     let staging = staging_root.join(id.as_str());
-    // Held while the folder exists, so that no cleaner takes it from under us.
-    let _lock = staging_lock::for_install(&paths);
+    let _lock = InstallLock::acquire(&paths, &format!("install {}", id.as_str()))?;
     fs::create_dir(&staging).map_err(|error| {
         BundleError::io(format!("cannot create `{}`", staging.display()), error)
     })?;
@@ -203,34 +182,24 @@ fn run(
     staging: &Path,
     versions: &Path,
     pointer_file: &Path,
-    policy: Option<&SignaturePolicy>,
+    policy: &SignaturePolicy,
     observer: &mut dyn FnMut(InstallStep) -> Result<(), BundleError>,
 ) -> Result<InstallReport, BundleError> {
     observer(InstallStep::Stage)?;
-    let staged = stage::stage(source, staging)?;
+    let staged = stage::stage(source, staging, &mut |_| true)?;
     let (manifest, _) = read_manifest(&staged)?;
     place::preflight(paths, &staged, &manifest)?;
 
     observer(InstallStep::Verify)?;
     stage::apply_modes(&staged, &manifest)?;
     let bundle = verify_bundle(&staged, VerifyScope::All)?;
-    let signature = match policy {
-        Some(policy) => {
-            let bytes = read_manifest_bytes(&staged)?;
-            if sha256_hex(&bytes) != bundle.manifest_sha256 {
-                return Err(BundleError::InvalidSource(
-                    "the staged bundle.json changed during verification".into(),
-                ));
-            }
-            Some(verify_signature(
-                &staged,
-                &bytes,
-                &bundle.manifest.created_at,
-                policy,
-            )?)
-        }
-        None => None,
-    };
+    let bytes = read_manifest_bytes(&staged)?;
+    if sha256_hex(&bytes) != bundle.manifest_sha256 {
+        return Err(BundleError::InvalidSource(
+            "the staged bundle.json changed during verification".into(),
+        ));
+    }
+    let signature = verify_signature(&staged, &bytes, &bundle.manifest.created_at, policy)?;
     if bundle.manifest.min_drive_schema > CURRENT_SCHEMA_VERSION {
         return Err(BundleError::DriveSchemaTooOld {
             required: bundle.manifest.min_drive_schema,
@@ -242,7 +211,7 @@ fn run(
     }
 
     observer(InstallStep::Commit)?;
-    let plan = steps::plan_commit(versions, &bundle)?;
+    let plan = steps::plan_commit(versions, &bundle, &mut |_| true)?;
     steps::execute_commit(&staged, versions, &plan)?;
     let (name, reused_existing) = (plan.name().to_owned(), plan.is_reuse());
 
@@ -271,6 +240,6 @@ fn run(
         reused_existing,
         previous: previous.filter(|previous| previous.dir != next.dir),
         launchers,
-        signature,
+        signature: Some(signature),
     })
 }

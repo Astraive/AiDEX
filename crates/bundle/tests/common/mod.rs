@@ -8,15 +8,21 @@ use std::{
 };
 
 use aidex_bundle::{
-    BundleFile, BundleManifest, FileRole, KeyPair, LAUNCHER_MARKER, LicenseEntry,
-    MANIFEST_FILE_NAME, MANIFEST_SCHEMA_VERSION, PRODUCT_NAME, SignaturePolicy, StatePaths, Target,
-    TrustStore, layout, read_manifest_bytes, sign_manifest, write_signature,
+    BundleError, BundleFile, BundleManifest, FileRole, InstallReport, InstallSource, KeyPair,
+    LAUNCHER_MARKER, LicenseEntry, MANIFEST_FILE_NAME, MANIFEST_SCHEMA_VERSION, PRODUCT_NAME,
+    SignaturePolicy, StatePaths, Target, TrustStore, install_signed, layout, read_manifest_bytes,
+    sign_manifest, write_signature,
 };
 use aidex_core::Timestamp;
 
 /// Integrity-only verification (the #26 behaviour these tests were written for).
 pub fn unsigned() -> SignaturePolicy {
     SignaturePolicy::allow_unsigned(TrustStore::empty())
+}
+
+/// Install a bundle the way [`unsigned`] accepts it.
+pub fn install(source: &InstallSource, drive: &Path) -> Result<InstallReport, BundleError> {
+    install_signed(source, drive, &unsigned(), &mut |_| Ok(()))
 }
 
 /// Sign the bundle in `dir` with `key` (writes `bundle.sig`).

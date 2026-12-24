@@ -8,7 +8,7 @@ use std::fs;
 use aidex_bundle::{
     BundleError, BundleErrorKind, InstallSource, KeyPair, KeySource, MANIFEST_FILE_NAME,
     Revocation, RevocationList, SIGNATURE_FILE_NAME, SignatureError, SignaturePolicy,
-    SignatureState, TrustStore, VerifyScope, install, install_signed, layout, read_signature,
+    SignatureState, TrustStore, VerifyScope, install_signed, layout, read_signature,
     resolve_active, revocations_path, verify_bundle,
 };
 use aidex_drive::DrivePaths;
@@ -128,7 +128,7 @@ fn an_unsigned_bundle_is_refused_unless_explicitly_allowed() {
     );
     assert!(common::version_dirs(drive.path()).is_empty());
 
-    install(&InstallSource::Directory(bundle), drive.path()).unwrap();
+    common::install(&InstallSource::Directory(bundle), drive.path()).unwrap();
     let paths = DrivePaths::open(drive.path()).unwrap();
     let error = resolve_active(
         &paths,
@@ -285,7 +285,7 @@ fn signing_an_installed_unsigned_build_installs_the_signed_copy() {
     let drive = common::temp_drive();
     let (_source, bundle) = common::bundle(common::host(), "0.1.0", "a");
     let source = InstallSource::Directory(bundle.clone());
-    let unsigned = install(&source, drive.path()).unwrap();
+    let unsigned = common::install(&source, drive.path()).unwrap();
     let key = KeyPair::generate("k").unwrap();
     common::sign(&bundle, &key);
     let policy = Signed::policy_for(&key);

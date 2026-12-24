@@ -6,7 +6,7 @@ use std::fs;
 
 use aidex_bundle::{
     BundleError, BundleErrorKind, CurrentPointer, InstallSource, InstallStep, LAUNCHER_MARKER,
-    PlacementAction, Target, VerifyScope, install, install_with, layout, resolve_active,
+    PlacementAction, Target, VerifyScope, install_signed, layout, resolve_active,
 };
 use aidex_drive::DrivePaths;
 
@@ -14,7 +14,7 @@ fn install_dir(
     dir: &std::path::Path,
     drive: &std::path::Path,
 ) -> Result<aidex_bundle::InstallReport, BundleError> {
-    install(&InstallSource::Directory(dir.to_path_buf()), drive)
+    common::install(&InstallSource::Directory(dir.to_path_buf()), drive)
 }
 
 #[test]
@@ -144,9 +144,10 @@ fn an_interruption_before_the_pointer_switch_keeps_the_previous_bundle_active() 
                 Ok(())
             }
         };
-        let result = install_with(
+        let result = install_signed(
             &InstallSource::Directory(second.clone()),
             drive.path(),
+            &common::unsigned(),
             &mut observer,
         );
         let error = result.unwrap_err();

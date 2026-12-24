@@ -1,9 +1,10 @@
 //! `recover`: bring the drive back to a valid state after a crash or power loss.
 //!
-//! Runs when the daemon starts (before it serves requests; the daemon is the drive's
-//! only updater). It removes a leftover `app/update.lock`, temporary files of
-//! interrupted atomic writes (`.current.json.*`, `.update-journal.json.*`), and the
-//! updater's staging directories, then looks at the journal:
+//! Runs when the daemon starts (before it serves requests) and before every install job.
+//! It takes the drive's lock, so it never touches what a running operation is doing, and
+//! removes a leftover `app/update.lock`, temporary files of interrupted atomic writes
+//! (`.current.json.*`, `.update-journal.json.*`), and staging directories. Then it looks
+//! at the journal:
 //!
 //! | Journal state | Recovery |
 //! | --- | --- |
@@ -20,13 +21,14 @@ use std::fs;
 
 use aidex_bundle::{
     BundleError, CurrentPointer, JOURNAL_FILE_NAME, JournalOperation, JournalState,
-    POINTER_FILE_NAME, UpdateJournal, VersionRef, pointer_dir, stale_temporaries,
+    LOCK_RECORD_FILE_NAME, POINTER_FILE_NAME, UpdateJournal, VersionRef, pointer_dir,
+    required_free_bytes, stale_temporaries,
 };
 use aidex_core::{EntityId, Timestamp};
 use aidex_events::EventKind;
 use serde::{Deserialize, Serialize};
 
-use crate::{UpdateError, Updater, lock};
+use crate::{UpdateError, Updater, drive::Presence};
 
 /// What recovery did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -75,24 +77,35 @@ impl RecoveryReport {
 }
 
 impl Updater {
-    /// Recover from an interrupted update or rollback (see the module docs). Call it
-    /// only where no other process can be updating the drive (daemon start).
+    /// Recover from an interrupted install, update, or rollback (see the module docs).
+    /// [`UpdateError::Busy`] if one is running. The caller must be the program that owns
+    /// the drive (the daemon at its start): where the file system has no locks, nothing
+    /// else tells a crashed operation from a running one.
     pub fn recover(&self) -> Result<RecoveryReport, UpdateError> {
+        self.recover_as(true)
+    }
+
+    /// [`recover`](Self::recover) for a caller that may not be `alone` on the drive.
+    pub(crate) fn recover_as(&self, alone: bool) -> Result<RecoveryReport, UpdateError> {
         let _gate = self.gate()?;
-        let result = self.run_recover();
+        let presence = Presence::of(&self.paths)?;
+        let result = self
+            .lock("recovery", alone)
+            .and_then(|(_lock, left_behind)| self.run_recover(left_behind))
+            .map_err(|error| presence.explain(error, required_free_bytes(0)));
         if let Err(error) = &result {
             self.emit_failed(None, "recover", error);
         }
         result
     }
 
-    fn run_recover(&self) -> Result<RecoveryReport, UpdateError> {
+    fn run_recover(&self, left_behind: Option<String>) -> Result<RecoveryReport, UpdateError> {
         let app = self.app()?;
         let mut report = RecoveryReport::new();
-        if let Some(holder) = lock::remove_stale(&app)? {
+        if let Some(holder) = left_behind {
             report
                 .removed
-                .push(format!("{} ({holder})", lock::LOCK_FILE_NAME));
+                .push(format!("{LOCK_RECORD_FILE_NAME} ({holder})"));
         }
         for name in [POINTER_FILE_NAME, JOURNAL_FILE_NAME] {
             let leftovers = stale_temporaries(&app, name).map_err(|error| {
@@ -176,7 +189,7 @@ impl Updater {
             return false;
         };
         self.version_path(&to.dir).is_ok_and(|dir| {
-            self.verify_dir(&dir, &policy, Some(&to.manifest_sha256), false)
+            self.verify_dir(&dir, &policy, Some(&to.manifest_sha256), &mut |_| true)
                 .is_ok()
         })
     }
@@ -191,7 +204,7 @@ impl Updater {
         })?;
         let dir = self.version_path(&to.dir)?;
         let policy = self.policy(journal.signer_key_id.is_none())?;
-        let candidate = self.verify_dir(&dir, &policy, Some(&to.manifest_sha256), false)?;
+        let candidate = self.verify_dir(&dir, &policy, Some(&to.manifest_sha256), &mut |_| true)?;
         let manifest = candidate.manifest();
         self.place_launchers(&dir, manifest, &mut report.warnings);
         if journal.operation == JournalOperation::Apply

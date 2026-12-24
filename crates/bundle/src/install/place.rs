@@ -140,7 +140,7 @@ impl Contents {
 
     fn write_new(&self, destination: &Path) -> Result<(), BundleError> {
         match self {
-            Self::File(path) => copy_synced(path, destination, true),
+            Self::File(path) => copy_synced(path, destination, true, &mut |_| true),
             Self::Bytes(bytes) => OpenOptions::new()
                 .write(true)
                 .create_new(true)
