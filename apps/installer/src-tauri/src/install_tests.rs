@@ -268,6 +268,33 @@ fn opening_aidex_runs_the_launcher_of_the_target() {
     assert!(detail.contains("no screen"), "{detail}");
 }
 
+#[cfg(unix)]
+#[test]
+fn opening_aidex_writes_its_log_to_a_new_file_only() {
+    let fixture = Fixture::new();
+    let setup = fixture.setup();
+    let says = Bundle::new("0.1.0").launcher("echo 'no screen' >&2\nexit 3");
+    let job = install(&setup, &fixture.archive("package", &says));
+    let logs = fixture.standard_root().join("logs");
+    let log = logs.join("setup-launch.log");
+    let mine = fixture.folder("home").join("letter.txt");
+    fs::write(&mine, "my letter").unwrap();
+    std::os::unix::fs::symlink(&mine, &log).unwrap();
+
+    let detail = |setup: &Setup| setup.launch(&job.id).unwrap_err().data.detail.unwrap();
+    assert!(detail(&setup).contains("no screen"));
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "my letter");
+    assert!(fs::symlink_metadata(&log).unwrap().is_file());
+    assert_eq!(fs::read_to_string(&log).unwrap(), "no screen\n");
+
+    // The next start begins a new one, also if the name cannot be freed.
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    assert!(detail(&setup).contains("no screen"));
+    let second = fs::read_to_string(logs.join("setup-launch-2.log")).unwrap();
+    assert_eq!(second, "no screen\n");
+}
+
 /// What a person sees who picked a drive with a write-protect switch, or a full one.
 #[cfg(target_os = "linux")]
 mod mounted {
