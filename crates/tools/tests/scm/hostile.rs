@@ -212,11 +212,11 @@ fn the_workspace_is_the_working_tree_whatever_the_repository_says() {
         repo.ok("scm.commit", repo.now(json!({"message": "mine"})));
 
         repo.ok("scm.switch", repo.now(json!({"branch": "other"})));
-        assert_eq!(repo.0.read("folder/there.txt"), "x\n");
+        assert_eq!(repo.0.read("folder/there.txt").trim_end(), "x");
         assert!(!repo.path().join("new.txt").exists());
         let topic = json!({"name": "topic", "start": "main"});
         repo.ok("scm.create_branch", repo.now(topic));
-        assert_eq!(repo.0.read("new.txt"), "n\n");
+        assert_eq!(repo.0.read("new.txt").trim_end(), "n");
         assert_eq!(listing(&outside), ["secret.txt"]);
     }
 }

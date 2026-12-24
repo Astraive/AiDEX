@@ -12,15 +12,19 @@ use crate::{
     },
 };
 
-/// Options of every transfer: no background maintenance, no download from an address the
+/// Options of every transfer: no background maintenance, no download from addresses the
 /// remote names, and an end to a connection that has stalled.
-pub(super) const TRANSFER_OPTIONS: [&str; 10] = [
+pub(super) const TRANSFER_OPTIONS: [&str; 12] = [
     "-c",
     "gc.auto=0",
     "-c",
     "maintenance.auto=false",
     "-c",
     "transfer.bundleURI=false",
+    // A server that speaks version 2 can answer with addresses of packs to download, which
+    // git follows even when it did not ask for them.
+    "-c",
+    "protocol.version=0",
     "-c",
     "http.lowSpeedLimit=1000",
     "-c",
@@ -116,6 +120,15 @@ pub(super) fn explain(error: ToolError, remote: &str) -> ToolError {
              Settings, or use a terminal.\n{stderr}"
         ));
     }
+    if ["301", "302", "303", "307", "308"]
+        .iter()
+        .any(|status| stderr.contains(&format!("returned error: {status}")))
+    {
+        return ScmProblem::UnclearDestination.with(format!(
+            "The server of `{remote}` sends git on to another address. Give the remote the \
+             address its website shows, or use a terminal.\n{stderr}"
+        ));
+    }
     if says(&["failed to push some refs"]) {
         let why = if says(&[
             "fetch first",
@@ -173,6 +186,10 @@ mod tests {
             (
                 "fatal: unable to access 'https://x/': Could not resolve host: x",
                 "remote_unreachable",
+            ),
+            (
+                "fatal: unable to access 'http://x/': The requested URL returned error: 301",
+                "unclear_destination",
             ),
             ("error: failed to push some refs to 'x'", "push_rejected"),
         ] {

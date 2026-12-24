@@ -421,6 +421,10 @@ fn request(
         // workspace is read-only here, so it uses the launcher's scratch home instead.
         full.push("--config-env=lfs.storage=HOME".to_owned());
     }
+    if options.network {
+        // Only the planned address was judged, so a server cannot send git on to another.
+        full.extend(["-c".to_owned(), "http.followRedirects=false".to_owned()]);
+    }
     full.extend(args);
     let root = ctx.root.display_root();
     let mut request = LaunchRequest::new(ctx, plan, permit, "git", full)?
