@@ -47,9 +47,9 @@ export function MainLayout({ onNewSession, children }: Props) {
 
   const sidebar = useSidebarRegion(appearance.sidebar_width, appearance.sidebar_auto_collapse);
   const panel = usePanelRegion(view === "thread" && panelTabs.length > 0, sidebar.docked && sidebar.open ? sidebar.width : 0);
-  useArrival(contentRef, sidebar.covers || panel.covers, () => {
+  useArrival(contentRef, sidebar.covers || panel.covers, (sameScreen) => {
     sidebar.arrived();
-    panel.arrived();
+    if (!sameScreen) panel.arrived();
   });
 
   const chords = {

@@ -338,6 +338,14 @@ for (const { name, width, height } of [
     await expect(heading(page)).toHaveText(/Compare vector databases/);
     if (!docked) await expect(nav).toBeHidden();
 
+    // Chosen while it is shown already, a page also comes out from under the sidebar.
+    await page.keyboard.press("Control+K");
+    await expect(messageField(page)).toBeFocused();
+    if (!docked) await show.click();
+    await nav.getByRole("button", { name: /^New thread Ctrl/ }).click();
+    if (!docked) await expect(nav).toBeHidden();
+    await expect(messageField(page)).toBeFocused();
+
     const toggle = page.getByRole("button", { name: "Panel", exact: true });
     await toggle.click();
     await expect(sidePanel(page)).toBeVisible();

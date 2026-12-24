@@ -51,7 +51,7 @@ export function useSidebarRegion(savedWidth: number | null, autoCollapse: boolea
       if (layerCount() > (covers ? 1 : 0)) return;
       setOpen(!open);
     },
-    /** Another page was opened: it is no longer behind the sidebar. */
+    /** A page was chosen: the sidebar no longer covers it. */
     arrived: () => {
       if (!docked) setChosen(null);
     },
