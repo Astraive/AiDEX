@@ -58,6 +58,10 @@ impl TreeHandle {
         Err(SandboxError::NotSupported("process tree termination"))
     }
 
+    pub(crate) fn tree(&self) -> Result<Vec<u32>, SandboxError> {
+        self.members()
+    }
+
     pub(crate) fn members(&self) -> Result<Vec<u32>, SandboxError> {
         Err(SandboxError::NotSupported("listing sandbox members"))
     }

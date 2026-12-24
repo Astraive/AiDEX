@@ -228,6 +228,10 @@ fn a_stop_reaches_programs_outside_the_process_group() {
             "{index}: {:?}",
             processes_with_marker(&marker)
         );
+        let tree = process.tree_pids().expect("tree");
+        for pid in processes_with_marker(&marker) {
+            assert!(tree.contains(&pid), "{index}: {pid} not in {tree:?}");
+        }
         stop(&sandbox, process);
         assert!(
             marker_gone(&marker),
