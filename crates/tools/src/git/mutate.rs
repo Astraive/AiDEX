@@ -292,6 +292,7 @@ pub(crate) fn check_transfer(
             ),
         )?;
     }
+    refuse_remote_group(ctx, plan, permit, push)?;
     let confirmed = confirm_destination(ctx, plan, permit, push, direction)?;
     Ok(GitRun {
         writes: true,
@@ -316,7 +317,32 @@ pub(crate) const PUSH_OPTIONS: [&str; 7] = [
     "--no-follow-tags",
 ];
 
-/// Ask git itself where it would push, and refuse any other destination than the planned
+/// Refuse when any configuration defines a group of remotes with the remote's name: git
+/// takes that name for the group and would contact its members instead.
+fn refuse_remote_group(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    permit: &ExecutionPermit,
+    push: &PushDestination,
+) -> Result<(), ToolError> {
+    let name = &push.remote;
+    let key = format!(r"^remotes\.{}$", name.replace('.', r"\."));
+    let args = ["config", "--name-only", "--get-regexp", &key];
+    let args = args.map(str::to_owned).to_vec();
+    match run_privately(ctx, plan, permit, args, push_checks(push)) {
+        Ok(_) => Err(ToolError::GitRefused(format!(
+            "the git configuration has `remotes.{name}`, a group of remotes that git would \
+             contact instead of the remote `{name}`; rename the group, or use a terminal"
+        ))),
+        // Nothing matched.
+        Err(ToolError::ProcessFailed {
+            exit_code: Some(1), ..
+        }) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Ask git itself where the remote leads, and refuse any other destination than the planned
 /// one. Returns whether the destination is confirmed; one that only `.git/config` leaves
 /// open (rewrites, several URLs) is not, but the plan binds that file's hash.
 fn confirm_destination(
@@ -350,15 +376,21 @@ fn confirm_destination(
         .resolved
         .as_ref()
         .map_or("an unknown destination", |remote| remote.display.as_str());
+    let (verb, to) = match direction {
+        Direction::Push => ("push", "to"),
+        Direction::Fetch => ("fetch", "from"),
+    };
     let hint = if push.external {
-        "; configuration outside `.git/config` (an include, `.git/commondir`, per-worktree \
-         configuration, or a linked worktree) decides it, so set the remote's URL in \
-         `.git/config` or push yourself"
+        format!(
+            "; configuration outside `.git/config` (an include, `.git/commondir`, per-worktree \
+             configuration, or a linked worktree) decides it, so set the remote's URL in \
+             `.git/config` or {verb} yourself"
+        )
     } else {
-        ""
+        String::new()
     };
     Err(ToolError::PlanMismatch(format!(
-        "git would push remote `{}` to {}, not to {planned} as planned{hint}",
+        "git would {verb} remote `{}` {to} {}, not {to} {planned} as planned{hint}",
         push.remote,
         found.join(", ")
     )))

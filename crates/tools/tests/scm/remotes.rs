@@ -298,3 +298,71 @@ fn the_remote_to_push_to_is_the_one_git_would_use() {
         "branch_not_found"
     );
 }
+
+#[test]
+fn a_group_of_remotes_is_never_contacted_for_a_remote() {
+    let Some(remote) = Remote::new() else { return };
+    let repo = &remote.repo;
+    // Two members with commits of their own, which their settings put on local branches.
+    let members: Vec<(Repo, String)> = ["one", "two"]
+        .into_iter()
+        .map(|name| {
+            let member = Repo::new(&[("a.txt", name)]).unwrap();
+            repo.git(&["remote", "add", name, member.path().to_str().unwrap()]);
+            let fetch = format!("remote.{name}.fetch");
+            repo.git(&["config", &fetch, "+refs/heads/*:refs/heads/*"]);
+            let commit = member.git(&["rev-parse", "HEAD"]).trim().to_owned();
+            (member, commit)
+        })
+        .collect();
+    remote.commit("mine");
+    let push = as_previewed(&repo.ok("scm.push_preview", json!({})));
+    let fetch = json!({"remote": "origin", "url": remote.url()});
+    let sent = remote.at("main");
+    repo.git(&["switch", "-q", "--detach"]);
+    let before = repo.fingerprint();
+    // Git ignores the case of the key.
+    for key in ["remotes.origin", "Remotes.Origin"] {
+        repo.git(&["config", key, "one two"]);
+        assert_eq!(repo.refused("scm.fetch", fetch.clone()), "git_refused");
+        assert_eq!(repo.refused("scm.push", push.clone()), "git_refused");
+        assert_eq!(repo.fingerprint(), before);
+        assert_eq!(remote.at("main"), sent);
+        for (member, commit) in &members {
+            assert!(!has_commit(repo, commit), "a member was contacted");
+            assert_eq!(member.git(&["for-each-ref"]).lines().count(), 1);
+        }
+        repo.git(&["config", "--unset", key]);
+    }
+    // A group with another name is no reason to refuse.
+    repo.git(&["config", "remotes.all", "origin one"]);
+    repo.ok("scm.fetch", fetch);
+    repo.ok("scm.push", push);
+}
+
+fn has_commit(repo: &Repo, oid: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["cat-file", "-e", oid])
+        .current_dir(repo.path())
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[test]
+fn a_fetch_reports_branches_it_keeps_under_another_name() {
+    let Some(remote) = Remote::new() else { return };
+    let repo = &remote.repo;
+    let theirs = remote.commit_elsewhere();
+    let elsewhere = "+refs/heads/*:refs/remotes/upstream/*";
+    repo.git(&["config", "remote.origin.fetch", elsewhere]);
+    let done = repo.ok(
+        "scm.fetch",
+        json!({"remote": "origin", "url": remote.url()}),
+    );
+    assert_eq!(
+        done["updated"],
+        json!([{"name": "upstream/main", "before": null, "after": theirs}])
+    );
+}

@@ -84,7 +84,7 @@ fn fetch(call: &Call<'_>, input: FetchInput) -> Result<FetchOutput, ToolError> {
         Direction::Fetch,
     )?;
     refuse_local_targets(call, remote)?;
-    let before = tracked(call, remote)?;
+    let before = tracked(call)?;
     let mut args = owned(&TRANSFER_OPTIONS);
     args.extend(owned(&[
         "fetch",
@@ -98,7 +98,7 @@ fn fetch(call: &Call<'_>, input: FetchInput) -> Result<FetchOutput, ToolError> {
     ]));
     call.git(args, transfer_options(checked))
         .map_err(|error| explain(error, remote))?;
-    let mut after = tracked(call, remote)?;
+    let mut after = tracked(call)?;
     let mut updated = Vec::new();
     for (name, old) in before {
         let new = after.remove(&name);
@@ -125,12 +125,13 @@ fn fetch(call: &Call<'_>, input: FetchInput) -> Result<FetchOutput, ToolError> {
     })
 }
 
-/// The commit of every branch AiDEX knows of `remote`.
-fn tracked(call: &Call<'_>, remote: &str) -> Result<BTreeMap<String, String>, ToolError> {
+/// The commit of every branch AiDEX knows of a remote. All remotes, because the
+/// configuration decides under which name a fetch keeps the branches.
+fn tracked(call: &Call<'_>) -> Result<BTreeMap<String, String>, ToolError> {
     let output = call.read(owned(&[
         "for-each-ref",
         "--format=%(refname:lstrip=2)%00%(objectname)%00%(symref)",
-        &format!("refs/remotes/{remote}/"),
+        "refs/remotes/",
     ]))?;
     Ok(String::from_utf8_lossy(&output.bytes)
         .lines()
