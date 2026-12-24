@@ -3,7 +3,8 @@
 //! hardening options (`core.fsmonitor=false`, hooks disabled, no pager, no colour,
 //! no external diff or textconv drivers), `GIT_TERMINAL_PROMPT=0`, and
 //! `GIT_CEILING_DIRECTORIES` set so git never discovers a repository above the
-//! workspace root.
+//! workspace root, and `GIT_WORK_TREE` set so the files it reads and writes are always
+//! those of the workspace.
 
 mod history;
 mod inspect;
@@ -435,6 +436,8 @@ fn request(
         .with_env("PAGER", "cat")
         .with_env("LC_ALL", "C")
         .with_env("GIT_ALLOW_PROTOCOL", options.protocols.unwrap_or("none"))
+        // The workspace is the working tree, whatever folder the repository configures.
+        .with_env("GIT_WORK_TREE", ".")
         // A partial clone would fetch missing objects, which runs configured programs.
         .with_env("GIT_NO_LAZY_FETCH", "1");
     if !options.writes {

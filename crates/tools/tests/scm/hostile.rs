@@ -159,3 +159,64 @@ fn a_transfer_runs_no_program_of_the_repository() {
     assert!(!repo.path().join(".git/RAN").exists());
     assert!(!repo.path().join(".git/hooks/RAN").exists());
 }
+
+/// The files below `folder`, sorted.
+fn listing(folder: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn the_workspace_is_the_working_tree_whatever_the_repository_says() {
+    let (_dir, outside) = common::outside_dir();
+    let target = outside.to_str().unwrap();
+    // In the repository's own file, in one it includes, and in the one of the worktree.
+    let include = |repo: &Repo| {
+        repo.git(&["config", "--file", ".git/more", "core.worktree", target]);
+        repo.git(&["config", "include.path", "more"]);
+    };
+    let own = |repo: &Repo| {
+        repo.git(&["config", "core.worktree", target]);
+    };
+    let per_worktree = |repo: &Repo| {
+        repo.git(&["config", "extensions.worktreeConfig", "true"]);
+        repo.git(&["config", "--worktree", "core.worktree", target]);
+    };
+    let places: [&dyn Fn(&Repo); 3] = [&own, &include, &per_worktree];
+    for place in places {
+        let Some(repo) = Repo::new(&[("a.txt", "a\n")]) else {
+            return;
+        };
+        repo.git(&["switch", "-qc", "other"]);
+        repo.write("folder/there.txt", "x\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", "other"]);
+        repo.git(&["switch", "-q", "main"]);
+        repo.write("a.txt", "b\n");
+        repo.write("new.txt", "n\n");
+        place(&repo);
+
+        assert_eq!(names(&repo.status()["entries"]), ["a.txt", "new.txt"]);
+        let unstaged = json!({"kind": "unstaged"});
+        let diff = repo.ok("scm.diff", json!({ "target": unstaged }));
+        assert_eq!(names(&diff["files"]), ["a.txt", "new.txt"]);
+        let patch = repo.file(unstaged, "a.txt");
+        assert!(patch["text"].as_str().unwrap().ends_with("-a\n+b\n"));
+        repo.ok("scm.stage", repo.now(json!({"all": true})));
+        let staged = repo.ok("scm.diff", json!({"target": {"kind": "staged"}}));
+        assert_eq!(names(&staged["files"]), ["a.txt", "new.txt"]);
+        repo.ok("scm.commit", repo.now(json!({"message": "mine"})));
+
+        repo.ok("scm.switch", repo.now(json!({"branch": "other"})));
+        assert_eq!(repo.0.read("folder/there.txt"), "x\n");
+        assert!(!repo.path().join("new.txt").exists());
+        let topic = json!({"name": "topic", "start": "main"});
+        repo.ok("scm.create_branch", repo.now(topic));
+        assert_eq!(repo.0.read("new.txt"), "n\n");
+        assert_eq!(listing(&outside), ["secret.txt"]);
+    }
+}
