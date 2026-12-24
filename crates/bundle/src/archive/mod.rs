@@ -14,14 +14,14 @@ mod zip_format;
 use std::{
     collections::HashSet,
     fs::{self, OpenOptions},
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
 use crate::{
-    BundleError, MANIFEST_FILE_NAME, Target, VerifiedBundle, VerifyScope,
+    BundleError, MANIFEST_FILE_NAME, Meter, Target, VerifiedBundle, VerifyScope,
     digest::sha256_file,
-    fsutil::temp_sibling,
+    fsutil::{copy_metered, temp_sibling},
     path::{fold, join_relative, validate_bundle_path},
 };
 
@@ -180,6 +180,16 @@ pub fn extract_archive(
     destination: &Path,
     limits: &ExtractLimits,
 ) -> Result<PathBuf, BundleError> {
+    extract_archive_metered(archive, destination, limits, &mut |_| true)
+}
+
+/// [`extract_archive`] that `meter` follows (by extracted bytes) and can stop.
+pub fn extract_archive_metered(
+    archive: &Path,
+    destination: &Path,
+    limits: &ExtractLimits,
+    meter: Meter<'_>,
+) -> Result<PathBuf, BundleError> {
     let format = ArchiveFormat::detect(archive).ok_or_else(|| {
         BundleError::Archive(format!(
             "`{}` is not a .zip or .tar.gz file",
@@ -193,6 +203,7 @@ pub fn extract_archive(
         total_bytes: 0,
         root: None,
         seen: HashSet::new(),
+        meter,
     };
     match format {
         ArchiveFormat::Zip => zip_format::extract(archive, &mut sink)?,
@@ -210,6 +221,16 @@ pub fn extract_archive(
     Ok(bundle_dir)
 }
 
+/// How many bytes `archive` holds when it is unpacked, for progress and a check of the
+/// free space: what a `.zip` declares, or roughly what the end of a `.tar.gz` says.
+/// `None` when it cannot be read; [`extract_archive`] then says why.
+pub fn unpacked_bytes(archive: &Path) -> Option<u64> {
+    match ArchiveFormat::detect(archive)? {
+        ArchiveFormat::Zip => zip_format::unpacked_bytes(archive),
+        ArchiveFormat::TarGz => tar_format::unpacked_bytes(archive),
+    }
+}
+
 /// An entry refused as unsafe (traversal, absolute path, link, special file, ...).
 pub(crate) fn unsafe_entry(name: &str, reason: impl Into<String>) -> BundleError {
     BundleError::ArchiveEntry {
@@ -219,16 +240,17 @@ pub(crate) fn unsafe_entry(name: &str, reason: impl Into<String>) -> BundleError
 }
 
 /// Validating writer shared by both formats.
-pub(crate) struct Extractor {
+pub(crate) struct Extractor<'a> {
     destination: PathBuf,
     limits: ExtractLimits,
     entries: usize,
     total_bytes: u64,
     root: Option<String>,
     seen: HashSet<String>,
+    meter: Meter<'a>,
 }
 
-impl Extractor {
+impl Extractor<'_> {
     fn admit(&mut self, raw: &str) -> Result<PathBuf, BundleError> {
         self.entries += 1;
         if self.entries > self.limits.max_entries {
@@ -300,10 +322,13 @@ impl Extractor {
             .map_err(|error| {
                 BundleError::io(format!("cannot create `{}`", path.display()), error)
             })?;
-        let written = std::io::copy(&mut reader.take(declared_size + 1), &mut output)
-            .and_then(|written| output.sync_all().map(|()| written))
-            .map_err(|error| BundleError::Archive(format!("cannot extract `{raw}`: {error}")))?;
-        output.flush().ok();
+        let written = copy_metered(
+            &mut reader.take(declared_size + 1),
+            &mut output,
+            self.meter,
+            &|error| BundleError::Archive(format!("cannot extract `{raw}`: {error}")),
+            &|error| BundleError::io(format!("cannot write `{}`", path.display()), error),
+        )?;
         if written != declared_size {
             return Err(BundleError::Archive(format!(
                 "`{raw}` holds {written} bytes but declares {declared_size}"

@@ -58,14 +58,16 @@ export function approvalsHandlers(state: DesktopState): Handlers<ApprovalsMethod
 
         approval.status = decision;
         run.status = "running";
+        const [first] = state.pendingCalls.get(run.id) ?? [];
+        const data = { approval_id: id, ...(first ? { stored_call_id: first.call.id } : {}) };
         if (approved)
           state.events.emit(
-            { type: "approval.approved", data: { approval_id: id, scope: "once" } },
+            { type: "approval.approved", data: { ...data, scope: "once" } },
             scopeOf(session),
           );
         else {
           state.events.emit(
-            { type: "approval.denied", data: { approval_id: id, reason: null } },
+            { type: "approval.denied", data: { ...data, reason: null } },
             scopeOf(session),
           );
           answerCall(state, { session, run }, "Tool execution denied by user.");

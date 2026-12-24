@@ -4,12 +4,15 @@
 //! path (a `/usb` segment marks a USB-attached disk); labels from `/dev/disk/by-label`;
 //! capacity from `df -Pk` over the listed mount points only (never remote mounts).
 //! macOS: `df -Pk` for `/` and `/Volumes/*`, classified by `diskutil info`.
+//! On both, a volume on the disk that holds `/` is fixed, however that disk is attached.
 //! Anything that cannot be determined is reported as unknown, never guessed.
 
 use std::path::PathBuf;
 
+#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
+use std::path::Path;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use std::{path::Path, process::Command};
+use std::process::Command;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::RawVolume;
@@ -41,6 +44,8 @@ pub(super) struct DiskutilInfo {
     pub(super) filesystem: Option<String>,
     pub(super) removable_media: Option<String>,
     pub(super) protocol: Option<String>,
+    /// The disk (or APFS container) the volume is a part of, such as `disk3`.
+    pub(super) whole_disk: Option<String>,
 }
 
 /// Parse `/proc/mounts`, decoding the kernel's octal escapes (`\040` for a space).
@@ -116,6 +121,7 @@ pub(super) fn parse_diskutil(text: &str) -> DiskutilInfo {
             "File System Personality" => &mut info.filesystem,
             "Removable Media" => &mut info.removable_media,
             "Protocol" => &mut info.protocol,
+            "Part of Whole" => &mut info.whole_disk,
             _ => continue,
         };
         *slot = Some(value.to_owned());
@@ -209,10 +215,18 @@ pub(super) fn linux_volumes() -> Result<Vec<RawVolume>, DriveError> {
         .collect();
     let sizes = df_rows(&points);
     let labels = linux_labels();
+    let system_disks = entries
+        .iter()
+        .find(|entry| entry.mount_point == Path::new("/"))
+        .and_then(|entry| block_directory(&entry.device))
+        .map(|device| disks_behind(&device))
+        .unwrap_or_default();
     Ok(entries
         .iter()
         .map(|entry| {
             let device = fs::canonicalize(&entry.device).ok();
+            let system = entry.mount_point == Path::new("/");
+            let block = block_directory(&entry.device);
             let size = sizes
                 .iter()
                 .find(|row| row.mount_point == entry.mount_point);
@@ -225,31 +239,61 @@ pub(super) fn linux_volumes() -> Result<Vec<RawVolume>, DriveError> {
                 filesystem: Some(entry.filesystem.clone()),
                 total_bytes: size.map(|row| row.total_bytes).filter(|bytes| *bytes > 0),
                 free_bytes: size.map(|row| row.free_bytes),
-                removable: device
+                removable: block
                     .as_deref()
-                    .and_then(Path::file_name)
-                    .and_then(|name| name.to_str())
-                    .map_or(RemovableStatus::Unknown, linux_disk_status),
-                system: entry.mount_point == Path::new("/"),
+                    .map_or(RemovableStatus::Unknown, |block| {
+                        linux_disk_status(&disk_of(block))
+                    })
+                    .on_system_disk(
+                        system
+                            || block.as_deref().is_some_and(|block| {
+                                disks_behind(block)
+                                    .iter()
+                                    .any(|disk| system_disks.contains(disk))
+                            }),
+                    ),
+                system,
             }
         })
         .collect())
 }
 
+/// The sysfs directory of a block device such as `/dev/sda1`.
 #[cfg(target_os = "linux")]
-fn linux_disk_status(block_name: &str) -> RemovableStatus {
-    use std::fs;
+fn block_directory(device: &str) -> Option<PathBuf> {
+    let device = std::fs::canonicalize(device).ok()?;
+    std::fs::canonicalize(Path::new("/sys/class/block").join(device.file_name()?)).ok()
+}
 
-    let Ok(device) = fs::canonicalize(Path::new("/sys/class/block").join(block_name)) else {
-        return RemovableStatus::Unknown;
-    };
-    // A partition's sysfs directory sits inside its disk's directory.
-    let disk = if device.join("partition").is_file() {
-        device.parent().map(Path::to_path_buf).unwrap_or(device)
-    } else {
-        device
-    };
-    let removable = fs::read_to_string(disk.join("removable"))
+/// The disk a block device is part of: a partition's sysfs directory sits inside its
+/// disk's directory.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub(super) fn disk_of(block: &Path) -> PathBuf {
+    match block.parent() {
+        Some(disk) if block.join("partition").is_file() => disk.to_path_buf(),
+        _ => block.to_path_buf(),
+    }
+}
+
+/// The disks that hold the data of a block device. An encrypted, logical, or RAID volume
+/// names the devices it is made of in `slaves`.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub(super) fn disks_behind(block: &Path) -> Vec<PathBuf> {
+    let parts: Vec<PathBuf> = std::fs::read_dir(block.join("slaves"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|part| std::fs::canonicalize(part.path()).ok())
+        .collect();
+    if parts.is_empty() {
+        return vec![disk_of(block)];
+    }
+    parts.iter().flat_map(|part| disks_behind(part)).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_disk_status(disk: &Path) -> RemovableStatus {
+    let removable = std::fs::read_to_string(disk.join("removable"))
         .ok()
         .map(|value| value.trim() == "1");
     classify_sysfs(&disk.to_string_lossy(), removable)
@@ -283,7 +327,7 @@ pub(super) fn macos_volumes() -> Result<Vec<RawVolume>, DriveError> {
         .filter(|row| row.device.starts_with("/dev/disk"))
         .filter(|row| row.mount_point == Path::new("/") || row.mount_point.starts_with("/Volumes"))
         .collect();
-    Ok(rows
+    let volumes: Vec<(DfRow, DiskutilInfo)> = rows
         .into_iter()
         .map(|row| {
             let info = Command::new("diskutil")
@@ -294,14 +338,27 @@ pub(super) fn macos_volumes() -> Result<Vec<RawVolume>, DriveError> {
                 .filter(|output| output.status.success())
                 .map(|output| parse_diskutil(&String::from_utf8_lossy(&output.stdout)))
                 .unwrap_or_default();
+            (row, info)
+        })
+        .collect();
+    let system_disk = volumes
+        .iter()
+        .find(|(row, _)| row.mount_point == Path::new("/"))
+        .and_then(|(_, info)| info.whole_disk.clone());
+    Ok(volumes
+        .into_iter()
+        .map(|(row, info)| {
+            let system = row.mount_point == Path::new("/");
+            let on_system_disk =
+                system || (system_disk.is_some() && info.whole_disk == system_disk);
             RawVolume {
-                system: row.mount_point == Path::new("/"),
+                system,
                 root: row.mount_point,
                 label: info.volume_name.clone(),
                 filesystem: info.filesystem.clone(),
                 total_bytes: Some(row.total_bytes).filter(|bytes| *bytes > 0),
                 free_bytes: Some(row.free_bytes),
-                removable: classify_diskutil(&info),
+                removable: classify_diskutil(&info).on_system_disk(on_system_disk),
             }
         })
         .collect())

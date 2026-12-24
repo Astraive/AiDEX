@@ -76,6 +76,11 @@ impl DriveLayout {
         .into_iter()
     }
 
+    /// Whether the entry called `name` holds state that only its owner may read.
+    pub(crate) fn is_private(name: &str) -> bool {
+        name.starts_with("private_")
+    }
+
     /// Reject entries that name the same directory or claim reserved metadata names.
     ///
     /// Paths are compared case-insensitively, ignoring trailing dots and spaces per

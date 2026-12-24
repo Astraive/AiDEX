@@ -402,8 +402,10 @@ impl Services {
     }
 
     /// Recover an interrupted update or rollback. The daemon calls this once it owns
-    /// the drive's endpoint and before it serves requests (the daemon is the drive's
-    /// only updater, so no other process can be mid-update).
+    /// the drive's endpoint and before it serves requests. A setup program or the packager
+    /// may be installing on the drive right now; then this changes nothing and the outcome
+    /// is that the drive is busy. If that program is killed, its next run or the next start
+    /// of the daemon recovers the drive.
     pub fn recover_updates(&self) {
         let outcome = match &self.updates {
             Ok(updater) => updater.recover().map_err(|error| error.to_string()),
@@ -435,7 +437,7 @@ fn open_updates(
     };
     let sink: Arc<dyn EventSink> = Arc::new(events.clone());
     Updater::for_host(paths.clone(), config)
-        .map(|updater| Arc::new(updater.with_events(sink)))
+        .map(|updater| Arc::new(updater.with_events(sink).in_daemon()))
         .map_err(|error| error.to_string())
 }
 

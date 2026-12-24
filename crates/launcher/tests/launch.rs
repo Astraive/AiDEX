@@ -9,11 +9,12 @@ use std::{
 };
 
 use aidex_bundle::{
-    BundleFile, BundleManifest, CurrentPointer, DEV_TRUSTED_KEYS_ENV, FileRole, InstallSource,
-    JournalOperation, JournalState, KeyPair, LAUNCHER_MARKER, MANIFEST_FILE_NAME,
-    MANIFEST_SCHEMA_VERSION, PRODUCT_NAME, Revocation, RevocationList, StatePaths, Target,
-    UPDATE_ID_PREFIX, UpdateJournal, install, journal_path, layout, read_manifest_bytes,
-    revocations_path, sign_manifest, write_signature,
+    BundleFile, BundleManifest, CurrentPointer, DEV_TRUSTED_KEYS_ENV, FileRole, InstallReport,
+    InstallSource, JournalOperation, JournalState, KeyPair, KeySource, LAUNCHER_MARKER,
+    MANIFEST_FILE_NAME, MANIFEST_SCHEMA_VERSION, PRODUCT_NAME, Revocation, RevocationList,
+    SignaturePolicy, StatePaths, Target, TrustStore, UPDATE_ID_PREFIX, UpdateJournal,
+    install_signed, journal_path, layout, read_manifest_bytes, revocations_path, sign_manifest,
+    write_signature,
 };
 use serde_json::Value;
 
@@ -41,6 +42,18 @@ fn opening_the_root_launcher_runs_the_verified_desktop_without_cli_arguments() {
     assert_eq!(report["executable"], host().executable_name("aidex"));
 }
 
+/// Install a bundle that `key` signed, or one without a signature.
+fn install(dir: PathBuf, root: &Path, key: &KeyPair) -> InstallReport {
+    let trust = TrustStore::empty().with_key(key.trusted_key(KeySource::Explicit));
+    install_signed(
+        &InstallSource::Directory(dir),
+        root,
+        &SignaturePolicy::allow_unsigned(trust),
+        &mut |_| Ok(()),
+    )
+    .unwrap()
+}
+
 fn common_desktop_drive() -> Drive {
     let drive = Drive::new();
     let source = tempfile::tempdir().unwrap();
@@ -56,7 +69,7 @@ fn common_desktop_drive() -> Drive {
     manifest.normalize();
     fs::write(dir.join(MANIFEST_FILE_NAME), manifest.to_json().unwrap()).unwrap();
     sign(&dir, &drive.key);
-    let report = install(&InstallSource::Directory(dir), drive.path()).unwrap();
+    let report = install(dir, drive.path(), &drive.key);
     Drive {
         bundle_dir: drive.path().join("app").join(report.dir),
         ..drive
@@ -170,7 +183,7 @@ impl Drive {
         if signed {
             sign(&dir, &key);
         }
-        let report = install(&InstallSource::Directory(dir), root.path()).unwrap();
+        let report = install(dir, root.path(), &key);
         let bundle_dir = root.path().join("app").join(&report.dir);
         Self {
             root,
@@ -411,11 +424,7 @@ fn a_bundle_for_another_target_is_refused() {
     let source = tempfile::tempdir().unwrap();
     write_bundle(source.path(), other, "0.1.0");
     sign(source.path(), &drive.key);
-    let report = install(
-        &InstallSource::Directory(source.path().to_path_buf()),
-        drive.path(),
-    )
-    .unwrap();
+    let report = install(source.path().to_path_buf(), drive.path(), &drive.key);
     drive.edit_pointer(|entry| {
         entry["dir"] = report.dir.clone().into();
         entry["manifest_sha256"] = report.manifest_sha256.clone().into();

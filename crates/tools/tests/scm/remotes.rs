@@ -1,5 +1,14 @@
 //! `scm.fetch`, `scm.push_preview`, and `scm.push`, with a bare repository as remote.
 
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
 use super::*;
 
 struct Remote {
@@ -282,6 +291,138 @@ fn a_fetch_goes_only_where_the_user_was_told() {
     ]);
     assert_eq!(repo.refused("scm.fetch", input), "git_refused");
     assert_eq!(repo.fingerprint(), before);
+}
+
+/// A web server: its address, and how many requests it had. `answer` gives the status with
+/// further headers and the body for a request.
+fn web_server(
+    answer: impl Fn(&str) -> (String, Vec<u8>) + Send + 'static,
+) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut stream = BufReader::new(stream.unwrap());
+            let (mut request, mut length) = (String::new(), 0);
+            while stream.read_line(&mut request).unwrap_or(0) > 2 {
+                let last = request.lines().next_back().unwrap().to_lowercase();
+                if let Some(value) = last.strip_prefix("content-length: ") {
+                    length = value.parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = stream.read_exact(&mut body);
+            request.push_str(&String::from_utf8_lossy(&body));
+            let (head, body) = answer(&request);
+            let stream = stream.get_mut();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&body);
+        }
+    });
+    (url, requests)
+}
+
+fn not_found(_: &str) -> (String, Vec<u8>) {
+    ("404 Not Found".into(), Vec::new())
+}
+
+/// `origin` at `url`, and the address the user is shown for it.
+fn set_origin(repo: &Repo, url: &str) -> Value {
+    repo.git(&["config", "remote.origin.url", url]);
+    repo.ok("scm.branches", json!({}))["remotes"][0]["fetch_url"].clone()
+}
+
+#[test]
+fn a_server_cannot_send_a_transfer_to_another_address() {
+    let Some(remote) = Remote::new() else { return };
+    let repo = &remote.repo;
+    remote.commit("one");
+    let (elsewhere, reached) = web_server(not_found);
+    let (url, asked) = web_server(move |request| {
+        let path = request.split(' ').nth(1).unwrap();
+        let head = format!("301 Moved Permanently\r\nLocation: {elsewhere}{path}");
+        (head, Vec::new())
+    });
+    let shown = set_origin(repo, &url);
+    assert_eq!(
+        repo.refused("scm.fetch", json!({"remote": "origin", "url": shown})),
+        "unclear_destination"
+    );
+    let preview = repo.ok("scm.push_preview", json!({}));
+    assert_eq!(
+        repo.refused("scm.push", as_previewed(&preview)),
+        "unclear_destination"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_fetch_takes_no_pack_from_another_address() {
+    /// A line of git's protocol.
+    fn line(content: impl AsRef<[u8]>) -> Vec<u8> {
+        let content = content.as_ref();
+        let mut line = format!("{:04x}", content.len() + 4).into_bytes();
+        line.extend(content);
+        line
+    }
+    let Some(repo) = Repo::empty() else { return };
+    repo.git(&["init", "-q", "-b", "main"]);
+    let (elsewhere, reached) = web_server(not_found);
+    // It names a pack at another address whether or not git asked for addresses.
+    let (url, asked) = web_server(move |request| {
+        let commit = "1".repeat(40);
+        let (kind, lines) = if request.starts_with("GET ") {
+            let lines = [
+                "version 2\n",
+                "ls-refs\n",
+                "fetch\n",
+                "object-format=sha1\n",
+            ];
+            ("advertisement", lines.map(line).concat())
+        } else if request.contains("command=ls-refs") {
+            ("result", line(format!("{commit} refs/heads/main\n")))
+        } else {
+            let empty = b"\x01PACK\0\0\0\x02\0\0\0\0\x02\x9d\x08\x82\x3b\xd8\xa8\xea\xb5\x10\xad\x6a\xc7\x5c\x82\x3c\xfd\x3e\xd3\x1e";
+            let lines = [
+                line("packfile-uris\n"),
+                line(format!("{commit} {elsewhere}/large.pack\n")),
+                b"0001".to_vec(),
+                line("packfile\n"),
+                line(empty),
+            ];
+            ("result", lines.concat())
+        };
+        let head = format!("200 OK\r\nContent-Type: application/x-git-upload-pack-{kind}");
+        (head, [lines, b"0000".to_vec()].concat())
+    });
+    let shown = set_origin(&repo, &url);
+    let input = json!({"remote": "origin", "url": shown});
+    // A commit named by its id is asked for even when the server lists no branches.
+    let commit = "1".repeat(40);
+    let tracking = "refs/remotes/origin/x";
+    for refspec in [
+        commit.clone(),
+        format!("{commit}:{tracking}"),
+        format!("+{commit}:{tracking}"),
+    ] {
+        repo.git(&["config", "remote.origin.fetch", &refspec]);
+        let refused = repo.refused("scm.fetch", input.clone());
+        assert_eq!(refused, "git_refused", "{refspec}");
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    let refspec = "+refs/heads/*:refs/remotes/origin/*";
+    repo.git(&["config", "remote.origin.fetch", refspec]);
+    let _ = repo.call("scm.fetch", input);
+    assert!(asked.load(Ordering::SeqCst) > 0);
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
 }
 
 #[test]

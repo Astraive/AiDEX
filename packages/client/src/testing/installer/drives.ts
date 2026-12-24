@@ -15,7 +15,7 @@ const refusal = ({ system, removable }: VolumeInfo): string | null =>
   system
     ? "This is the system drive that holds the operating system."
     : removable === "fixed"
-      ? "This is an internal disk. AiDEX installs only on removable or USB drives."
+      ? "This is an internal disk or the disk this computer runs from. AiDEX installs only on other removable or USB drives."
       : null;
 
 type DriveCommands = Pick<InstallerCommands, "list_drives" | "inspect_drive" | "init_drive">;

@@ -23,8 +23,8 @@ const STABLE_STREAM_MS = 10_000;
 /**
  * Follow one session's events (`events.subscribe` filtered to `sessionId`) while the daemon answers.
  * The saved session stays authoritative: `refresh` re-reads it after (re)connecting and after
- * durable events, and `onEvent` receives every event of the session in order, ephemeral output
- * (`agent.delta`, `agent.run_delta`, `process.output`) included.
+ * durable events, and `onEvent` receives every event of the session in order, ephemeral ones
+ * (live output and details) included.
  *
  * The stream starts at `events.latest` and resumes after the last durable event or watermark it
  * processed, so a reconnect replays missed durable events without duplicates. When that history

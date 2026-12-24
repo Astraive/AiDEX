@@ -6,9 +6,9 @@ use std::{
 };
 
 use aidex_bundle::{
-    BundleError, BundleManifest, CurrentPointer, SignaturePolicy, SignatureState, Target,
+    BundleError, BundleManifest, CurrentPointer, Meter, SignaturePolicy, SignatureState, Target,
     TrustStore, UpdateJournal, VerifiedBundle, VerifyScope, archive::ExtractLimits, journal_path,
-    layout, read_manifest_bytes, sha256_hex, verify_bundle, verify_signature,
+    layout, read_manifest_bytes, sha256_hex, verify_bundle_metered, verify_signature,
 };
 use aidex_core::{EntityId, Timestamp};
 use aidex_drive::{CURRENT_SCHEMA_VERSION, DrivePaths};
@@ -111,14 +111,16 @@ impl Candidate {
 
 /// The update service for one target of one drive.
 ///
-/// Every operation runs under an in-process gate and the drive's `app/update.lock`,
-/// so at most one runs at a time. Only the daemon should own an `Updater` for a
-/// drive: [`recover`](Self::recover) assumes no other process is updating it.
+/// Every operation runs under an in-process gate and the drive's
+/// [`InstallLock`](aidex_bundle::InstallLock), so at most one runs at a time, whichever
+/// program it is in; the others fail with [`UpdateError::Busy`].
 pub struct Updater {
     pub(crate) paths: DrivePaths,
     pub(crate) target: Target,
     pub(crate) config: UpdaterConfig,
     pub(crate) events: Arc<dyn EventSink>,
+    /// It is part of the daemon that runs on the drive.
+    pub(crate) in_daemon: bool,
     gate: Mutex<()>,
 }
 
@@ -129,6 +131,7 @@ impl Updater {
             target,
             config,
             events: Arc::new(NullEventSink),
+            in_daemon: false,
             gate: Mutex::new(()),
         }
     }
@@ -143,6 +146,13 @@ impl Updater {
     /// update).
     pub fn with_events(mut self, events: Arc<dyn EventSink>) -> Self {
         self.events = events;
+        self
+    }
+
+    /// Say that this is the updater of the daemon that runs on the drive. Any other one
+    /// removes no old version while there is a daemon, because it may be running from it.
+    pub fn in_daemon(mut self) -> Self {
+        self.in_daemon = true;
         self
     }
 
@@ -226,9 +236,38 @@ impl Updater {
         dir: &Path,
         policy: &SignaturePolicy,
         pinned: Option<&str>,
-        apply_modes: bool,
+        meter: Meter<'_>,
     ) -> Result<Candidate, UpdateError> {
-        let bytes = read_manifest_bytes(dir)?;
+        let (manifest, manifest_sha256, signature) = self.verify_manifest(dir, policy, pinned)?;
+        let critical: Vec<String> = manifest
+            .critical_files()
+            .map(|file| file.path.clone())
+            .collect();
+        let bundle = verify_bundle_metered(dir, VerifyScope::All, meter)
+            .map_err(|error| UpdateError::from_package(error, &critical))?;
+        if bundle.manifest_sha256 != manifest_sha256 {
+            return Err(UpdateError::Tampered {
+                path: aidex_bundle::MANIFEST_FILE_NAME.into(),
+                problem: aidex_bundle::IntegrityProblem::ManifestPin {
+                    expected: manifest_sha256,
+                    actual: bundle.manifest_sha256,
+                },
+            });
+        }
+        Ok(Candidate { bundle, signature })
+    }
+
+    /// The part of [`verify_dir`](Self::verify_dir) that needs no file but `bundle.json`
+    /// and `bundle.sig`: may this bundle be used here, if its files are intact? Returns
+    /// the manifest, its digest, and how the signature was accepted.
+    pub(crate) fn verify_manifest(
+        &self,
+        dir: &Path,
+        policy: &SignaturePolicy,
+        pinned: Option<&str>,
+    ) -> Result<(BundleManifest, String, SignatureState), UpdateError> {
+        let bytes =
+            read_manifest_bytes(dir).map_err(|error| UpdateError::from_package(error, &[]))?;
         let manifest_sha256 = sha256_hex(&bytes);
         if let Some(pinned) = pinned
             && pinned != manifest_sha256
@@ -261,27 +300,9 @@ impl Updater {
         if manifest.state.host_extraction {
             return Err(UpdateError::HostExtraction);
         }
-        let critical: Vec<String> = manifest
-            .critical_files()
-            .map(|file| file.path.clone())
-            .collect();
-        let classify = |error| UpdateError::from_package(error, &critical);
-        let signature =
-            verify_signature(dir, &bytes, &manifest.created_at, policy).map_err(classify)?;
-        if apply_modes {
-            aidex_bundle::steps::apply_modes(dir, &manifest).map_err(classify)?;
-        }
-        let bundle = verify_bundle(dir, VerifyScope::All).map_err(classify)?;
-        if bundle.manifest_sha256 != manifest_sha256 {
-            return Err(UpdateError::Tampered {
-                path: aidex_bundle::MANIFEST_FILE_NAME.into(),
-                problem: aidex_bundle::IntegrityProblem::ManifestPin {
-                    expected: manifest_sha256,
-                    actual: bundle.manifest_sha256,
-                },
-            });
-        }
-        Ok(Candidate { bundle, signature })
+        let signature = verify_signature(dir, &bytes, &manifest.created_at, policy)
+            .map_err(|error| UpdateError::from_package(error, &[]))?;
+        Ok((manifest, manifest_sha256, signature))
     }
 
     /// `app/versions/<dir name>` of a pointer `dir` value.

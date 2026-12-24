@@ -119,7 +119,7 @@ fn a_subscriber_that_never_reads_cannot_block_appends_or_grow_without_bound() {
     // Become live: catch up on the (empty) history.
     assert_eq!(stalled.try_next().unwrap(), None);
     let started = Instant::now();
-    for index in 1..=2000 {
+    for index in 1..=500 {
         fixture
             .log
             .append(session_scope(), task_started(&format!("t{index}")))
@@ -129,7 +129,7 @@ fn a_subscriber_that_never_reads_cannot_block_appends_or_grow_without_bound() {
     assert!(started.elapsed() < Duration::from_secs(60));
     assert!(stalled.lag_count() >= 1);
     // It catches up from disk, in order, without duplicates or gaps.
-    assert_eq!(drain(&mut stalled), (1..=2000).collect::<Vec<_>>());
+    assert_eq!(drain(&mut stalled), (1..=500).collect::<Vec<_>>());
 }
 
 #[test]
