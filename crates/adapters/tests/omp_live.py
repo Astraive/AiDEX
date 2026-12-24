@@ -1,7 +1,8 @@
 """An OMP that takes commands while it works. The user's message says what the
 agent does: `write PATH`, `twice PATH PATH` (two calls at once), `work` (a
-command that runs until `go.txt` exists), or anything else, which it answers."""
-import json, os, queue, subprocess, sys, threading, time
+command that runs until `go.txt` exists), or anything else, which it answers.
+Asked to go on with an interrupted run, it does what the user wanted then."""
+import json, os, queue, re, subprocess, sys, threading, time
 
 EFFORTS={'fixture':['off','low','high'],'small':['off']}
 
@@ -82,7 +83,8 @@ def serve(peer):
             beats.kill(); beats.wait()
         end(call,'bash',False)
     def act(message,id):
-        words=message.split()
+        interrupted=re.search('<saved-user-intent>(.*)</saved-user-intent>',message)
+        words=(json.loads(interrupted[1]) if interrupted else message).split()
         if words[0]=='write': write(start('write',{'path':words[1],'content':'x'}),words[1])
         elif words[0]=='twice':
             both=[(start('write',{'path':path,'content':'x'}),path) for path in words[1:3]]
