@@ -30,6 +30,11 @@ export type ScmStatusEntry = {
   worktree: string;
   /** The path is another repository inside this one. */
   submodule: boolean;
+  /**
+   * Calls can name the path. Otherwise only everything can be staged or unstaged at once, and an
+   * untracked repository not at all.
+   */
+  selectable: boolean;
 };
 
 export type ScmStatusParams = Workspace & Paged;
@@ -55,7 +60,7 @@ export type DiffTarget =
   /** The files against what is staged, with untracked files. */
   | { kind: "unstaged" }
   | { kind: "staged" }
-  /** The commits since the branch left `base` (default: `default_base` of `scm.branches`). */
+  /** The commits since the branch left `base`, a branch or commit (default: `default_base` of `scm.branches`). */
   | { kind: "branch"; base?: string }
   | { kind: "commit"; rev: string }
   /** What a turn of a conversation changed. */
@@ -79,7 +84,10 @@ export type ScmFileChange = {
   additions: number | null;
   deletions: number | null;
   binary: boolean;
+  /** The path is another repository inside this one. */
   submodule: boolean;
+  /** Calls can name the path, so `scm.diff_file` can show it. */
+  selectable: boolean;
   /** Only for a turn: the file was edited again since, and those edits are part of what is shown. */
   edited_later: boolean;
 };
@@ -130,11 +138,12 @@ export type ScmDiffFile = {
   orig_path: string | null;
   /** Identifies the whole patch. */
   digest: string;
-  /** Unified diff text; the parts put together are the whole patch. */
+  /** Unified diff text; the parts put together are the whole patch. Of a binary file only its header. */
   text: string;
   offset: number;
   next_offset: number | null;
   total_bytes: number;
+  /** `null` when not counted (binary and very large files, conflicts). */
   additions: number | null;
   deletions: number | null;
   binary: boolean;
@@ -167,6 +176,10 @@ export type ScmStageParams = Change &
   };
 export type ScmUnstageParams = Change & Selection;
 export type ScmChanged = { state: RepositoryState };
+export type ScmStaged = ScmChanged & {
+  /** Untracked repositories in the folders that were staged; they are left out. */
+  skipped_repositories: string[];
+};
 
 export type ScmCommitParams = Change & {
   message: string;
@@ -217,7 +230,7 @@ export type ScmSwitched = ScmChanged & { previous: string | null };
 
 export type ScmCreateBranchParams = Change & {
   name: string;
-  /** Commit or branch to start from (default: the current commit). */
+  /** Commit or branch to start from (default: the current commit); a tag of the same name is `refs/tags/<name>`. */
   start?: string;
   /** Check it out (default `true`). */
   switch?: boolean;
@@ -286,6 +299,7 @@ export type ScmRefusal =
   | "turn_not_found"
   | "identity_unknown"
   | "hunks_not_selectable"
+  | "nested_repository"
   | "not_a_repository"
   | "git_refused"
   | "remote_not_found"

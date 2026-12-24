@@ -119,7 +119,7 @@ export function scmHandlers(state: DesktopState): Handlers<ScmMethods> {
         : { index: letter(head, index), worktree: letter(index, disk) };
       if (letters.index === "." && letters.worktree === ".") return [];
       const kind = untracked ? "untracked" : "ordinary";
-      return [{ path, orig_path: null, kind, ...letters, submodule: false }];
+      return [{ path, orig_path: null, kind, ...letters, submodule: false, selectable: true }];
     });
   const branch = (name = repo.current.name): Branch =>
     repo.branches.find((candidate) => candidate.name === name) ??
@@ -283,6 +283,7 @@ export function scmHandlers(state: DesktopState): Handlers<ScmMethods> {
             deletions,
             binary: false,
             submodule: false,
+            selectable: true,
             edited_later: false,
           };
         }),
@@ -319,11 +320,12 @@ export function scmHandlers(state: DesktopState): Handlers<ScmMethods> {
     },
     "scm.stage": ({ workspace_id, expected, ...params }) => {
       expect(workspace_id, expected);
-      return select(params, { kind: "unstaged" }, (file, hunks) => {
+      const staged = select(params, { kind: "unstaged" }, (file, hunks) => {
         file.index = hunks
           ? applyHunks(file.index, file.disk, (hunk) => hunks.indices.includes(hunk))
           : file.disk;
       });
+      return { ...staged, skipped_repositories: [] };
     },
     "scm.unstage": ({ workspace_id, expected, ...params }) => {
       expect(workspace_id, expected);

@@ -16,6 +16,7 @@ import type {
   ScmPushParams,
   ScmPushPreview,
   ScmPushPreviewParams,
+  ScmStaged,
   ScmStageParams,
   ScmStatus,
   ScmStatusParams,
@@ -30,7 +31,7 @@ export type ScmMethods = {
   /** The changed files; `scm.diff_file` gives the patch of one. */
   "scm.diff": { params: ScmDiffParams; result: ScmDiff };
   "scm.diff_file": { params: ScmDiffFileParams; result: ScmDiffFile };
-  "scm.stage": { params: ScmStageParams; result: ScmChanged };
+  "scm.stage": { params: ScmStageParams; result: ScmStaged };
   "scm.unstage": { params: ScmUnstageParams; result: ScmChanged };
   "scm.commit": { params: ScmCommitParams; result: ScmCommit };
   "scm.branches": { params: ScmBranchesParams | undefined; result: ScmBranches };
