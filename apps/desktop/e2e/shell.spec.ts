@@ -285,7 +285,7 @@ test("what has no feature yet is absent, and spaces show once there is one", asy
   await expect(nav.getByRole("list", { name: "Client work" })).toContainText("Explain exFAT journaling trade-offs");
 });
 
-test("the drive is locked from the sidebar, and unlocked again", async ({ page, open }) => {
+test("the drive is locked from the sidebar", async ({ page, open }) => {
   await open({ scenario: "live" });
   await enterWorkspace(page);
   await settled(page);
@@ -293,12 +293,17 @@ test("the drive is locked from the sidebar, and unlocked again", async ({ page, 
   await mainNavigation(page).getByRole("button", { name: "Lock drive" }).click();
   // The app starts over, so nothing it had read stays.
   await expect(mainNavigation(page)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /continue/i })).toBeVisible();
+});
 
+test("a locked drive says so in the sidebar, and is unlocked from there", async ({ page, open }) => {
   await open({ scenario: "locked" });
   await enterWorkspace(page);
   await settled(page);
   await expect(mainNavigation(page).getByText("Locked until the drive is unlocked")).toBeVisible();
-  await expect(mainNavigation(page).getByRole("button", { name: "Unlock drive" })).toBeVisible();
+  await mainNavigation(page).getByRole("button", { name: "Unlock drive" }).click();
+  await expect(mainNavigation(page)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /continue/i })).toBeVisible();
 });
 
 test("without AiDEX Core the start screen offers to start it", async ({ page, open }) => {
