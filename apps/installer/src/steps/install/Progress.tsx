@@ -8,7 +8,7 @@ import type { InstallMode } from "../../lib/target";
 import type { InstallRun } from "../../lib/useInstall";
 
 const phases: readonly { id: InstallJob["phase"]; title: string }[] = [
-  { id: "check", title: "Check the package and the free space" },
+  { id: "check", title: "Check the package and the location" },
   { id: "copy", title: "Copy the files" },
   { id: "verify", title: "Check every copied file" },
   { id: "test", title: "Try the new version" },

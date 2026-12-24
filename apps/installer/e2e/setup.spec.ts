@@ -134,6 +134,9 @@ for (const { width, height, theme } of looks)
       await expect(page.getByText("AiDEX 0.1.0 still works")).toBeVisible();
       await look(page, "location-unfinished");
       await review(page, "Travel");
+      // Its own copy has taken the room, which the next install gets back.
+      await expect(page.getByText("922 MB · needs 676 MB")).toBeVisible();
+      await look(page, "review-unfinished");
       await button(page, "Upgrade").click();
       await expect(title(page)).toHaveText("AiDEX was upgraded to 0.2.0");
       await button(page, "Install somewhere else").click();
@@ -167,14 +170,53 @@ for (const { width, height, theme } of looks)
       await install(page, { job: "drive_removed" }, open);
       await expect(title(page)).toHaveText("The installation did not finish");
       await expect(alert(page)).toContainText("The drive was removed");
-      await expect(page.getByText("AiDEX is not installed on F:\\ yet.")).toBeVisible();
+      // What is there cannot be known until the drive is back.
+      await expect(page.getByText("Setup cannot look at the drive now.")).toBeVisible();
       await button(page, "Technical details").click();
       await expect(page.getByText("os error 21")).toBeVisible();
       await look(page, "4-failed");
+      await button(page, "Check again").click();
+      await expect(page.getByText("AiDEX is not installed on F:\\ yet.")).toBeVisible();
+      await expect(button(page, "Check again")).toHaveCount(0);
+      await look(page, "4-failed-checked");
       await button(page, "Try again").click();
       await expect(page.getByRole("progressbar")).toBeVisible();
       await expect(alert(page)).toBeVisible();
       expect(await writes(page)).toEqual(["start_install", "start_install"]);
+    });
+
+    test("the version on a full drive can still be checked", async ({ page, open }) => {
+      await open({ installed: "0.2.0", full: true });
+      await review(page, "AIDEX");
+      await expect(page.getByText("205 MB · a repair needs 676 MB")).toBeVisible();
+      await expect(page.getByText("not enough free space to replace damaged files")).toBeVisible();
+      await look(page, "review-same-version-full");
+      await button(page, "Check and repair").click();
+      await expect(title(page)).toHaveText("AiDEX 0.2.0 is complete");
+    });
+
+    test("a damaged version on a full drive says what a repair needs", async ({ page, open }) => {
+      await open({ installed: "0.2.0", full: true, job: "low_space" });
+      await review(page, "AIDEX");
+      await button(page, "Check and repair").click();
+      await expect(title(page)).toHaveText("The installation did not finish");
+      await expect(alert(page)).toContainText("It needs 676 MB, but 205 MB is free.");
+      await expect(page.getByText("AiDEX 0.2.0 is installed on E:\\.")).toBeVisible();
+      await expect(button(page, "Check again")).toHaveCount(0);
+    });
+
+    test("another build of the version that is there leads to another package", async ({ page, open }) => {
+      await open({ installed: "0.2.0", package: "rebuilt" });
+      await review(page, "AIDEX");
+      await expect(page.getByText("another build of the version that is installed")).toBeVisible();
+      await look(page, "review-other-build");
+      await button(page, "Check and repair").click();
+      await expect(title(page)).toHaveText("Nothing had to be installed");
+      await expect(page.getByRole("status")).toContainText("Another build of this version is installed already");
+      await expect(button(page, "Try again")).toHaveCount(0);
+      await look(page, "4-not-needed");
+      await button(page, "Choose another package").click();
+      await expect(title(page)).toHaveText("Choose the AiDEX package");
     });
 
     const blocked: { what: string; drive: string; options?: InstallerOptions; says: RegExp }[] = [

@@ -58,6 +58,14 @@ fn kinds(plan: &InstallPlan) -> Vec<(Check, &'static str)> {
         .collect()
 }
 
+/// Change a file of the only version at `root`.
+fn damage(root: impl AsRef<Path>) {
+    let versions = root.as_ref().join("app/versions");
+    let mut versions = fs::read_dir(versions).unwrap();
+    let version = versions.next().unwrap().unwrap().path();
+    fs::write(version.join("licenses/aidex/LICENSE"), "changed").unwrap();
+}
+
 /// Setup whose installs stop before the new version is tried, until `go` is dropped.
 fn halting(fixture: &Fixture) -> (Setup, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (reached, at_test) = mpsc::channel();
@@ -115,10 +123,7 @@ fn the_same_version_is_checked_and_repaired() {
     let again = install(&setup, &package).report.unwrap();
     assert_eq!(again.action, UpdateAction::UpToDate);
 
-    let versions = fixture.standard_root().join("app/versions");
-    let folder = fs::read_dir(versions).unwrap().next().unwrap().unwrap();
-    let license = folder.path().join("licenses/aidex/LICENSE");
-    fs::write(&license, "changed").unwrap();
+    damage(fixture.standard_root());
     let repaired = install(&setup, &package).report.unwrap();
     assert_eq!(repaired.action, UpdateAction::Repair);
     assert_eq!(installed(&setup), (version("0.1.0"), None));
@@ -140,6 +145,34 @@ fn an_older_package_is_refused_and_named() {
     );
     assert_eq!(setup.start(&HERE, &older).unwrap_err().kind, "not_newer");
     assert_eq!(installed(&setup), (version("0.2.0"), None));
+}
+
+#[test]
+fn another_build_of_the_version_that_is_there_is_announced_and_replaces_only_a_damaged_one() {
+    let fixture = Fixture::new();
+    let setup = fixture.setup();
+    let first = fixture.archive("first", &Bundle::new("0.1.0"));
+    install(&setup, &first);
+    assert!(!setup.check(&HERE, &first).unwrap().other_build);
+
+    let rebuilt = fixture.archive("rebuilt", &Bundle::new("0.1.0").rebuilt());
+    let plan = setup.check(&HERE, &rebuilt).unwrap();
+    assert_eq!(plan.action, Some(UpdateAction::UpToDate));
+    assert!(plan.other_build);
+    assert_eq!(kinds(&plan), []);
+    let job = setup.start(&HERE, &rebuilt).unwrap();
+    let error = wait(&setup, &job.id).error.unwrap();
+    assert_eq!(error.code, JobErrorCode::NotNewer);
+    assert!(error.message.contains("not damaged"), "{}", error.message);
+    assert_eq!(installed(&setup), (version("0.1.0"), None));
+
+    damage(fixture.standard_root());
+    let repaired = install(&setup, &rebuilt).report.unwrap();
+    assert_eq!(repaired.action, UpdateAction::Repair);
+    assert!(!setup.check(&HERE, &rebuilt).unwrap().other_build);
+
+    let newer = fixture.archive("newer", &Bundle::new("0.2.0"));
+    assert!(!setup.check(&HERE, &newer).unwrap().other_build);
 }
 
 #[test]
@@ -299,6 +332,8 @@ fn opening_aidex_writes_its_log_to_a_new_file_only() {
 #[cfg(target_os = "linux")]
 mod mounted {
     use super::*;
+    use crate::target;
+    use aidex_updater::{jobs::InstallJobs, Checkpoint, Interrupted, UpdateSource};
     use std::process::Command;
 
     /// A small file system that is mounted while this lives.
@@ -343,5 +378,79 @@ mod mounted {
             assert_eq!(setup.start(&HERE, &package).unwrap_err().kind, kind);
             assert_eq!(fs::read_dir(drive.0.path()).unwrap().count(), 0, "{kind}");
         }
+    }
+    /// The bytes of the large file in the packages below.
+    const LARGE: usize = 30 << 20;
+
+    /// Fill the drive until `leave` bytes are free.
+    fn fill(drive: &Mounted, leave: u64) {
+        let free = aidex_drive::available_bytes(drive.0.path()).unwrap();
+        let photos = vec![7; usize::try_from(free - leave).unwrap()];
+        fs::write(drive.0.path().join("photos"), photos).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_install_can_be_finished_where_its_copy_takes_the_room() {
+        let fixture = Fixture::new();
+        let package = fixture.archive("package", &Bundle::new("0.1.0").large(LARGE));
+        // The copy is complete, or it is in the place of a version that nothing selects.
+        for killed_at in [Checkpoint::Staged, Checkpoint::VersionCommitted] {
+            let Some(drive) = Mounted::new("size=160m") else {
+                return;
+            };
+            let setup = Setup::new(fixture.config(), Some(drive.0.path().into()));
+            let needed = setup.check(&HERE, &package).unwrap().package.unwrap();
+            let needed = needed.required_bytes;
+            let root = target::prepare(&HERE, Some(drive.0.path())).unwrap();
+            let killed = InstallJobs::new(fixture.config()).with_faults(move |at| {
+                if at == killed_at {
+                    return Err(Interrupted);
+                }
+                Ok(())
+            });
+            let source = UpdateSource::from_path(&package).unwrap();
+            let job = killed.start(source, &root).unwrap();
+            let job = killed.wait(&job.id, PATIENCE).unwrap();
+            assert_eq!(job.state, JobState::Interrupted, "{job:?}");
+            fill(&drive, needed - (10 << 20));
+
+            let plan = setup.check(&HERE, &package).unwrap();
+            assert!(plan.target.installation.as_ref().unwrap().unfinished);
+            assert!(plan.target.volume.free_bytes.unwrap() < needed);
+            assert_eq!(kinds(&plan), [], "{killed_at:?}: {:?}", plan.free_bytes);
+            // All of the copy, and nothing that is not there.
+            let free = plan.free_bytes.unwrap();
+            assert!((needed..needed + LARGE as u64).contains(&free), "{free}");
+            assert_eq!(install(&setup, &package).report.unwrap().version, "0.1.0");
+            assert_eq!(installed(&setup), (version("0.1.0"), None));
+        }
+    }
+
+    #[test]
+    fn a_full_drive_takes_no_other_version_but_the_one_on_it_can_be_checked() {
+        let fixture = Fixture::new();
+        let package = fixture.archive("package", &Bundle::new("0.1.0").large(LARGE));
+        let newer = fixture.archive("newer", &Bundle::new("0.2.0").large(LARGE));
+        let Some(drive) = Mounted::new("size=160m") else {
+            return;
+        };
+        let setup = Setup::new(fixture.config(), Some(drive.0.path().into()));
+        install(&setup, &package);
+        fill(&drive, 1 << 20);
+
+        let plan = setup.check(&HERE, &newer).unwrap();
+        assert_eq!(kinds(&plan), [(Check::Space, "low_space")]);
+        let plan = setup.check(&HERE, &package).unwrap();
+        assert_eq!(kinds(&plan), []);
+        let checked = install(&setup, &package).report.unwrap();
+        assert_eq!(checked.action, UpdateAction::UpToDate);
+
+        // A damaged one stays as it is and says what it needs.
+        damage(setup.check(&HERE, &package).unwrap().target.root);
+        let job = setup.start(&HERE, &package).unwrap();
+        let error = wait(&setup, &job.id).error.unwrap();
+        assert_eq!(error.code, JobErrorCode::LowSpace);
+        assert!(error.required_bytes > error.available_bytes);
+        assert_eq!(installed(&setup), (version("0.1.0"), None));
     }
 }

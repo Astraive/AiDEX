@@ -76,6 +76,9 @@ export type InstallPlan = {
   package: PackageDetails | null;
   /** `up_to_date` stands for the same version: it is checked, and repaired if it is damaged. */
   action: InstallAction | null;
+  /** The package is another build of the version that is there: it replaces only a damaged one. */
+  other_build: boolean;
+  /** With the room that an interrupted install takes, which the next one gets back. */
   free_bytes: number | null;
   /** Nothing is installed while there is one. */
   problems: { check: "target" | "package" | "version" | "space"; error: SetupErrorPayload }[];

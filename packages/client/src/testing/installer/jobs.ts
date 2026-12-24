@@ -1,5 +1,10 @@
 // Installs that get a little further each time the page asks how far they are.
-import type { InstallJob, InstallJobErrorCode, InstallTarget } from "../../dto/installer";
+import type {
+  InstallJob,
+  InstallJobErrorCode,
+  InstallTarget,
+  SetupErrorPayload,
+} from "../../dto/installer";
 import { reject } from "../handlers";
 import { jobError, jobErrors, setupError } from "./errors";
 import type { InstallerOptions } from "./options";
@@ -8,7 +13,7 @@ import { installed, type Place, type Targets } from "./targets";
 
 type Frame = readonly [InstallJob["phase"], share: number];
 
-const frames: readonly Frame[] = [
+const copying: readonly Frame[] = [
   ["check", 0],
   ["copy", 0],
   ["copy", 0.18],
@@ -18,8 +23,14 @@ const frames: readonly Frame[] = [
   ["test", 1],
   ["activate", 1],
 ];
-/** The middle of the copy, where a job waits or fails. */
-const MIDDLE = 3;
+/** The version that is there already is read first, and copied again only if it is damaged. */
+const comparing: readonly Frame[] = [
+  ["check", 0],
+  ["check", 0.4],
+];
+
+const OTHER_BUILD =
+  "Another build of this version is installed already. It is not damaged, so nothing was replaced.";
 
 type Course = NonNullable<InstallerOptions["job"]>;
 const fails = (course: Course): course is InstallJobErrorCode => course in jobErrors;
@@ -27,7 +38,14 @@ const fails = (course: Course): course is InstallJobErrorCode => course in jobEr
 type Running = {
   job: InstallJob;
   place: Place;
+  frames: readonly Frame[];
   frame: number;
+  /** Where the job waits or fails, if it is to do that. */
+  middle: number;
+  /** What the install needs, for a drive that has no room for it. */
+  space: { required_bytes: number; available_bytes: number | null };
+  /** The package is another build of the version that is there and intact. */
+  notNewer: boolean;
   cancelled: boolean;
   complete: () => NonNullable<InstallJob["report"]>;
 };
@@ -47,26 +65,33 @@ export function createJobs(
 
   const isRunning = (run: Running | null): run is Running => run?.job.state === "running";
 
+  function fail(job: InstallJob, code: InstallJobErrorCode, data: Partial<SetupErrorPayload["data"]>, says?: string) {
+    const { message, data: all } = jobError(code, data, says);
+    job.state = "failed";
+    job.error = { code, reason: code, message, ...all };
+  }
+
   function advance(run: Running) {
-    const { job } = run;
+    const { job, frames } = run;
+    const last = run.frame === frames.length - 1;
     if (job.state !== "running") return;
     if (run.cancelled) {
       job.state = "cancelled";
       return;
     }
-    if (course === "waits" && run.frame === MIDDLE) return;
-    if (course === "activates" && run.frame === frames.length - 1) return;
-    if (run.frame === frames.length - 1) {
+    if (course === "waits" && run.frame === run.middle) return;
+    if (course === "activates" && last) return;
+    if (run.frame === run.middle && fails(course)) {
+      run.place.unplugged = course === "drive_removed";
+      return fail(job, course, {
+        detail: "app/staging/upd_01/runtime/omp/omp.exe: the device is not ready (os error 21)",
+        ...(course === "low_space" ? run.space : {}),
+      });
+    }
+    if (last && run.notNewer) return fail(job, "not_newer", {}, OTHER_BUILD);
+    if (last) {
       job.state = "completed";
       job.report = run.complete();
-      return;
-    }
-    if (run.frame === MIDDLE && fails(course)) {
-      const { message, data } = jobError(course, {
-        detail: "app/staging/upd_01/runtime/omp/omp.exe: the device is not ready (os error 21)",
-      });
-      job.state = "failed";
-      job.error = { code: course, reason: course, message, ...data };
       return;
     }
     run.frame += 1;
@@ -80,10 +105,16 @@ export function createJobs(
       if (isRunning(current)) reject(jobError("busy"));
       const plan = packages.require(target, path);
       const place = targets.find(target);
+      const same = plan.action === "up_to_date";
+      const { version } = plan.details;
       started += 1;
       current = {
         place,
+        frames: same ? comparing : copying,
         frame: 0,
+        middle: same ? 1 : 3,
+        space: { required_bytes: plan.details.required_bytes, available_bytes: plan.free_bytes },
+        notNewer: plan.other_build,
         cancelled: false,
         job: {
           id: `install_${started}`,
@@ -93,18 +124,18 @@ export function createJobs(
           phase: "check",
           bytes_done: 0,
           // Copying, reading the copy back, and checking it.
-          bytes_total: plan.bytes * 2,
+          bytes_total: plan.details.installed_bytes * 2,
           report: null,
           error: null,
         },
         complete() {
           const before = place.installation?.version ?? null;
           const previous = plan.action === "upgrade" ? before : null;
-          if (plan.action !== "up_to_date") installed(place, plan.version, previous);
+          if (!same) installed(place, plan.build, version, previous);
           return {
             action: plan.action,
-            version: plan.version,
-            dir: `versions/${plan.version}-windows-x64`,
+            version,
+            dir: `versions/${version}-windows-x64`,
             previous,
             warnings: [],
           };

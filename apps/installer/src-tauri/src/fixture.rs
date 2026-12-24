@@ -26,6 +26,8 @@ pub struct Bundle {
     target: Host,
     signed: bool,
     launcher: Option<String>,
+    license: String,
+    large_bytes: usize,
     claimed_bytes: u64,
 }
 
@@ -36,6 +38,8 @@ impl Bundle {
             target: Host::host().expect("tests run on a named computer"),
             signed: true,
             launcher: None,
+            license: "MIT License\n".into(),
+            large_bytes: 0,
             claimed_bytes: 0,
         }
     }
@@ -54,6 +58,18 @@ impl Bundle {
     #[cfg(unix)]
     pub fn launcher(mut self, script: &str) -> Self {
         self.launcher = Some(script.into());
+        self
+    }
+
+    /// Another build of the same version.
+    pub fn rebuilt(mut self) -> Self {
+        self.license.push_str("Built again\n");
+        self
+    }
+
+    /// Add a file of this size.
+    pub fn large(mut self, bytes: usize) -> Self {
+        self.large_bytes = bytes;
         self
     }
 
@@ -85,8 +101,13 @@ impl Bundle {
             files.push(BundleFile::describe(dir, &path, role, true).unwrap());
         }
         let license = "licenses/aidex/LICENSE";
-        fs::write(dir.join(license), "MIT License\n").unwrap();
+        fs::write(dir.join(license), &self.license).unwrap();
         files.push(BundleFile::describe(dir, license, FileRole::Doc, false).unwrap());
+        if self.large_bytes > 0 {
+            let large = "licenses/aidex/LARGE";
+            fs::write(dir.join(large), vec![b'x'; self.large_bytes]).unwrap();
+            files.push(BundleFile::describe(dir, large, FileRole::Doc, false).unwrap());
+        }
         if self.claimed_bytes > 0 {
             files.push(BundleFile {
                 path: "docs/large.txt".into(),

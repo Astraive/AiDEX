@@ -12,7 +12,7 @@ use aidex_core::ServiceErrorCode;
 use aidex_drive::DrivePaths;
 use aidex_updater::{
     jobs::{InstallJob, InstallJobs, JobErrorCode, JobState},
-    UpdateAction, UpdateError, UpdateSource, UpdaterConfig,
+    UpdateAction, UpdateError, UpdateSource, Updater, UpdaterConfig,
 };
 use serde::Serialize;
 use std::{
@@ -29,7 +29,11 @@ pub struct InstallPlan {
     /// `install`, `upgrade`, or `up_to_date` for the version that is there already: it is
     /// checked, and repaired if it is damaged.
     pub action: Option<UpdateAction>,
-    /// Free space at the target.
+    /// The package is another build of the version that is there already. It replaces that
+    /// one only if it is damaged.
+    pub other_build: bool,
+    /// Free space at the target, with the room that the next install gets back there by
+    /// deleting what an interrupted one left.
     pub free_bytes: Option<u64>,
     /// Nothing is installed while there is one.
     pub problems: Vec<Problem>,
@@ -95,22 +99,35 @@ impl Setup {
             .health
             .as_ref()
             .and_then(|_| DrivePaths::open(&target.root).ok());
+        let leftovers = paths.as_ref().map_or(0, |paths| self.leftovers(paths));
+        let free_bytes = target
+            .volume
+            .free_bytes
+            .map(|free| free.saturating_add(leftovers));
         let info = package::inspect(package, &self.config, paths.as_ref())
             .map_err(|error| problem(Check::Package, error))
             .ok();
         let mut action = None;
+        let mut other_build = false;
         if let Some(info) = &info {
             let active = paths
                 .as_ref()
                 .zip(Host::host())
                 .and_then(|(paths, host)| target::active_version(paths, host));
             match info.action_over(active.as_ref()) {
-                Ok(found) => action = Some(found),
+                Ok(found) => {
+                    action = Some(found);
+                    other_build = found == UpdateAction::UpToDate
+                        && active.is_some_and(|active| {
+                            active.manifest_sha256 != info.candidate.manifest_sha256
+                        });
+                }
                 Err(error) => problem(Check::Version, version_problem(error)),
             }
-            // The version that is there already is copied again only if it is damaged.
+            // The version that is there already is only read, unless it is damaged. Whether
+            // it is, and then also whether there is room, turns out while installing.
             let copies = action != Some(UpdateAction::UpToDate);
-            if let Some(free) = target.volume.free_bytes.filter(|_| copies) {
+            if let Some(free) = free_bytes.filter(|_| copies) {
                 if free < info.required_free_bytes {
                     let error = SetupError::low_space(info.required_free_bytes, free);
                     problem(Check::Space, error);
@@ -120,10 +137,17 @@ impl Setup {
         Ok(InstallPlan {
             package: info.as_ref().map(PackageDetails::from),
             action,
-            free_bytes: target.volume.free_bytes,
+            other_build,
+            free_bytes,
             target,
             problems,
         })
+    }
+
+    /// The room at `paths` that the next install makes before it copies anything.
+    fn leftovers(&self, paths: &DrivePaths) -> u64 {
+        Updater::for_host(paths.clone(), self.config.clone())
+            .map_or(0, |updater| updater.leftover_bytes())
     }
 
     /// Check again, prepare the target, and start installing. Nothing is written to a target

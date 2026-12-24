@@ -10,7 +10,7 @@ import type {
 import { reject } from "../handlers";
 import { jobError, setupError } from "./errors";
 import type { InstallerOptions } from "./options";
-import type { Targets } from "./targets";
+import { SIGNED_PACKAGE, type Targets } from "./targets";
 
 const MB = 1024 ** 2;
 
@@ -31,9 +31,10 @@ const report = (name: string, error: SetupErrorPayload | null = null): PackageRe
   error,
 });
 
-const signed = report("aidex-portable-0.2.0-windows-x64.zip");
+const signed = report(SIGNED_PACKAGE);
 const packages = {
   signed,
+  rebuilt: report("aidex-portable-0.2.0-rebuilt.zip"),
   unsigned: report("aidex-portable-0.2.0-unsigned.zip", jobError("not_signed")),
   foreign: report(
     "aidex-portable-0.2.0-linux-x64.tar.gz",
@@ -75,9 +76,11 @@ export function createPackages({ scenario, package: beside = "signed" }: Install
     else if (scenario === "read-only") problems.push({ check: "target", error: jobError("read_only") });
     if (!found) problems.push({ check: "package", error: jobError("no_package") });
     else if (found.error) problems.push({ check: "package", error: found.error });
-    const free = inspection.volume.free_bytes;
+    const { build, leftoverBytes } = targets.find(target);
+    const free = inspection.volume.free_bytes === null ? null : inspection.volume.free_bytes + leftoverBytes;
     const next = found?.details ? action(inspection.installation?.version ?? null) : null;
     if (next !== null && typeof next !== "string") problems.push({ check: "version", error: next });
+    // The version that is there already is only read, unless it is damaged.
     if (found?.details && next !== "up_to_date" && free !== null && free < details.required_bytes)
       problems.push({
         check: "space",
@@ -90,6 +93,7 @@ export function createPackages({ scenario, package: beside = "signed" }: Install
       target: inspection,
       package: found?.details ?? null,
       action: typeof next === "string" ? next : null,
+      other_build: next === "up_to_date" && found?.name !== build,
       free_bytes: free,
       problems,
     };
@@ -103,7 +107,7 @@ export function createPackages({ scenario, package: beside = "signed" }: Install
     require(target: InstallTarget, path: string) {
       const plan = check(target, path);
       if (plan.problems.length) reject(plan.problems[0].error);
-      return { action: plan.action ?? "install", version: details.version, bytes: details.installed_bytes };
+      return { ...plan, action: plan.action ?? "install", build: path.split("\\").pop() ?? path, details };
     },
   };
 }

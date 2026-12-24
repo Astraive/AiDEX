@@ -17,19 +17,32 @@ export function installVerb({ action, target }: InstallPlan): string {
   return "Install";
 }
 
-function whatHappens({ action, package: details, target }: InstallPlan): string {
+function whatHappens({ action, other_build, package: details, target }: InstallPlan): string {
   const from = target.installation?.version;
   switch (action) {
     case "upgrade":
       return `Upgrade from ${from} to ${details?.version}. ${from} stays as the way back.`;
     case "up_to_date":
-      return `Check AiDEX ${details?.version} and replace damaged files`;
+      return other_build
+        ? `Check AiDEX ${details?.version} and replace it if it is damaged`
+        : `Check AiDEX ${details?.version} and replace damaged files`;
     case null:
       return "Nothing until the problem above is solved";
     default:
       return `Install AiDEX ${details?.version}`;
   }
 }
+
+/** The room at the place, and what the package takes. A version that is there and whole takes none. */
+function space({ action, free_bytes, package: details }: InstallPlan): string {
+  if (!details) return formatBytes(free_bytes);
+  const needs = `needs ${formatBytes(details.required_bytes)}`;
+  return `${formatBytes(free_bytes)} · ${action === "up_to_date" ? `a repair ${needs}` : needs}`;
+}
+
+/** Damaged files are found only while installing, and then there would be no room for new ones. */
+const cannotRepair = ({ action, free_bytes, package: details }: InstallPlan): boolean =>
+  action === "up_to_date" && details !== null && free_bytes !== null && free_bytes < details.required_bytes;
 
 export type ReviewStepProps = {
   mode: InstallMode;
@@ -48,7 +61,7 @@ export function ReviewStep({ mode, plan, onChange, titleRef }: ReviewStepProps) 
       <PageHeader
         eyebrow={stepLabel("review")}
         title="Check before you install"
-        description="Nothing has been written yet."
+        description="Setup changes nothing until you press the button below."
         titleRef={titleRef}
       />
       {data?.problems.length || error ? (
@@ -83,14 +96,17 @@ export function ReviewStep({ mode, plan, onChange, titleRef }: ReviewStepProps) 
               { label: "What happens", value: whatHappens(data) },
               { label: mode === "portable" ? "Drive" : "Folder", value: data.target.root },
               ...(data.package ? packageFacts(data.package) : []),
-              {
-                label: "Free space",
-                value: data.package
-                  ? `${formatBytes(data.free_bytes)} · needs ${formatBytes(data.package.required_bytes)}`
-                  : formatBytes(data.free_bytes),
-              },
+              { label: "Free space", value: space(data) },
             ]}
           />
+        ) : null}
+        {data?.other_build ? (
+          <Notice>This package is another build of the version that is installed.</Notice>
+        ) : null}
+        {data && cannotRepair(data) ? (
+          <Notice tone="warning">
+            Setup can check AiDEX here, but there is not enough free space to replace damaged files.
+          </Notice>
         ) : null}
         {data && mode === "portable" && !data.problems.length ? (
           <Notice>Keep the drive connected until the installation is finished.</Notice>

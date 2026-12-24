@@ -13,6 +13,7 @@ import { usePackage } from "./lib/usePackage";
 import { useQuery } from "./lib/useQuery";
 import { useSystemTheme } from "./lib/useSystemTheme";
 import { InstallStep } from "./steps/install/InstallStep";
+import { isNotNeeded } from "./steps/install/Stopped";
 import { useLaunch } from "./steps/install/useLaunch";
 import { PackageStep } from "./steps/package/PackageStep";
 import { installVerb, ReviewStep } from "./steps/review/ReviewStep";
@@ -253,9 +254,16 @@ export default function App() {
             <Button variant="outline" icon={<ArrowLeftIcon />} onClick={() => leave("review")}>
               Back to review
             </Button>
-            <Button variant="primary" onClick={install} disabled={!target || !path}>
-              {run.phase === "cancelled" ? "Install again" : "Try again"}
-            </Button>
+            {isNotNeeded(run) ? (
+              // Its key keeps it apart from Continue, which would take its place and the same click.
+              <Button key="another" variant="primary" onClick={() => leave("package")}>
+                Choose another package
+              </Button>
+            ) : (
+              <Button variant="primary" onClick={install} disabled={!target || !path}>
+                {run.phase === "cancelled" ? "Install again" : "Try again"}
+              </Button>
+            )}
           </SetupFooter>
         );
     }
