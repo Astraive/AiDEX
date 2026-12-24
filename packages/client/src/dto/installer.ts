@@ -1,17 +1,84 @@
-// Mirrors the installer reports in apps/installer/src-tauri/src/reports.rs.
-// Hand-written until schema generation exists.
+// Mirrors the reports of AiDEX Setup (apps/installer/src-tauri/src/{target,package,install}.rs) and the
+// install jobs it runs (crates/updater/src/jobs.rs). Hand-written until schema generation exists.
 import type { BridgeErrorPayload } from "../errors";
 import type { DriveHealth, VolumeInfo } from "./drive";
 
-/** Verified distribution metadata, canonical in aidex-bundle. */
-export type BundleCatalog = {
-  source: string;
+/** Where AiDEX is installed: the root of a removable drive, or a folder of the current user. */
+export type InstallTarget = { mode: "portable"; root: string } | { mode: "standard" };
+
+/** What is installed at a target for this kind of computer. */
+export type Installation = {
+  /** The version that starts, if there is one. */
+  version: string | null;
+  /** The version before it, which stays as the way back. */
+  previous: string | null;
+  /** The active version has the desktop app. */
+  desktop: boolean;
+  /** The file that starts it. */
+  launcher: string | null;
+  /** An install or update was interrupted. The next install puts it in order. */
+  unfinished: boolean;
+  /** AiDEX is running from this target. */
+  running: boolean;
+};
+
+/** `inspect_target`: whether AiDEX can be installed there, and what is there already. */
+export type TargetInspection = {
+  root: string;
+  volume: VolumeInfo;
+  eligible: boolean;
+  /** Why AiDEX cannot be installed there, when `eligible` is false. */
+  ineligible_reason: string | null;
+  /** The target's manifest, if it has a usable one. */
+  health: DriveHealth | null;
+  /** Why the manifest that is there cannot be used. */
+  health_error: SetupErrorPayload | null;
+  installation: Installation | null;
+};
+
+/** What the signed `bundle.json` of a package says. */
+export type PackageDetails = {
   version: string;
-  target: string;
+  created_at: string;
+  signer: string;
+  signer_key_id: string;
+  /** The size of all its files. */
   installed_bytes: number;
-  required_free_bytes: number;
-  file_count: number;
-  manifest_sha256: string;
+  /** The free space an install needs. */
+  required_bytes: number;
+  /** It has the desktop app, not only the command line. */
+  desktop: boolean;
+};
+
+/** `find_package` / `choose_package`: a package that can be installed has `details`, any other an `error`. */
+export type PackageReport = {
+  path: string;
+  name: string;
+  details: PackageDetails | null;
+  error: SetupErrorPayload | null;
+};
+
+/** What a setup command rejects with. `kind` is an `InstallJobErrorCode` where one fits. */
+export type SetupErrorPayload = BridgeErrorPayload & {
+  data: {
+    /** What exactly went wrong, for a report. */
+    detail: string | null;
+    required_bytes: number | null;
+    available_bytes: number | null;
+  };
+};
+
+export type InstallAction = "install" | "upgrade" | "repair" | "downgrade_to_previous" | "up_to_date";
+
+/** `check_install`: what installing a package at a target would do, and what is in the way. */
+export type InstallPlan = {
+  target: TargetInspection;
+  package: PackageDetails | null;
+  /** `up_to_date` stands for the same version: it is checked, and repaired if it is damaged. */
+  action: InstallAction | null;
+  free_bytes: number | null;
+  /** Nothing is installed while there is one. */
+  problems: { check: "target" | "package" | "version" | "space"; error: SetupErrorPayload }[];
 };
 
 /** Why an install job failed. Mirrors `JobErrorCode` in crates/updater/src/jobs.rs. */
@@ -42,7 +109,7 @@ export type InstallJob = {
   /** All bytes the job will read and write; 0 while that is not known. */
   bytes_total: number;
   report: {
-    action: "install" | "upgrade" | "repair" | "downgrade_to_previous" | "up_to_date";
+    action: InstallAction;
     version: string;
     dir: string;
     /** The version that stays on the drive for a rollback. */
@@ -58,29 +125,4 @@ export type InstallJob = {
     required_bytes: number | null;
     available_bytes: number | null;
   } | null;
-};
-
-/** `inspect_drive` / `inspect_normal_target`: target volume, eligibility, and existing AiDEX state. */
-export type DriveInspection = {
-  /** Target path: a removable drive root in portable mode or a per-user directory in standard mode. */
-  root: string;
-  volume: VolumeInfo;
-  /** Whether this target can be initialized using its selected installation mode. */
-  eligible: boolean;
-  /** Why it cannot be initialized, when `eligible` is false. */
-  ineligible_reason: string | null;
-  /** Manifest health when the volume already holds a supported AiDEX manifest (read only). */
-  health: DriveHealth | null;
-  /** Why the existing manifest could not be read, when there is one. */
-  health_error: BridgeErrorPayload | null;
-};
-
-/** `init_drive`: what initialization found and did. */
-export type InitReport = {
-  root: string;
-  /** Manifest schema before init (`null` when the drive had none). */
-  previous_schema_version: number | null;
-  health: DriveHealth;
-  /** Manifest-declared directories, relative to the root; all exist after init. */
-  directories: string[];
 };
