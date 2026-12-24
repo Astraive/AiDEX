@@ -11,6 +11,7 @@ export type ConversationListParams = PageParams & {
   settled?: boolean;
   unread?: boolean;
   workspace_id?: string;
+  space_id?: string;
 };
 
 /** Applied once per `command_id` (1-128 bytes): sending it again changes nothing. */

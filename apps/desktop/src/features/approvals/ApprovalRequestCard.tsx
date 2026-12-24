@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { InlineError, MediaItem, Notice } from "@aidex/ui/components";
 import { CheckIcon, ClipboardCheckIcon, XIcon } from "@aidex/ui/icons";
 import { Button, Card, IconBadge, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
+import { builtInColors } from "@aidex/ui/themes";
 import type { Approval, ApprovalStatus } from "@aidex/client/dto/sessions";
 import { describeApproval } from "../../lib/approvalDescriptions";
 import { approvable } from "./approvalDecision";
@@ -85,7 +86,7 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
   }, [load?.state, approval.id]);
 
   return (
-    <Card padding="md">
+    <Card padding="md" {...builtInColors}>
       <Stack gap={4}>
         <MediaItem
           media={<IconBadge tone={pending ? "accent" : "neutral"} icon={<ClipboardCheckIcon />} />}

@@ -79,7 +79,7 @@ type ReviewProps = {
 export function PluginReviewDialog({ open, name, onClose, onTrusted }: ReviewProps) {
   const detail = useExtensionsQuery("plugin.show", { name }, { enabled: open });
   return (
-    <Dialog open={open} size="lg" title={`Review ${name}`} description={REVIEW_INTRO} onClose={onClose}>
+    <Dialog builtInColors open={open} size="lg" title={`Review ${name}`} description={REVIEW_INTRO} onClose={onClose}>
       {detail.data && detail.data.name === name ? (
         <ReviewAndTrust detail={detail.data} onClose={onClose} onTrusted={onTrusted} dismissLabel="Not now" />
       ) : detail.error ? (
@@ -134,6 +134,7 @@ export function PluginInstallDialog({ open, onClose, onInstalled }: InstallProps
 
   return (
     <Dialog
+      builtInColors
       open={open}
       size="lg"
       title={installed ? `Review ${installed.name}` : "Install a plugin"}

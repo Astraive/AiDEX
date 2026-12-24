@@ -11,6 +11,7 @@ mod metadata;
 mod runtime;
 mod sealed;
 mod search;
+mod spaces;
 pub use live::*;
 pub use runtime::*;
 mod model;
@@ -37,4 +38,9 @@ pub use meta::{MetaCommand, SessionMeta, SessionUsage, SessionWorktree, Verifica
 pub use metadata::{MAX_TITLE_BYTES, MetaChange};
 pub use model::*;
 pub use search::{MAX_SEARCH_QUERY_CHARS, SearchMatch, SearchPage, SearchRequest};
+pub use spaces::{
+    DeletedSpace, MAX_SPACE_INSTRUCTIONS_CHARS, MAX_SPACE_NAME_CHARS, MAX_SPACE_WORKSPACES,
+    MAX_SPACES, SPACE_COLORS, Space, SpaceChange, SpaceConversations, SpaceDefaults,
+    SpaceDefaultsChange, SpaceDetail, SpaceError, SpaceList, SpaceMemoryMode, SpaceSummary,
+};
 pub use store::{NATIVE_RECORD_KEY_SECRET, SessionStore, StoreError, digest, id, now};

@@ -3,6 +3,7 @@ import { Brand, CodeBlock, MediaItem, Notice } from "@aidex/ui/components";
 import { FocusLayout } from "@aidex/ui/desktop";
 import { ArrowRightIcon, HardDriveIcon, LockIcon, LockOpenIcon } from "@aidex/ui/icons";
 import { Button, Card, Container, Heading, IconBadge, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
+import { builtInColors } from "@aidex/ui/themes";
 import { removableLabels } from "@aidex/client/dto/drive";
 import { ErrorKind, toAidexError } from "@aidex/client/errors";
 import { formatBytes } from "@aidex/client/format";
@@ -174,7 +175,7 @@ export function UnlockPage({ onContinue }: Props) {
               />
             </Card>
             {resolved ? <CoreStatusNotice requires="daemon" /> : null}
-            <Card>
+            <Card {...builtInColors}>
               <Stack gap={6}>
                 {vaultBody()}
                 {recoveryKey ? null : (

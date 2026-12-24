@@ -15,7 +15,7 @@ Typed TypeScript access to AiDEX Core for the Tauri apps: wrappers for the deskt
 | `@aidex/client/chat` | Conversations as AI SDK chats: `createChatRegistry`, `ChatSession`, `AidexChatTransport`, `toMessages` and the message types (see [Chats](#chats)) |
 | `@aidex/client/testing` | Mock hosts for browser tests (see [Browser tests](#browser-tests)); runs in Node and is never imported by an app |
 | `@aidex/client/format` | `formatBytes`, `formatDuration`, `bytesToGb`, `UNKNOWN` |
-| `@aidex/client/dto/<name>` | One module per area: `daemon` (event envelopes, stream notifications and watermarks), `events` (payloads of a run's events by type, and which types are never stored), `vault` (status and value-free secret metadata), `updates` (`update.*` reports), `sessions` (conversations, runs, approvals, checkpoints and their paged lists), `runtime` (external runtimes and managed accounts), `auth` (browser sign-in flows), `models`, `execution`, `artifacts`, `attachments`, `skills`, `mcp`, `plugins`, `web`, `inference`, `preferences`, `workspace`, `files`, `git`, `memory`, `host`, `drive`, `sandbox`, `status`, `installer` |
+| `@aidex/client/dto/<name>` | One module per area: `daemon` (event envelopes, stream notifications and watermarks), `events` (payloads of a run's events by type, and which types are never stored), `vault` (status and value-free secret metadata), `updates` (`update.*` reports), `sessions` (conversations, runs, approvals, checkpoints and their paged lists), `spaces` (spaces and their settings), `runtime` (external runtimes and managed accounts), `auth` (browser sign-in flows), `models`, `execution`, `artifacts`, `attachments`, `skills`, `mcp`, `plugins`, `web`, `inference`, `preferences`, `workspace`, `files`, `git`, `memory`, `host`, `drive`, `sandbox`, `status`, `installer` |
 
 `subscribe` attaches its `aidex://notification` and `aidex://subscription-ended` listeners before calling `rpc_subscribe`, so notifications sent before the call returns are delivered in order. It resolves to `{ id, initial, unsubscribe }`.
 
@@ -31,7 +31,7 @@ The DTO files are hand-written mirrors of Rust serde output; each names its cano
 
 ## Adding a daemon method
 
-Methods are typed per domain in `src/methods/<domain>.ts`, and `RpcMethods` is the intersection of those files. Add the params/result types under `src/dto/` and an entry to the domain's file; desktop screens then call it with `useRpc`. No Tauri change is needed. Prefer a typed entry over `callUntyped`, and add a recorded fixture for a result the desktop depends on. Domains with an empty file (`spaces`, `scm`, `terminal`, ...) have no daemon method yet.
+Methods are typed per domain in `src/methods/<domain>.ts`, and `RpcMethods` is the intersection of those files. Add the params/result types under `src/dto/` and an entry to the domain's file; desktop screens then call it with `useRpc`. No Tauri change is needed. Prefer a typed entry over `callUntyped`, and add a recorded fixture for a result the desktop depends on. Domains with an empty file (`scm`, `terminal`, ...) have no daemon method yet.
 
 A new Tauri command gets an entry in `src/methods/desktop.ts` or `src/methods/installer.ts` and a wrapper in `src/desktop.ts` or `src/installer.ts`.
 

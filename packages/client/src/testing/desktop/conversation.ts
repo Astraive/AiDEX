@@ -8,7 +8,7 @@ import type {
 } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, pageOf, refuse, type Handlers } from "../handlers";
-import { passes, summaryOf } from "./conversationMeta";
+import { metaOf, passes, summaryOf } from "./conversationMeta";
 import { bytesOf, chunk, conversation, sessionView, wholeText } from "./nativeView";
 import { sandbox } from "./drive";
 import { requireIdle } from "./runs";
@@ -70,6 +70,8 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
     const messages = forkMessages(source.messages);
     const copy = create(config, messages);
     copy.forked_from = { session_id: source.id, message_count: messages.length };
+    const { space_id } = metaOf(source);
+    if (space_id) metaOf(copy).space_id = space_id;
     if (command !== undefined) forks.set(command, { request, id: copy.id });
     return copy;
   };

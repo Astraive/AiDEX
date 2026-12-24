@@ -34,6 +34,12 @@ pub struct SessionStore {
     /// How many conversation bodies this store has decrypted.
     pub(crate) body_reads: AtomicU64,
 }
+/// A conversation whose records were deleted and whose files are still there.
+pub(crate) struct DeletedSession {
+    detail: SessionDetail,
+    artifacts: Vec<String>,
+    attachments: Vec<String>,
+}
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -64,6 +70,7 @@ impl SessionStore {
             .map_err(|e| e.to_string())?;
         crate::meta::prepare(&db)?;
         crate::listing::prepare(&db)?;
+        crate::spaces::prepare(&db)?;
         let blobs = crate::sealed::BlobDir::beside(path, crate::sealed::Domain::Artifact);
         blobs.sweep(|address| {
             db.query_row(
@@ -599,31 +606,58 @@ impl SessionStore {
         Ok(out)
     }
     pub fn delete(&self, id: &str) -> Result<bool, StoreError> {
-        let s = self.get(id)?;
-        if s.runs.iter().any(|r| r.status.active()) {
-            return Err("cancel active runs before deleting session".into());
-        }
         let mut db = self.db.lock().map_err(|_| "session store poisoned")?;
         let tx = db.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM runs WHERE session_id=?", [id])
-            .map_err(|e| e.to_string())?;
-        let blobs = Self::delete_session_artifacts(&tx, id)?;
-        let attachment_blobs = Self::delete_session_attachments(&tx, id)?;
-        crate::meta::delete(&tx, id)?;
-        crate::listing::delete(&tx, id)?;
-        let n = tx
-            .execute("DELETE FROM sessions WHERE id=?", [id])
-            .map_err(|e| e.to_string())?;
+        let deleted = self.delete_in(&tx, id)?;
         tx.commit().map_err(|e| e.to_string())?;
         drop(db);
-        for blob in blobs {
-            self.blobs.remove(&blob);
+        self.remove_files(deleted);
+        Ok(true)
+    }
+    /// Delete a conversation and every record kept for it. Its files go with
+    /// [`remove_files`](Self::remove_files) once the transaction is committed.
+    pub(crate) fn delete_in(
+        &self,
+        db: &Connection,
+        id: &str,
+    ) -> Result<DeletedSession, StoreError> {
+        let mut detail = self.load(db, id)?;
+        if detail.runs.iter().any(|r| r.status.active()) {
+            return Err("cancel active runs before deleting session".into());
         }
-        for blob in attachment_blobs {
-            self.attachment_blobs.remove(&blob);
+        db.execute("DELETE FROM runs WHERE session_id=?", [id])
+            .map_err(|e| e.to_string())?;
+        let artifacts = Self::delete_session_artifacts(db, id)?;
+        let attachments = Self::delete_session_attachments(db, id)?;
+        crate::meta::delete(db, id)?;
+        crate::listing::delete(db, id)?;
+        crate::spaces::remove_member(db, id)?;
+        db.execute("DELETE FROM sessions WHERE id=?", [id])
+            .map_err(|e| e.to_string())?;
+        // Several can be deleted at once: their histories do not stay in memory.
+        detail.messages.clear();
+        detail.checkpoints.clear();
+        for run in &mut detail.runs {
+            run.transcript.clear();
+            run.tool_outputs.clear();
         }
-        self.uploads.abort_session(id);
-        Ok(n > 0)
+        Ok(DeletedSession {
+            detail,
+            artifacts,
+            attachments,
+        })
+    }
+    /// Remove the files of a conversation whose records are gone, and return
+    /// what it was, without its history.
+    pub(crate) fn remove_files(&self, deleted: DeletedSession) -> SessionDetail {
+        for blob in &deleted.artifacts {
+            self.blobs.remove(blob);
+        }
+        for blob in &deleted.attachments {
+            self.attachment_blobs.remove(blob);
+        }
+        self.uploads.abort_session(&deleted.detail.id);
+        deleted.detail
     }
 }
 fn status_of(s: RunStatus) -> String {

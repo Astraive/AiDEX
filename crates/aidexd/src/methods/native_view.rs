@@ -184,6 +184,8 @@ pub struct ListParams {
     pub unread: Option<bool>,
     #[serde(default)]
     pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
 }
 impl ListParams {
     pub fn filtered(&self) -> bool {
@@ -192,6 +194,7 @@ impl ListParams {
             || self.settled.is_some()
             || self.unread.is_some()
             || self.workspace_id.is_some()
+            || self.space_id.is_some()
     }
     pub fn keeps(&self, s: &aidex_native_sessions::SessionSummary, now: u64) -> bool {
         let is = |wanted: Option<bool>, value: bool| wanted.is_none_or(|w| w == value);
@@ -203,6 +206,10 @@ impl ListParams {
                 .workspace_id
                 .as_ref()
                 .is_none_or(|w| s.workspace_id.as_ref() == Some(w))
+            && self
+                .space_id
+                .as_ref()
+                .is_none_or(|id| s.space_id.as_ref() == Some(id))
     }
 }
 #[derive(Clone, Debug, Deserialize)]

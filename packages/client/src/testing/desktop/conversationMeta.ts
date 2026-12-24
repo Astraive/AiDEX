@@ -13,12 +13,13 @@ type Meta = {
   snoozed_until?: number;
   settled_at?: number;
   unread?: boolean;
+  space_id?: string;
   commands: Map<string, string>;
 };
 
 const metas = new WeakMap<SessionDetail, Meta>();
 
-function metaOf(session: SessionDetail): Meta {
+export function metaOf(session: SessionDetail): Meta {
   const meta = metas.get(session) ?? { commands: new Map<string, string>() };
   metas.set(session, meta);
   return meta;
@@ -53,7 +54,8 @@ export function passes(summary: SessionSummary, filter: ConversationListParams):
     is(filter.snoozed, (summary.snoozed_until ?? 0) > Date.now()) &&
     is(filter.settled, summary.settled_at !== undefined) &&
     is(filter.unread, summary.unread === true) &&
-    (filter.workspace_id === undefined || summary.workspace_id === filter.workspace_id)
+    (filter.workspace_id === undefined || summary.workspace_id === filter.workspace_id) &&
+    (filter.space_id === undefined || summary.space_id === filter.space_id)
   );
 }
 
