@@ -8,13 +8,13 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Call, Effect, MAX_PATCH_BYTES, Page, Planned, ScmProblem, ScmTool, TextFile,
-    branches::default_base, contained, entry_path, entry_paths, owned, page, patch::Patch,
-    repository_only, text_change, text_diff,
+    branches::default_base, check_commitish, contained, entry_path, entry_paths, owned, page,
+    patch::Patch, repository_only, text_change, text_diff,
 };
 use crate::{
     ToolContext, ToolError,
     fs::{hex, sha256_hex},
-    git::{pathspec_args, validate_rev},
+    git::pathspec_args,
 };
 
 /// Largest untracked file whose lines are counted for a list, and most bytes read of all
@@ -94,8 +94,8 @@ struct Range {
 
 fn check_target(target: &DiffTarget) -> Result<(), ToolError> {
     match target {
-        DiffTarget::Branch { base: Some(rev) } => validate_rev("target.base", rev, false),
-        DiffTarget::Commit { rev } => validate_rev("target.rev", rev, false),
+        DiffTarget::Branch { base: Some(name) } => check_commitish("target.base", name),
+        DiffTarget::Commit { rev } => check_commitish("target.rev", rev),
         _ => Ok(()),
     }
 }
@@ -125,10 +125,10 @@ fn range(call: &Call<'_>, target: &DiffTarget) -> Result<Range, ToolError> {
                 ScmProblem::RevisionNotFound.with("There are no commits on this branch yet.")
             })?;
             let (name, oid) = match base {
-                Some(name) => (
-                    name.clone(),
-                    call.commit_id(name)?.ok_or_else(not_found(name))?,
-                ),
+                Some(name) => {
+                    let found = call.named_commit(name)?.ok_or_else(not_found(name))?;
+                    (name.clone(), found.oid)
+                }
                 None => default_base(call)?.ok_or_else(|| {
                     ScmProblem::NoBase.with("There is no other branch to compare with. Choose one.")
                 })?,
@@ -144,7 +144,7 @@ fn range(call: &Call<'_>, target: &DiffTarget) -> Result<Range, ToolError> {
             Ok(sides(from, Some(name), head))
         }
         DiffTarget::Commit { rev } => {
-            let oid = call.commit_id(rev)?.ok_or_else(not_found(rev))?;
+            let oid = call.named_commit(rev)?.ok_or_else(not_found(rev))?.oid;
             let parent = match call.commit_id(&format!("{oid}^1"))? {
                 Some(parent) => parent,
                 None => empty_tree(call)?,

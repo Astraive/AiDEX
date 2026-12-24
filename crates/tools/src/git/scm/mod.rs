@@ -39,7 +39,9 @@ pub use patch::{MAX_PATCH_BYTES, TextFile, text_change, text_diff};
 pub use problem::ScmProblem;
 pub use snapshot::RepositoryState;
 
-use super::{GitRun, contained, require_repository, run, run_with_env};
+use switch::check_branch;
+
+use super::{GitRun, contained, require_repository, run, run_with_env, validate_rev};
 use crate::{
     ExecutionPermit, InputError, PathAccess, PlanFacts, PlanParts, PlanPath, RiskProfile, Tool,
     ToolContext, ToolDescriptor, ToolError, ToolOutput, ToolPlan, ToolRegistry,
@@ -343,7 +345,7 @@ impl Call<'_> {
     }
 
     /// The commit `rev` names, or `None` when nothing does. `rev` is a full ref name, an
-    /// object id, or a revision that passed `validate_rev`.
+    /// object id, or a name that passed `check_commitish`.
     fn commit_id(&self, rev: &str) -> Result<Option<String>, ToolError> {
         let commit = format!("{rev}^{{commit}}");
         let args = owned(&[
@@ -358,6 +360,35 @@ impl Call<'_> {
             .map(|output| output.line())
             .filter(|oid| !oid.is_empty()))
     }
+
+    /// The commit a client means by `name`, which passed `check_commitish`, and the branch
+    /// it belongs to. A name `scm.branches` lists is that branch, also when a tag has the
+    /// same name; git itself would take the tag.
+    fn named_commit(&self, name: &str) -> Result<Option<Named>, ToolError> {
+        let is_id = matches!(name.len(), 40 | 64) && name.bytes().all(|it| it.is_ascii_hexdigit());
+        if !is_id && check_branch("name", name).is_ok() {
+            for branch in [format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
+                if let Some(oid) = self.commit_id(&branch)? {
+                    let branch = Some(branch);
+                    return Ok(Some(Named { oid, branch }));
+                }
+            }
+        }
+        let oid = self.commit_id(name)?;
+        Ok(oid.map(|oid| Named { oid, branch: None }))
+    }
+}
+
+/// See [`Call::named_commit`].
+struct Named {
+    oid: String,
+    /// Full name of the branch.
+    branch: Option<String>,
+}
+
+/// A branch, a tag, or a revision like `HEAD~2`: neither an option nor a range.
+fn check_commitish(field: &str, name: &str) -> Result<(), ToolError> {
+    check_branch(field, name).or_else(|_| validate_rev(field, name, false))
 }
 
 /// Longest commit subject or author shown, in bytes, so that a list of commits fits one

@@ -5,12 +5,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Call, Effect, RepositoryState, ScmProblem, ScmTool, owned,
+    Call, Effect, RepositoryState, ScmProblem, ScmTool, check_commitish, owned,
     repository::Operation,
     repository_only,
     snapshot::{EntryState, Snapshot, Untracked},
 };
-use crate::{InputError, ToolError, git::validate_rev};
+use crate::{InputError, ToolError};
 
 /// Longest branch name accepted.
 const MAX_BRANCH_BYTES: usize = 200;
@@ -149,7 +149,8 @@ fn switch(call: &Call<'_>, args: &[&str]) -> Result<(), ToolError> {
 pub(super) struct CreateInput {
     expected: RepositoryState,
     name: String,
-    /// Commit or branch to start from (default: the current commit). Starting `topic` from
+    /// Commit or branch to start from (default: the current commit); a name that is both a
+    /// branch and a tag means the branch. Starting `topic` from
     /// `origin/topic` also makes that its upstream; no other start does, so that work is
     /// not pushed onto the branch it started from.
     #[serde(default)]
@@ -177,7 +178,7 @@ fn check_create(input: &CreateInput) -> Result<(), ToolError> {
     input
         .start
         .as_ref()
-        .map_or(Ok(()), |start| validate_rev("start", start, false))
+        .map_or(Ok(()), |start| check_commitish("start", start))
 }
 
 pub(super) fn create_tool() -> Result<ScmTool<CreateInput, CreateOutput>, ToolError> {
@@ -204,20 +205,15 @@ fn create(call: &Call<'_>, input: CreateInput) -> Result<CreateOutput, ToolError
     let (oid, tracked) = match &input.start {
         None => (head.clone(), None),
         Some(start) => {
-            let upstream = format!("refs/remotes/{start}");
-            let same_name = start
-                .split_once('/')
-                .is_some_and(|(_, branch)| branch == name);
-            match call.commit_id(&upstream)? {
-                Some(oid) => (Some(oid), same_name.then_some(upstream)),
-                None => {
-                    let oid = call.commit_id(start)?.ok_or_else(|| {
-                        ScmProblem::RevisionNotFound
-                            .with(format!("There is no commit or branch `{start}`."))
-                    })?;
-                    (Some(oid), None)
-                }
-            }
+            let found = call.named_commit(start)?.ok_or_else(|| {
+                ScmProblem::RevisionNotFound
+                    .with(format!("There is no commit or branch `{start}`."))
+            })?;
+            let namesake = |branch: &String| {
+                let remote = branch.strip_prefix("refs/remotes/");
+                remote.and_then(|it| it.split_once('/')).map(|it| it.1) == Some(name)
+            };
+            (Some(found.oid), found.branch.filter(namesake))
         }
     };
     // The exact commit, or the full name of the branch to follow.
