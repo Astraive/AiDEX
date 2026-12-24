@@ -28,6 +28,7 @@ import {
   type ButtonVariant,
   type IconButtonVariant,
 } from "../../src/primitives";
+import { Button as BaseButton } from "../../src/components/ui/button";
 import { ArrowRightIcon, FolderIcon, LockIcon, PlusIcon, SearchIcon, TrashIcon, XIcon } from "../../src/icons";
 
 const BUTTONS: readonly ButtonVariant[] = ["primary", "tonal", "raised", "outline", "ghost", "danger"];
@@ -76,6 +77,22 @@ function NarrowRows() {
   );
 }
 
+/** Buttons whose action fails, now or later, in the wrappers and as the chat uses them. */
+function Failing() {
+  const fail = (event: { currentTarget: Element }) => {
+    throw new Error(event.currentTarget.textContent || "Fail icon");
+  };
+  return (
+    <Stack direction="row" gap={2} align="center" wrap>
+      <Button onClick={fail}>Fail</Button>
+      <IconButton label="Fail icon" icon={<XIcon />} onClick={fail} />
+      <BaseButton onClick={fail}>Fail base</BaseButton>
+      <Button onClick={async (event) => fail(event)}>Fail later</Button>
+      <BaseButton onClick={async (event) => fail(event)}>Fail base later</BaseButton>
+    </Stack>
+  );
+}
+
 /** Every control in its variants, sizes and states. The keyboard tests drive this section too. */
 export function Controls() {
   const [on, setOn] = useState(false);
@@ -109,6 +126,7 @@ export function Controls() {
         </Button>
         <Button onClick={press}>{`Pressed ${presses}`}</Button>
       </Stack>
+      <Failing />
       <Stack direction="row" gap={2} align="center" wrap>
         {SIZES.map((size) => (
           <Button key={size} size={size} trailing={<ArrowRightIcon />}>

@@ -26,6 +26,22 @@ test("a button kept focusable while disabled ignores presses", async ({ gallery 
   await expect(gallery.getByRole("button", { name: "Off", exact: true })).toBeDisabled();
 });
 
+test("an error in what a button runs reaches the page", async ({ gallery }) => {
+  // Noted and kept from the console, which would fail the test.
+  await gallery.evaluate(() => {
+    const note = (event: Event, { message }: Error) => {
+      event.preventDefault();
+      document.documentElement.dataset.failed = message;
+    };
+    window.addEventListener("error", (event) => note(event, event.error));
+    window.addEventListener("unhandledrejection", (event) => note(event, event.reason));
+  });
+  for (const name of ["Fail", "Fail icon", "Fail base", "Fail later", "Fail base later"]) {
+    await gallery.getByRole("button", { name, exact: true }).click();
+    await expect(gallery.locator("html")).toHaveAttribute("data-failed", name);
+  }
+});
+
 test("a long label ends in an ellipsis and keeps the shortcut in view", async ({ gallery }) => {
   const button = gallery.getByRole("button", { name: /^A label that is far too long/ });
   const [outer, hint] = await Promise.all([button.boundingBox(), button.locator("kbd").boundingBox()]);
