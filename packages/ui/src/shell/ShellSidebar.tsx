@@ -35,7 +35,10 @@ export type ShellSidebarProps = {
   children: ReactNode;
 };
 
-/** The app's one sidebar: a header, a scrolling list of groups, and a footer. */
+/**
+ * The app's one sidebar: a header, a scrolling list of groups, and a footer. In a window too short for
+ * that, e.g. at 200% zoom, the header scrolls away with the list.
+ */
 export function ShellSidebar({ label, header, footer, children }: ShellSidebarProps) {
   const bodyRef = useRef<HTMLDivElement>(null);
   useOverflowEdges(bodyRef, "y");
@@ -45,17 +48,19 @@ export function ShellSidebar({ label, header, footer, children }: ShellSidebarPr
         collapsible="none"
         role="navigation"
         aria-label={label}
-        className="w-full border-r border-(--aidex-color-border-subtle) select-none"
+        className="w-full border-r border-(--aidex-color-border-subtle) select-none [@media(max-height:480px)]:overflow-y-auto [@media(max-height:480px)]:scroll-pb-20"
       >
         {header ? <SidebarHeader className="shrink-0 gap-0 pt-0">{header}</SidebarHeader> : null}
         <SidebarContent
           ref={bodyRef}
-          className="gap-(--aidex-space-2) px-(--aidex-space-2) pb-(--aidex-space-3) data-overflow-end:mask-b-from-[calc(100%-1rem)] data-overflow-start:mask-t-from-[calc(100%-1rem)]"
+          className="gap-(--aidex-space-2) px-(--aidex-space-2) pb-(--aidex-space-3) data-overflow-end:mask-b-from-[calc(100%-1rem)] data-overflow-start:mask-t-from-[calc(100%-1rem)] [@media(max-height:480px)]:flex-none [@media(max-height:480px)]:overflow-visible"
         >
           {children}
         </SidebarContent>
         {footer ? (
-          <BaseSidebarFooter className="shrink-0 border-t border-(--aidex-color-border-subtle)">{footer}</BaseSidebarFooter>
+          <BaseSidebarFooter className="shrink-0 border-t border-(--aidex-color-border-subtle) [@media(max-height:480px)]:sticky [@media(max-height:480px)]:bottom-0 [@media(max-height:480px)]:mt-auto [@media(max-height:480px)]:bg-sidebar">
+            {footer}
+          </BaseSidebarFooter>
         ) : null}
       </Sidebar>
     </SidebarContext.Provider>
