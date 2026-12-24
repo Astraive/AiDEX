@@ -38,15 +38,24 @@ describe("the mock desktop host", () => {
     assert.ok((await call("workspace.git.status", {})).entries.length > 0);
   });
 
-  it("gives a file one size wherever it is listed, read or saved", async () => {
-    const { call } = open();
-    const { entries } = await call("workspace.files.tree", {});
-    const files = entries.filter(({ kind }) => kind === "file");
-    assert.ok(files.length > 0);
-    for (const { path, size } of files) {
-      const { content, size: read } = await call("workspace.files.read", { path });
-      assert.deepEqual([size, read], [bytesOf(content ?? ""), size], path);
-    }
+  it("opens every folder it lists and reads every file in them, at one size", async () => {
+    const { call, refusal } = open();
+    const files: string[] = [];
+    const folders: (string | undefined)[] = [undefined];
+    for (const folder of folders)
+      for (const { path, kind, size } of (await call("workspace.files.tree", { path: folder }))
+        .entries) {
+        if (kind === "directory") {
+          folders.push(path);
+          continue;
+        }
+        files.push(path);
+        const { content, size: read } = await call("workspace.files.read", { path });
+        assert.deepEqual([size, read], [bytesOf(content ?? ""), size], path);
+      }
+    assert.ok(folders.includes("src/lib"));
+    assert.ok(files.includes("src/lib/token.ts"));
+    assert.equal((await refusal("workspace.files.tree", { path: "none" })).kind, "invalid_params");
 
     const { messages, checkpoints } = await call("conversation.get", { id: "session_AGENT" });
     const results = messages
@@ -56,6 +65,17 @@ describe("the mock desktop host", () => {
     const entry = listed.find((candidate: { path: string }) => candidate.path === path);
     assert.deepEqual([entry.size, size], [bytesOf(content), bytesOf(content)]);
     assert.equal(checkpoints[0].before_bytes, size);
+  });
+
+  it("finds a line where the file has it, and reads on from there", async () => {
+    const { call } = open();
+    const [match] = (await call("workspace.files.search", { pattern: "refresh" })).matches;
+    const page = { path: match.path, start_line: match.line, max_lines: 1 };
+    const read = await call("workspace.files.read", page);
+    assert.equal(read.content, `${match.text}\n`);
+    assert.deepEqual([read.end_line, read.next_line], [match.line, match.line + 1]);
+    const rest = await call("workspace.files.read", { path: match.path, start_line: match.line + 1 });
+    assert.deepEqual([rest.truncated, rest.next_line], [false, null]);
   });
 
   it("starts without a vault in setup and creates one", async () => {

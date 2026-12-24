@@ -1,9 +1,9 @@
 // Sending a message and running the answer. A run stays `running` until the test goes on with it
 // through the chat script: nothing happens on its own.
-import type { Run, SendParams, SessionDetail } from "../../dto/sessions";
+import type { Run, SendParams, SessionDetail, ToolCall } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, refuse, type Handlers } from "../handlers";
-import { approval, bytesOf, call, run } from "./nativeView";
+import { approval, bytesOf, call, message, run, wholeText } from "./nativeView";
 import {
   answerCall,
   append,
@@ -16,7 +16,7 @@ import {
   type EndStatus,
   type RunRecord,
 } from "./runs";
-import { whileUnlocked, type DesktopState } from "./state";
+import { whileUnlocked, type DesktopState, type FreeCall, type PendingCall } from "./state";
 
 type ChatMethods = Pick<
   ConversationMethods,
@@ -27,6 +27,20 @@ type ChatMethods = Pick<
 export type ChatScript = {
   /** Stream live output of a run, as the engine does: nothing is saved. */
   stream: (runId: string, text: string) => void;
+  /** Save `text` as what the run is writing, in place of what was saved of it before. */
+  save: (runId: string, text: string) => void;
+  /**
+   * End what the run writes with `calls`, saving both. The run handles them in order: it asks for
+   * the approval of the first, or waits for `begin`.
+   */
+  callTools: (runId: string, calls: (PendingCall | FreeCall)[], text?: string) => void;
+  /**
+   * Report that the first call left was requested and started. `named`: by its saved id, too, which
+   * an older daemon leaves out. Returns the id its events use.
+   */
+  begin: (runId: string, options?: { named?: boolean }) => string;
+  /** Report the end of the call that began, then save its result, in the daemon's order. */
+  answer: (runId: string, result: string, how?: "completed" | "failed" | "denied") => void;
   /**
    * Go on after an approval was answered: an approved call runs, and the run asks for its next
    * approval, or fails when that is what the call comes to. With no call left it keeps running.
@@ -50,6 +64,9 @@ export function createChat(state: DesktopState): {
 } {
   let started = 0;
   let asked = 0;
+  let requested = 0;
+  /** The call each run is on, as its events name it. */
+  const begun = new Map<string, { call_id: string; stored_call_id?: string }>();
   /** The run each command started: sending one again answers with that run. */
   const commands = new Map<string, { request: string; run: Run }>();
   /** One root run at a time: `id` is the only one that may be active. */
@@ -60,6 +77,17 @@ export function createChat(state: DesktopState): {
 
   const taskStarted = ({ session, run: { id } }: RunRecord) =>
     state.events.emit({ type: "task.started", data: { task_id: id } }, scopeOf(session));
+
+  /** Save what a run writes. It has one message for it until that has calls. */
+  const write = (session: SessionDetail, text?: string, calls: ToolCall[] = []) => {
+    const last = session.messages.at(-1);
+    const isOpen = last?.role === "assistant" && !last.tool_calls_total;
+    if (isOpen) session.messages = session.messages.slice(0, -1);
+    const content = text ?? (isOpen ? wholeText(last) : "");
+    const written = message(session.messages.length, "assistant", content, { calls });
+    session.messages = [...session.messages, written];
+    session.total_messages = session.messages.length;
+  };
 
   const isRunning = ({ status }: Run) => status === "running";
   /** The run, for a script call. A test that asks for what no run does gets an error of its own. */
@@ -111,11 +139,54 @@ export function createChat(state: DesktopState): {
           state.events.emit({ type: "agent.delta", data: { text } }, scope);
         state.events.emit({ type: "agent.run_delta", data: { agent_id: runId, text } }, scope);
       },
+      save(runId, text) {
+        write(only(isRunning, runId).session, text);
+      },
+      callTools(runId, calls, text) {
+        const record = only(isRunning, runId);
+        write(record.session, text, calls.map(({ call }) => call));
+        state.pendingCalls.set(runId, calls);
+        record.run.pending_call_count = calls.length;
+        requestApproval(state, record);
+      },
+      begin(runId, { named = false } = {}) {
+        const { session } = only(isRunning, runId);
+        const [first] = state.pendingCalls.get(runId) ?? [];
+        if (!first) throw new Error(`${runId} has no call left`);
+        const { id, name } = first.call;
+        const call_id = `call_EVENT${++requested}`;
+        const data = { call_id, ...(named ? { stored_call_id: id } : {}) };
+        begun.set(runId, data);
+        const tool_id = name.startsWith("mcp__") ? "mcp.call" : name.replace("_", ".");
+        const scope = scopeOf(session);
+        state.events.emit(
+          { type: "tool.requested", data: { ...data, tool_id, summary: name, risk: "low" } },
+          scope,
+        );
+        state.events.emit({ type: "tool.started", data }, scope);
+        return call_id;
+      },
+      answer(runId, result, how = "completed") {
+        const record = only(isRunning, runId);
+        const call = begun.get(runId);
+        if (!call) throw new Error(`${runId} has begun no call`);
+        begun.delete(runId);
+        const details = {
+          completed: { duration_ms: 120, summary: "native tool completed" },
+          failed: { code: "tool_failed", message: "native tool failed" },
+          denied: { reason: "denied by the user" },
+        };
+        state.events.emit(
+          { type: `tool.${how}`, data: { ...call, ...details[how] } },
+          scopeOf(record.session),
+        );
+        answerCall(state, record, result);
+      },
       proceed(runId) {
         const record = only(isRunning, runId);
         const [first] = state.pendingCalls.get(runId) ?? [];
         // A denied call was answered with the denial.
-        if (first?.approval.status === "approved") {
+        if (first?.approval !== undefined && first.approval.status === "approved") {
           if ("error" in first.outcome) return endRun(state, record, "failed", first.outcome.error);
           answerCall(state, record, first.outcome.result);
         }
@@ -139,7 +210,7 @@ export function createChat(state: DesktopState): {
       finish(runId, { status = "completed", reply, error } = {}) {
         const done = (run: Run) => isRunning(run) && run.pending_call_count === 0;
         const record = only(status === "completed" ? done : isActive, runId);
-        if (reply !== undefined) append(record.session, "assistant", reply);
+        if (reply !== undefined) write(record.session, reply);
         endRun(state, record, status, error);
       },
     },

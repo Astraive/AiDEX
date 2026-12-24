@@ -20,7 +20,7 @@ Errors are `AidexError` (`@aidex/client/errors`): branch on `kind` (`bridge_unav
 
 ## Session updates
 
-`useSessionUpdates` subscribes to `events.subscribe` with the filter `{session_id}`, starting at `events.latest`. The saved session stays authoritative: `refresh` re-reads it after every (re)connect and after durable events (one read per 150 ms burst), and `onEvent` receives each of the session's events in order, including the ephemeral `agent.delta`, `agent.run_delta` and `process.output`.
+`useSessionUpdates` subscribes to `events.subscribe` with the filter `{session_id}`, starting at `events.latest`. The saved session stays authoritative: `refresh` re-reads it after every (re)connect and after durable events (one read per 150 ms burst), and `onEvent` receives each of the session's events in order, including the ephemeral ones (`EPHEMERAL_EVENTS` in `@aidex/client/dto/events`: live output and a run's private details).
 
 The resume cursor follows the rules in `protocol/events/README.md`, implemented as pure functions in `sessionEvents.ts`:
 

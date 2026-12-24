@@ -80,6 +80,23 @@ export const middlewareChange: FileChange = {
   deletions: 6,
 };
 
+export const cors = {
+  path: "src/middleware/cors.ts",
+  text: `const ORIGINS = new Set(["https://app.example.com", "http://localhost:5173"]);
+
+/** Lets the web client call the API from its own origin, with its cookies, and nobody else. */
+export async function withCors(req: Request, next: Handler): Promise<Response> {
+  const origin = req.headers.get("origin");
+  const response = await next(req);
+  if (origin === null || !ORIGINS.has(origin)) return response;
+  response.headers.set("Access-Control-Allow-Origin", origin);
+  response.headers.set("Access-Control-Allow-Credentials", "true");
+  response.headers.append("Vary", "Origin");
+  return response;
+}
+`,
+};
+
 const checkpoint: Checkpoint = {
   id: "checkpoint_1",
   run_id: "run_AGENT",
@@ -225,7 +242,7 @@ const agentMessages: Message[] = [
       path: "src/middleware",
       entries: [
         { path: PATH, kind: "file", size: bytesOf(middlewareBefore) },
-        { path: "src/middleware/cors.ts", kind: "file", size: 611 },
+        { path: cors.path, kind: "file", size: bytesOf(cors.text) },
       ],
       truncated: false,
       unsupported_names: 0,
@@ -294,7 +311,7 @@ const agentMessages: Message[] = [
 
 /** The conversations, newest first as `conversation.list` returns them, and their open calls. */
 export function liveRecords(): Pick<DesktopState, "conversations" | "pendingCalls"> {
-  const pendingCalls = new Map<string, PendingCall[]>();
+  const pendingCalls: DesktopState["pendingCalls"] = new Map();
   /** A run parked on the first call of its answer: the others are asked for one after the other. */
   const waiting = (
     id: string,
