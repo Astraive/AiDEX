@@ -30,5 +30,5 @@ pub use ops::{
 };
 pub use path::{PathError, RelativePath};
 pub use paths::{DrivePaths, create_private_dir, platform_runtime_name};
-pub use platform::is_windows_drive_root;
+pub use platform::{available_bytes, is_windows_drive_root};
 pub use volume::{RemovableStatus, VolumeInfo, has_manifest, list_volumes, volume_for};

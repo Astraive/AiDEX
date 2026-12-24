@@ -1,8 +1,15 @@
 //! Errors returned by drive resolution, initialization, migration, and path services.
 
-use std::{error::Error, fmt, path::PathBuf};
+use std::{
+    error::Error,
+    fmt,
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
+};
 
 use aidex_core::ServiceErrorCode;
+
+use crate::{ops::MIN_FREE_BYTES, platform::available_bytes};
 
 /// Errors from drive resolution, initialization, or health checks.
 #[derive(Debug)]
@@ -31,6 +38,25 @@ pub enum DriveError {
 }
 
 impl DriveError {
+    /// Why something could not be written at `path`: a full or read-only drive by its own
+    /// kind, anything else as `Io` with `context`.
+    pub(crate) fn writing(path: &Path, context: String, error: &io::Error) -> Self {
+        match error.kind() {
+            ErrorKind::ReadOnlyFilesystem => Self::ReadOnly(format!("{}: {error}", path.display())),
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                let available = path
+                    .ancestors()
+                    .find_map(|folder| available_bytes(folder).ok())
+                    .unwrap_or(0);
+                Self::LowSpace {
+                    available,
+                    required: MIN_FREE_BYTES.max(available.saturating_add(1)),
+                }
+            }
+            _ => Self::Io(format!("{context}: {error}")),
+        }
+    }
+
     /// Stable service code for API mapping.
     pub fn code(&self) -> ServiceErrorCode {
         match self {

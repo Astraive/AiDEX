@@ -20,7 +20,7 @@ use crate::{
 /// Root-level staging file for a new manifest; stale copies are replaced.
 pub(crate) const INIT_TEMP_FILE_NAME: &str = "aidex-drive.json.init-tmp";
 
-const MIN_FREE_BYTES: u64 = 10 * 1024 * 1024;
+pub(crate) const MIN_FREE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Filesystem health for a resolved AiDEX drive.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -283,7 +283,14 @@ fn writable_probe(root: &Path) -> Result<(), DriveError> {
         .create_new(true)
         .open(&path)
         .and_then(|mut file| file.write_all(b"aidex"))
-        .map_err(|error| DriveError::ReadOnly(format!("{}: {error}", root.display())))?;
+        .map_err(|error| {
+            // A full drive takes the name of the file, but not its content.
+            let _ = fs::remove_file(&path);
+            match DriveError::writing(root, String::new(), &error) {
+                DriveError::Io(_) => DriveError::ReadOnly(format!("{}: {error}", root.display())),
+                typed => typed,
+            }
+        })?;
     fs::remove_file(&path).map_err(|error| {
         DriveError::ReadOnly(format!("cannot remove temporary write probe: {error}"))
     })

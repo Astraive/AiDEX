@@ -266,10 +266,11 @@ pub(crate) fn create_dirs_beneath<'a>(
                 // A concurrent creator won the race; inspect what it created.
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
                 Err(error) => {
-                    return Err(DriveError::Io(format!(
-                        "cannot create AiDEX directory `{}`: {error}",
-                        current.display()
-                    )));
+                    return Err(DriveError::writing(
+                        &current,
+                        format!("cannot create AiDEX directory `{}`", current.display()),
+                        &error,
+                    ));
                 }
             },
             Err(error) => {
