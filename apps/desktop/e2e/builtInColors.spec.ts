@@ -87,6 +87,9 @@ for (const theme of ["dark", "light"] as const)
       const dialog = page.getByRole("dialog");
       await expect(dialog).toBeVisible();
       await expectUnchanged(page, dialog, theme, "vault-replace");
+      // A list opens outside the dialog in the page, and keeps its colors all the same.
+      await dialog.getByRole("combobox").first().click();
+      await expectUnchanged(page, page.getByRole("listbox"), theme, "vault-replace-list");
     });
   });
 

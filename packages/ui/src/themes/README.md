@@ -64,6 +64,6 @@ Approvals, the vault with its passphrase, and the review that trusts a plugin ke
 <Card {...builtInColors}>…</Card>
 ```
 
-It works by declaring every color again (`[data-aidex-colors="built-in"]` in `../tokens/tokens.css`, `../styles.css` and `../styles/shadcn.css`); `tokens.test.ts` fails when one is left out. Two things are not covered: what portals out of the surface, such as a tooltip, and code drawn with the `code` theme, so give a code block or diff on such a surface the built-in one.
+It works by declaring every color again (`[data-aidex-colors="built-in"]` in `../tokens/tokens.css`, `../styles.css` and `../styles/shadcn.css`); `tokens.test.ts` fails when one is left out. A `Dialog` with `builtInColors` also gives them to the lists, menus, popovers and tooltips opened from it. Two things are not covered: what portals out of any other such surface, such as a tooltip on a card, and code drawn with the `code` theme, so give a code block or diff on such a surface the built-in one.
 
 Every other screen follows the theme. That includes the forms that take a key for a model provider, web search or an MCP server, the list of plugins, and the update screen.

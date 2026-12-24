@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "cn";
-import { useRef, type ReactNode, type RefObject } from "react";
+import { useContext, useRef, type ReactNode, type RefObject } from "react";
 import {
   Dialog as BaseDialog,
   DialogContent,
@@ -13,6 +13,7 @@ import {
 import { XIcon } from "../../icons/interface";
 import { IconButton } from "../../primitives/IconButton";
 import { ScrollArea } from "../../primitives/ScrollArea";
+import { PopupColors } from "../../primitives/popupColors";
 import { builtInColors } from "../../themes/builtInColors";
 import { FileDropZoneContext } from "../attachments/FileDropZone";
 import { containFileDrag } from "../attachments/fileDropGuard";
@@ -91,6 +92,8 @@ export function Dialog({
   if (open) shownRef.current = { title, description, footer, children };
   const shown = shownRef.current;
   const modalProps = useModalProps(open, returnFocus);
+  const aroundColors = useContext(PopupColors);
+  const colors = pinned ? builtInColors : aroundColors;
 
   return (
     <BaseDialog
@@ -102,7 +105,7 @@ export function Dialog({
     >
       <DialogContent
         {...modalProps}
-        {...(pinned ? builtInColors : {})}
+        {...colors}
         keepMounted={keepMounted}
         showCloseButton={false}
         initialFocus={() =>
@@ -123,36 +126,38 @@ export function Dialog({
         onDrop={containFileDrag}
       >
         {/* No page-level drop zone receives drops from inside a modal, so composers here take their own. */}
-        <FileDropZoneContext.Provider value={false}>
-          <DialogHeader className="shrink-0 p-(--aidex-space-4) pr-(--aidex-space-12) pb-(--aidex-space-3)">
-            <DialogTitle className="leading-snug wrap-anywhere">{shown.title}</DialogTitle>
-            {shown.description ? (
-              <DialogDescription render={<div />}>{shown.description}</DialogDescription>
+        <PopupColors.Provider value={colors}>
+          <FileDropZoneContext.Provider value={false}>
+            <DialogHeader className="shrink-0 p-(--aidex-space-4) pr-(--aidex-space-12) pb-(--aidex-space-3)">
+              <DialogTitle className="leading-snug wrap-anywhere">{shown.title}</DialogTitle>
+              {shown.description ? (
+                <DialogDescription render={<div />}>{shown.description}</DialogDescription>
+              ) : null}
+            </DialogHeader>
+            <ScrollArea viewportRef={viewportRef}>
+              {/* 4px at the top keeps the first field's focus ring clear of the scroll edge. */}
+              <div
+                ref={bodyRef}
+                className="flex flex-col gap-(--aidex-space-3) px-(--aidex-space-4) pt-(--aidex-space-1) pb-(--aidex-space-4)"
+              >
+                {shown.children}
+              </div>
+            </ScrollArea>
+            {shown.footer ? (
+              <DialogFooter ref={footerRef} className="mx-0 mb-0 shrink-0 flex-row flex-wrap justify-end">
+                {shown.footer}
+              </DialogFooter>
             ) : null}
-          </DialogHeader>
-          <ScrollArea viewportRef={viewportRef}>
-            {/* 4px at the top keeps the first field's focus ring clear of the scroll edge. */}
-            <div
-              ref={bodyRef}
-              className="flex flex-col gap-(--aidex-space-3) px-(--aidex-space-4) pt-(--aidex-space-1) pb-(--aidex-space-4)"
-            >
-              {shown.children}
-            </div>
-          </ScrollArea>
-          {shown.footer ? (
-            <DialogFooter ref={footerRef} className="mx-0 mb-0 shrink-0 flex-row flex-wrap justify-end">
-              {shown.footer}
-            </DialogFooter>
-          ) : null}
-          {/* After the body in the page, so Tab reaches the content first. */}
-          <IconButton
-            ref={closeRef}
-            className="absolute top-(--aidex-space-2) right-(--aidex-space-2)"
-            label="Close dialog"
-            icon={<XIcon />}
-            onClick={onClose}
-          />
-        </FileDropZoneContext.Provider>
+            {/* After the body in the page, so Tab reaches the content first. */}
+            <IconButton
+              ref={closeRef}
+              className="absolute top-(--aidex-space-2) right-(--aidex-space-2)"
+              label="Close dialog"
+              icon={<XIcon />}
+              onClick={onClose}
+            />
+          </FileDropZoneContext.Provider>
+        </PopupColors.Provider>
       </DialogContent>
     </BaseDialog>
   );
