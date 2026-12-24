@@ -6,6 +6,7 @@ mod home;
 mod launch;
 mod protocol;
 mod resolve;
+mod settings;
 mod trust;
 pub(crate) use home::{Home, Opening, Session};
 pub(crate) use launch::launch;

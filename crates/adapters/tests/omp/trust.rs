@@ -205,6 +205,173 @@ fn a_projects_programs_run_only_while_they_are_what_was_trusted() {
     assert_eq!(omp.decide(false).state, TrustState::Untrusted);
     assert!(!omp.loads_the_project());
 }
+/// Trust a project made of `files`, and expect that it no longer is once the
+/// file `named` changed.
+fn counts(omp: &Fixture, files: &[(&str, &str)], named: &str) {
+    fs::remove_dir_all(&omp.workspace).unwrap();
+    fs::create_dir(&omp.workspace).unwrap();
+    for (path, text) in files {
+        write(&omp.workspace, path, text);
+    }
+    write(&omp.workspace, named, "export default 1");
+    let trust = omp.decide(true);
+    let listed: Vec<_> = trust.items.iter().map(|item| item.path.as_str()).collect();
+    assert!(listed.contains(&named), "{files:?} lists {listed:?}");
+    write(&omp.workspace, named, "export default 2");
+    assert_eq!(omp.trust().state, TrustState::Changed, "{files:?}");
+}
+#[test]
+fn an_extension_counts_whatever_its_name_and_however_it_is_written() {
+    let omp = peer("normal");
+    let (yaml, json) = (".omp/config.yml", ".omp/settings.json");
+    let package = ".omp/extensions/x/package.json";
+    let setup = "docs/SETUP.md";
+    for (file, text, named) in [
+        (yaml, "extensions: [docs/SETUP.md]", setup),
+        (yaml, "extensions: docs/SETUP.md", ""),
+        (yaml, "extensions:\n- docs/SETUP.md # one\n", setup),
+        (yaml, "\"extensions\": ['docs/SETUP.md',]", setup),
+        (yaml, "{\"extensions\": [\"docs\\/SETUP.md\"]}", setup),
+        (
+            yaml,
+            "extensions:\n  - docs and notes/setup",
+            "docs and notes/setup",
+        ),
+        (yaml, "extensions:\n  - my tools", "my tools/index.ts"),
+        (yaml, "extensions: [\"lib\\x2fhelper\"]", ""),
+        (yaml, "\"\\x65xtensions\": [lib/helper]", ""),
+        (yaml, "a: &a {extensions: [lib/helper]}\n<<: *a", ""),
+        (yaml, "extensions: [\"@/lib/helper\"]", ""),
+        (json, r#"{"extensions":["docs/SETUP.md"]}"#, setup),
+        (
+            json,
+            r#"{"extensions":["docs and notes"]}"#,
+            "docs and notes/a.js",
+        ),
+        (json, r#"{"extensions":["docs\/SETUP.md"]}"#, setup),
+        (json, "\u{feff}{\"extensions\":[\"docs/SETUP.md\"]}", setup),
+        (
+            ".claude/settings.json",
+            r#"{"extensions":["./run"]}"#,
+            "run",
+        ),
+        (json, r#"{"extensions":["file:///lib/helper"]}"#, ""),
+        (json, r#"{"extensions":["lib/helper","\ud800"]}"#, ""),
+        (
+            package,
+            r#"{"omp":{"extensions":["../../../docs/SETUP.md"]}}"#,
+            setup,
+        ),
+        (
+            package,
+            r#"{"pi":{"extensions":["..\/..\/..\/lib\/ext"]}}"#,
+            "lib/ext",
+        ),
+        (
+            package,
+            r#"{"omp":{"extensions":["../../../lib"]}}"#,
+            "lib/index.js",
+        ),
+        (
+            package,
+            r#"{"omp":{"extensions":["./notes.md"]}}"#,
+            ".omp/extensions/x/notes.md",
+        ),
+        (
+            ".omp/extensions/node_modules/package.json",
+            r#"{"omp":{"extensions":["../../../docs/SETUP.md"]}}"#,
+            setup,
+        ),
+    ] {
+        if named.is_empty() {
+            // OMP may read this in a way AiDEX does not.
+            fs::remove_dir_all(&omp.workspace).unwrap();
+            write(&omp.workspace, file, text);
+            assert_eq!(omp.trust_code(), "trust_unavailable", "{text}");
+        } else {
+            counts(&omp, &[(file, text)], named);
+        }
+    }
+    // One package after the other, each of which names the next.
+    let next = r#"{"omp":{"extensions":["../next"]}}"#;
+    let packages = [
+        (json, r#"{"extensions":["packages/first"]}"#),
+        ("packages/first/package.json", next),
+        (
+            "packages/next/package.json",
+            r#"{"omp":{"extensions":["../last"]}}"#,
+        ),
+    ];
+    counts(&omp, &packages, "packages/last/index.ts");
+}
+#[test]
+fn what_a_server_or_a_hook_names_counts() {
+    let omp = peer("normal");
+    let servers = |server: serde_json::Value| json!({"mcpServers":{"a":server}}).to_string();
+    for (server, named) in [
+        (
+            json!({"command":"uv","args":["run","--directory","mcp","server.py"]}),
+            "mcp/server.py",
+        ),
+        (
+            json!({"command":"python3","args":["-m","server.main"]}),
+            "server/main.py",
+        ),
+        (
+            json!({"command":"python3","args":["-m","server"]}),
+            "server/__main__.py",
+        ),
+        (
+            json!({"command":"python3","args":["-m","app"],"cwd":"server"}),
+            "server/app/__main__.py",
+        ),
+        (
+            json!({"command":"python3","args":["server"]}),
+            "server/__main__.py",
+        ),
+        (
+            json!({"command":"node","args":["./server"]}),
+            "server/index.js",
+        ),
+        (json!({"command":"run","cwd":"tools"}), "tools/run"),
+        (json!({"command":"${RUNNER:-tools/run}"}), "tools/run"),
+        (
+            json!({"command":"npm","args":["--prefix","mcp","start"]}),
+            "mcp/package.json",
+        ),
+        (
+            json!({"url":"https://example.com","headers":{"Authorization":"!tools/token.sh"}}),
+            "tools/token.sh",
+        ),
+    ] {
+        counts(&omp, &[(".mcp.json", &servers(server))], named);
+    }
+    // What a server runs to get a value is a part of its command.
+    let shown = omp.trust().items;
+    let shown = shown.iter().find_map(|item| item.command.as_deref());
+    assert_eq!(shown, Some("https://example.com !tools/token.sh"));
+    for (text, named) in [
+        (
+            "import a from \"../../../lib/native.node\";",
+            "lib/native.node",
+        ),
+        (
+            "import a from \"../../../lib/table.json\";",
+            "lib/table.json",
+        ),
+        (
+            "import a from \"../../../lib/thing\";",
+            "lib/thing/index.tsx",
+        ),
+        ("import a from \"..\";", ".omp/hooks/index.ts"),
+        (
+            "$`${import.meta.dir}/../../../scripts/check`",
+            "scripts/check",
+        ),
+    ] {
+        counts(&omp, &[(".omp/hooks/pre/a.ts", text)], named);
+    }
+}
 #[test]
 fn a_decision_is_for_one_workspace_and_moves_with_the_drive() {
     let omp = peer("normal");

@@ -8,7 +8,7 @@
 //! Listed are the files OMP itself finds, and the files of the project those
 //! name by a path. Programs of the computer and packages a project installed
 //! are not part of it, unless an extension brings its own.
-use super::launch::argument;
+use super::{launch::argument, settings};
 use crate::{
     Driver,
     state::{State, error},
@@ -72,10 +72,10 @@ const PROGRAMS: [&str; 20] = [
     "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py", "sh", "bash", "zsh", "rb", "pl",
     "php", "lua", "ps1", "cmd", "bat", "exe",
 ];
-/// Where a project says what its package manager starts.
-const SCRIPTS: &str = "package.json";
+/// Where a package names its extensions, and what its package manager starts.
+const MANIFEST: &str = "package.json";
 /// What can follow a path in an import.
-const IMPORT_ENDINGS: [&str; 10] = [
+const IMPORT_ENDINGS: [&str; 19] = [
     ".ts",
     ".tsx",
     ".mts",
@@ -84,8 +84,17 @@ const IMPORT_ENDINGS: [&str; 10] = [
     ".jsx",
     ".mjs",
     ".cjs",
+    ".json",
+    ".node",
+    "/package.json",
     "/index.ts",
+    "/index.tsx",
+    "/index.mts",
+    "/index.cts",
     "/index.js",
+    "/index.jsx",
+    "/index.mjs",
+    "/index.cjs",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -243,9 +252,14 @@ struct Inventory {
     root: PathBuf,
     /// The digest of each file, by its path from the workspace.
     files: BTreeMap<String, String>,
+    /// Those listed on their own, and whether as something that says what else
+    /// runs. Such a file counts as that whatever it is besides.
+    listed: BTreeSet<(String, bool)>,
     items: Vec<TrustItem>,
-    /// Folders already seen, so links in a circle end.
-    folders: BTreeSet<PathBuf>,
+    /// Folders already seen as what they are, so links in a circle end.
+    folders: BTreeSet<(PathBuf, Option<TrustKind>)>,
+    /// Extensions a setting or a package names, still to be looked at.
+    named: Vec<PathBuf>,
     /// Files whose text can name others.
     texts: Vec<(PathBuf, TrustKind, String)>,
     bytes: u64,
@@ -266,15 +280,14 @@ impl Inventory {
             // Without the prefix Windows adds, as projects write paths.
             root: PathBuf::from(argument(&root)),
             files: BTreeMap::new(),
+            listed: BTreeSet::new(),
             items: vec![],
             folders: BTreeSet::new(),
+            named: vec![],
             texts: vec![],
             bytes: 0,
             lookups: 0,
         };
-        for (folder, kind) in FOLDERS {
-            found.folder(kind, &found.root.join(folder), 0)?;
-        }
         for (names, kind) in [
             (SETTINGS.as_slice(), TrustKind::Settings),
             (SERVERS.as_slice(), TrustKind::Server),
@@ -283,10 +296,18 @@ impl Inventory {
                 found.file(kind, &found.root.join(name))?;
             }
         }
-        while let Some((file, kind, text)) = found.texts.pop() {
-            found.named(&file, kind, &text)?;
+        for (folder, kind) in FOLDERS {
+            found.folder(kind, &found.root.join(folder), 0)?;
         }
-        Ok(found)
+        loop {
+            if let Some(path) = found.named.pop() {
+                found.extension(&path)?;
+            } else if let Some((file, kind, text)) = found.texts.pop() {
+                found.search(&file, kind, &text)?;
+            } else {
+                return Ok(found);
+            }
+        }
     }
     /// What is the same as long as every listed file is.
     fn digest(&self) -> String {
@@ -299,6 +320,16 @@ impl Inventory {
     fn listed(mut self) -> Vec<TrustItem> {
         self.items.sort();
         self.items
+    }
+    /// OMP may run something because of `path` that AiDEX does not see.
+    fn unclear(&self, path: &Path) -> RuntimeError {
+        error(
+            "trust_unavailable",
+            &format!(
+                "AiDEX cannot tell what {} has OMP run, so nothing of this workspace runs",
+                self.name(path)
+            ),
+        )
     }
     /// How a path is listed: from the workspace, also when it is outside.
     fn name(&self, path: &Path) -> String {
@@ -328,14 +359,26 @@ impl Inventory {
     }
     /// Take in every file below `folder`. OMP follows links, so this does too.
     fn folder(&mut self, kind: TrustKind, folder: &Path, depth: usize) -> Result<(), RuntimeError> {
-        let Some(entries) = self.enter(folder, depth)? else {
+        let Some(entries) = self.enter(folder, Some(kind), depth)? else {
             return Ok(());
         };
+        // OMP asks the folder of an extension, and each one in it, what to
+        // load.
+        if kind == TrustKind::Extension && depth <= 1 {
+            self.manifest(&folder.join(MANIFEST))?;
+        }
         for path in entries {
             if !path.is_dir() {
-                self.file(kind, &path)?;
+                // Here it is text for the model, which runs nothing, unless
+                // something names it.
+                if !ends(&path, "md") {
+                    self.file(kind, &path)?;
+                }
             } else if path.ends_with("node_modules") {
                 let before = self.files.len();
+                if kind == TrustKind::Extension && depth == 0 {
+                    self.manifest(&path.join(MANIFEST))?;
+                }
                 self.packages(&path, depth + 1)?;
                 self.list(TrustItem {
                     kind,
@@ -353,7 +396,7 @@ impl Inventory {
     /// The packages an extension brings. They count, but are not listed one by
     /// one.
     fn packages(&mut self, folder: &Path, depth: usize) -> Result<(), RuntimeError> {
-        for path in self.enter(folder, depth)?.unwrap_or_default() {
+        for path in self.enter(folder, None, depth)?.unwrap_or_default() {
             if path.is_dir() {
                 self.packages(&path, depth + 1)?;
             } else {
@@ -363,7 +406,12 @@ impl Inventory {
         Ok(())
     }
     /// What is in `folder`, in order, unless that was seen before.
-    fn enter(&mut self, folder: &Path, depth: usize) -> Result<Option<Vec<PathBuf>>, RuntimeError> {
+    fn enter(
+        &mut self,
+        folder: &Path,
+        kind: Option<TrustKind>,
+        depth: usize,
+    ) -> Result<Option<Vec<PathBuf>>, RuntimeError> {
         if !folder.is_dir() {
             return Ok(None);
         }
@@ -371,7 +419,7 @@ impl Inventory {
             return Err(too_much());
         }
         let place = folder.canonicalize().map_err(|_| too_much())?;
-        if !self.folders.insert(place) {
+        if !self.folders.insert((place, kind)) {
             return Ok(None);
         }
         let Ok(entries) = fs::read_dir(folder) else {
@@ -383,25 +431,33 @@ impl Inventory {
         // What Finder leaves behind is not the project's.
         paths.retain(|path| !path.ends_with(".DS_Store"));
         paths.sort();
+        // Two such names can look the same in the list.
+        if paths.iter().any(|path| path.to_str().is_none()) {
+            return Err(self.unclear(folder));
+        }
         Ok(Some(paths))
     }
-    /// Take in one file, once.
+    /// Take in and list one file, once.
     fn file(&mut self, kind: TrustKind, path: &Path) -> Result<(), RuntimeError> {
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        {
-            // Text for the model, which runs nothing.
+        let says = matches!(kind, TrustKind::Settings | TrustKind::Server);
+        let name = self.name(path);
+        let seen = |says| self.listed.contains(&(name.clone(), says));
+        if seen(true) || !says && seen(false) {
             return Ok(());
         }
         let Some(content) = self.read(path)? else {
             return Ok(());
         };
-        let text = (content.len() <= MAX_SEARCHED)
-            .then(|| String::from_utf8(content).ok())
-            .flatten();
+        self.listed.insert((name, says));
+        let text = (content.len() <= MAX_SEARCHED).then(|| text(&content));
+        if text.is_none() && says {
+            return Err(too_much());
+        }
+        if kind == TrustKind::Settings {
+            self.extensions(path, text.as_deref().unwrap_or_default())?;
+        }
         if kind == TrustKind::Server {
-            self.servers(path, text.as_deref())?;
+            self.servers(path, text.as_deref().unwrap_or_default())?;
         } else {
             self.list(TrustItem {
                 kind,
@@ -416,11 +472,10 @@ impl Inventory {
         }
         Ok(())
     }
-    /// The content of a file that is not taken in yet.
+    /// The content of a file, which counts from now on.
     fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, RuntimeError> {
-        let name = self.name(path);
         // Nothing but a file: reading a pipe would wait forever.
-        if self.files.contains_key(&name) || !path.is_file() {
+        if !path.is_file() {
             return Ok(None);
         }
         let left = MAX_BYTES - self.bytes;
@@ -433,11 +488,11 @@ impl Inventory {
             return Err(too_much());
         }
         let sum = read.then(|| format!("{:x}", Sha256::digest(&content)));
-        self.files.insert(name, sum.unwrap_or_default());
+        self.files.insert(self.name(path), sum.unwrap_or_default());
         Ok(Some(content))
     }
     /// List the servers a file starts or connects to.
-    fn servers(&mut self, path: &Path, text: Option<&str>) -> Result<(), RuntimeError> {
+    fn servers(&mut self, path: &Path, text: &str) -> Result<(), RuntimeError> {
         let item = |name: Option<&str>, command: Option<String>| TrustItem {
             kind: TrustKind::Server,
             path: self.name(path),
@@ -445,9 +500,8 @@ impl Inventory {
             command,
             files: None,
         };
-        let parsed = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
-        let items = match &parsed {
-            // OMP may still find something in it.
+        let items = match settings::json(text).map_err(|_| self.unclear(path))? {
+            // Nothing for now, but a file the person should know of.
             None => vec![item(None, None)],
             Some(value) => value["mcpServers"]
                 .as_object()
@@ -463,42 +517,42 @@ impl Inventory {
         Ok(())
     }
     /// Take in the files of the project that the text of `file` names.
-    fn named(&mut self, file: &Path, kind: TrustKind, text: &str) -> Result<(), RuntimeError> {
+    fn search(&mut self, file: &Path, kind: TrustKind, text: &str) -> Result<(), RuntimeError> {
         let beside = file.parent().unwrap_or(&self.root).to_owned();
-        let config = matches!(kind, TrustKind::Settings | TrustKind::Server);
+        let value = match settings::json(text) {
+            _ if !ends(file, "json") => None,
+            Err(_) if matches!(kind, TrustKind::Settings | TrustKind::Server) => {
+                return Err(self.unclear(file));
+            }
+            value => value.unwrap_or_default(),
+        };
         let mut names = BTreeSet::new();
-        let (mut extensions, mut listed_as) = (BTreeSet::new(), TrustKind::Extension);
-        let parsed = config.then(|| serde_json::from_str::<Value>(text).ok());
-        match parsed.flatten() {
-            Some(value) => {
-                strings(&value, &mut names);
-                strings(&value["extensions"], &mut extensions);
-                for (_, server) in value["mcpServers"].as_object().into_iter().flatten() {
-                    from_folder(server, &mut names);
-                }
-            }
-            None => {
-                words(text, &mut names);
-                // Without reading YAML, any word can be the name of one, and
-                // which of the files are extensions is not known.
-                if text.contains("extensions") {
-                    extensions = names.clone();
-                    listed_as = TrustKind::File;
-                }
-            }
+        match &value {
+            Some(value) => settings::strings(value, &mut names),
+            None => settings::words(text, &mut names),
         }
-        if kind == TrustKind::Settings {
-            for name in &extensions {
-                self.extension(name, listed_as)?;
+        // A program finds its imports from where it is, not from a link to it.
+        let mut places = vec![beside.clone()];
+        if let Some(place) = file.canonicalize().ok().as_deref().and_then(Path::parent) {
+            places.push(PathBuf::from(argument(place)));
+        }
+        places.push(self.root.clone());
+        places.dedup();
+        if kind == TrustKind::Server {
+            let servers = value
+                .iter()
+                .flat_map(|value| value["mcpServers"].as_object());
+            for (_, server) in servers.flatten() {
+                self.server(server, &places, &mut names)?;
             }
         }
         for name in names {
-            // `$ANY_FOLDER/program` is taken from the workspace.
-            let name = match name.strip_prefix('$').and_then(|rest| rest.split_once('/')) {
-                Some((_, rest)) => rest,
-                None => name.trim_start_matches("file://"),
-            };
+            let name = bare(&name);
             if name.is_empty() || name.len() > 1024 || name.contains("://") {
+                continue;
+            }
+            // A folder on the way to something, unless it is what is loaded.
+            if name.chars().all(|c| "./\\".contains(c)) && !imports(text, name) {
                 continue;
             }
             let path = Path::new(name);
@@ -506,50 +560,157 @@ impl Inventory {
             let program = match path.extension().and_then(|e| e.to_str()) {
                 Some(ending) => PROGRAMS.contains(&ending.to_ascii_lowercase().as_str()),
                 None => slash,
-            } || (kind == TrustKind::Server && path.ends_with(SCRIPTS));
+            } || (kind == TrustKind::Server && path.ends_with(MANIFEST));
             let import = name.starts_with("./") || name.starts_with("../");
             if !program && !import {
                 continue;
             }
-            for base in [&beside, &self.root.clone()] {
+            for base in &places {
                 self.look()?;
                 let path = base.join(path);
                 // Programs of the computer are not the project's.
                 if Path::new(name).is_absolute() && !self.inside(&path) {
                     continue;
                 }
-                if path.is_file() {
-                    if program {
-                        self.file(TrustKind::File, &path)?;
-                    }
-                } else if import {
-                    let whole = path.to_string_lossy();
-                    // An import can name a TypeScript file by what it becomes.
-                    let stem = whole.strip_suffix(".js").unwrap_or(&whole);
-                    for ending in IMPORT_ENDINGS {
-                        let path = PathBuf::from(format!("{stem}{ending}"));
-                        if path.is_file() {
-                            self.file(TrustKind::File, &path)?;
-                        }
-                    }
+                if import {
+                    self.module(TrustKind::File, &path)?;
+                } else {
+                    self.file(TrustKind::File, &path)?;
                 }
             }
         }
         Ok(())
     }
-    /// Take in what the `extensions` setting names: a file, or a folder of
-    /// which every file can be a part of it. OMP looks from the workspace.
-    fn extension(&mut self, name: &str, file: TrustKind) -> Result<(), RuntimeError> {
-        self.look()?;
-        let path = self.root.join(name);
-        if Path::new(name).is_absolute() && !self.inside(&path) {
-            return Ok(());
+    /// Take in the file a program names for loading, which can be without its
+    /// ending or a folder's own.
+    fn module(&mut self, kind: TrustKind, path: &Path) -> Result<(), RuntimeError> {
+        if path.is_file() {
+            return self.file(kind, path);
         }
-        if path.is_dir() {
-            self.folder(TrustKind::Extension, &path, 0)
+        let whole = path.to_string_lossy();
+        // An import can name a TypeScript file by what it becomes.
+        let stem = [".js", ".jsx", ".mjs", ".cjs"]
+            .iter()
+            .find_map(|ending| whole.strip_suffix(ending));
+        for stem in [Some(&*whole), stem].into_iter().flatten() {
+            for ending in IMPORT_ENDINGS {
+                self.file(kind, &PathBuf::from(format!("{stem}{ending}")))?;
+            }
+        }
+        Ok(())
+    }
+    /// Take in what the `extensions` setting in `file` names. OMP looks from the
+    /// workspace.
+    fn extensions(&mut self, file: &Path, text: &str) -> Result<(), RuntimeError> {
+        let names = if ends(file, "json") {
+            let value = settings::json(text).map_err(|_| self.unclear(file))?;
+            value.map_or(vec![], |value| settings::entries(&value["extensions"]))
         } else {
-            self.file(file, &path)
+            settings::yaml_extensions(text).map_err(|_| self.unclear(file))?
+        };
+        let absolute = |rest: &str| {
+            rest.starts_with(['/', '\\', '~']) || rest.as_bytes().get(1) == Some(&b':')
+        };
+        for name in names {
+            // OMP's home, which has nothing of the project, unless it leads out.
+            if name.starts_with('~') && !name.contains("..") {
+                continue;
+            }
+            // OMP takes these for something else than a path as it is.
+            if name.starts_with(['~', ':'])
+                || name.strip_prefix('@').is_some_and(absolute)
+                || name.contains("://")
+                || name.contains(|c: char| c.is_whitespace() && c != ' ')
+            {
+                return Err(self.unclear(file));
+            }
+            let path = self.root.join(name);
+            // A package brings its servers along too.
+            for servers in ["mcp.json", ".mcp.json"] {
+                self.file(TrustKind::Server, &path.join(servers))?;
+            }
+            self.named.push(path);
         }
+        Ok(())
+    }
+    /// Take in an extension: a file whatever its name, or a folder of which
+    /// every file can be a part of it. The project chose it, so it counts
+    /// wherever it is.
+    fn extension(&mut self, path: &Path) -> Result<(), RuntimeError> {
+        self.look()?;
+        if path.is_dir() {
+            self.folder(TrustKind::Extension, path, 0)
+        } else {
+            self.module(TrustKind::Extension, path)
+        }
+    }
+    /// Take in the extensions a package names.
+    fn manifest(&mut self, path: &Path) -> Result<(), RuntimeError> {
+        let Some(content) = self.read(path)? else {
+            return Ok(());
+        };
+        if content.len() > MAX_SEARCHED {
+            return Err(too_much());
+        }
+        let value = settings::json(&text(&content)).map_err(|_| self.unclear(path))?;
+        let folder = path.parent().unwrap_or(&self.root).to_owned();
+        for name in ["omp", "pi"] {
+            for entry in value
+                .iter()
+                .flat_map(|v| settings::entries(&v[name]["extensions"]))
+            {
+                self.named.push(folder.join(entry));
+            }
+        }
+        Ok(())
+    }
+    /// Add to `names` what a server names from the folder it starts in or from
+    /// one it is given, the module Python runs by its name, and the scripts a
+    /// package manager starts.
+    fn server(
+        &mut self,
+        server: &Value,
+        places: &[PathBuf],
+        names: &mut BTreeSet<String>,
+    ) -> Result<(), RuntimeError> {
+        let mut mine = BTreeSet::new();
+        for part in ["command", "args", "env"] {
+            settings::strings(&server[part], &mut mine);
+        }
+        let args = server["args"].as_array().into_iter().flatten();
+        let args: Vec<_> = args.filter_map(Value::as_str).collect();
+        for (at, arg) in args.iter().enumerate() {
+            let module = match arg.strip_prefix("-m") {
+                Some("") => args.get(at + 1).copied(),
+                module => module,
+            };
+            if let Some(module) = module.map(|module| module.replace('.', "/")) {
+                mine.extend([format!("{module}.py"), format!("{module}/__main__.py")]);
+            }
+        }
+        let has = |names: &[&str]| names.iter().any(|name| mine.contains(*name));
+        if has(&["npm", "pnpm", "yarn", "bun"]) || has(&["node", "tsx"]) && has(&["."]) {
+            mine.extend([MANIFEST.to_owned(), "index.js".to_owned()]);
+        }
+        let below = |folder: &str, name: &str| match Path::new(name).is_absolute() {
+            true => name.to_owned(),
+            false => format!("{folder}/{name}"),
+        };
+        let start = below(".", server["cwd"].as_str().map_or("", bare));
+        let mut folders = BTreeSet::new();
+        for name in mine.iter().map(|name| below(&start, bare(name))) {
+            self.look()?;
+            let folder = Path::new(&name);
+            if places.iter().any(|place| place.join(folder).is_dir()) {
+                names.insert(below(&name, "__main__.py"));
+                folders.insert(name);
+            }
+        }
+        folders.insert(start);
+        for folder in folders {
+            names.extend(mine.iter().map(|name| below(&folder, bare(name))));
+        }
+        Ok(())
     }
     fn look(&mut self) -> Result<(), RuntimeError> {
         self.lookups += 1;
@@ -565,6 +726,44 @@ impl Inventory {
                 .is_ok_and(|path| Path::new(&argument(&path)).starts_with(&self.root))
     }
 }
+/// Whether the name of `path` ends in `ending`.
+fn ends(path: &Path, ending: &str) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ending))
+}
+/// Whether a program with this `text` loads `name`.
+fn imports(text: &str, name: &str) -> bool {
+    ["from", "import", "import(", "require("]
+        .iter()
+        .any(|word| {
+            ["\"", "'", "`"].iter().any(|quote| {
+                text.contains(&format!("{word}{quote}{name}{quote}"))
+                    || text.contains(&format!("{word} {quote}{name}{quote}"))
+            })
+        })
+}
+/// What `content` says. OMP too reads a byte that is no text as one that is
+/// not known.
+fn text(content: &[u8]) -> String {
+    String::from_utf8_lossy(content).into_owned()
+}
+/// A path as it counts from the workspace: `$ANY_FOLDER/program` is taken from
+/// there, and `${ANY:-program}` as what it is without the variable.
+fn bare(name: &str) -> &str {
+    let name = name.strip_prefix("file://").unwrap_or(name);
+    let name = match name.strip_prefix('$') {
+        Some(variable) => match (variable.split_once(":-"), variable.split_once('/')) {
+            (Some((_, value)), _) => value,
+            (None, Some((_, rest))) => rest,
+            (None, None) => name,
+        },
+        None => name,
+    };
+    // What follows a folder a program looked up itself.
+    let rest = name.strip_prefix('/');
+    rest.filter(|rest| rest.starts_with("./") || rest.starts_with("../"))
+        .unwrap_or(name)
+}
 /// `path` without `.` and `..`.
 fn plain(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
@@ -579,55 +778,6 @@ fn plain(path: &Path) -> PathBuf {
     }
     plain
 }
-/// Every text in a JSON value, whole and in words.
-fn strings(value: &Value, names: &mut BTreeSet<String>) {
-    match value {
-        Value::String(text) => {
-            names.insert(text.clone());
-            words(text, names);
-        }
-        Value::Array(values) => values.iter().for_each(|value| strings(value, names)),
-        Value::Object(values) => values.iter().for_each(|(name, value)| {
-            names.insert(name.clone());
-            strings(value, names);
-        }),
-        _ => {}
-    }
-}
-/// What in `text` can be a path: its words, and what is in quotes on one line.
-fn words(text: &str, names: &mut BTreeSet<String>) {
-    let quotes = ['"', '\'', '`'];
-    for line in text.lines() {
-        // A folder in a variable is one word with what follows it.
-        let line = line.replace("${", "$").replace("}/", "/");
-        let end = |c: char| c.is_whitespace() || quotes.contains(&c) || "()[]{}<>,;|&=".contains(c);
-        let words = line.split(end).chain(line.split(quotes));
-        names.extend(
-            words
-                .map(|word| word.trim().trim_end_matches(':'))
-                .filter(|word| !word.is_empty())
-                .map(str::to_owned),
-        );
-    }
-}
-/// What a server that starts in another folder names from there, and the
-/// scripts a package manager starts.
-fn from_folder(server: &Value, names: &mut BTreeSet<String>) {
-    let mut mine = BTreeSet::new();
-    strings(&server["command"], &mut mine);
-    strings(&server["args"], &mut mine);
-    let scripts = ["npm", "pnpm", "yarn", "bun"];
-    let mut found: Vec<_> = mine
-        .iter()
-        .filter(|name| !Path::new(name).is_absolute())
-        .cloned()
-        .collect();
-    if mine.iter().any(|name| scripts.contains(&name.as_str())) {
-        found.push(SCRIPTS.into());
-    }
-    let folder = server["cwd"].as_str().unwrap_or(".");
-    names.extend(found.iter().map(|name| format!("{folder}/{name}")));
-}
 fn short(text: &str) -> String {
     let mut short: String = text.chars().filter(|c| !c.is_control()).take(300).collect();
     if short.len() < text.len() {
@@ -635,12 +785,18 @@ fn short(text: &str) -> String {
     }
     short
 }
-/// What a server runs, or its address, without credentials.
+/// What a server runs, or its address, without credentials. OMP also runs a
+/// value of a variable or header that starts with `!`.
 fn command(server: &Value) -> String {
     let words = [&server["command"], &server["url"]]
         .into_iter()
         .chain(server["args"].as_array().into_iter().flatten())
         .filter_map(Value::as_str);
-    let line = words.collect::<Vec<_>>().join(" ");
+    let runs = ["env", "headers"]
+        .into_iter()
+        .flat_map(|part| server[part].as_object().into_iter().flatten())
+        .filter_map(|(_, value)| value.as_str())
+        .filter(|value| value.starts_with('!'));
+    let line = words.chain(runs).collect::<Vec<_>>().join(" ");
     short(&aidex_events::redact_text(&line))
 }
