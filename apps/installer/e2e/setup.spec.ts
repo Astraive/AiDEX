@@ -1,123 +1,240 @@
 import path from "node:path";
-import type { InstallerScenario } from "@aidex/client/testing";
+import AxeBuilder from "@axe-core/playwright";
+import type { InstallerOptions } from "@aidex/client/testing";
 import type { Page } from "@playwright/test";
 import { commands, currentStep, expect, test } from "./fixtures";
 
-const sizes = [
-  { width: 1440, height: 900 },
-  { width: 1024, height: 700 },
+const looks = [
+  { width: 1080, height: 760, theme: "dark" },
+  { width: 1080, height: 760, theme: "light" },
+  // The smallest window Setup allows.
+  { width: 780, height: 620, theme: "dark" },
+  { width: 780, height: 620, theme: "light" },
 ] as const;
-const STEPS = 6;
 
-const next = (page: Page) => page.getByRole("button", { name: /^continue/i });
-const install = (page: Page) => page.getByRole("button", { name: /prepare|set up|^install$/i });
-/** The message about a step or run that cannot go on. Toasts and notices both announce it. */
+const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name });
+const next = (page: Page) => button(page, "Continue");
+const title = (page: Page) => page.getByRole("heading", { level: 1 });
 const alert = (page: Page) => page.getByRole("alert").filter({ hasText: /\S/ }).first();
+/** The line next to the buttons, which is always in view. */
+const note = (page: Page) => page.getByRole("contentinfo").getByRole("paragraph");
+/** The commands that change something. */
+const writes = async (page: Page) =>
+  (await commands(page)).filter((name) => /^(start|cancel|launch)_/.test(name));
 
-/** Chooses a portable setup, on the drive called `drive` when there is one. */
-async function choosePortable(page: Page, drive?: string): Promise<void> {
-  await page.getByRole("radio", { name: /^portable/i }).first().check();
-  if (drive) await page.getByRole("radio", { name: new RegExp(drive, "i") }).check();
+const chooseDrive = (page: Page, name: string) => page.getByRole("radio", { name: new RegExp(name) }).check();
+
+/** From the first step to the review of an install on the drive called `drive`, or in the user's folder. */
+async function review(page: Page, drive: string | null = "Portable SSD") {
+  if (drive === null) await page.getByRole("radio", { name: /^Standard/ }).check();
+  else await chooseDrive(page, drive);
+  await next(page).click();
+  await expect(title(page)).toHaveText("Choose the AiDEX package");
+  await next(page).click();
+  await expect(title(page)).toHaveText("Check before you install");
 }
 
-/** Goes from the first step to the last, answering what each one asks. */
-async function walk(page: Page, onStep: (step: number) => Promise<unknown> = async () => {}) {
-  for (let step = 1; step <= STEPS; step += 1) {
-    await expect(currentStep(page)).toHaveCount(1);
-    await expect(currentStep(page)).toContainText(String(step));
-    await expect(page.getByRole("heading").first()).toBeVisible();
-    for (const field of await page.locator('input[type="password"]').all())
-      await field.fill("Correct-Horse-9-Battery");
-    await onStep(step);
-    if (step < STEPS) await next(page).click();
-  }
+async function install(page: Page, options: InstallerOptions, open: (options: InstallerOptions) => Promise<void>) {
+  await open(options);
+  await review(page);
+  await button(page, "Install").click();
 }
 
-const shoot = (page: Page, name: string) => {
-  const { width, height } = page.viewportSize() ?? sizes[0];
-  return page.screenshot({
-    path: path.resolve(__dirname, `../../../dist/e2e/installer/${width}x${height}`, `${name}.png`),
-  });
-};
+for (const { width, height, theme } of looks)
+  test.describe(`${width}x${height} ${theme}`, () => {
+    test.use({ viewport: { width, height }, colorScheme: theme });
 
-const problems: { scenario: InstallerScenario; portable: boolean; what: string }[] = [
-  { scenario: "empty", portable: true, what: "no removable drive is connected" },
-  { scenario: "errors", portable: true, what: "drives cannot be listed" },
-  { scenario: "errors", portable: false, what: "the standard location cannot be inspected" },
-];
-for (const { width, height } of sizes)
-  test.describe(`${width}x${height}`, () => {
-    test.use({ viewport: { width, height } });
-
-    for (const target of ["standard", "portable"] as const)
-      test(`every step leads to a prepared ${target} target`, async ({ page, open }) => {
-        await open();
-        if (target === "portable") await choosePortable(page, "Portable SSD");
-        await walk(page, (step) => shoot(page, `${target}-step-${step}`));
-
-        // Nothing is written before the last step is confirmed.
-        expect((await commands(page)).filter((name) => name.startsWith("init_"))).toEqual([]);
-        await install(page).click();
-        await expect(install(page)).toBeHidden();
-        await expect
-          .poll(async () => (await commands(page)).slice(-3))
-          .toEqual(
-            target === "standard"
-              ? ["inspect_normal_target", "init_normal_target", "inspect_normal_target"]
-              : ["inspect_drive", "init_drive", "inspect_drive"],
-          );
-        await expect(alert(page)).toBeHidden();
-        await shoot(page, `${target}-finished`);
+    /** A picture of the screen, which must be readable and fit the window. */
+    const look = async (page: Page, name: string) => {
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await page.screenshot({
+        path: path.resolve(__dirname, `../../../dist/e2e/installer/${width}x${height}-${theme}`, `${name}.png`),
+        animations: "disabled",
       });
-
-    for (const { scenario, portable, what } of problems)
-      test(`setup stays on the first step while ${what}`, async ({ page, open }) => {
-        await open({ scenario });
-        if (portable) await choosePortable(page);
-        await next(page).click();
-        await expect(alert(page)).toBeVisible();
-        await expect(currentStep(page)).toContainText("1");
-        await shoot(page, `${scenario}-${portable ? "portable" : "standard"}`);
+      const { violations } = await new AxeBuilder({ page }).analyze();
+      expect(
+        violations.flatMap(({ id, nodes }) => nodes.map((node) => `${id}: ${node.html}`)),
+        name,
+      ).toEqual([]);
+      const wide = await page.evaluate(() => {
+        const main = document.querySelector("main") ?? document.body;
+        return main.scrollWidth - main.clientWidth;
       });
+      expect(wide, `${name} scrolls sideways`).toBeLessThanOrEqual(0);
+    };
 
-    test("the system drive cannot be chosen", async ({ page, open }) => {
+    test("AiDEX is installed on a USB drive and opened", async ({ page, open }) => {
       await open();
-      await choosePortable(page);
+      // Portable is what Setup offers first, and it picks no drive on its own.
+      await expect(page.getByRole("radio", { name: /^Portable On/ })).toBeChecked();
+      await expect(currentStep(page)).toContainText("Location");
       await expect(page.getByRole("radio", { name: /Windows/ })).toBeDisabled();
-    });
+      await look(page, "1-location");
+      await next(page).click();
+      await expect(note(page)).toHaveText("Choose a drive first.");
+      await look(page, "1-no-drive-chosen");
 
-    test("a drive that is too small for the setup is not prepared", async ({ page, open }) => {
-      await open();
-      await choosePortable(page, "Old stick");
-      await expect(alert(page)).toBeVisible();
-      await alert(page).scrollIntoViewIfNeeded();
-      await shoot(page, "too-small");
-      await walk(page);
-      await expect(install(page)).toBeDisabled();
-      await shoot(page, "too-small-review");
-    });
+      await chooseDrive(page, "Portable SSD");
+      await expect(note(page)).toBeEmpty();
+      await next(page).click();
+      await expect(page.getByText("aidex-release")).toBeVisible();
+      await look(page, "2-package");
+      await next(page).click();
+      await expect(button(page, "Install")).toBeEnabled();
+      await expect(title(page)).toBeFocused();
+      await look(page, "3-review");
+      expect(await writes(page), "nothing is written before the install").toEqual([]);
 
-    test("a target that refuses writes can be tried again", async ({ page, open }) => {
-      await open({ scenario: "read-only" });
-      await walk(page);
-      await install(page).click();
-      await expect(alert(page)).toBeVisible();
-      await shoot(page, "failed");
-      await page.getByRole("button", { name: /try again/i }).click();
-      await expect
-        .poll(async () =>
-          (await commands(page)).filter((name) => name === "init_normal_target").length,
-        )
-        .toBe(2);
-    });
-
-    test("the steps cannot be changed while a target is being prepared", async ({ page, open }) => {
-      await open({ scenario: "slow" });
-      await walk(page);
-      await install(page).click();
+      await button(page, "Install").click();
       await expect(page.getByRole("progressbar")).toBeVisible();
+      await expect(title(page)).toHaveText("AiDEX 0.2.0 is installed");
+      await expect(page.getByText("F:\\AiDEX.exe")).toBeVisible();
+      await look(page, "4-finished");
+      await button(page, "Open AiDEX").click();
+      await expect(page.getByRole("status")).toContainText("AiDEX was started");
+      expect(await writes(page)).toEqual(["start_install", "launch_installed"]);
+      await look(page, "4-opened");
+    });
+
+    test("AiDEX is installed for the user of this computer", async ({ page, open }) => {
+      await open({ scenario: "empty" });
+      await expect(page.getByText("No USB drive found")).toBeVisible();
+      await look(page, "no-drives");
+      await page.getByRole("radio", { name: /^Standard/ }).check();
+      await expect(page.getByText(/AppData\\Local\\AiDEX/)).toBeVisible();
+      await look(page, "standard-location");
+      await review(page, null);
+      await button(page, "Install").click();
+      await expect(title(page)).toHaveText("AiDEX 0.2.0 is installed");
+      await button(page, "Install somewhere else").click();
+      await expect(page.getByText("AiDEX 0.2.0 is installed on")).toBeVisible();
+    });
+
+    test("an upgrade says which version stays as the way back", async ({ page, open }) => {
+      await open();
+      await chooseDrive(page, "AIDEX");
+      await expect(note(page)).toHaveText("AiDEX 0.1.0 is installed there.");
+      await expect(page.getByText(/AiDEX 0\.1\.0 is installed on E:/)).toBeVisible();
+      await look(page, "location-with-aidex");
+      await review(page, "AIDEX");
+      await button(page, "Upgrade").click();
+      await expect(title(page)).toHaveText("AiDEX was upgraded to 0.2.0");
+      await expect(page.getByText("AiDEX 0.1.0 stays installed")).toBeVisible();
+
+      await button(page, "Install somewhere else").click();
+      await review(page, "AIDEX");
+      await button(page, "Check and repair").click();
+      await expect(title(page)).toHaveText("AiDEX 0.2.0 is complete");
+    });
+
+    test("an install that was interrupted is put in order", async ({ page, open }) => {
+      await open();
+      await chooseDrive(page, "Travel");
+      await expect(note(page)).toHaveText("An earlier installation there did not finish.");
+      await expect(page.getByText("AiDEX 0.1.0 still works")).toBeVisible();
+      await look(page, "location-unfinished");
+      await review(page, "Travel");
+      await button(page, "Upgrade").click();
+      await expect(title(page)).toHaveText("AiDEX was upgraded to 0.2.0");
+      await button(page, "Install somewhere else").click();
+      await expect(note(page)).toHaveText("AiDEX 0.2.0 is installed there.");
+    });
+
+    test("an install can be cancelled and started again", async ({ page, open }) => {
+      await install(page, { job: "waits" }, open);
+      await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", /^3\d$/);
       await expect(page.getByRole("navigation").getByRole("button")).toHaveCount(0);
-      await expect(page.getByRole("button", { name: /^back/i })).toHaveCount(0);
-      await shoot(page, "preparing");
+      await look(page, "4-installing");
+      await button(page, "Cancel").click();
+      await expect(title(page)).toHaveText("The installation was cancelled");
+      await expect(page.getByText("AiDEX is not installed on F:\\ yet.")).toBeVisible();
+      await look(page, "4-cancelled");
+      await button(page, "Install again").click();
+      await expect(page.getByRole("progressbar")).toBeVisible();
+      await button(page, "Cancel").click();
+      await button(page, "Back to review").click();
+      await expect(button(page, "Install")).toBeEnabled();
+    });
+
+    test("a switch to the new version cannot be cancelled", async ({ page, open }) => {
+      await install(page, { job: "activates" }, open);
+      await expect(page.getByText("Switch to the new version (in progress)")).toBeVisible();
+      await expect(button(page, "Cancel")).toBeDisabled();
+      expect(await writes(page)).toEqual(["start_install"]);
+    });
+
+    test("an install that fails says why, what is left, and can be tried again", async ({ page, open }) => {
+      await install(page, { job: "drive_removed" }, open);
+      await expect(title(page)).toHaveText("The installation did not finish");
+      await expect(alert(page)).toContainText("The drive was removed");
+      await expect(page.getByText("AiDEX is not installed on F:\\ yet.")).toBeVisible();
+      await button(page, "Technical details").click();
+      await expect(page.getByText("os error 21")).toBeVisible();
+      await look(page, "4-failed");
+      await button(page, "Try again").click();
+      await expect(page.getByRole("progressbar")).toBeVisible();
+      await expect(alert(page)).toBeVisible();
+      expect(await writes(page)).toEqual(["start_install", "start_install"]);
+    });
+
+    const blocked: { what: string; drive: string; options?: InstallerOptions; says: RegExp }[] = [
+      { what: "low-space", drive: "Old stick", says: /not have enough free space\. It needs 676 MB, but 307 MB is free/ },
+      { what: "read-only", drive: "Portable SSD", options: { scenario: "read-only" }, says: /cannot write to this drive/ },
+      { what: "older", drive: "AIDEX", options: { installed: "0.3.0" }, says: /0\.3\.0 is already there, which is newer/ },
+    ];
+    for (const { what, drive, options, says } of blocked)
+      test(`nothing is installed when the review finds a problem: ${what}`, async ({ page, open }) => {
+        await open(options);
+        await review(page, drive);
+        await expect(alert(page)).toContainText(says);
+        await expect(button(page, "Install")).toBeDisabled();
+        await look(page, `review-${what}`);
+        await button(page, /^Choose another/).click();
+        await expect(title(page)).toHaveText(
+          what === "older" ? "Choose the AiDEX package" : "Where do you want to install AiDEX?",
+        );
+        expect(await writes(page)).toEqual([]);
+      });
+
+    test("a package that is refused or missing keeps Setup on its step", async ({ page, open }) => {
+      await open({ package: "unsigned" });
+      await chooseDrive(page, "Portable SSD");
+      await next(page).click();
+      await expect(alert(page)).toContainText("This package is not signed");
+      await look(page, "package-unsigned");
+      await next(page).click();
+      await expect(note(page)).toHaveText("Choose a package that Setup can install.");
+      await button(page, "Choose another file").click();
+      await expect(alert(page)).toBeHidden();
+      await next(page).click();
+      await expect(title(page)).toHaveText("Check before you install");
+    });
+
+    test("without a package next to it Setup asks for one", async ({ page, open }) => {
+      await open({ package: "none" });
+      await chooseDrive(page, "Portable SSD");
+      await next(page).click();
+      await expect(page.getByText("Setup found no package next to it.")).toBeVisible();
+      await look(page, "package-none");
+      await button(page, "Choose a file").click();
+      await expect(page.getByText("aidex-release")).toBeVisible();
+    });
+
+    test("drives and folders that cannot be read are an error, not a choice", async ({ page, open }) => {
+      await open({ scenario: "errors" });
+      await expect(alert(page)).toContainText("could not read the drives");
+      await look(page, "location-errors");
+      await page.getByRole("radio", { name: /^Standard/ }).check();
+      await expect(alert(page)).toContainText("could not read your user folder");
+      await next(page).click();
+      await expect(currentStep(page)).toContainText("Location");
+    });
+
+    test("AiDEX that does not start says so", async ({ page, open }) => {
+      await install(page, { launches: false }, open);
+      await button(page, "Open AiDEX").click();
+      await expect(alert(page)).toContainText("F:\\AiDEX.exe yourself");
+      await expect(button(page, "Open AiDEX")).toBeEnabled();
+      await look(page, "4-not-opened");
     });
   });

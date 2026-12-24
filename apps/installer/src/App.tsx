@@ -1,283 +1,290 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ToastRegion } from "@aidex/ui/components";
-import { ArrowLeftIcon, ArrowRightIcon } from "@aidex/ui/icons";
 import { SetupFooter, SetupWindow, StepTrack } from "@aidex/ui/installer";
-import { Badge, Button, Stack } from "@aidex/ui/primitives";
-import { isEligibleVolume } from "@aidex/client/dto/drive";
-import { fitsOnDrive, initialSetup, type SetupState } from "./lib/setup";
-import { LAST_STEP, steps } from "./lib/steps";
-import { useDrives } from "./lib/useDrives";
-import { useInstallRun } from "./lib/useInstallRun";
-import { useToasts } from "./lib/useToasts";
-import { useNormalTarget } from "./lib/useNormalTarget";
-import { AgentsStep } from "./steps/agent-selection/AgentsStep";
-import { ConfigurationStep } from "./steps/configuration/ConfigurationStep";
-import { DriveStep } from "./steps/drive-selection/DriveStep";
-import { passwordProblem } from "./steps/encryption/sample";
-import { SecurityStep } from "./steps/encryption/SecurityStep";
-import { InstallStep } from "./steps/installation/InstallStep";
-import { ModelsStep } from "./steps/model-selection/ModelsStep";
+import { ArrowLeftIcon, ArrowRightIcon } from "@aidex/ui/icons";
+import { Button, Stack } from "@aidex/ui/primitives";
+import type { InstallTarget } from "@aidex/client/dto/installer";
+import { checkInstall, inspectTarget, listDrives } from "@aidex/client/installer";
+import { stepIndex, steps, type StepId } from "./lib/steps";
+import { DEFAULT_INSTALL_MODE, type InstallMode } from "./lib/target";
+import { useInstall } from "./lib/useInstall";
+import { usePackage } from "./lib/usePackage";
+import { useQuery } from "./lib/useQuery";
+import { useSystemTheme } from "./lib/useSystemTheme";
+import { InstallStep } from "./steps/install/InstallStep";
+import { useLaunch } from "./steps/install/useLaunch";
+import { PackageStep } from "./steps/package/PackageStep";
+import { installVerb, ReviewStep } from "./steps/review/ReviewStep";
+import { TargetStep } from "./steps/target/TargetStep";
 
 const FORM_ID = "setup-step";
-const NOTE_ID = "setup-footer-note";
-const SECURITY_STEP = steps.findIndex((step) => step.id === "security");
+const NOTE_ID = "setup-note";
 
-/**
- * AiDEX Setup prepares a per-user or removable target with AiDEX folders and a manifest. The app
- * bundle and selected components remain unavailable until packaged.
- */
+/** AiDEX Setup: choose a place and a signed package, check both, and install. */
 export default function App() {
-  const [state, setState] = useState<SetupState>(initialSetup);
-  const [stepIndex, setStepIndex] = useState(0);
-  const [furthest, setFurthest] = useState(0);
-  const [customPathError, setCustomPathError] = useState<string>();
-  const [password, setPassword] = useState("");
-  const [confirmation, setConfirmation] = useState("");
-  const [passwordError, setPasswordError] = useState<string>();
-  const [passwordAccepted, setPasswordAccepted] = useState(false);
-  const { toasts, notify, dismiss } = useToasts();
-  const run = useInstallRun();
-  const drives = useDrives();
-  const normalTarget = useNormalTarget();
-  const portableVolume = drives.volumes.find((candidate) => candidate.root === state.driveRoot) ?? null;
-  const normalInspection = normalTarget.inspection;
-  const volume = state.installMode === "normal" ? normalInspection?.volume ?? null : portableVolume;
-  const targetRoot = state.installMode === "normal" ? normalInspection?.root ?? null : state.driveRoot;
-  const targetState = { ...state, driveRoot: targetRoot };
-  const targetReady =
-    state.installMode === "normal"
-      ? normalInspection?.eligible === true
-      : portableVolume !== null && isEligibleVolume(portableVolume);
+  useSystemTheme();
+  const [step, setStep] = useState<StepId>("target");
+  const [mode, setMode] = useState<InstallMode>(DEFAULT_INSTALL_MODE);
+  const [driveRoot, setDriveRoot] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const { run, start, cancel, reset } = useInstall();
+  const launch = useLaunch();
+
+  const drives = useQuery("drives", listDrives);
+  // A drive that is not there any more is not chosen any more.
+  const drive = drives.data?.find((volume) => volume.root === driveRoot)?.root ?? null;
+  const target: InstallTarget | null =
+    mode === "standard" ? { mode } : drive === null ? null : { mode, root: drive };
+  const targetKey = target && JSON.stringify(target);
+  const inspection = useQuery(targetKey, () => inspectTarget(target!));
+  const choice = usePackage();
+  const path = choice.report?.details ? choice.report.path : null;
+  // An install that is on, or just ended, has the window for itself. A review needs its subjects.
+  const missing: StepId | null = !target ? "target" : !path ? "package" : null;
+  const shown: StepId =
+    run.phase !== "idle" ? "install" : step === "review" && missing ? missing : step;
+  const planKey = shown === "review" ? JSON.stringify([target, path]) : null;
+  const plan = useQuery(planKey, () => checkInstall(target!, path!));
+
   const titleRef = useRef<HTMLHeadingElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const customPathRef = useRef<HTMLInputElement>(null);
-  const passwordRef = useRef<HTMLInputElement>(null);
-  // A new view starts at the top with focus on its heading; compared against the previous view so StrictMode's double effect is harmless.
-  const viewKey = `${stepIndex}:${run.phase}`;
-  const previousView = useRef(viewKey);
-
+  // A new view starts at its top, with the focus on its heading.
+  const view = `${shown}:${run.phase === "starting" ? "running" : run.phase}`;
+  const lastView = useRef(view);
   useEffect(() => {
-    if (previousView.current === viewKey) return;
-    previousView.current = viewKey;
+    if (lastView.current === view) return;
+    lastView.current = view;
     contentRef.current?.scrollTo({ top: 0 });
     titleRef.current?.focus({ preventScroll: true });
-  }, [viewKey]);
+  }, [view]);
 
-  const update = (patch: Partial<SetupState>) => {
-    setState((current) => ({ ...current, ...patch }));
-    if ("vault" in patch) {
-      setPasswordAccepted(false);
-      setPasswordError(undefined);
-    }
+  const over = run.phase === "finished" || run.phase === "cancelled" || run.phase === "failed";
+  const reloadInspection = inspection.reload;
+  const reloadDrives = drives.reload;
+  const refresh = () => {
+    reloadDrives();
+    reloadInspection();
+  };
+  // Whatever happened, what is at the target now is not what it was.
+  useEffect(() => {
+    if (over) reloadInspection();
+  }, [over, reloadInspection]);
+
+  // A window that was loaded again during an install knows only the job.
+  const jobRoot = run.phase === "running" || run.phase === "finished" ? run.job.drive_root : null;
+  useEffect(() => {
+    if (jobRoot === null || target || !drives.data) return;
+    if (drives.data.some((volume) => volume.root === jobRoot)) setDriveRoot(jobRoot);
+    else setMode("standard");
+  }, [jobRoot, target, drives.data]);
+
+  const goTo = (next: StepId) => {
+    setProblem(null);
+    setStep(next);
   };
 
-  const goTo = (index: number) => {
-    // Passwords never outlive the Security step.
-    if (stepIndex === SECURITY_STEP && index !== SECURITY_STEP) {
-      setPassword("");
-      setConfirmation("");
-      setPasswordError(undefined);
+  const blocked = (): string | null => {
+    if (shown === "target") {
+      if (!target) return drives.loading ? "Setup is still looking for drives." : "Choose a drive first.";
+      if (inspection.loading) return "Setup is still looking at this place.";
+      if (!inspection.data) return "Setup cannot use a place that it cannot read.";
+      if (!inspection.data.eligible || inspection.data.health_error) return "Choose another place.";
     }
-    setStepIndex(index);
-    setFurthest((current) => Math.max(current, index));
+    if (shown === "package" && !path)
+      return choice.report ? "Choose a package that Setup can install." : "Choose a package file first.";
+    return null;
   };
 
-  const stepIsValid = (): boolean => {
-    if (steps[stepIndex].id === "drive" && !targetReady) {
-      const reason =
-        state.installMode === "normal"
-          ? normalInspection?.ineligible_reason ?? normalTarget.error?.message ?? "The per-user install target is not ready."
-          : "Choose a removable drive or portable SSD to continue.";
-      notify(reason, "danger");
-      return false;
-    }
-    if (steps[stepIndex].id === "models" && state.models.includes("custom") && !state.customModelPath.trim()) {
-      setCustomPathError("Enter the GGUF file path, or clear Bring your own GGUF.");
-      customPathRef.current?.focus();
-      return false;
-    }
-    if (steps[stepIndex].id === "security" && state.vault === "password" && !(passwordAccepted && !password && !confirmation)) {
-      const problem = passwordProblem(password, confirmation);
-      setPasswordError(problem);
-      if (problem) {
-        passwordRef.current?.focus();
-        return false;
-      }
-      setPasswordAccepted(true);
-    }
-    return true;
+  /** The place that is chosen, in the part of the window that never scrolls away. */
+  const targetNote = (): string | null => {
+    if (inspection.loading) return "Looking at this place…";
+    if (!inspection.data) return null;
+    const { eligible, health_error, installation } = inspection.data;
+    if (!eligible || health_error) return "AiDEX cannot be installed there.";
+    if (installation?.unfinished) return "An earlier installation there did not finish.";
+    return installation?.version ? `AiDEX ${installation.version} is installed there.` : null;
   };
 
-  const handleContinue = (event: FormEvent<HTMLFormElement>) => {
+  const ready = Boolean(plan.data?.action) && !plan.data?.problems.length && !plan.loading;
+  const install = () => {
+    if (!target || !path) return;
+    launch.reset();
+    start(target, path);
+  };
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (stepIndex < LAST_STEP && stepIsValid()) goTo(stepIndex + 1);
+    if (shown === "review") {
+      if (ready) install();
+      return;
+    }
+    const reason = blocked();
+    setProblem(reason);
+    if (!reason && shown !== "install") goTo(steps[stepIndex(shown) + 1].id);
   };
 
-  const restart = () => {
-    run.reset();
-    setFurthest(0);
-    goTo(0);
+  /** Back to where another install starts, with what is true now. */
+  const leave = (next: StepId) => {
+    reset();
+    launch.reset();
+    refresh();
+    goTo(next);
   };
 
-  const stepProps = { state: targetState, update, notify, titleRef, volume };
-  const vaultReady = state.vault === "none" || passwordAccepted;
-  const canInstall = targetReady && volume !== null && fitsOnDrive(targetState, volume) && vaultReady;
-
-  const track = steps.map((step, index) => ({
-    id: step.id,
-    title: step.title,
-    status: index < stepIndex ? ("complete" as const) : index === stepIndex ? ("current" as const) : ("upcoming" as const),
-    reachable: index <= furthest && run.phase !== "running",
+  const current = stepIndex(shown);
+  const track = steps.map((entry, index) => ({
+    id: entry.id,
+    title: entry.title,
+    status:
+      index < current || run.phase === "finished"
+        ? ("complete" as const)
+        : index === current
+          ? ("current" as const)
+          : ("upcoming" as const),
+    reachable: index < current && run.phase === "idle",
   }));
 
   return (
-    <>
-      <SetupWindow
-        title="AiDEX Setup"
-        subtitle="Standard or portable setup"
-        badge={<Badge tone="neutral">Prepares the target · app bundle unavailable</Badge>}
-        contentRef={contentRef}
-        steps={
-          <StepTrack label="Installation steps" steps={track} onSelect={(id) => goTo(steps.findIndex((step) => step.id === id))} />
-        }
-        footer={renderFooter()}
-      >
-        <form id={FORM_ID} onSubmit={handleContinue} noValidate>
-          {/* The form scopes Enter-to-continue; render functions (not inner components) keep inputs mounted across renders. */}
-          <Stack gap={7}>{renderStepBody()}</Stack>
-        </form>
-      </SetupWindow>
-      <ToastRegion toasts={toasts} onDismiss={dismiss} />
-    </>
+    <SetupWindow
+      title="AiDEX Setup"
+      contentRef={contentRef}
+      steps={<StepTrack label="Installation steps" steps={track} onSelect={(id) => goTo(id as StepId)} />}
+      footer={footer()}
+    >
+      <form id={FORM_ID} onSubmit={submit} noValidate>
+        <Stack gap={7}>{body()}</Stack>
+      </form>
+    </SetupWindow>
   );
 
-  function renderStepBody() {
-    switch (steps[stepIndex].id) {
-      case "drive":
-        return <DriveStep {...stepProps} drives={drives} normalTarget={normalTarget} />;
-      case "setup":
-        return <ConfigurationStep {...stepProps} />;
-      case "models":
+  function body() {
+    switch (shown) {
+      case "target":
         return (
-          <ModelsStep
-            {...stepProps}
-            customPathRef={customPathRef}
-            customPathError={customPathError}
-            update={(patch) => {
-              setCustomPathError(undefined);
-              update(patch);
+          <TargetStep
+            mode={mode}
+            onModeChange={(next) => {
+              setProblem(null);
+              setMode(next);
             }}
+            driveRoot={drive}
+            onDriveChange={(root) => {
+              setProblem(null);
+              setDriveRoot(root);
+            }}
+            drives={drives}
+            inspection={inspection}
+            onRefresh={refresh}
+            titleRef={titleRef}
           />
         );
-      case "agents":
-        return <AgentsStep {...stepProps} />;
-      case "security":
+      case "package":
         return (
-          <SecurityStep
-            {...stepProps}
-            password={password}
-            confirmation={confirmation}
-            onPasswordChange={(value) => {
-              setPassword(value);
-              setPasswordError(undefined);
+          <PackageStep
+            choice={choice}
+            onChoose={() => {
+              setProblem(null);
+              void choice.choose();
             }}
-            onConfirmationChange={(value) => {
-              setConfirmation(value);
-              setPasswordError(undefined);
-            }}
-            passwordAccepted={passwordAccepted}
-            error={passwordError}
-            passwordRef={passwordRef}
+            titleRef={titleRef}
           />
         );
+      case "review":
+        return <ReviewStep mode={mode} plan={plan} onChange={goTo} titleRef={titleRef} />;
       case "install":
         return (
-          <InstallStep
-            state={targetState}
-            titleRef={titleRef}
-            volume={volume}
-            phase={run.phase}
-            tasks={run.tasks}
-            completed={run.completed}
-            report={run.report}
-            error={run.error}
-            passwordAccepted={passwordAccepted}
-          />
+          <InstallStep mode={mode} run={run} inspection={inspection} launch={launch} titleRef={titleRef} />
         );
     }
   }
 
-  function renderFooter() {
-    const back =
-      stepIndex > 0 ? (
-        <Button variant="outline" icon={<ArrowLeftIcon />} onClick={() => goTo(stepIndex - 1)}>
-          Back
-        </Button>
-      ) : null;
-
-    if (stepIndex < LAST_STEP) {
-      return (
-        <SetupFooter noteId={NOTE_ID} note={`Step ${stepIndex + 1} of ${steps.length} · ${steps[stepIndex].title}`}>
-          {back}
-          <Button type="submit" form={FORM_ID} variant="primary" trailing={<ArrowRightIcon />}>
-            Continue
-          </Button>
-        </SetupFooter>
-      );
+  function footer() {
+    switch (run.phase) {
+      case "starting":
+        return (
+          <SetupFooter noteId={NOTE_ID} note="Preparing the installation…">
+            {null}
+          </SetupFooter>
+        );
+      case "running": {
+        const { job, stop } = run;
+        return (
+          <SetupFooter
+            noteId={NOTE_ID}
+            note={stop === "stopping" ? "Stopping and cleaning up…" : "You can cancel until AiDEX switches to the new version."}
+          >
+            <Button
+              variant="outline"
+              onClick={() => void cancel(job.id)}
+              disabled={stop !== "none" || job.phase === "activate"}
+              focusableWhenDisabled
+            >
+              Cancel
+            </Button>
+          </SetupFooter>
+        );
+      }
+      case "finished": {
+        const { id } = run.job;
+        const canOpen = inspection.data?.installation?.desktop ?? false;
+        return (
+          <SetupFooter noteId={NOTE_ID} note={launch.state === "opening" ? "Opening AiDEX…" : null}>
+            <Button variant="outline" onClick={() => leave("target")}>
+              Install somewhere else
+            </Button>
+            {canOpen ? (
+              <Button
+                variant="primary"
+                onClick={() => void launch.open(id)}
+                disabled={launch.state !== "closed"}
+                focusableWhenDisabled
+              >
+                Open AiDEX
+              </Button>
+            ) : null}
+          </SetupFooter>
+        );
+      }
+      case "cancelled":
+      case "failed":
+        return (
+          <SetupFooter noteId={NOTE_ID} note={null}>
+            <Button variant="outline" icon={<ArrowLeftIcon />} onClick={() => leave("review")}>
+              Back to review
+            </Button>
+            <Button variant="primary" onClick={install} disabled={!target || !path}>
+              {run.phase === "cancelled" ? "Install again" : "Try again"}
+            </Button>
+          </SetupFooter>
+        );
     }
-    if (run.phase === "running") {
-      // Initialization is short and safe to retry, but stopping midway is not offered.
+    const back = current > 0 && (
+      <Button variant="outline" icon={<ArrowLeftIcon />} onClick={() => goTo(steps[current - 1].id)}>
+        Back
+      </Button>
+    );
+    if (shown === "review")
       return (
-        <SetupFooter noteId={NOTE_ID} note={`Setting up ${targetState.driveRoot ?? "the installation target"}…`}>
-          {null}
-        </SetupFooter>
-      );
-    }
-    if (run.phase === "failed") {
-      return (
-        <SetupFooter noteId={NOTE_ID} note="Setup stopped. Fix the problem, then try again.">
-          <Button variant="outline" icon={<ArrowLeftIcon />} onClick={restart}>
-            Start over
-          </Button>
-          <Button variant="primary" onClick={() => void run.start(targetState)}>
-            Try again
-          </Button>
-        </SetupFooter>
-      );
-    }
-    if (run.phase === "finished") {
-      return (
-        <SetupFooter noteId={NOTE_ID} note={`AiDEX target ready at ${run.report?.root ?? targetState.driveRoot ?? "the target"}.`}>
-          <Button variant="outline" onClick={restart}>
-            New installation
-          </Button>
-        </SetupFooter>
-      );
-    }
-    const blocked = !targetReady
-      ? state.installMode === "normal"
-        ? "Check the standard per-user installation target."
-        : "Choose a removable drive on the Drive step first."
-      : !volume
-        ? "The target volume could not be inspected."
-        : !fitsOnDrive(targetState, volume)
-          ? "Not enough free space on the selected target."
-          : !vaultReady
-            ? "Set the vault password on the Security step first."
-            : `Step ${steps.length} of ${steps.length} · Review`;
-    return (
-      <SetupFooter noteId={NOTE_ID} note={blocked}>
-        {back}
-        <Button
-          variant="primary"
-          trailing={<ArrowRightIcon />}
-          disabled={!canInstall}
-          aria-describedby={canInstall ? undefined : NOTE_ID}
-          onClick={() => void run.start(targetState)}
+        <SetupFooter
+          noteId={NOTE_ID}
+          note={ready ? null : plan.loading ? "Checking…" : "Solve the problem above to go on."}
         >
-          Prepare install target
+          {back}
+          <Button type="submit" form={FORM_ID} variant="primary" disabled={!ready} aria-describedby={NOTE_ID}>
+            {plan.data ? installVerb(plan.data) : "Install"}
+          </Button>
+        </SetupFooter>
+      );
+    return (
+      <SetupFooter
+        noteId={NOTE_ID}
+        note={problem ?? (shown === "target" ? targetNote() : null)}
+        noteTone={problem ? "danger" : "neutral"}
+      >
+        {back}
+        <Button type="submit" form={FORM_ID} variant="primary" trailing={<ArrowRightIcon />}>
+          Continue
         </Button>
       </SetupFooter>
     );
