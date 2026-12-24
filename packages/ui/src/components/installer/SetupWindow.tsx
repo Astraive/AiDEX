@@ -49,15 +49,17 @@ export type SetupFooterProps = {
   /** Progress or status text, announced politely when it changes (e.g. why Continue is unavailable). */
   note: ReactNode;
   noteId?: string;
+  /** `danger` for a note that says why an action did not go on. */
+  noteTone?: "neutral" | "danger";
   /** Action buttons, aligned to the end. */
   children: ReactNode;
 };
 
 /** Action bar pinned to the bottom of a `SetupWindow`. */
-export function SetupFooter({ note, noteId, children }: SetupFooterProps) {
+export function SetupFooter({ note, noteId, noteTone = "neutral", children }: SetupFooterProps) {
   return (
     <footer className={styles.footer}>
-      <p id={noteId} className={styles.note} aria-live="polite">
+      <p id={noteId} className={styles.note} data-tone={noteTone} aria-live="polite">
         {note}
       </p>
       <div className={styles.actions}>{children}</div>
