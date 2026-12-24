@@ -279,6 +279,9 @@ impl RuntimeManager {
             ));
         }
         validate_config(&config)?;
+        if config.driver == Driver::Omp {
+            omp::check_arguments(&config.argv)?;
+        }
         let executable = PathBuf::from(&config.executable);
         if executable.is_absolute()
             && let Ok(relative) = executable.strip_prefix(&self.root)

@@ -1,5 +1,6 @@
 //! Oh My Pi (OMP), driven through its RPC mode.
 mod approvals;
+mod arguments;
 mod chunks;
 mod credentials;
 mod cwd;
@@ -11,6 +12,7 @@ mod resolve;
 mod session;
 mod settings;
 mod trust;
+pub(crate) use arguments::check as check_arguments;
 pub(crate) use home::{Home, Opening, Session};
 pub(crate) use launch::launch;
 pub(crate) use protocol::{Rpc, dismissal, outside_workspace};
