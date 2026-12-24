@@ -45,7 +45,7 @@ These properties are requirements from the product specification, not current im
 - Every child starts from a cleared environment plus a credential-free allowlist; credential-like names cannot be inherited, and secrets reach a tool only as explicit per-launch values that never appear in plans, logs, or `Debug` output.
 - Every tree is killable as a unit (Windows Job Object; on Unix the process group and the descendants that left it) and tracked by a registry that cancel, daemon shutdown, emergency stop, and drive removal terminate with a per-process report.
 - Windows enforces level 1 only: there is no filesystem or network confinement without unsafe Win32 calls, and process/memory/CPU limits are watchdog-enforced (sampled, tree killed on violation), not kernel-enforced. Level 1 does not contain hostile code running as the same user.
-- Linux enforces level 2 with Landlock (filesystem), rlimits, and user/network namespaces when the kernel allows them; otherwise those requirements fail closed. A program that detaches itself and clears its environment is not found by a stop.
+- Linux enforces level 2 with Landlock (filesystem), rlimits, and user/network namespaces when the kernel allows them; otherwise those requirements fail closed. A stop also ends programs that detached themselves, as long as the program AiDEX started still runs. Once that one has ended by itself, a service that detached itself and then cleared its environment or wrote its own title over it is not found, and goes on after the stop.
 - macOS uses `sandbox-exec` profiles for write confinement and network denial; reads are not confined and the backend is validated only in CI.
 
 See `crates/sandbox/README.md` for the full enforcement matrix and limitations.

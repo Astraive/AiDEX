@@ -44,6 +44,9 @@ pub(crate) fn exec(plan: &HelperPlan) -> Result<i32, HelperFailure> {
             "the AiDEX parent exited before the sandbox started",
         ));
     }
+    // Programs that detach themselves stay below the target while it runs, so that a
+    // stop finds them by their parent.
+    prctl::set_child_subreaper(true).map_err(|error| HelperFailure::new("subreaper", error))?;
     if plan.network_namespace && !plan.user_namespace {
         return Err(HelperFailure::new(
             "plan",
