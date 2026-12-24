@@ -58,6 +58,7 @@ export type EventScope = { workspace_id?: string; session_id?: string };
 /**
  * One event: adjacently tagged (`type` + `data`). The catalog (crates/events/src/catalog) uses dotted
  * types such as `session.started` and keeps growing, so screens must tolerate types they do not know.
+ * `./events` has the payloads of the ones they read.
  */
 export type EventKind = { type: string; data?: Record<string, unknown> };
 
@@ -70,17 +71,6 @@ export type EventEnvelope = {
   occurred_at: string;
   event: EventKind;
 };
-
-/**
- * `data` of the ephemeral `agent.delta` event: live output text of the event conversation's root
- * runs only (a child run's output arrives only as `agent.run_delta`, which carries every run).
- * Ephemeral events are never stored or replayed and carry the latest durable cursor, so never
- * acknowledge or deduplicate by their cursor; the saved transcript is authoritative.
- */
-export type AgentDelta = { text: string };
-
-/** `data` of the ephemeral `agent.run_delta` event: live output of run `agent_id`, for every run, root or child. */
-export type AgentRunDelta = { agent_id: string; text: string };
 
 /** Result of `events.replay`, ascending by cursor. */
 export type ReplayPage = { events: EventEnvelope[]; next_cursor: number; has_more: boolean };

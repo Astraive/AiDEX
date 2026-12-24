@@ -2,9 +2,7 @@
 // functions so they can be tested without a daemon. `useSessionUpdates` applies them to one
 // session's stream, and `VaultLockProvider` (`../services`) to the drive-wide `vault.locked` events.
 import type { EventEnvelope, EventStreamError, StreamWatermark } from "@aidex/client/dto/daemon";
-
-/** Live-only types: never stored or replayed, and their cursor is only the latest durable one. */
-export const EPHEMERAL_EVENTS: ReadonlySet<string> = new Set(["agent.delta", "agent.run_delta", "process.output"]);
+import { EPHEMERAL_EVENTS } from "@aidex/client/dto/events";
 
 /**
  * What one notification means to a follower of one session that has processed every durable event

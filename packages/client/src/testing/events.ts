@@ -12,21 +12,9 @@ import type {
   ReplayParams,
   SubscribeParams,
 } from "../dto/daemon";
+import { EPHEMERAL_EVENTS, LIVE_DETAIL_EVENTS } from "../dto/events";
 import type { NotificationEvent, SubscriptionEnded } from "../rpc";
 import { refuse } from "./handlers";
-
-/** The private content of a run: never stored, and withheld while the vault is locked. */
-const LIVE_DETAILS = new Set([
-  "agent.thinking_delta",
-  "agent.usage",
-  "agent.todos",
-  "agent.subagent",
-  "agent.queue",
-  "agent.question",
-  "agent.notice",
-  "tool.detail",
-]);
-const LIVE_ONLY = new Set(["agent.delta", "agent.run_delta", "process.output", ...LIVE_DETAILS]);
 
 /** Where a stream's notifications and its end go: the two Tauri events the client listens to. */
 export type EventSink = {
@@ -84,20 +72,20 @@ export function createEventLog(sink: EventSink, unlocked: () => boolean = () => 
     for (const envelope of envelopes) {
       if (matches(filter, envelope))
         sink.notification({ subscription, method: "events.event", data: envelope });
-      if (!LIVE_ONLY.has(envelope.event.type)) durable = envelope.cursor;
+      if (!EPHEMERAL_EVENTS.has(envelope.event.type)) durable = envelope.cursor;
     }
     if (filtered(filter) && durable !== undefined)
       sink.notification({ subscription, method: "events.watermark", data: { cursor: durable } });
   };
   const deliver = (envelope: EventEnvelope) => {
-    if (LIVE_DETAILS.has(envelope.event.type) && !unlocked()) return;
+    if (LIVE_DETAIL_EVENTS.has(envelope.event.type) && !unlocked()) return;
     for (const [id, filter] of [...open]) send(id, filter, [envelope]);
   };
 
   return {
     deliver,
     emit(event, scope = {}) {
-      const live = LIVE_ONLY.has(event.type);
+      const live = EPHEMERAL_EVENTS.has(event.type);
       const envelope: EventEnvelope = {
         version: 2,
         cursor: live ? cursor() : cursor() + 1,
