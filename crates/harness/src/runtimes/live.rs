@@ -326,6 +326,7 @@ impl NativeEngine {
         if command.is_empty() || command.len() > 128 {
             return Err(failure("invalid_request", "A command id is required"));
         }
+        self.live_conversation(session)?;
         let run = self.active_run(session)?.ok_or_else(no_turn)?;
         let open = self.turn_session(&run.id)?;
         let digest = digest(format!("{delivery:?}:{text}").as_bytes());
@@ -370,6 +371,7 @@ impl NativeEngine {
     /// End the running turn and keep the session. Returns the run as it ended
     /// and the messages it did not take up.
     pub fn interrupt(&self, session: &str) -> Result<(Run, Vec<String>), RuntimeError> {
+        self.live_conversation(session)?;
         let run = self.active_run(session)?.ok_or_else(no_turn)?;
         let left = match self.turn_session(&run.id) {
             Ok(open) => match open.interrupt() {
@@ -407,6 +409,7 @@ impl NativeEngine {
                 "This question is not open any more, so it takes no answer",
             )
         };
+        self.live_conversation(session)?;
         let run = self.active_run(session)?.ok_or_else(closed)?;
         let open = self
             .with_turn(&run.id, |turn| {
@@ -434,8 +437,7 @@ impl NativeEngine {
     }
     /// Use `model` from the next model call on, also in the running turn.
     pub fn set_runtime_model(&self, session: &str, model: &str) -> Result<(), RuntimeError> {
-        let (config, _) = self.runtime_choice(session)?;
-        let mut changed = config;
+        let mut changed = self.live_conversation(session)?;
         changed.model_id = model.into();
         if changed.validate().is_err() {
             return Err(failure(
@@ -463,10 +465,7 @@ impl NativeEngine {
                 "This is not the name of an effort",
             ));
         }
-        let (_, runtime) = self.runtime_choice(session)?;
-        if !runtime.capabilities().live_session {
-            return Err(RuntimeError::unsupported("changing the effort"));
-        }
+        self.live_conversation(session)?;
         if let Some(open) = self.chosen_session(session)? {
             open.set_effort(effort)?;
         }
@@ -477,14 +476,16 @@ impl NativeEngine {
             })
             .map_err(store_failure)
     }
-    fn runtime_choice(
-        &self,
-        session: &str,
-    ) -> Result<(SessionConfig, Arc<dyn RuntimeExecutor>), RuntimeError> {
+    /// The configuration of a conversation whose runtime keeps a session open.
+    fn live_conversation(&self, session: &str) -> Result<SessionConfig, RuntimeError> {
         match self.conversation_runtime(session)? {
-            (config, Some(runtime)) => Ok((config, runtime)),
+            (config, Some(runtime)) if runtime.capabilities().live_session => Ok(config),
+            (_, Some(_)) => Err(RuntimeError::unsupported("open sessions")),
             (config, None) if config.runtime_id.as_deref().is_none_or(|id| id == "native") => {
-                Err(RuntimeError::unsupported("this in an AiDEX conversation"))
+                Err(failure(
+                    RuntimeError::UNSUPPORTED,
+                    "AiDEX answers this conversation itself, without a runtime",
+                ))
             }
             _ => Err(failure(
                 "runtime_unavailable",
