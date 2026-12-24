@@ -216,6 +216,49 @@ fn a_read_only_drive_is_not_touched() {
     assert_completes(&fixture, &v2, "writable again");
 }
 
+/// What a system does with a drive that reports errors: from one moment to the next, nothing
+/// can be written any more, whoever has files open.
+#[test]
+fn a_drive_that_turns_read_only_at_any_step_keeps_a_whole_version() {
+    for checkpoint in Checkpoint::APPLY {
+        let context = checkpoint.as_str();
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        disk.as_file().set_len(110 << 20).unwrap();
+        let image = disk.path().to_str().unwrap();
+        let formatted = Command::new("mkfs.ext4").args(["-q", image]).output();
+        if !formatted.is_ok_and(|output| output.status.success()) {
+            return not_tested("mkfs.ext4 is not available");
+        }
+        let plugged_in = ["-o", "loop", image];
+        let Some(mounted) = Mounted::with(&plugged_in) else {
+            return;
+        };
+        let (fixture, v2) = drive_in(mounted.path());
+        let stepped = Stepped::new(&fixture);
+        let id = stepped.jobs.start(v2.clone(), fixture.root()).unwrap().id;
+        stepped.until(checkpoint);
+        assert!(mount(&["-o", "remount,abort"], mounted.path()), "{context}");
+        let job = stepped.finish(&id);
+        let expected = if checkpoint.after_switch() {
+            assert_eq!(job.state, JobState::Completed, "{context}: {job:?}");
+            "0.2.0"
+        } else {
+            assert_failed(&job, JobErrorCode::ReadOnly, "read_only", context);
+            "0.1.0"
+        };
+        assert_eq!(fixture.active_version().as_deref(), Some(expected));
+        let again = run(&jobs(&fixture), &v2, fixture.root());
+        assert_failed(&again, JobErrorCode::ReadOnly, "read_only", context);
+
+        // Taken out and put in again.
+        let unmounted = Command::new("umount").arg(mounted.path()).status();
+        assert!(unmounted.unwrap().success(), "{context}");
+        assert!(mount(&plugged_in, mounted.path()), "{context}");
+        assert_eq!(fixture.active_version().as_deref(), Some(expected));
+        assert_completes(&fixture, &v2, context);
+    }
+}
+
 /// The same file system is mounted twice: once as the stick itself, and once as the place
 /// where it is plugged in.
 #[test]
