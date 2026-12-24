@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { EventEnvelope } from "../dto/daemon";
-import type { Approval, Message } from "../dto/sessions";
+import type { Approval, Message, Run } from "../dto/sessions";
 import { approval, call, conversation, message, run } from "../testing/desktop/nativeView";
 import { approvalOf, toolDetails, type AidexMessage } from "./messages";
 import { outline, textOf, toolsOf } from "./openChats";
@@ -23,9 +23,9 @@ function started(runtime_id: string | null = null, isNew = true) {
   } as const;
   const running = run("run_1", { id: "session_1", ...config }, "running", 1);
   const model = new RunModel(running, isNew);
-  const read = (messages: Message[], approvals: Approval[] = []) => {
+  const read = (messages: Message[], approvals: Approval[] = [], others: Run[] = []) => {
     const status = approvals.some((one) => one.status === "pending") ? "waiting_approval" : "running";
-    const runs = [{ ...running, status } as const];
+    const runs = [{ ...running, status } as const, ...others];
     model.save(conversation("session_1", config, 0, { messages, runs, approvals }), messages);
   };
   const tell = (type: string, data: Record<string, unknown>) =>
@@ -37,7 +37,7 @@ function started(runtime_id: string | null = null, isNew = true) {
   /** What the events of each call said about it. */
   const progress = () => toolsOf(answer()).map((part) => toolDetails(part).progress);
   if (isNew) read([]);
-  return { read, tell, answer, shown, progress };
+  return { read, tell, answer, shown, progress, interrupt: () => model.interrupt() };
 }
 
 const shell = (id: string, command: string) => call(id, "shell_exec", { command });
@@ -277,6 +277,28 @@ describe("calls that are saved with one id", () => {
     assert.deepEqual(progress(), [undefined, undefined, undefined]);
   });
 
+  it("say nothing of the done ones after a lost connection or with a child run", () => {
+    const messages = [made(1, "build"), result(2), made(3, "test"), result(4)];
+    const child = { ...run("run_2", { id: "session_1" } as never, "running", 1), parent_run_id: "run_1" };
+    for (const isLost of [true, false]) {
+      const { read, tell, progress, interrupt } = started();
+      if (isLost) interrupt();
+      else read([], [], [child]);
+      // Either the end of the second call was not heard, or this is what the child did.
+      tell("tool.completed", completed("e1", 11));
+      read(messages, [], isLost ? [] : [child]);
+      assert.deepEqual(progress(), [undefined, undefined]);
+    }
+  });
+
+  it("are read when one more begins, though the one before it seems to be open", () => {
+    const { read, tell } = started(null, false);
+    read([made(1, "build")]);
+    assert.deepEqual(tell("tool.completed", completed("e1", 11)), { read: true });
+    read([made(1, "build")]);
+    assert.deepEqual(tell("tool.requested", requested("e2")), { read: true });
+  });
+
   it("do not count a call that is answered without an event", () => {
     const { read, tell, progress } = started();
     const quiet = message(1, "assistant", "", { calls: [call("call_0", "agent_result", {})] });
@@ -315,7 +337,8 @@ describe("calls that are saved with one id", () => {
   it("do not make it look new when the call an event is about was over by then", () => {
     const { read, tell, answer } = started();
     tell("tool.completed", completed("e1", 11));
-    // None of the text came as output so far.
+    // The first text did not come as output, so the rest has no place until all is read.
+    tell("agent.run_delta", { agent_id: "run_1", text: "test. " });
     read([made(1, "build"), result(2), made(3, "test"), result(4), made(5, "clean")]);
     tell("tool.requested", requested("e2"));
     tell("tool.completed", completed("e2", 22));
@@ -333,6 +356,11 @@ describe("calls that are saved with one id", () => {
     assert.deepEqual(progress(), [e1, undefined]);
     tell("tool.requested", requested("e2"));
     assert.deepEqual(progress(), [e1, { state: "requested" }]);
+    // The only call with its id did not run yet, so what ended is not that one.
+    const joined = started(null, false);
+    joined.read([made(1, "build")], [request("ap1", "build")]);
+    joined.tell("tool.completed", completed("e1", 11));
+    assert.deepEqual(joined.progress(), [undefined]);
   });
 
   it("each have their request, also when the same is asked twice", () => {
@@ -377,17 +405,25 @@ describe("calls that are saved with one id", () => {
 
   it("have the request that goes with what came of them", () => {
     const gaveUp = "Tool interrupted or approval expired; no automatic retry.";
-    const messages = [made(1, "test"), result(2, gaveUp), made(3, "test"), result(4)];
-    const asked = (approvals: Approval[]) => {
+    const refused = "Tool execution denied by user.";
+    const asked = (approvals: Approval[], results = [gaveUp, "ok"]) => {
       const { read, shown } = started();
-      read(messages, approvals);
+      read(
+        results.flatMap((text, at) => [made(2 * at + 1, "test"), result(2 * at + 2, text)]),
+        approvals,
+      );
       return shown().map(([, , , id]) => id);
     };
     // The run stopped before it asked for the first one.
     const approved = request("ap2", "test", "approved");
     assert.deepEqual(asked([approved]), [undefined, "ap2"]);
-    assert.deepEqual(asked([request("ap1", "test", "expired"), approved]), ["ap1", "ap2"]);
-    assert.deepEqual(asked([request("ap1", "test", "expired")]), ["ap1", undefined]);
+    const expired = request("ap1", "test", "expired");
+    assert.deepEqual(asked([expired, approved]), ["ap1", "ap2"]);
+    assert.deepEqual(asked([expired]), ["ap1", undefined]);
+    assert.deepEqual(asked([expired], ["ok", gaveUp]), [undefined, "ap1"]);
+    const denied = request("ap2", "test", "denied");
+    assert.deepEqual(asked([denied], ["ok", refused]), [undefined, "ap2"]);
+    assert.deepEqual(asked([approved], [refused, "ok"]), [undefined, "ap2"]);
   });
 
   it("have no request when another call can be the one it was made for", () => {
@@ -398,6 +434,12 @@ describe("calls that are saved with one id", () => {
     const messages = [message(1, "assistant", "", { calls }), ...[2, 3, 4, 5, 6].map((at) => result(at))];
     read([...messages, long, result(8)], [request("ap1", "e", "approved")]);
     assert.deepEqual(shown().map(([, , , id]) => id), Array(6).fill(undefined));
+    // The last one can also be known only by the request: it runs, and has no result yet.
+    const begun = started();
+    const first = shell(FIRST, "x".repeat(2000));
+    const five = message(1, "assistant", "", { calls: [first, ...calls.slice(1)] });
+    begun.read([five, ...messages.slice(1, 5)], [request("ap1", "e", "approved")]);
+    assert.deepEqual(begun.shown().map(([, , , id]) => id), Array(4).fill(undefined));
   });
 
   it("are not mixed up when the view shows only some calls of a message", () => {
@@ -449,6 +491,12 @@ describe("calls that are saved with one id", () => {
       ],
     );
     assert.deepEqual(progress(), [undefined, { state: "completed", duration_ms: 11 }]);
+    // What was sent back cannot be the one either when the arguments of the request are cut.
+    const cut = started();
+    const long = message(3, "assistant", "", { calls: [shell(FIRST, "x".repeat(2000))] });
+    const asked = { ...request("ap1", "x", "approved"), arguments_truncated: true };
+    cut.read([made(1, "test"), result(2, refused), long, result(4)], [asked]);
+    assert.deepEqual(cut.shown().map(([, , , id]) => id), [undefined, "ap1"]);
   });
 
   it("are never shown with what another one asks for", () => {
@@ -467,6 +515,12 @@ describe("calls that are saved with one id", () => {
     const [, , input, id] = shown()[1];
     assert.equal(id, "ap2");
     assert.match(String(input), /"second x/);
+    // A child run uses the same ids, and its events do not say that they are from it.
+    const other = started();
+    other.read([message(1, "assistant", "", { calls: [long("first")] })]);
+    const { arguments: text } = shell(FIRST, "second");
+    other.tell("tool.detail", { ...of("e1"), part: "arguments", text, truncated: false });
+    assert.match(String(other.shown()[0][2]), /"first x/);
   });
 
   it("have a request of their own in another program, too", () => {
