@@ -136,6 +136,7 @@ if driver=='omp':
                 import sqlite3
                 key=os.environ['FIXTURE_API_KEY']
                 save('toolResult','KEY='+key)
+                if 'example' in os.environ.get('HTTPS_PROXY',''): save('toolResult','PROXY='+os.environ['HTTPS_PROXY'])
                 os.makedirs(os.path.join(flag('--session-dir'),'aidex'),exist_ok=True)
                 os.makedirs(os.path.dirname(memory),exist_ok=True)
                 for path in(os.path.join(flag('--session-dir'),'aidex','0.bash.log'),memory):

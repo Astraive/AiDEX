@@ -4,9 +4,13 @@
 //! print, so AiDEX takes the key out of the files again. OMP's own database
 //! for credentials is kept empty, because OMP does not encrypt it.
 //!
+//! The address of a proxy can have a password in it, which is treated as such a
+//! key.
+//!
 //! A key is found as it was given and as JSON writes it. AiDEX does not find
 //! one a program wrote in another form.
 use super::home::files;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OpenFlags};
 use std::{
     fs,
@@ -17,6 +21,44 @@ use std::{
 use zeroize::Zeroizing;
 /// A shorter value is no secret, and it could be a part of any text.
 const SHORTEST: usize = 8;
+/// What gives the password in `proxy` away, the address of one: the password
+/// itself and with its user, as the address and as a request to it has them.
+/// The user alone is no secret, and could be a word like any other, unless it
+/// is all a proxy asks for.
+pub(super) fn proxy_secrets(proxy: &str) -> Vec<Zeroizing<String>> {
+    let address = proxy.split_once("://").map_or(proxy, |(_, rest)| rest);
+    let host = address.split('/').next().unwrap_or_default();
+    let split = host.rsplit_once('@').or_else(|| address.rsplit_once('@'));
+    let Some((login, _)) = split else {
+        return vec![];
+    };
+    let plain = decoded(login);
+    let mut secrets = vec![];
+    for login in [login, &plain] {
+        let (user, password) = login.split_once(':').unwrap_or((login, ""));
+        let request = STANDARD.encode(format!("{user}:{password}"));
+        let secret = if password.is_empty() { user } else { password };
+        secrets.extend([request, login.to_owned(), secret.to_owned()].map(Zeroizing::new));
+    }
+    secrets.retain(|secret| secret.len() >= SHORTEST);
+    // The longest first, so that no part of it stays.
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+    secrets
+}
+/// `text` with its `%40` and the like as what they stand for.
+fn decoded(text: &str) -> Zeroizing<String> {
+    let bytes = text.as_bytes();
+    let mut plain = Zeroizing::new(vec![]);
+    let mut at = 0;
+    while at < bytes.len() {
+        let code = text.get(at + 1..at + 3).filter(|_| bytes[at] == b'%');
+        let code = code.and_then(|code| u8::from_str_radix(code, 16).ok());
+        plain.push(code.unwrap_or(bytes[at]));
+        at += if code.is_some() { 3 } else { 1 };
+    }
+    Zeroizing::new(String::from_utf8_lossy(&plain).into_owned())
+}
 /// Overwrite each of `secrets` in the files below `folder` with as many
 /// asterisks. Returns whether none is left.
 pub(super) fn mask(folder: &Path, secrets: &[Zeroizing<String>]) -> bool {
@@ -135,6 +177,40 @@ mod tests {
         assert_eq!(text.len(), long.len());
         assert!(!text.contains("quotes"));
         assert!(text.starts_with("xxx") && text.ends_with("** end"));
+    }
+    #[test]
+    fn the_password_of_a_proxy_is_known_in_each_form_it_takes() {
+        let found = |proxy: &str| -> Vec<String> {
+            let secrets = proxy_secrets(proxy);
+            secrets.iter().map(|secret| secret.to_string()).collect()
+        };
+        let all = found("http://developer:p%40ss%2Fword@proxy.example:3128/");
+        for secret in [
+            "p%40ss%2Fword",
+            "developer:p%40ss%2Fword",
+            "p@ss/word",
+            "developer:p@ss/word",
+            "ZGV2ZWxvcGVyOnBAc3Mvd29yZA==",
+        ] {
+            assert!(all.iter().any(|found| found == secret), "{secret}");
+        }
+        assert!(!all.iter().any(|found| found == "developer"));
+        assert!(all.is_sorted_by_key(|secret| std::cmp::Reverse(secret.len())));
+        // Without a scheme, and with a password too short to look for alone.
+        assert_eq!(
+            found("developer:short@proxy.example:3128"),
+            ["ZGV2ZWxvcGVyOnNob3J0", "developer:short"]
+        );
+        // A user without a password is what the proxy asks for.
+        for proxy in ["socks5h://token-1234@proxy", "http://token-1234:@proxy/"] {
+            let found = found(proxy);
+            for secret in ["token-1234", "dG9rZW4tMTIzNDo="] {
+                assert!(found.iter().any(|found| found == secret), "{proxy}");
+            }
+        }
+        for none in ["", "http://proxy.example:3128", "http://me@proxy"] {
+            assert!(found(none).is_empty(), "{none}");
+        }
     }
     #[test]
     fn a_value_too_short_to_be_a_key_changes_nothing() {

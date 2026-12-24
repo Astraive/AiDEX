@@ -458,6 +458,33 @@ fn a_key_a_command_printed_does_not_stay_on_the_drive() {
         format!("KEY={}", "*".repeat(KEY.len()))
     );
 }
+/// The host's proxies reach OMP with the password they need. This runs in a
+/// process of its own, which has such a proxy.
+#[cfg(unix)]
+#[test]
+fn the_password_of_a_proxy_does_not_stay_on_the_drive() {
+    const LOGIN: &str = "developer:p%40ss-word";
+    let proxy = format!("http://{LOGIN}@proxy.example:3128");
+    if std::env::var("HTTPS_PROXY").as_ref() != Ok(&proxy) {
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "drive::the_password_of_a_proxy_does_not_stay_on_the_drive",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("HTTPS_PROXY", proxy)
+            .status();
+        assert!(ended.unwrap().success());
+        return;
+    }
+    let omp = keyed("prints_key");
+    omp.first_turn();
+    assert_eq!(omp.launched()["env"]["HTTPS_PROXY"], proxy);
+    fs::remove_file(omp.workspace.join("omp-launch.json")).unwrap();
+    let printed = format!("PROXY={}", proxy.replace(LOGIN, &"*".repeat(LOGIN.len())));
+    assert_eq!(holding(&omp.runtimes(), &printed), omp.conversations());
+    assert_eq!(holding(&omp.drive, "p%40ss-word"), Vec::<PathBuf>::new());
+}
 /// OMP keeps its memories with its sockets and logs on Linux and macOS.
 #[cfg(unix)]
 #[test]

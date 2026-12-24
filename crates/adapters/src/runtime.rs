@@ -872,6 +872,7 @@ impl ExternalRuntime {
             request
                 .env_allowlist
                 .extend(launch.host_variables.iter().map(|name| (*name).to_owned()));
+            secrets.extend(launch.secrets);
             request.home_dir = Some(launch.home);
             args.extend(launch.args);
             let mut session = launch.session;

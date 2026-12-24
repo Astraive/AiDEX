@@ -8,11 +8,13 @@
 //! names for a role in `.omp/config.yml`. Measured against OMP 18.8.7. This
 //! decides what OMP loads and is no confinement: the commands and code cells
 //! the agent runs keep full access and start in the project.
+use super::credentials::proxy_secrets;
 use super::home::{Home, Opening, Session};
 use crate::state::error;
 use aidex_native_sessions::RuntimeError;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 /// Where OMP finds settings, tools and servers in a project: its own folder
 /// and the ones it reads for other coding tools. OMP uses the same names for
 /// model providers, so its `cursor` provider is off too.
@@ -21,15 +23,18 @@ const PROJECT_SOURCES: [&str; 6] = ["native", "claude", "codex", "gemini", "open
 const OTHER_SOURCES: [&str; 6] = [
     "codex", "gemini", "opencode", "cursor", "vscode", "windsurf",
 ];
-/// Variables of the host OMP gets besides the sandbox's own list: how to reach
-/// the network, and on Windows where Git installed the shell OMP uses.
-const HOST_VARIABLES: [&str; 16] = [
+/// The variables of the host with the address of a proxy.
+const PROXIES: [&str; 6] = [
     "HTTPS_PROXY",
     "https_proxy",
     "HTTP_PROXY",
     "http_proxy",
     "ALL_PROXY",
     "all_proxy",
+];
+/// The other variables of the host OMP gets besides the sandbox's own list: how
+/// to reach the network, and on Windows where Git installed the shell OMP uses.
+const HOST_VARIABLES: [&str; 10] = [
     "NO_PROXY",
     "no_proxy",
     "NODE_EXTRA_CA_CERTS",
@@ -51,7 +56,9 @@ pub(crate) struct Launch {
     pub session: Session,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
-    pub host_variables: &'static [&'static str],
+    pub host_variables: Vec<&'static str>,
+    /// What those variables have in them that no file may keep.
+    pub secrets: Vec<Zeroizing<String>>,
 }
 /// Prepare a launch in `workspace` with the files of the process itself in
 /// `temporary`, the launch's private folder on the host. Only in a `trusted`
@@ -125,7 +132,12 @@ pub(crate) fn launch(
     Ok(Launch {
         args,
         env: environment(&home, &settings_folder, temporary),
-        host_variables: &HOST_VARIABLES,
+        host_variables: [PROXIES.as_slice(), &HOST_VARIABLES].concat(),
+        secrets: PROXIES
+            .iter()
+            .filter_map(|name| std::env::var(name).ok().map(Zeroizing::new))
+            .flat_map(|proxy| proxy_secrets(&proxy))
+            .collect(),
         home: home.path(),
         cwd,
         session,
