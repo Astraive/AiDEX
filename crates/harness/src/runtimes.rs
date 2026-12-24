@@ -960,6 +960,15 @@ impl NativeEngine {
             | RuntimeEvent::Queue { .. }
             | RuntimeEvent::Question { .. }
             | RuntimeEvent::Notice { .. } => {
+                // A question is only ever live, so no saved state ends the
+                // snooze for it. Best effort: the event is what asks the user.
+                if let RuntimeEvent::Question {
+                    status: aidex_events::QuestionStatus::Asked,
+                    ..
+                } = event
+                {
+                    let _ = self.store.wake(session);
+                }
                 if let (Some(scope), Some(run)) = (&turn.scope, &turn.agent_id)
                     && let Some(detail) = detail::live_detail(run, event)?
                 {

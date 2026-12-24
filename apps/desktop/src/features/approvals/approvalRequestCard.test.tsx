@@ -54,10 +54,13 @@ test("without a diff the raw request starts open", () => {
 const button = (html: string, label: string): string =>
   (html.match(/<button[^>]*>/g) ?? []).find((tag) => tag.includes(`aria-label="${label}`)) ?? "";
 
+/** The attribute that disables a button; its class names say "disabled:" whether it is or not. */
+const DISABLED = / (aria-)?disabled="/;
+
 test("a request that arrived cut can only be denied while the rest of it loads, and says why", () => {
   for (const cut of [{ arguments_truncated: true }, { preview_truncated: true }]) {
     const html = render({ ...approval, ...cut });
-    assert.ok(!button(html, "Deny: ").includes("disabled"));
+    assert.doesNotMatch(button(html, "Deny: "), DISABLED);
     const approve = button(html, "Approve once: change auth.ts");
     assert.match(approve, / disabled=""/);
     const reason = /aria-describedby="([^"]+)"/.exec(approve)?.[1];
@@ -72,7 +75,7 @@ test("a whole request without a diff can be approved at once and gives no reason
   const html = render({ ...approval, tool_name: "shell_exec", arguments: { program: "ls" }, preview: null });
   const approve = button(html, "Approve once: run a command");
   assert.ok(approve);
-  assert.ok(!approve.includes("disabled"));
+  assert.doesNotMatch(approve, DISABLED);
   assert.ok(!approve.includes("aria-describedby"));
 });
 
@@ -85,7 +88,7 @@ test("a delete that names only some of its files warns below the request, and Ap
   );
   assert.ok(list > 0 && list < raw && raw < warned && warned < deny, "nothing long is between the warning and the buttons");
   const approve = button(html, "Approve once: delete src/legacy and everything in it");
-  assert.ok(!approve.includes("disabled"));
+  assert.doesNotMatch(approve, DISABLED);
   const id = /aria-describedby="([^"]+)"/.exec(approve)?.[1];
   assert.ok(id && html.indexOf(`id="${id}"`) > raw && html.indexOf(`id="${id}"`) < warned);
 });
@@ -95,7 +98,7 @@ test("a diff that is not drawn yet, as when prerendered, holds back Approve once
   assert.ok(html.includes("Loading diff…"));
   assert.match(button(html, "Approve once: change auth.ts"), / disabled=""/);
   assert.ok(html.includes("Loading the whole request…"));
-  assert.ok(!button(html, "Deny: ").includes("disabled"));
+  assert.doesNotMatch(button(html, "Deny: "), DISABLED);
 });
 
 test("a decided request that arrived cut says so, and shows a cut patch as plain text without line counts", () => {

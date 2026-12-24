@@ -1,16 +1,16 @@
 "use client";
 
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
-import { cx } from "../utils/cx";
+import { cn } from "cn";
+import { useEffect, useRef, type ReactNode } from "react";
+import { Tabs as BaseTabs, TabsList, TabsTrigger } from "#components/ui/tabs";
 import { useOverflowEdges } from "../utils/useOverflowEdges";
-import styles from "./Tabs.module.css";
 
 export type TabItem<Value extends string> = {
   value: Value;
   label: string;
   icon?: ReactNode;
   count?: number;
-  /** Shown but not selectable; arrow keys skip it. */
+  /** Shown and reachable with the arrow keys, but not selectable. */
   disabled?: boolean;
 };
 
@@ -27,22 +27,11 @@ export type TabsProps<Value extends string> = {
   className?: string;
 };
 
-const STEP_BY_KEY: Partial<Record<string, number>> = { ArrowRight: 1, ArrowLeft: -1 };
-
-/** Room kept between a revealed tab and the list edge, so it clears the overflow fade (24px in the CSS). */
+/** Room kept between a revealed tab and the list edge, so it clears the 24px overflow fade. */
 const REVEAL_MARGIN = 24;
 
 export const tabId = (tabsId: string, value: string) => `${tabsId}-tab-${value}`;
 export const tabPanelId = (tabsId: string, value: string) => `${tabsId}-panel-${value}`;
-
-/** Index of the next enabled item from `start` in `direction` (wrapping), or -1 when all are disabled. */
-function enabledIndex(items: readonly { disabled?: boolean }[], start: number, direction: 1 | -1): number {
-  for (let offset = 0; offset < items.length; offset += 1) {
-    const index = (((start + direction * offset) % items.length) + items.length) % items.length;
-    if (!items[index].disabled) return index;
-  }
-  return -1;
-}
 
 /**
  * Scrolls the list sideways just enough to show the tab. Unlike `scrollIntoView`, it never scrolls
@@ -57,9 +46,15 @@ function revealTab(list: HTMLElement, tab: HTMLElement) {
   else if (tabBox.right > listBox.right - margin) list.scrollLeft += tabBox.right - (listBox.right - margin);
 }
 
+/** The list scrolls, which clips anything outside it, so the ring and the underline stay inside the tab. */
+const TAB = "flex-none cursor-pointer focus-visible:ring-inset focus-visible:outline-none";
+/** The count sits on the tab's own fill. */
+const COUNT =
+  "min-w-(--aidex-badge-height-sm) rounded-full bg-secondary px-(--aidex-space-1) text-center text-(length:--aidex-text-2xs) leading-(--aidex-badge-height-sm) text-(--aidex-color-text-secondary)";
+
 /**
- * Tab list with roving focus (arrow keys, Home, End) and automatic activation. A list too wide for
- * its container scrolls sideways with fades at the cut-off edges, and keeps the selected tab in view.
+ * Tab list with arrow keys, Home and End, and automatic activation. A list too wide for its container
+ * scrolls sideways with fades at the cut-off edges, and keeps the selected tab in view.
  */
 export function Tabs<Value extends string>({
   id,
@@ -71,72 +66,54 @@ export function Tabs<Value extends string>({
   className,
 }: TabsProps<Value>) {
   const listRef = useRef<HTMLDivElement | null>(null);
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   useOverflowEdges(listRef, "x");
-
-  const selectedIndex = items.findIndex((item) => item.value === value);
-  // With no selected tab, the first enabled one takes Tab focus so the list stays reachable.
-  const tabStopIndex = selectedIndex === -1 ? enabledIndex(items, 0, 1) : selectedIndex;
 
   useEffect(() => {
     const list = listRef.current;
-    const tab = selectedIndex === -1 ? null : tabRefs.current[selectedIndex];
+    const tab = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     if (list && tab) revealTab(list, tab);
-  }, [selectedIndex]);
+  }, [value]);
 
-  const selectAt = (index: number, direction: 1 | -1) => {
-    const target = enabledIndex(items, index, direction);
-    if (target === -1) return;
-    onValueChange(items[target].value);
-    tabRefs.current[target]?.focus();
-  };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const step = STEP_BY_KEY[event.key];
-    if (step !== undefined) selectAt(index + step, step > 0 ? 1 : -1);
-    else if (event.key === "Home") selectAt(0, 1);
-    else if (event.key === "End") selectAt(items.length - 1, -1);
-    else return;
-    event.preventDefault();
-  };
-
+  const underline = variant === "underline";
   return (
-    <div
-      ref={listRef}
-      role="tablist"
-      aria-label={label}
-      aria-orientation="horizontal"
-      className={cx(styles.list, styles[variant], className)}
+    <BaseTabs
+      value={value}
+      onValueChange={(next) => {
+        if (next !== null) onValueChange(next as Value);
+      }}
+      className={cn("max-w-full min-w-0", className)}
     >
-      {items.map((item, index) => {
-        const selected = item.value === value;
-        return (
-          <button
+      <TabsList
+        ref={listRef}
+        aria-label={label}
+        variant={underline ? "line" : "default"}
+        className={cn(
+          "no-scrollbar max-w-full justify-start overflow-x-auto select-none data-overflow-end:mask-r-from-[calc(100%-1.5rem)] data-overflow-start:mask-l-from-[calc(100%-1.5rem)]",
+          underline && "w-full border-b border-(--aidex-color-border-subtle) p-0 group-data-horizontal/tabs:h-(--aidex-control-lg)",
+        )}
+      >
+        {items.map((item) => (
+          <TabsTrigger
             key={item.value}
-            ref={(node) => {
-              tabRefs.current[index] = node;
-            }}
-            type="button"
-            role="tab"
+            value={item.value}
+            disabled={item.disabled}
             id={tabId(id, item.value)}
-            aria-selected={selected}
-            aria-controls={selected ? tabPanelId(id, item.value) : undefined}
-            aria-disabled={item.disabled || undefined}
-            tabIndex={index === tabStopIndex ? 0 : -1}
-            className={cx(styles.tab, selected && styles.selected)}
-            onClick={() => {
-              if (!item.disabled) onValueChange(item.value);
-            }}
-            onKeyDown={(event) => handleKeyDown(event, index)}
+            // The panels are rendered on their own, so the link to the shown one is made by id.
+            aria-controls={item.value === value ? tabPanelId(id, item.value) : undefined}
+            className={cn(
+              TAB,
+              underline
+                ? "h-full group-data-horizontal/tabs:after:bottom-0 group-data-horizontal/tabs:after:bg-primary"
+                : "px-(--aidex-control-pad-x-sm)",
+            )}
           >
-            {item.icon ? <span className={styles.icon}>{item.icon}</span> : null}
+            {item.icon}
             {item.label}
-            {item.count !== undefined ? <span className={styles.count}>{item.count}</span> : null}
-          </button>
-        );
-      })}
-    </div>
+            {item.count === undefined ? null : <span className={COUNT}>{item.count}</span>}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </BaseTabs>
   );
 }
 
@@ -156,7 +133,7 @@ export function TabPanel({ tabsId, value, children, className }: TabPanelProps) 
       id={tabPanelId(tabsId, value)}
       aria-labelledby={tabId(tabsId, value)}
       tabIndex={0}
-      className={cx(styles.panel, className)}
+      className={cn("rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-offset-4 focus-visible:ring-offset-background", className)}
     >
       {children}
     </div>

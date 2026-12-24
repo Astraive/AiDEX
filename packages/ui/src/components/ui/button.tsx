@@ -40,10 +40,25 @@ const buttonVariants = cva(
   }
 )
 
+/** UI SDK keeps what a handler throws in the button's state. It is reported too, as with a plain button. */
+function reported(onClick: React.ComponentProps<typeof ButtonPrimitive>["onClick"]): typeof onClick {
+  return onClick && ((event, details) => {
+    try {
+      const result = onClick(event, details)
+      if (result instanceof Promise) result.catch(reportError)
+      return result
+    } catch (error) {
+      reportError(error)
+      throw error
+    }
+  })
+}
+
 function Button({
   className,
   variant = "default",
   size = "default",
+  onClick,
   ...props
 }: React.ComponentProps<typeof ButtonPrimitive> &
   VariantProps<typeof buttonVariants>) {
@@ -51,6 +66,7 @@ function Button({
     <ButtonPrimitive
       className={cn(buttonVariants({ variant, size, className }))}
       {...props}
+      onClick={reported(onClick)}
     />
   )
 }

@@ -1,4 +1,5 @@
 export * from "./CommandMenu";
+export { AlertDialog, type AlertDialogProps } from "./AlertDialog";
 export { Dialog, type DialogProps } from "./Dialog";
 export {
   ToastProvider,

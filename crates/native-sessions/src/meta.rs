@@ -44,9 +44,20 @@ pub struct SessionMeta {
     /// What every run of the conversation used together.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<SessionUsage>,
+    /// The last commands that changed the conversation, so a repeated one
+    /// changes nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<MetaCommand>,
     /// Fields of a newer build.
     #[serde(flatten)]
     pub unknown: Map<String, Value>,
+}
+
+/// One applied change: the caller's id for it and a digest of its arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaCommand {
+    pub id: String,
+    pub fingerprint: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,24 +136,38 @@ impl SessionStore {
         let tx = db.transaction().map_err(|e| e.to_string())?;
         let mut meta = self.load_meta(&tx, session_id)?;
         let result = change(&mut meta)?;
-        let plain = zeroize::Zeroizing::new(serde_json::to_vec(&meta).map_err(|e| e.to_string())?);
+        self.save_meta(&tx, session_id, &meta)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(result)
+    }
+
+    pub(crate) fn save_meta(
+        &self,
+        db: &Connection,
+        session_id: &str,
+        meta: &SessionMeta,
+    ) -> Result<(), StoreError> {
+        let plain = zeroize::Zeroizing::new(serde_json::to_vec(meta).map_err(|e| e.to_string())?);
         let sealed = Domain::SessionMeta.seal_record(
             &cipher(self.key()?.expose())?,
             session_id,
             session_id,
             &plain,
         )?;
-        tx.execute(
+        db.execute(
             "INSERT INTO session_meta(session_id,payload) VALUES(?1,?2)
              ON CONFLICT(session_id) DO UPDATE SET payload=excluded.payload",
             params![session_id, sealed],
         )
-        .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(result)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 
-    fn load_meta(&self, db: &Connection, session_id: &str) -> Result<SessionMeta, StoreError> {
+    pub(crate) fn load_meta(
+        &self,
+        db: &Connection,
+        session_id: &str,
+    ) -> Result<SessionMeta, StoreError> {
         // Fails while the vault is locked, whether or not a record exists.
         let cipher = cipher(self.key()?.expose())?;
         let sealed: Option<Option<Vec<u8>>> = db

@@ -90,7 +90,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     ...checkpointsHandlers(state),
     ...cleanupHandlers(),
     ...conversationHandlers(state),
-    ...conversationMetaHandlers(),
+    ...conversationMetaHandlers(state),
     ...daemonHandlers(),
     ...eventsHandlers(state),
     ...inferenceHandlers(state),
