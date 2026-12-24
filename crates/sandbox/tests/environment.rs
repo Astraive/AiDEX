@@ -173,7 +173,8 @@ fn a_home_of_its_own_replaces_the_scratch_home_and_stays_writable() {
         .expect("plan");
     let script = if cfg!(windows) {
         // Quotes would reach `cmd.exe` escaped, which it does not understand.
-        r"echo %USERPROFILE%& echo kept> %USERPROFILE%\note"
+        // `cd` takes a folder with a space in its name without them.
+        "echo %USERPROFILE%& cd /d %USERPROFILE%& echo kept> note"
     } else {
         "echo \"$HOME\"; echo kept > \"$HOME/note\""
     };
