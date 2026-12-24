@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { SessionDetail } from "../dto/sessions";
+import type { Approval, SessionDetail } from "../dto/sessions";
+import { commandCall } from "../testing/desktop/approvalRecords";
 import { interposed, openChats, settle, textOf, until } from "./openChats";
 import type { ChatSession } from "./session";
 
@@ -84,6 +85,32 @@ describe("one message after another in the same chat", () => {
     assert.equal(session.chat.error?.message, "429");
     await session.load();
     assert.equal(session.chat.status, "ready");
+  });
+
+  it("keeps the request of a child with the conversation, not in a message", async () => {
+    let asks = false;
+    const chats = interposed(
+      () => {},
+      (method, result) => {
+        if (method !== "conversation.get" || !asks) return;
+        const { runs, approvals } = result as SessionDetail;
+        const root = runs[runs.length - 1];
+        runs.push({ ...root, id: "run_CHILD", parent_run_id: root.id, status: "waiting_approval" });
+        const { approval } = commandCall("run_CHILD");
+        approvals.push({ ...(approval as Approval), id: "approval_CHILD" });
+      },
+    );
+    const session = await opened(chats);
+    await sendTo(session, "Ask the others");
+    asks = true;
+    const data = { approval_id: "approval_CHILD", intent_id: "i1", summary: "", scope: "once" };
+    chats.emit(ID, { type: "approval.created", data: { ...data, expires_at: null } });
+    const waiting = () => session.state.conversation?.approvals.find(({ run_id }) => run_id === "run_CHILD");
+    await until(waiting);
+    await settle();
+    assert.deepEqual([waiting()?.id, waiting()?.status], ["approval_CHILD", "pending"]);
+    assert.deepEqual(session.chat.lastMessage?.parts, []);
+    assert.equal(session.chat.lastMessage?.metadata?.run?.status, "running");
   });
 
   it("each stays left when it was left, whatever its run does", async () => {
