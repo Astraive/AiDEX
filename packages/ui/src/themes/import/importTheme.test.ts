@@ -218,13 +218,13 @@ describe("a file that cannot be imported", () => {
         tokenColors: [{ scope: Array(scopes).fill("a").join(","), settings: { foreground: "#a9b4c2" } }],
       });
     assert.ok(file(100_000).length < THEME_LIMITS.fileBytes);
-    assert.deepEqual(importTheme(file(100_000)), {
-      ok: false,
-      problems: [{ path: "", message: "The theme is larger than 256 KB once it is saved." }],
-    });
-    const theme = accepted(importTheme(file(60_000)));
-    assert.ok(JSON.stringify(theme).length > THEME_LIMITS.fileBytes * 0.9);
-    assert.deepEqual(accepted(parseTheme(serializeTheme(theme))), theme);
+    // Not `deepEqual` on themes of this size: when they differ, describing how takes more memory than there is.
+    const refused = importTheme(file(100_000));
+    assert.ok(!refused.ok, "accepted");
+    assert.deepEqual(refused.problems, [{ path: "", message: "The theme is larger than 256 KB once it is saved." }]);
+    const saved = JSON.stringify(accepted(importTheme(file(60_000))));
+    assert.ok(saved.length > THEME_LIMITS.fileBytes * 0.9);
+    assert.ok(JSON.stringify(accepted(parseTheme(serializeTheme(JSON.parse(saved))))) === saved, "reads back differently");
   });
 
   test("a file made to be slow is read or refused at once", () => {
