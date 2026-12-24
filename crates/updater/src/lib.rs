@@ -18,13 +18,15 @@
 //! next launch.
 //!
 //! [`Updater::apply_monitored`] reports the bytes of an update and can be cancelled until
-//! the new version is activated.
+//! the new version is activated. [`jobs::InstallJobs`] runs it in the background for setup
+//! programs.
 
 mod apply;
 mod checkpoint;
 mod drive;
 mod error;
 mod finalize;
+pub mod jobs;
 mod journalled;
 mod monitor;
 mod recover;

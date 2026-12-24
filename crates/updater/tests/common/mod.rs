@@ -54,6 +54,8 @@ pub struct Spec {
     pub real_binaries: bool,
     pub sbom: bool,
     pub min_drive_schema: u32,
+    /// Bytes of an additional file, for copies that take more than one block.
+    pub payload: usize,
 }
 
 impl Spec {
@@ -65,7 +67,13 @@ impl Spec {
             real_binaries: false,
             sbom: true,
             min_drive_schema: aidex_drive::CURRENT_SCHEMA_VERSION,
+            payload: 0,
         }
+    }
+
+    pub fn payload(mut self, bytes: usize) -> Self {
+        self.payload = bytes;
+        self
     }
 
     pub fn target(mut self, target: Target) -> Self {
@@ -122,6 +130,20 @@ pub fn write_bundle(dir: &Path, spec: &Spec) -> BundleManifest {
     let license = "licenses/aidex/LICENSE";
     fs::write(dir.join(license), "MIT License\n").unwrap();
     files.push(BundleFile::describe(dir, license, FileRole::Doc, false).unwrap());
+    if spec.payload > 0 {
+        // Bytes that do not compress, so that an archive holds as many.
+        let mut state = 0x2545_f491_u32;
+        let bytes: Vec<u8> = (0..spec.payload)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                state.to_le_bytes()[3]
+            })
+            .collect();
+        let path = "runtime/payload";
+        fs::create_dir_all(dir.join("runtime")).unwrap();
+        fs::write(dir.join(path), bytes).unwrap();
+        files.push(BundleFile::describe(dir, path, FileRole::Agent, false).unwrap());
+    }
     let created_at = Timestamp::from_unix_millis(1_760_000_000_000).unwrap();
     if spec.sbom {
         fs::create_dir_all(dir.join("docs")).unwrap();
@@ -193,6 +215,23 @@ pub fn sign(dir: &Path, key: &KeyPair) {
     write_signature(dir, &sign_manifest(&bytes, key)).unwrap();
 }
 
+/// Trust `trust`, and only check that the staged CLI exists (synthetic binaries cannot
+/// run).
+pub fn config(trust: TrustStore) -> UpdaterConfig {
+    let self_test = SelfTestFn(|dir: &Path, manifest: &BundleManifest, _drive: &Path| {
+        let cli = manifest.file(FileRole::Cli).expect("cli");
+        if dir.join(&cli.path).is_file() {
+            Ok(SelfTestReport::default())
+        } else {
+            Err(UpdateError::SelfTestFailed {
+                command: "aidex --version".into(),
+                detail: "missing".into(),
+            })
+        }
+    });
+    UpdaterConfig::new(trust).with_self_test(Arc::new(self_test))
+}
+
 /// A drive, a signing key trusted by the updater, captured events, and a scratch
 /// directory for packages.
 pub struct Fixture {
@@ -204,7 +243,11 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> Self {
-        let drive = tempfile::tempdir().unwrap();
+        Self::at(tempfile::tempdir().unwrap())
+    }
+
+    /// Prepare `drive`, where another file system may be mounted.
+    pub fn at(drive: tempfile::TempDir) -> Self {
         aidex_drive::init_with(
             drive.path(),
             aidex_drive::InitOptions {
@@ -232,22 +275,10 @@ impl Fixture {
         TrustStore::empty().with_key(self.key.trusted_key(KeySource::Explicit))
     }
 
-    /// The updater as the daemon would build it, with a self-test that only checks
-    /// that the staged CLI exists (synthetic binaries cannot run).
+    /// The updater as the daemon would build it, with a self-test that synthetic
+    /// binaries pass.
     pub fn updater(&self) -> Updater {
-        let self_test = SelfTestFn(|dir: &Path, manifest: &BundleManifest, _drive: &Path| {
-            let cli = manifest.file(FileRole::Cli).expect("cli");
-            if dir.join(&cli.path).is_file() {
-                Ok(SelfTestReport::default())
-            } else {
-                Err(UpdateError::SelfTestFailed {
-                    command: "aidex --version".into(),
-                    detail: "missing".into(),
-                })
-            }
-        });
-        let config = UpdaterConfig::new(self.trust()).with_self_test(Arc::new(self_test));
-        self.updater_with(config)
+        self.updater_with(config(self.trust()))
     }
 
     pub fn updater_with(&self, config: UpdaterConfig) -> Updater {

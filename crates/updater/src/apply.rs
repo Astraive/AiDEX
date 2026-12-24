@@ -412,8 +412,10 @@ impl Updater {
         op.journal.to = Some(to.clone());
         op.journal.created_version_dir = !plan.is_reuse();
         op.enter(JournalState::Switching, Checkpoint::JournalSwitching)?;
+        attempt.presence.require()?;
         steps::execute_commit(&staged.dir, &versions, &plan)?;
         op.checkpoint(Checkpoint::VersionCommitted)?;
+        attempt.presence.require()?;
 
         let mut pointer = self.load_pointer()?.unwrap_or_default();
         match (action, current) {

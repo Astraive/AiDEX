@@ -2,12 +2,12 @@
 
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
 
 use crate::{
-    BundleError, BundleManifest, InstallSource, MANIFEST_FILE_NAME, Meter,
+    BundleError, BundleManifest, InstallSource, IntegrityProblem, MANIFEST_FILE_NAME, Meter,
     fsutil::{copy_synced, set_executable},
     path::join_relative as join,
     verify::{parse_manifest, read_manifest_bytes},
@@ -64,6 +64,14 @@ fn copy_bundle(
     }
     for file in &manifest.files {
         let from = join(source, &file.path);
+        if fs::symlink_metadata(&from).is_err_and(|error| error.kind() == ErrorKind::NotFound) {
+            // The drive has room for it; it is the source that is not complete.
+            return Err(BundleError::integrity(
+                source,
+                file.path.as_str(),
+                IntegrityProblem::Missing,
+            ));
+        }
         let to = join(destination, &file.path);
         if let Some(parent) = to.parent() {
             create(parent)?;

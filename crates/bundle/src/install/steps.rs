@@ -12,7 +12,7 @@ use aidex_drive::DrivePaths;
 
 use super::{place, stage as staging};
 use crate::{
-    BundleError, BundleManifest, InstallSource, Meter, VerifiedBundle, VerifyScope,
+    BundleError, BundleManifest, InstallSource, Meter, Target, VerifiedBundle, VerifyScope,
     digest::sha256_hex,
     fsutil::sync_dir,
     path::version_dir_name,
@@ -55,6 +55,13 @@ pub fn place_launchers(
     manifest: &BundleManifest,
 ) -> Result<Vec<LauncherPlacement>, BundleError> {
     place::place_launchers(paths, bundle_dir, manifest)
+}
+
+/// Whether every drive-root launcher of `target` is there, whichever version wrote it.
+pub fn launchers_in_place(paths: &DrivePaths, target: Target) -> bool {
+    place::destinations(paths, target)
+        .iter()
+        .all(|path| crate::is_aidex_launcher(path).unwrap_or(false))
 }
 
 /// Where a verified bundle goes under `app/versions/`.
