@@ -570,11 +570,9 @@ impl Inventory {
             }
             for base in &places {
                 self.look()?;
-                let path = base.join(path);
-                // Programs of the computer are not the project's.
-                if Path::new(name).is_absolute() && !self.inside(&path) {
+                let Some(path) = self.place(base, name) else {
                     continue;
-                }
+                };
                 if import {
                     self.module(TrustKind::File, &path)?;
                 } else {
@@ -624,9 +622,8 @@ impl Inventory {
             let mut names = BTreeSet::new();
             settings::strings(&Value::String(program), &mut names);
             for name in names {
-                let path = self.root.join(&name);
-                if !Path::new(&name).is_absolute() || self.inside(&path) {
-                    self.look()?;
+                self.look()?;
+                if let Some(path) = self.place(&self.root, &name) {
                     self.module(TrustKind::File, &path)?;
                 }
             }
@@ -742,11 +739,15 @@ impl Inventory {
         }
         Ok(())
     }
-    fn inside(&self, path: &Path) -> bool {
-        plain(path).starts_with(&self.root)
-            || path
-                .canonicalize()
-                .is_ok_and(|path| Path::new(&argument(&path)).starts_with(&self.root))
+    /// Where `name` is, seen from `base`. A whole path only counts when it leads
+    /// into the project, since programs of the computer are not the project's.
+    fn place(&self, base: &Path, name: &str) -> Option<PathBuf> {
+        let path = base.join(name);
+        if !Path::new(name).is_absolute() || plain(&path).starts_with(&self.root) {
+            return Some(path);
+        }
+        let path = PathBuf::from(argument(&path.canonicalize().ok()?));
+        path.starts_with(&self.root).then_some(path)
     }
 }
 /// Whether the name of `path` ends in `ending`.
