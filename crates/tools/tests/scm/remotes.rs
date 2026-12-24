@@ -1,5 +1,14 @@
 //! `scm.fetch`, `scm.push_preview`, and `scm.push`, with a bare repository as remote.
 
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
 use super::*;
 
 struct Remote {
@@ -282,6 +291,87 @@ fn a_fetch_goes_only_where_the_user_was_told() {
     ]);
     assert_eq!(repo.refused("scm.fetch", input), "git_refused");
     assert_eq!(repo.fingerprint(), before);
+}
+
+/// A web server that gives every request `answer`, its address, and how many it had.
+fn web_server(answer: String) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {answer}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    });
+    (url, requests)
+}
+
+#[test]
+fn a_server_cannot_send_a_transfer_to_another_address() {
+    let Some(remote) = Remote::new() else { return };
+    let repo = &remote.repo;
+    remote.commit("one");
+    let (elsewhere, reached) = web_server("404 Not Found".into());
+    let (url, asked) = web_server(format!(
+        "301 Moved Permanently\r\nLocation: {elsewhere}/info/refs?service=git-upload-pack"
+    ));
+    repo.git(&["remote", "set-url", "origin", &url]);
+    let shown = repo.ok("scm.branches", json!({}))["remotes"][0]["fetch_url"].clone();
+    assert_eq!(
+        repo.refused("scm.fetch", json!({"remote": "origin", "url": shown})),
+        "unclear_destination"
+    );
+    let preview = repo.ok("scm.push_preview", json!({}));
+    assert_eq!(
+        repo.refused("scm.push", as_previewed(&preview)),
+        "unclear_destination"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_fetch_takes_no_pack_from_another_address() {
+    let Some(remote) = Remote::new() else { return };
+    let repo = &remote.repo;
+    // The remote offers a file as a pack to download from a server of its choice.
+    let source = tempfile::tempdir().unwrap();
+    git(source.path(), &["clone", "-q", remote.url(), "."]);
+    git(source.path(), &["config", "user.name", "Other"]);
+    git(
+        source.path(),
+        &["config", "user.email", "other@example.invalid"],
+    );
+    std::fs::write(source.path().join("large.txt"), "large\n").unwrap();
+    git(source.path(), &["add", "large.txt"]);
+    git(source.path(), &["commit", "-qm", "large"]);
+    git(source.path(), &["push", "-q"]);
+    let blob = git(source.path(), &["rev-parse", "HEAD:large.txt"]);
+    let (elsewhere, reached) = web_server("404 Not Found".into());
+    let offer = format!("{} {} {elsewhere}/large.pack", blob.trim(), "1".repeat(40));
+    git(
+        remote.dir.path(),
+        &["config", "uploadpack.blobPackfileUri", &offer],
+    );
+    git(
+        remote.dir.path(),
+        &["config", "uploadpack.allowSidebandAll", "true"],
+    );
+    repo.git(&["config", "fetch.uriProtocols", "http,https"]);
+    repo.git(&["config", "protocol.version", "2"]);
+    repo.ok(
+        "scm.fetch",
+        json!({"remote": "origin", "url": remote.url()}),
+    );
+    assert_eq!(repo.git(&["show", "origin/main:large.txt"]), "large\n");
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
 }
 
 #[test]
