@@ -467,18 +467,20 @@ fn stopping_a_real_omp_also_ends_the_command_it_runs() {
     omp.stop_a_running_command(&request);
 }
 /// A program a command starts with `&` ends with the turn and does not keep
-/// it open. On Linux so does one whose own starter has already ended.
+/// it open. On Linux so does one whose own starter has already ended, and one
+/// that also left its session and has the environment of the turn no more, as
+/// a service that detaches itself.
 #[cfg(unix)]
 #[test]
 #[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
 fn real_omp_leaves_no_program_running() {
     let started = format!("{BEATS} > /dev/null 2>&1 &");
-    let orphaned = format!(
-        "sh -c '(sleep 0.2; exec {}) > /dev/null 2>&1 &'",
-        BEATS.replace('\'', "\"")
-    );
-    let commands = [started, orphaned];
-    let count = if cfg!(target_os = "linux") { 2 } else { 1 };
+    let orphaned = |how: &str| {
+        let beats = BEATS.replace('\'', "\"");
+        format!("sh -c '(sleep 0.2; exec {how}{beats}) > /dev/null 2>&1 &'")
+    };
+    let commands = [started, orphaned(""), orphaned("setsid env -i ")];
+    let count = if cfg!(target_os = "linux") { 3 } else { 1 };
     for command in &commands[..count] {
         let server = serve(vec![
             ("bash", json!({"command":command,"i":"Serve"})),
