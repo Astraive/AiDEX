@@ -1,12 +1,12 @@
 "use client";
 
+import { cn } from "cn";
 import { useRef, type MouseEvent, type Ref } from "react";
+import { Badge } from "#components/ui/badge";
+import { Kbd } from "#components/ui/kbd";
 import { BrandIcon } from "../../icons/brands/BrandIcon";
 import { CheckIcon, ChevronRightIcon, StarFilledIcon, StarIcon } from "../../icons/interface";
-import { Badge, type BadgeTone } from "../../primitives/Badge";
-import { Kbd } from "../../primitives/Kbd";
 import { Tooltip } from "../../primitives/Tooltip";
-import { cx } from "../../utils/cx";
 import { useTextCut } from "../overlay/CommandMenu/useTextCut";
 import type { ModelPickerModel } from "./types";
 import {
@@ -18,14 +18,20 @@ import {
   type ModelRow,
   type PickerRow,
 } from "./view";
-import styles from "./ModelPickerList.module.css";
 
-const BADGE_TONE: Record<string, BadgeTone> = {
-  New: "accent",
-  Default: "neutral",
-  Custom: "neutral",
-  Unavailable: "warning",
-};
+const BADGE_COLOR: Record<string, string> = { New: "text-accent-text", Unavailable: "text-warning" };
+
+/** Marks the texts that `useTextCut` measures. */
+const NAME = "model-name";
+const DETAIL = "model-detail";
+
+const OPTION =
+  "flex min-h-(--aidex-control-xl) min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-md py-1 pr-1 pl-2 text-foreground select-none";
+/**
+ * Focus stays in the search field, so the row it acts on is tinted as under the pointer, and gets a ring while
+ * the keyboard moves it.
+ */
+const ACTIVE = "bg-muted in-data-[modality=keyboard]:ring-1 in-data-[modality=keyboard]:ring-ring/60 in-data-[modality=keyboard]:ring-inset";
 
 type ModelPickerListProps = {
   id: string;
@@ -93,7 +99,10 @@ export function ModelPickerList({
         role="listbox"
         aria-label="Models"
         data-modality={modality}
-        className={cx(styles.list, empty && styles.listEmpty)}
+        className={cn(
+          "flex min-h-0 flex-auto scroll-py-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto overscroll-contain px-1 pt-1 pb-2",
+          empty && "flex-none p-0",
+        )}
       >
         {rows.map((row) =>
           row.type === "legacy" ? (
@@ -122,7 +131,7 @@ export function ModelPickerList({
           ),
         )}
       </div>
-      {empty && emptyText ? <p className={styles.empty}>{emptyText}</p> : null}
+      {empty && emptyText ? <p className="px-3 py-4 text-center text-sm text-muted-foreground">{emptyText}</p> : null}
     </>
   );
 }
@@ -158,25 +167,15 @@ function ModelOption({
   const jump = jumpIndex >= 0 && jumpModifierLabel ? jumpLabel(jumpModifierLabel, jumpIndex) : null;
   const shortcut =
     jumpIndex >= 0 && jumpModifierLabel ? `${jumpModifierLabel === "⌘" ? "Meta" : "Control"}+${jumpIndex + 1}` : undefined;
-  const accessibleName = [
-    name,
-    ...badges,
-    detail,
-    favorite ? "favorite" : null,
-    disabled && model.disabledReason ? `not available: ${model.disabledReason}` : null,
-  ]
-    .filter(Boolean)
-    .join(", ");
   // Beside the row, on hover: why it is unavailable, or what the row does not show in full (the full
   // name, the description, a detail line it cuts off). Nothing when it would only repeat the row.
-  const nameCut = useTextCut(domId, [styles.name]);
-  const detailCut = useTextCut(domId, [styles.detail]);
+  const nameCut = useTextCut(domId, [NAME]);
+  const detailCut = useTextCut(domId, [DETAIL]);
   const tooltip = disabled
     ? (model.disabledReason ?? undefined)
     : [model.name, model.description, detailCut ? detail : null].filter(Boolean).join(" — ");
   const showTooltip =
     Boolean(tooltip) && (disabled || Boolean(model.description) || model.name !== name || nameCut || detailCut);
-  const favoriteLabel = favorite ? "Remove from favorites" : "Add to favorites";
 
   return (
     <Tooltip
@@ -184,7 +183,7 @@ function ModelOption({
       disabled={!showTooltip}
       side="right"
       sideOffset={8}
-      // The accessible name already holds the name, the detail and the reason.
+      // The row itself holds the name, the detail and the reason.
       describe={false}
     >
       <div
@@ -192,9 +191,8 @@ function ModelOption({
         role="option"
         aria-selected={selected}
         aria-disabled={disabled || undefined}
-        aria-label={accessibleName}
         aria-keyshortcuts={shortcut}
-        className={cx(styles.option, active && styles.active, selected && styles.selected, disabled && styles.disabled)}
+        className={cn(OPTION, selected && "bg-foreground/5", active && ACTIVE, active && selected && "bg-secondary", disabled && "cursor-not-allowed opacity-55")}
         onMouseDown={keepFocus}
         onMouseMove={(event) => {
           onHover(event, disabled ? null : row.id);
@@ -203,51 +201,56 @@ function ModelOption({
           if (!disabled) onSelect(model);
         }}
       >
-        <span className={styles.main}>
-          <span className={styles.nameLine}>
-            <span className={styles.name}>{name}</span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className={cn(NAME, "min-w-0 truncate text-(length:--aidex-text-label) leading-4 font-medium")}>{name}</span>
             {badges.map((badge) => (
-              <Badge key={badge} tone={BADGE_TONE[badge] ?? "neutral"} size="sm" className={styles.badge}>
+              <Badge key={badge} variant="outline" className={cn("h-4 px-1.5 text-(length:--aidex-text-2xs) text-muted-foreground", BADGE_COLOR[badge])}>
                 {badge}
               </Badge>
             ))}
           </span>
-          <span className={styles.detailLine}>
+          <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
             {provider ? (
               <BrandIcon
                 brand={provider.brand}
                 monogramLabel={provider.name}
                 size={12}
-                className={styles.detailIcon}
+                className="shrink-0"
                 aria-hidden
               />
             ) : null}
-            <span className={styles.detail}>{detail}</span>
+            <span className={cn(DETAIL, "min-w-0 truncate text-xs leading-4")}>{detail}</span>
           </span>
         </span>
-        <span className={styles.trailing}>
-          {selected ? <CheckIcon size={16} className={styles.check} /> : null}
+        <span className="inline-flex shrink-0 items-center gap-1">
+          {selected ? <CheckIcon className="size-4 text-accent-text" /> : null}
           {jump ? (
-            <Kbd aria-hidden="true" className={styles.jump}>
+            <Kbd aria-hidden="true" className="text-(length:--aidex-text-2xs)">
               {jump}
             </Kbd>
           ) : null}
-          <Tooltip content={favoriteLabel} disabled={disabled}>
-            <button
-              type="button"
-              className={cx(styles.star, favorite && styles.starred)}
-              aria-label={favoriteLabel}
-              // Only the active row's star is in the tab order: Tab from search reaches it, Shift+Tab returns.
-              tabIndex={active ? 0 : -1}
-              disabled={disabled}
+          {favorite ? <span className="sr-only">Favorite</span> : null}
+          {disabled && model.disabledReason ? <span className="sr-only">Not available: {model.disabledReason}</span> : null}
+          {/* For the pointer only: an option cannot hold a control. The keyboard has a button below the list. */}
+          <Tooltip content={favorite ? "Remove from favorites" : "Add to favorites"} describe={false} disabled={disabled}>
+            <span
+              aria-hidden="true"
+              data-slot="favorite"
+              className={cn(
+                "grid size-(--aidex-control-sm) place-items-center rounded-md text-muted-foreground [&_svg]:size-4",
+                !disabled && "hover:bg-foreground/10 hover:text-foreground",
+                // Filled as well as colored, so the state is not told by color alone.
+                favorite && "text-warning hover:text-warning",
+              )}
               onMouseDown={keepFocus}
               onClick={(event) => {
                 event.stopPropagation();
-                onToggleFavorite(model.key, favoritesView && favorite);
+                if (!disabled) onToggleFavorite(model.key, favoritesView && favorite);
               }}
             >
-              {favorite ? <StarFilledIcon size={16} /> : <StarIcon size={16} />}
-            </button>
+              {favorite ? <StarFilledIcon /> : <StarIcon />}
+            </span>
           </Tooltip>
         </span>
       </div>
@@ -274,19 +277,19 @@ function LegacyOption({
       id={domId}
       role="option"
       aria-selected={false}
-      aria-label={`Legacy models, ${count}, ${row.expanded ? "expanded" : "collapsed"}`}
-      className={cx(styles.option, styles.legacy, active && styles.active)}
+      className={cn(OPTION, active && ACTIVE)}
       onMouseDown={keepFocus}
       onMouseMove={(event) => {
         onHover(event, row.id);
       }}
       onClick={() => onToggle(row.providerId)}
     >
-      <span className={styles.main}>
-        <span className={styles.name}>Legacy models</span>
-        <span className={styles.detail}>{count}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-(length:--aidex-text-label) leading-4 font-medium">Legacy models</span>
+        <span className="text-xs leading-4 text-muted-foreground">{count}</span>
       </span>
-      <ChevronRightIcon size={16} className={cx(styles.chevron, row.expanded && styles.expanded)} />
+      <span className="sr-only">{row.expanded ? "Expanded" : "Collapsed"}</span>
+      <ChevronRightIcon className={cn("mr-1 size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none", row.expanded && "rotate-90")} />
     </div>
   );
 }
