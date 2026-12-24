@@ -30,4 +30,6 @@ Transport, error codes and the other domains are in [README.md](README.md).
 
 Broker errors carry `data.reason` (`emergency_stop` → -32021 `policy_denied`; `unknown_tool`, `approval_not_found`, `invocation_lost` → -32002; `approval_pending`, `already_resolved`, `already_consumed`, `intent_changed` → -32004 `conflict`; `approval_denied`, `approval_expired`, `approval_revoked`, `approval_cancelled`, `unauthorized` → -32003; `scope_not_offered`, `invalid_request` → -32001; workspace reasons as for `workspace.*`).
 
+The tools behind `scm.*` ([scm.md](scm.md)) run through the broker too, but only for those methods: `tool.list` leaves them out and `tool.invoke` refuses them.
+
 The daemon expires due approvals in the background, `session.cancel` also cancels the session's running calls and approvals, and daemon stop terminates managed processes.

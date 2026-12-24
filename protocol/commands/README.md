@@ -153,6 +153,7 @@ tables all fail. The test reads the first cell of the rows below a
 | [attachments.md](attachments.md) | `attachment.*` | Files sent with a message |
 | [artifacts.md](artifacts.md) | `artifact.*` | Files produced by runs |
 | [workspace.md](workspace.md) | `workspace.*` | Project folders, their files and git state |
+| [scm.md](scm.md) | `scm.*` | Source control: changes, commits, branches and remotes |
 | [context.md](context.md) | `context.*`, `memory.*`, `rules.*`, `native.memory.*` | Workspace index, context packs and memory |
 | [session.md](session.md) | `session.*` | Portable agent session records |
 | [tools.md](tools.md) | `tool.*`, `broker.approval.*`, `policy.*`, `emergency.*` | The execution broker, policy and emergency stop |
