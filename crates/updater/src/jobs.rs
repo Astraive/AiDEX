@@ -354,6 +354,11 @@ impl Job {
 
     fn end(&self, result: Result<Installed, UpdateError>) {
         let mut job = self.seen().clone();
+        // Another drive may be where this one was, and a crash writes nothing either.
+        let silent = matches!(
+            result,
+            Err(UpdateError::DriveRemoved | UpdateError::Interrupted(_))
+        );
         match result {
             Ok(report) => {
                 job.state = JobState::Completed;
@@ -369,7 +374,7 @@ impl Job {
             }
         }
         // First the receipt, so that whoever sees the end also finds it in the history.
-        if job.state != JobState::Interrupted {
+        if !silent {
             self.keep_receipt(&job);
         }
         *self.seen() = job;

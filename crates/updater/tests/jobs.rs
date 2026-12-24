@@ -778,6 +778,8 @@ fn unplug_at(
         "{context}"
     );
     left();
+    let last = faulty.status(&job.id).unwrap();
+    assert_eq!(last, job, "the program still knows how it ended");
     let gone = jobs(fixture).start(source.clone(), fixture.root());
     assert_eq!(gone.unwrap_err().code, JobErrorCode::DriveRemoved);
     plug_in();
