@@ -66,6 +66,8 @@ pub(crate) struct PlanArgs {
 #[derive(Clone, Debug)]
 pub(crate) struct ExtensionPlan {
     pub call_id: EntityId,
+    /// The call's id in the stored messages, which its events carry too.
+    pub stored_call_id: String,
     pub tool: ExtTool,
     pub input: Value,
     pub needs_approval: bool,
@@ -325,6 +327,7 @@ impl NativeEngine {
         );
         Ok(ExtensionPlan {
             call_id: EntityId::generate("call").map_err(|e| e.to_string())?,
+            stored_call_id: call.id.clone(),
             tool,
             input,
             needs_approval,
