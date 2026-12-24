@@ -5,7 +5,7 @@ or hunk, commits, branches, and remotes.
 
 Transport, error codes and the other domains are in [README.md](README.md).
 
-Every method also takes `workspace_id?` (an exact id; default: the selected
+Every method also takes `workspace_id?` (an id or name; default: the selected
 workspace).
 
 | Method | Params | Result |

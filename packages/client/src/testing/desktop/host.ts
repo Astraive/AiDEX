@@ -101,7 +101,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     ...remoteHandlers(),
     ...runtimeHandlers(state),
     ...runtimeSessionHandlers(),
-    ...scmHandlers(),
+    ...scmHandlers(state),
     ...settingsHandlers(state),
     ...skillsHandlers(state),
     ...spacesHandlers(),
