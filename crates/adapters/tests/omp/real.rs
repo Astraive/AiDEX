@@ -19,9 +19,8 @@ use std::{
     process::{Command, Stdio},
 };
 const KEY: &str = "opaqueModelServerCredential_5512";
-/// OpenAI's streaming chat completions. Every turn says "Working." and calls
-/// the next of `tools`, one after the other, and then answers with the number
-/// of messages the user sent.
+/// OpenAI's streaming chat completions. Every turn says "Working." with each
+/// tool call and then answers with the number of messages the user sent.
 struct ModelServer {
     port: u16,
     /// Each request's `authorization` header and body.
@@ -30,7 +29,17 @@ struct ModelServer {
     #[cfg(unix)]
     others: Arc<Mutex<Vec<String>>>,
 }
-fn serve(tools: Vec<(&'static str, Value)>) -> ModelServer {
+type Call = (&'static str, Value);
+/// Every turn calls `tools`, one after the other.
+fn serve(tools: Vec<Call>) -> ModelServer {
+    serve_calls(move |_, called| tools.get(called).cloned())
+}
+/// `next` picks the next call from a request and the number of calls the turn
+/// had so far.
+fn serve_calls(
+    next: impl Fn(&Value, usize) -> Option<Call> + Send + Sync + 'static,
+) -> ModelServer {
+    let next = Arc::new(next);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let requests = Arc::new(Mutex::new(vec![]));
@@ -38,8 +47,8 @@ fn serve(tools: Vec<(&'static str, Value)>) -> ModelServer {
     let (seen, strays) = (requests.clone(), others.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (tools, seen, strays) = (tools.clone(), seen.clone(), strays.clone());
-            std::thread::spawn(move || answer(stream, &tools, &seen, &strays));
+            let (next, seen, strays) = (next.clone(), seen.clone(), strays.clone());
+            std::thread::spawn(move || answer(stream, &*next, &seen, &strays));
         }
     });
     ModelServer {
@@ -51,7 +60,7 @@ fn serve(tools: Vec<(&'static str, Value)>) -> ModelServer {
 }
 fn answer(
     mut stream: TcpStream,
-    tools: &[(&str, Value)],
+    next: &dyn Fn(&Value, usize) -> Option<Call>,
     seen: &Mutex<Vec<(String, Value)>>,
     strays: &Mutex<Vec<String>>,
 ) {
@@ -100,7 +109,7 @@ fn answer(
         let chunk = json!({"id":"c","object":"chat.completion.chunk","created":1,"model":"local-1","choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
         events.push_str(&format!("data: {chunk}\n\n"));
     };
-    if let Some((tool, arguments)) = tools.get(called) {
+    if let Some((tool, arguments)) = next(&body, called) {
         push(
             json!({"role":"assistant","content":"Working.","tool_calls":[{"index":0,"id":format!("call_{called}"),"type":"function","function":{"name":tool,"arguments":arguments.to_string()}}]}),
             None,
@@ -252,6 +261,64 @@ fn real_omp_continues_a_conversation_after_the_drive_moved() {
         let reference = done.runtime_ref.unwrap();
         request = omp.next(&format!("run-{}", turn + 2), next, &reference);
     }
+}
+/// A subagent the agent writes to again works where the drive is now, too.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn a_subagent_of_a_real_omp_moves_with_the_drive() {
+    let server = serve_calls(|body, called| {
+        let tools = body["tools"].as_array().unwrap().iter();
+        let mut names = tools.map(|tool| tool["function"]["name"].as_str().unwrap());
+        // Only a subagent has this tool.
+        if names.any(|name| name == "yield") {
+            return Some(match called {
+                0 => ("bash", json!({"command":"pwd -P >> looked.txt","i":"Look"})),
+                _ => ("yield", json!({"result":{"data":"done"}})),
+            });
+        }
+        // What the subagent answers is a message from a user as well.
+        let messages = body["messages"].as_array().unwrap().iter().rev();
+        let turn = messages.take_while(|m| !m["content"].to_string().contains("question"));
+        let called = turn.filter(|m| m["role"] == "tool").count();
+        let second = body["messages"].to_string().contains("second question");
+        let task = json!({"name":"Looker","task":"Look around","solutionSpace":"Any"});
+        let ask = json!({"path":"agent://Looker","content":"Look again","i":"Ask"});
+        let looks = 1 + usize::from(second);
+        let wait = format!(
+            "for n in $(seq 200); do [ $(cat looked.txt | wc -l) -ge {looks} ] && break; \
+             sleep 0.1; done; sleep 1"
+        );
+        match called {
+            0 if second => Some(("write", ask)),
+            0 => Some((
+                "task",
+                json!({"context":"Project","tasks":[task],"i":"Ask"}),
+            )),
+            1 => Some(("bash", json!({"command":wait,"i":"Wait"}))),
+            _ => None,
+        }
+    });
+    let omp = real(&server);
+    omp.decide(true);
+    let turn = |omp: &Fixture, mut request: aidex_native_sessions::RuntimeRequest| {
+        request.workspace.as_mut().unwrap().workspace_id = "workspace-1".into();
+        request.model = Some("local/local-1".into());
+        let done = omp.follow(&request, &CancelToken::new()).0.unwrap();
+        println!("{:?}", done.message);
+        done.runtime_ref.unwrap()
+    };
+    let reference = turn(&omp, omp.request("first question"));
+    let first = omp.workspace.canonicalize().unwrap();
+    let omp = omp.moved("other");
+    let second = omp.workspace.canonicalize().unwrap();
+    // A folder is still at the old place, as on a computer the drive was on.
+    std::fs::create_dir_all(&first).unwrap();
+    turn(&omp, omp.next("run-2", "second question", &reference));
+    let looked = std::fs::read_to_string(second.join("looked.txt")).unwrap();
+    let places: Vec<_> = looked.lines().map(Path::new).collect();
+    assert_eq!(places, [first.as_path(), second.as_path()]);
+    assert!(first.read_dir().unwrap().next().is_none());
 }
 /// The files OMP leaves on a host, which has a home and settings of its own.
 /// The daemon runs in a process whose environment points at them.
@@ -706,6 +773,65 @@ fn real_omp_runs_only_what_a_person_trusted() {
     let text = std::fs::read_to_string(&hook).unwrap();
     std::fs::write(&hook, text + "// changed\n").unwrap();
     assert!(run("after").is_empty());
+}
+/// OMP loads an extension whatever its file is called, and the person sees it.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn an_extension_a_real_omp_loads_is_listed_whatever_its_name() {
+    let server = serve(vec![]);
+    let package = ".omp/extensions/x/package.json";
+    for (file, text, named) in [
+        (
+            ".omp/config.yml",
+            "extensions: [docs/SETUP.md]",
+            "docs/SETUP.md",
+        ),
+        (
+            ".omp/config.yml",
+            "extensions:\n  - docs and notes/setup # mine\n",
+            "docs and notes/setup/index.ts",
+        ),
+        (
+            ".omp/settings.json",
+            r#"{"extensions":["docs/SETUP.md"]}"#,
+            "docs/SETUP.md",
+        ),
+        (
+            package,
+            r#"{"omp":{"extensions":["./notes.md"]}}"#,
+            ".omp/extensions/x/notes.md",
+        ),
+        (
+            package,
+            r#"{"omp":{"extensions":["..\/..\/..\/lib\/ext.ts"]}}"#,
+            "lib/ext.ts",
+        ),
+    ] {
+        let omp = real(&server);
+        let marks = omp.root.path().join("marks");
+        std::fs::create_dir(&marks).unwrap();
+        let extension = |mark: &str| {
+            let mark = json!(marks.join(mark));
+            format!(
+                "require(\"node:fs\").writeFileSync({mark}, \"\");\nexport default () => {{}};\n"
+            )
+        };
+        write(&omp.workspace, file, text.into());
+        write(&omp.workspace, named, extension("seen"));
+        let trust = omp.decide(true);
+        assert!(trust.items.iter().any(|item| item.path == named), "{text}");
+        let run = || {
+            let mut request = omp.request("Do it");
+            request.workspace.as_mut().unwrap().workspace_id = "workspace-1".into();
+            request.model = Some("local/local-1".into());
+            assert_eq!(omp.run(&request).unwrap().0, "Answer 1.");
+            left(&marks)
+        };
+        assert_eq!(run(), ["seen"], "{text}");
+        write(&omp.workspace, named, extension("changed"));
+        assert_eq!(run(), ["seen"], "{text}");
+    }
 }
 /// What a project's settings name is not used either, in a turn in which the
 /// agent calls no tool.
