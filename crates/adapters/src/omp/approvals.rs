@@ -14,11 +14,14 @@ use std::path::{Component, Path};
 
 const APPROVE: &str = "Approve";
 const DENY: &str = "Deny";
-/// Folders with files that decide what runs later, for Git and for the coding
-/// tools OMP reads settings of. A person decides about edits there.
-const GUARDED: [&str; 11] = [
+/// Folders with files that decide what runs later, for Git, editors and coding
+/// agents. A person decides about edits there.
+const GUARDED: [&str; 16] = [
     ".git",
     ".github",
+    ".husky",
+    ".aidex",
+    ".agents",
     ".omp",
     ".pi",
     ".claude",
@@ -27,6 +30,8 @@ const GUARDED: [&str; 11] = [
     ".opencode",
     ".cursor",
     ".vscode",
+    ".idea",
+    ".devcontainer",
     ".windsurf",
 ];
 

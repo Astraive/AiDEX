@@ -144,7 +144,10 @@ impl Driver {
                 Some("@oh-my-pi/pi-coding-agent"),
             ),
         };
-        let mut limitations=vec!["External runtime owns its tools; AiDEX does not intercept every tool. Full access runs as the current user with a terminable process tree, without filesystem or network confinement.".into(),"CLI auth readiness requires a supported account/status response; binary presence alone is not authentication.".into(),"Only agent/full_access is currently selectable; vendor-specific confined modes require a verified enforcement probe.".into()];
+        let mut limitations=vec!["External runtime owns its tools; AiDEX does not intercept every tool. Full access runs as the current user with a terminable process tree, without filesystem or network confinement.".into(),"CLI auth readiness requires a supported account/status response; binary presence alone is not authentication.".into()];
+        if self != Self::Omp {
+            limitations.push("Only agent/full_access is currently selectable; vendor-specific confined modes require a verified enforcement probe.".into());
+        }
         if self == Self::Antigravity {
             limitations.push("Configure the official ACP executable and literal launcher argv for this platform. No invented Windows launcher or host-keychain portability is claimed.".into());
         }
