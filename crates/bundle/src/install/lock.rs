@@ -24,6 +24,8 @@ use crate::BundleError;
 const LOCK_FILE_NAME: &str = "install.lock";
 /// The record of who holds the lock, in the drive's `app/`.
 pub const LOCK_RECORD_FILE_NAME: &str = "update.lock";
+/// The lock a daemon holds for as long as it runs, in the drive's `.aidex/runtime/`.
+pub const DAEMON_LOCK_FILE_NAME: &str = "daemon.lock";
 
 /// The right to change what is installed on a drive; held until dropped.
 #[derive(Debug)]
@@ -70,6 +72,20 @@ impl Drop for InstallLock {
             let _ = fs2::FileExt::unlock(file);
         }
     }
+}
+
+/// Whether a daemon runs on the drive; also `true` if it is this process. A file system
+/// without locks never says so.
+pub fn daemon_is_running(paths: &DrivePaths) -> bool {
+    File::open(paths.runtime_state().join(DAEMON_LOCK_FILE_NAME)).is_ok_and(|file| {
+        match fs2::FileExt::try_lock_shared(&file) {
+            Ok(()) => {
+                let _ = fs2::FileExt::unlock(&file);
+                false
+            }
+            Err(error) => error.raw_os_error() == fs2::lock_contended_error().raw_os_error(),
+        }
+    })
 }
 
 fn take(
@@ -233,6 +249,20 @@ mod tests {
         drop(lock);
         let (_lock, left) = InstallLock::take_over(&paths, "recovery", false).unwrap();
         assert_eq!(left, None);
+    }
+
+    #[test]
+    fn a_daemon_runs_for_as_long_as_it_holds_its_lock() {
+        let (_root, paths) = drive();
+        assert!(!daemon_is_running(&paths), "there never was one");
+        let dir = paths.ensure_dir(&paths.runtime_state()).unwrap();
+        let file = File::create(dir.join(DAEMON_LOCK_FILE_NAME)).unwrap();
+        assert!(!daemon_is_running(&paths), "it crashed");
+        fs2::FileExt::try_lock_exclusive(&file).unwrap();
+        assert!(daemon_is_running(&paths));
+        assert!(daemon_is_running(&paths), "asking takes nothing away");
+        fs2::FileExt::unlock(&file).unwrap();
+        assert!(!daemon_is_running(&paths));
     }
 
     #[test]

@@ -10,13 +10,13 @@
 //! `create_new` endpoint as the only guard, checked before the stores as well.
 
 use crate::endpoint::{self, EndpointError};
+// Install jobs look at this lock too: they remove no old version while it is held.
+use aidex_updater::DAEMON_LOCK_FILE_NAME as LOCK_FILE;
 use std::{
     fs::{File, OpenOptions},
     io,
     path::Path,
 };
-
-const LOCK_FILE: &str = "daemon.lock";
 
 /// Held for as long as this process may touch the drive's stores.
 pub(super) struct DriveLock(File);

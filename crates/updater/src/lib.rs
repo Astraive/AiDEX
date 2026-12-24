@@ -38,6 +38,8 @@ mod source;
 mod status;
 mod version;
 
+/// File name of the daemon's lock inside `.aidex/runtime/`.
+pub use aidex_bundle::DAEMON_LOCK_FILE_NAME;
 /// File name of the record of the drive's lock inside `app/`.
 pub use aidex_bundle::LOCK_RECORD_FILE_NAME as LOCK_FILE_NAME;
 pub use apply::{ApplyReport, CheckReport};

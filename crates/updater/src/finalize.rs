@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use aidex_bundle::{
     BundleManifest, CurrentPointer, LauncherPlacement, MANIFEST_FILE_NAME, SIGNATURE_FILE_NAME,
-    layout::versions_dir, read_manifest, steps, write_atomic,
+    daemon_is_running, layout::versions_dir, read_manifest, steps, write_atomic,
 };
 
 use crate::{
@@ -82,14 +82,19 @@ impl Updater {
     }
 
     /// Delete this target's version directories that neither the pointer (any
-    /// target's current or previous entry) nor the running executable uses. Returns
-    /// the removed names.
+    /// target's current or previous entry) nor the running executable uses. Deletes none
+    /// while the daemon of another program runs on the drive: it may be running from one
+    /// of them, and starts the programs next to it. The next update removes them then.
+    /// Returns the removed names.
     pub(crate) fn prune(
         &self,
         pointer: &CurrentPointer,
         tag: &str,
         warnings: &mut Vec<String>,
     ) -> Vec<String> {
+        if !self.in_daemon && daemon_is_running(&self.paths) {
+            return Vec::new();
+        }
         let mut keep: BTreeSet<String> = BTreeSet::new();
         for entry in pointer.targets.values() {
             keep.insert(entry.dir.clone());

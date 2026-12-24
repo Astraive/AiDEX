@@ -119,6 +119,8 @@ pub struct Updater {
     pub(crate) target: Target,
     pub(crate) config: UpdaterConfig,
     pub(crate) events: Arc<dyn EventSink>,
+    /// It is part of the daemon that runs on the drive.
+    pub(crate) in_daemon: bool,
     gate: Mutex<()>,
 }
 
@@ -129,6 +131,7 @@ impl Updater {
             target,
             config,
             events: Arc::new(NullEventSink),
+            in_daemon: false,
             gate: Mutex::new(()),
         }
     }
@@ -143,6 +146,13 @@ impl Updater {
     /// update).
     pub fn with_events(mut self, events: Arc<dyn EventSink>) -> Self {
         self.events = events;
+        self
+    }
+
+    /// Say that this is the updater of the daemon that runs on the drive. Any other one
+    /// removes no old version while there is a daemon, because it may be running from it.
+    pub fn in_daemon(mut self) -> Self {
+        self.in_daemon = true;
         self
     }
 

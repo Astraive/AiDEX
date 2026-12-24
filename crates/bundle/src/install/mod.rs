@@ -35,7 +35,7 @@ use aidex_core::EntityId;
 use aidex_drive::{CURRENT_SCHEMA_VERSION, DrivePaths};
 use serde::Serialize;
 
-pub use lock::{InstallLock, LOCK_RECORD_FILE_NAME};
+pub use lock::{DAEMON_LOCK_FILE_NAME, InstallLock, LOCK_RECORD_FILE_NAME, daemon_is_running};
 pub use place::{LauncherPlacement, PlacementAction};
 
 use crate::{

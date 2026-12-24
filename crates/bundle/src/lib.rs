@@ -36,8 +36,9 @@ pub use entry::{LAUNCHER_MARKER, is_aidex_launcher, unix_entry_script};
 pub use error::{BundleError, BundleErrorKind, DocumentError, IntegrityProblem, SignatureError};
 pub use fsutil::{stale_temporaries, sync_dir, write_atomic, write_atomic_with};
 pub use install::{
-    InstallLock, InstallReport, InstallSource, InstallStep, LOCK_RECORD_FILE_NAME,
-    LauncherPlacement, PlacementAction, install_signed, steps,
+    DAEMON_LOCK_FILE_NAME, InstallLock, InstallReport, InstallSource, InstallStep,
+    LOCK_RECORD_FILE_NAME, LauncherPlacement, PlacementAction, daemon_is_running, install_signed,
+    steps,
 };
 pub use journal::{
     JOURNAL_FILE_NAME, JOURNAL_SCHEMA_VERSION, JournalOperation, JournalState, UPDATE_ID_PREFIX,
