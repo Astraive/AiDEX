@@ -18,7 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "#components/ui/dropdown-menu";
 import { Kbd } from "./Kbd";
-import { openerOf, returnFocusTo } from "./returnFocus";
+import { ignoreHeldKey, openerOf, returnFocusTo } from "./returnFocus";
 
 export type MenuProps = ComponentProps<typeof DropdownMenu>;
 
@@ -31,8 +31,16 @@ export type MenuProps = ComponentProps<typeof DropdownMenu>;
  * with `MenuItem`, `MenuGroup`, `MenuGroupLabel`, `MenuSeparator`, `MenuCheckboxItem`,
  * `MenuRadioGroup` / `MenuRadioItem` and `MenuSub` parts.
  */
-export function Menu(props: MenuProps) {
-  return <DropdownMenu {...props} />;
+export function Menu({ onOpenChange, ...props }: MenuProps) {
+  return (
+    <DropdownMenu
+      {...props}
+      onOpenChange={(next, details) => {
+        if (!next) ignoreHeldKey();
+        onOpenChange?.(next, details);
+      }}
+    />
+  );
 }
 
 export type MenuTriggerProps = ComponentProps<typeof DropdownMenuTrigger>;

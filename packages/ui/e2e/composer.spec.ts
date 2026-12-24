@@ -125,6 +125,18 @@ test.describe("menus", () => {
     await expect(field(page)).toHaveValue("read @src/list.ts first please");
   });
 
+  test("Enter held on a file does not send the message it went into", async ({ gallery: page }) => {
+    await field(page).focus();
+    await page.keyboard.type("read @li");
+    await expect(list(page, "Files").getByRole("option")).toHaveCount(2);
+    for (let repeat = 0; repeat < 4; repeat += 1) await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(field(page)).toHaveValue("read @src/limit.ts ");
+    await expect(status(page)).toHaveText("Sent: nothing. Command: none.");
+    await page.keyboard.press("Enter");
+    await expect(status(page)).toContainText("Sent: \"read @src/limit.ts");
+  });
+
   test("a dollar sign lists skills, also for a pick with the pointer", async ({ gallery: page }) => {
     await field(page).focus();
     await page.keyboard.type("use $");

@@ -463,6 +463,59 @@ test.describe("while the choice is saved, with every control off", () => {
   });
 });
 
+test.describe("a pick that opens another page, which takes focus", () => {
+  const page = (visits: number, presses: number) => `Page ${visits}, pressed ${presses}`;
+  const popups = (gallery: Page) => gallery.locator(':is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])[data-open]');
+  const press = (name: string, ...keys: string[]) => async (gallery: Page) => {
+    await button(gallery, name).press("Enter");
+    await expect(popups(gallery).first()).toBeVisible();
+    for (const key of keys) await gallery.keyboard.press(key);
+  };
+
+  /** Opens each popup and gets to what Enter then picks. */
+  const ways: Record<string, (gallery: Page) => Promise<void>> = {
+    "a dialog": press("Leave from a dialog"),
+    "an alert dialog": press("Leave from a question", "Tab"),
+    "a command palette": press("Leave from a palette"),
+    "a popover": press("Leave from a popover"),
+    "a popover in a dialog": async (gallery) => {
+      await press("Leave from both", "Enter")(gallery);
+      await expect(button(gallery, "Next page")).toBeFocused();
+    },
+    "a menu": press("Leave from a menu"),
+    "a select": async (gallery) => {
+      await gallery.getByRole("combobox", { name: "Leave from a list" }).press("Enter");
+      await expect(popups(gallery)).toBeVisible();
+      await gallery.keyboard.press("ArrowDown");
+    },
+  };
+
+  for (const [name, open] of Object.entries(ways)) {
+    for (const reducedMotion of ["reduce", "no-preference"] as const) {
+      const moving = reducedMotion === "reduce" ? "" : ", with animations";
+      test(`from ${name}, focus stays there and Enter held does nothing more${moving}`, async ({ gallery }) => {
+        await gallery.emulateMedia({ reducedMotion });
+        await open(gallery);
+        for (let repeat = 0; repeat < 4; repeat += 1) await gallery.keyboard.down("Enter");
+        await expect(popups(gallery)).toHaveCount(0);
+        await expect(button(gallery, page(1, 0))).toBeFocused();
+        await gallery.keyboard.down("Enter");
+        await gallery.keyboard.up("Enter");
+        await expect(button(gallery, page(1, 0))).toBeFocused();
+        await gallery.keyboard.press("Enter");
+        await expect(button(gallery, page(1, 1))).toBeFocused();
+      });
+    }
+  }
+
+  test("a dialog its owner closes while a popover inside has focus returns to its button", async ({ gallery }) => {
+    await ways["a popover in a dialog"]!(gallery);
+    await gallery.evaluate(() => void window.dispatchEvent(new Event("done")));
+    await expect(popups(gallery)).toHaveCount(0);
+    await expect(button(gallery, "Leave from both")).toBeFocused();
+  });
+});
+
 test("Enter held from a pick does not open the list again", async ({ gallery }) => {
   const list = gallery.locator(':is([role="dialog"], [role="listbox"])[data-open]');
   for (const control of [

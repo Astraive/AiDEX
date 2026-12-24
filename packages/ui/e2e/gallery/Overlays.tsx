@@ -381,6 +381,92 @@ function Saving() {
   );
 }
 
+const PAGES: readonly CommandMenuItem[] = [{ id: "page", title: "Next page" }];
+
+/** Picks that open another page, which takes focus as it shows, as the app's pages do with their title. */
+function Leaving() {
+  const [open, setOpen] = useState<"dialog" | "question" | "palette" | "popover" | "both" | null>(null);
+  const [visits, setVisits] = useState(0);
+  const [presses, setPresses] = useState(0);
+  const pageRef = useRef<HTMLButtonElement>(null);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const innerRef = useRef<HTMLButtonElement>(null);
+  const [inner, setInner] = useState(false);
+  const leave = () => {
+    setOpen(null);
+    setInner(false);
+    setVisits(visits + 1);
+  };
+  const next = <Button onClick={leave}>Next page</Button>;
+  useEffect(() => {
+    if (visits > 0) pageRef.current?.focus();
+  }, [visits]);
+  // The owner ends what is open by itself, e.g. once its work is done.
+  useEffect(() => {
+    const onDone = () => setOpen(null);
+    window.addEventListener("done", onDone);
+    return () => window.removeEventListener("done", onDone);
+  }, []);
+  return (
+    <Section title="Other pages">
+      <Stack direction="row" gap={3} align="center" wrap>
+        <Button onClick={() => setOpen("dialog")}>Leave from a dialog</Button>
+        <Button onClick={() => setOpen("question")}>Leave from a question</Button>
+        <Button onClick={() => setOpen("palette")}>Leave from a palette</Button>
+        <Button onClick={() => setOpen("both")}>Leave from both</Button>
+        <Button ref={anchorRef} aria-expanded={open === "popover"} onClick={() => setOpen(open === "popover" ? null : "popover")}>
+          Leave from a popover
+        </Button>
+        <Popover open={open === "popover"} onOpenChange={(shown) => setOpen(shown ? "popover" : null)} anchorRef={anchorRef} label="Pages">
+          {next}
+        </Popover>
+        <Menu>
+          <MenuTrigger render={<Button>Leave from a menu</Button>} />
+          <MenuPopup>
+            <MenuItem onClick={leave}>Next page</MenuItem>
+          </MenuPopup>
+        </Menu>
+        <Select label="Leave from a list" options={[{ value: "this", label: "This page" }, { value: "next", label: "Next page" }]} value="this" onValueChange={leave} />
+      </Stack>
+      <Dialog open={open === "dialog"} title="Leave this page" onClose={() => setOpen(null)}>
+        {next}
+      </Dialog>
+      <Dialog open={open === "both"} title="Leave from inside" onClose={() => setOpen(null)}>
+        <Stack direction="row">
+          <Button ref={innerRef} aria-expanded={inner} onClick={() => setInner(!inner)}>
+            Choose a page
+          </Button>
+        </Stack>
+        <Popover open={inner} onOpenChange={setInner} anchorRef={innerRef} label="Pages">
+          {next}
+        </Popover>
+      </Dialog>
+      <AlertDialog
+        open={open === "question"}
+        title="Leave this page?"
+        description="Nothing is lost."
+        confirmLabel="Next page"
+        onConfirm={leave}
+        onClose={() => setOpen(null)}
+      />
+      <CommandPalette
+        open={open === "palette"}
+        onClose={() => setOpen(null)}
+        label="Pages"
+        query=""
+        onQueryChange={() => {}}
+        sections={[{ id: "pages", items: PAGES }]}
+        onSelect={leave}
+      />
+      <Stack direction="row">
+        <Button ref={pageRef} onClick={() => setPresses(presses + 1)}>
+          {`Page ${visits}, pressed ${presses}`}
+        </Button>
+      </Stack>
+    </Section>
+  );
+}
+
 /** A popover whose button scrolls away under it. */
 function InScroller() {
   const [open, setOpen] = useState(false);
@@ -696,6 +782,7 @@ export function Overlays() {
         <Composing />
         <Notifying />
         <Saving />
+        <Leaving />
       </Grid>
     </ToastProvider>
   );

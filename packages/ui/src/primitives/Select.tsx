@@ -19,7 +19,7 @@ import {
 } from "#components/ui/select";
 import { createSelectChangeEvent } from "./changeEvent";
 import { FieldShell, useFieldIds } from "./FieldShell";
-import { returnFocusTo } from "./returnFocus";
+import { ignoreHeldKey, returnFocusTo } from "./returnFocus";
 
 export type SelectOption = { value: string; label: string; disabled?: boolean };
 
@@ -152,6 +152,9 @@ export function Select({
         autoComplete={autoComplete}
         required={required}
         disabled={disabled}
+        onOpenChange={(next) => {
+          if (!next) ignoreHeldKey();
+        }}
         onValueChange={(next) => {
           if (next === null) return;
           if (value === undefined) setOwnValue(next);

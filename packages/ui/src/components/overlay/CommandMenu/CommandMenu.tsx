@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Mous
 import { LoaderIcon } from "../../../icons/interface";
 import { Badge, type BadgeTone } from "../../../primitives/Badge";
 import { Popover, type PopoverPlacement } from "../../../primitives/Popover";
+import { ignoreHeldKey } from "../../../primitives/returnFocus";
 import { Tooltip } from "../../../primitives/Tooltip";
 import { cx } from "../../../utils/cx";
 import {
@@ -167,7 +168,11 @@ export function CommandMenu({
       if (action.type === "move") {
         setModality("keyboard");
         latest.current.onActiveChange(action.id);
-      } else if (action.type === "select") latest.current.onSelect(action.item);
+      } else if (action.type === "select") {
+        // Held on, Enter would send what it just put into the field.
+        ignoreHeldKey();
+        latest.current.onSelect(action.item);
+      }
     };
     // Close when focus leaves the field for somewhere else in the page (switching windows keeps it).
     let frame = 0;

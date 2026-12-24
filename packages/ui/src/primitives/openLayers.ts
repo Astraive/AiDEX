@@ -6,8 +6,10 @@
 /** Marks a layer that has no popup role of its own: a popover around a list, or the floating sidebar. */
 export const LAYER_ATTRIBUTE = "data-aidex-layer";
 
-/** UI SDK marks a popup `data-open` until it starts to close. */
-const POPUPS = `:is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [${LAYER_ATTRIBUTE}])[data-open]`;
+const POPUP = `:is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [${LAYER_ATTRIBUTE}])`;
+/** UI SDK marks a popup `data-open` until it starts to close, and `data-closed` from then on. */
+const POPUPS = `${POPUP}[data-open]`;
+export const CLOSING_POPUP = `${POPUP}[data-closed]`;
 const MODALS = '[aria-modal="true"][data-open]';
 
 /** Whether a dialog has the screen; shell shortcuts such as Mod+B stand down meanwhile. Needs a DOM. */

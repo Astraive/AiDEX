@@ -4,7 +4,7 @@ import { cn } from "cn";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Popover as BasePopover, PopoverContent } from "#components/ui/popover";
 import { inNotifications, LAYER_ATTRIBUTE } from "./openLayers";
-import { returnFocusTo } from "./returnFocus";
+import { useReturnFocus } from "./returnFocus";
 import { tabbableAfter, tabbablesIn } from "./tabbable";
 
 export type PopoverPlacement = "bottom-start" | "bottom-end" | "top-start" | "top-end";
@@ -13,7 +13,10 @@ export type PopoverProps = {
   open: boolean;
   /** Called with `false` on Escape, an outside pointer press, or focus leaving the popover. */
   onOpenChange: (open: boolean) => void;
-  /** Element the popover is positioned against; focus returns to it when the popover closes from inside, once it is enabled. */
+  /**
+   * Element the popover is positioned against. Focus returns to it when the popover closes from inside,
+   * once it is enabled, unless the page has moved focus elsewhere.
+   */
   anchorRef: RefObject<HTMLElement | null>;
   /** Preferred side and alignment; the popover flips vertically when it would overflow the viewport. */
   placement?: PopoverPlacement;
@@ -113,6 +116,7 @@ export function Popover({
   const anchorHidden = useAnchorHidden(open && mounted, anchorRef);
   const contentRef = useRef<HTMLDivElement>(null);
   useTabFromAnchor(open && mounted && autoFocus, anchorRef, contentRef);
+  const finalFocus = useReturnFocus(open && autoFocus, () => anchorRef.current);
   if (!mounted) return null;
 
   // Tab past either end leaves the popover as if it sat right after its anchor. UI SDK goes by what had
@@ -165,7 +169,7 @@ export function Popover({
         anchor={anchorRef.current}
         container={container ?? (autoFocus ? document.body : undefined)}
         initialFocus={autoFocus ? (initialFocusRef ? () => initialFocusRef.current : "auto") : "none"}
-        finalFocus={autoFocus ? () => returnFocusTo(anchorRef.current) : "none"}
+        finalFocus={autoFocus ? finalFocus : "none"}
         style={SIZES}
         className={cn(
           // On the screen before it is placed too, so content that scrolls itself into view, such as the
