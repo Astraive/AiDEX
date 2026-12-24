@@ -403,6 +403,8 @@ fn what_a_server_or_a_hook_names_counts() {
     ] {
         counts(&omp, &[(".mcp.json", &servers(server))], named);
     }
+    let whole = servers(json!({"command":omp.workspace.join("tools/run-1.2")}));
+    counts(&omp, &[(".mcp.json", &whole)], "tools/run-1.2");
     for (args, folder) in [("server", "server/"), (".", "")] {
         let servers = servers(json!({"command":"node","args":[args]}));
         let package = format!("{folder}package.json");

@@ -564,7 +564,9 @@ impl Inventory {
                 Some(ending) => PROGRAMS.contains(&ending.to_ascii_lowercase().as_str()),
                 None => slash,
             } || (kind == TrustKind::Server && path.ends_with(MANIFEST));
-            let import = name.starts_with("./") || name.starts_with("../");
+            let import = name.starts_with("./")
+                || name.starts_with("../")
+                || kind == TrustKind::Server && path.is_absolute();
             if !program && !import {
                 continue;
             }
