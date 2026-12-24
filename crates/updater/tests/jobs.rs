@@ -630,6 +630,74 @@ fn every_block_is_reported_and_a_cancel_stops_at_the_next_one() {
     assert_eq!(fixture.active_version().as_deref(), Some("0.1.0"));
 }
 
+/// Nothing is copied while the version that is there is compared with the package.
+#[test]
+fn comparing_the_installed_version_can_be_stopped_and_writes_nothing() {
+    let fixture = Fixture::new();
+    let spec = Spec::new("0.1.0").payload(700 * 1024);
+    let package = UpdateSource::LocalFile(fixture.package("v1", &spec));
+    follow(&fixture.updater(), &package, &mut |_, _, _| {}).unwrap();
+    let before = (fixture.pointer_bytes(), fixture.version_dirs());
+
+    let mut reports = 0;
+    follow(&fixture.updater(), &package, &mut |_, progress, _| {
+        assert_eq!(progress.phase, Phase::Check);
+        reports += 1;
+    })
+    .unwrap();
+    assert!(reports > 4, "{reports}");
+    for stop in 0..reports {
+        let error = follow(&fixture.updater(), &package, &mut |report, _, cancel| {
+            assert!(report <= stop, "nothing is done after the cancel");
+            if report == stop {
+                assert!(cancel.cancel());
+            }
+        })
+        .unwrap_err();
+        assert!(matches!(error, UpdateError::Cancelled), "{stop}: {error}");
+    }
+
+    // Without its manifest, the folder is what an unplugged drive leaves.
+    let manifest = fixture.root().join(aidex_drive::MANIFEST_FILE_NAME);
+    let content = fs::read(&manifest).unwrap();
+    let mut unplugged = Default::default();
+    let error = follow(&fixture.updater(), &package, &mut |report, _, _| {
+        if report == 3 {
+            fs::remove_file(&manifest).unwrap();
+            unplugged = fixture.tree();
+        }
+    })
+    .unwrap_err();
+    assert!(matches!(error, UpdateError::DriveRemoved), "{error}");
+    assert_eq!(fixture.tree(), unplugged);
+    fs::write(&manifest, content).unwrap();
+    assert_eq!((fixture.pointer_bytes(), fixture.version_dirs()), before);
+}
+
+#[test]
+fn a_package_that_is_exchanged_after_it_was_accepted_is_refused() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let before = installed(&fixture);
+    let accepted = fixture.bundle_dir("accepted", &Spec::new("0.2.0"), true);
+    let other = fixture.bundle_dir("other", &Spec::new("0.3.0"), true);
+    let faulty = {
+        let accepted = accepted.clone();
+        jobs(&fixture).with_faults(move |reached| {
+            if reached == Checkpoint::JournalStaging {
+                fs::remove_dir_all(&accepted).unwrap();
+                fs::rename(&other, &accepted).unwrap();
+            }
+            Ok(())
+        })
+    };
+    let source = UpdateSource::Directory(accepted);
+    let job = run(&faulty, &source, fixture.root());
+    assert_eq!(failure(&job), (JobErrorCode::Damaged, "tampered"));
+    assert_eq!(installed(&fixture), before);
+    assert_eq!(fixture.active_version().as_deref(), Some("0.1.0"));
+}
+
 #[test]
 fn one_job_runs_on_a_drive_and_another_drive_is_not_affected() {
     let fixture = Fixture::new();

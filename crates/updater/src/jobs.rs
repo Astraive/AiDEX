@@ -149,6 +149,9 @@ impl From<&UpdateError> for JobError {
             UpdateError::RecoveryUntrusted { .. } => {
                 "An earlier installation on this drive did not finish, and this version of AiDEX does not know its signer. Run the setup that started it again."
             }
+            UpdateError::NotNewer { .. } => {
+                "Another build of this version is installed already. It is not damaged, so nothing was replaced."
+            }
             UpdateError::LauncherMissing => {
                 "The new version is installed, but its launcher could not be written. Try again."
             }

@@ -329,6 +329,15 @@ fn the_head_of_an_archive_is_what_it_holds_and_nothing_is_written() {
             ..limits
         };
         assert!(read_head(&archive, &few).is_err(), "{target}");
+        // What a `.tar.gz` holds is only known by unpacking it.
+        if !target.is_windows() {
+            let small = ExtractLimits {
+                max_total_bytes: 64,
+                ..limits
+            };
+            let error = read_head(&archive, &small).unwrap_err();
+            assert!(matches!(error, BundleError::ArchiveLimit(_)), "{error}");
+        }
     }
 }
 

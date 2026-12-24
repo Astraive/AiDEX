@@ -287,12 +287,24 @@ fn hostile_and_oversized_archives_are_refused() {
     let installed = Installed::new();
     let folder = installed.fixture.out.path().join("hostile");
     fs::create_dir_all(&folder).unwrap();
-    for (name, entries) in [
-        ("traversal", vec![("root/../../evil.txt", &b"x"[..])]),
-        ("absolute", vec![("/etc/evil", &b"x"[..])]),
-        ("outside", vec![("evil.txt", &b"x"[..])]),
+    // Signed like any other package, with one more entry that nobody signed.
+    let (dir, _) = installed.source("signed");
+    let manifest = fs::read(dir.join(MANIFEST_FILE_NAME)).unwrap();
+    let signature = fs::read(dir.join(SIGNATURE_FILE_NAME)).unwrap();
+    let in_root = |file: &str| format!("root/{file}");
+    let (manifest_entry, signature_entry) =
+        (in_root(MANIFEST_FILE_NAME), in_root(SIGNATURE_FILE_NAME));
+    for (name, hostile) in [
+        ("traversal", "root/../../evil.txt"),
+        ("absolute", "/etc/evil"),
+        ("outside", "evil.txt"),
     ] {
         let package = folder.join(format!("{name}.zip"));
+        let entries = [
+            (&*manifest_entry, &*manifest),
+            (&*signature_entry, &*signature),
+            (hostile, &b"x"[..]),
+        ];
         zip_entries(&package, &entries);
         let error = installed.refuse(package, ApplyOptions::default());
         assert!(

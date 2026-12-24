@@ -30,8 +30,8 @@ Idle ─▶ Staging ─▶ Verified ─▶ SelfTest ─▶ Switching ─▶ Comm
 
 | State (journal) | What happens | Crash recovery |
 | --- | --- | --- |
-| `staging` | the drive's install lock taken and the free space checked before this state is recorded; the package is checked (size, `SHA256SUMS` when present) and extracted with bounded, link-refusing extraction into `app/staging/<upd_id>/`. | roll back: remove staging |
-| `verified` | `bundle.json` parsed; target, drive schema, host extraction checked; **signature** verified (trusted, unrevoked, in-window key) before any hashing; every file hashed, nothing unlisted; version rules applied; launcher destinations preflighted. | roll back |
+| `staging` | recorded once the install lock is taken, the package accepted (size, `SHA256SUMS` when present, target, drive schema, host extraction, **signature** of its `bundle.json`: trusted, unrevoked, in-window key), the version rules applied, and the free space checked. The package is extracted with bounded, link-refusing extraction into `app/staging/<upd_id>/`. | roll back: remove staging |
+| `verified` | the copy has the same `bundle.json`; everything about it is checked again, the signature before any hashing; every file hashed, nothing unlisted; launcher destinations preflighted. | roll back |
 | `self_test` | staged `aidex --version`, `aidexd --version`, `aidex doctor --json` with `AIDEX_DRIVE_ROOT`, a deadline, and bounded output. | roll back |
 | `switching` | the version directory is chosen and recorded, the staged bundle is renamed into `app/versions/` (same volume), and `app/current.json` is replaced (temporary file, fsync, rename; the old entry becomes `previous`). | pointer selects the new bundle **and** it verifies → roll forward; it is signed by the recorded key, which this build does not know → leave everything as it is (`recovery_untrusted`); otherwise roll back to `before` and remove the directory this update created |
 | `committed` | drive-root launchers placed from the new bundle, `bundle.json`/`bundle.sig`/SBOM copied to `manifests/<version dir>/`, staging removed, then versions other than current and previous (`KEEP_VERSIONS = 2`) of this target pruned. These steps never undo the switch; failures are warnings. | nothing to undo; leftovers removed |
@@ -43,6 +43,8 @@ The journal `app/update-journal.json` (format in `aidex_bundle::UpdateJournal`) 
 ## Version rules
 
 SemVer 2.0 precedence (build metadata ignored). Newer → `upgrade`. Same version and same `bundle.json` while the active bundle verifies → `up_to_date` (no-op); same version while the active bundle is damaged (including a missing, corrupt, or no longer trusted `bundle.sig`) → `repair` (committed under a new directory name; `previous` kept); a different build of an intact active version → `not_newer`. Older → `downgrade`, unless `allow_downgrade` and the package is exactly the recorded previous bundle (version and `bundle.json` digest), which makes it a rollback delivered as a package. Non-SemVer versions are refused (`invalid_version`).
+
+An update applies these rules before it copies anything. A version that is there and whole is only read, so it needs no free space; its progress is all in the `check` phase.
 
 ## Install jobs
 

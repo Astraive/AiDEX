@@ -87,10 +87,26 @@ pub(super) fn visit_files(
 ) -> Result<(), BundleError> {
     let file = File::open(archive)
         .map_err(|e| BundleError::io(format!("cannot open `{}`", archive.display()), e))?;
-    let corrupt = |e: std::io::Error| BundleError::Archive(format!("corrupt entry: {e}"));
     // Skipping a file unpacks it as well, so an archive without an end must have one here.
     let unpacked = GzDecoder::new(BufReader::new(file)).take(limits.max_total_bytes);
     let mut tar = Archive::new(unpacked);
+    let result = visit_entries(&mut tar, limits, visit);
+    if result.is_err() && tar.into_inner().limit() == 0 {
+        // It is not damaged; the rest of it was not read.
+        return Err(BundleError::ArchiveLimit(format!(
+            "it unpacks to more than {} bytes",
+            limits.max_total_bytes
+        )));
+    }
+    result
+}
+
+fn visit_entries<R: Read>(
+    tar: &mut Archive<R>,
+    limits: &ExtractLimits,
+    visit: Visitor<'_>,
+) -> Result<(), BundleError> {
+    let corrupt = |e: std::io::Error| BundleError::Archive(format!("corrupt entry: {e}"));
     for (index, entry) in tar.entries().map_err(corrupt)?.enumerate() {
         if index >= limits.max_entries {
             return Err(too_many_entries(limits));

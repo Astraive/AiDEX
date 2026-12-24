@@ -4,16 +4,17 @@
 use std::path::PathBuf;
 
 use aidex_bundle::{
-    InstallSource, SignaturePolicy, Target, TargetPointer, archive::read_head, required_free_bytes,
-    sha256_hex, verify_signature_bytes,
+    BundleManifest, InstallSource, IntegrityProblem, SignaturePolicy, SignatureState, Target,
+    TargetPointer, archive::read_head, required_free_bytes, sha256_hex, verify_signature_bytes,
 };
 use aidex_drive::DrivePaths;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApplyOptions, CandidateInfo, UpdateAction, UpdateError, UpdateSource, UpdaterConfig,
+    ApplyOptions, CandidateInfo, UpdateAction, UpdateError, UpdateLimits, UpdateSource,
+    UpdaterConfig,
     service::{usable_manifest, verify_manifest},
-    source,
+    source::{self, Package},
     version::decide,
 };
 
@@ -50,23 +51,8 @@ impl UpdaterConfig {
         }
         let policy = SignaturePolicy::require(trust);
         let package = source::locate(source, target, &self.limits)?;
-        let refused = |error| UpdateError::from_package(error, &[]);
-        let (manifest, manifest_sha256, signature) = match &package.install {
-            InstallSource::Directory(dir) => verify_manifest(dir, target, &policy, None)?,
-            InstallSource::Archive(archive) => {
-                let head = read_head(archive, &self.limits.extract).map_err(refused)?;
-                let manifest = usable_manifest(archive, &head.manifest, target)?;
-                let signature = verify_signature_bytes(
-                    archive,
-                    head.signature.as_deref(),
-                    &head.manifest,
-                    &manifest.created_at,
-                    &policy,
-                )
-                .map_err(refused)?;
-                (manifest, sha256_hex(&head.manifest), signature)
-            }
-        };
+        let (manifest, manifest_sha256, signature) =
+            package.signed_manifest(target, &policy, &self.limits)?;
         Ok(PackageInfo {
             files: manifest.files.len(),
             installed_bytes: manifest.total_bytes(),
@@ -84,6 +70,43 @@ impl UpdaterConfig {
             return Err(UpdateError::NoTrustedKey);
         }
         Ok(())
+    }
+}
+
+impl Package {
+    /// The manifest of the package, its digest, and how its signature was accepted. Refuses
+    /// a package that is for another computer or drive. Its files are not looked at.
+    pub(crate) fn signed_manifest(
+        &self,
+        target: Target,
+        policy: &SignaturePolicy,
+        limits: &UpdateLimits,
+    ) -> Result<(BundleManifest, String, SignatureState), UpdateError> {
+        let archive = match &self.install {
+            InstallSource::Directory(dir) => {
+                return verify_manifest(dir, target, policy, None).map_err(|error| match error {
+                    // The folder, or its manifest, was there when it was located.
+                    UpdateError::Tampered {
+                        problem: IntegrityProblem::Missing,
+                        ..
+                    } => UpdateError::SourceNotFound { path: dir.clone() },
+                    other => other,
+                });
+            }
+            InstallSource::Archive(archive) => archive,
+        };
+        let refused = |error| UpdateError::from_package(error, &[]);
+        let head = read_head(archive, &limits.extract).map_err(refused)?;
+        let manifest = usable_manifest(archive, &head.manifest, target)?;
+        let signature = verify_signature_bytes(
+            archive,
+            head.signature.as_deref(),
+            &head.manifest,
+            &manifest.created_at,
+            policy,
+        )
+        .map_err(refused)?;
+        Ok((manifest, sha256_hex(&head.manifest), signature))
     }
 }
 
