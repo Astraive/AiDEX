@@ -14,7 +14,7 @@ mod settings;
 mod trust;
 pub(crate) use arguments::check as check_arguments;
 pub(crate) use home::{Home, Opening, Session};
-pub(crate) use launch::launch;
+pub(crate) use launch::{launch, script_cells};
 pub(crate) use protocol::{Rpc, dismissal, outside_workspace};
 pub use resolve::ExecutableSource;
 pub(crate) use resolve::resolve;

@@ -312,6 +312,16 @@ fn a_process_goes_on_only_with_what_it_was_started_with() {
     let args = omp.launched()["args"].to_string();
     assert!(args.contains("always-ask"), "{args}");
     assert_eq!(omp.manager.resting_sessions(), 1);
+
+    // The project has settings for Bun by now, which JavaScript cells use.
+    assert_eq!(omp.launched()["settings"]["eval"], Value::Null);
+    std::fs::write(omp.workspace.join("bunfig.toml"), "").unwrap();
+    let process = omp.process();
+    let mut next = omp.next("run-3", "again", &reference(&second));
+    next.permission_mode = PermissionMode::Supervised;
+    omp.live(&next).0.unwrap();
+    assert_ne!(omp.process(), process);
+    assert_eq!(omp.launched()["settings"]["eval"], json!({"js": false}));
 }
 #[test]
 fn messages_reach_a_running_turn_in_their_order() {

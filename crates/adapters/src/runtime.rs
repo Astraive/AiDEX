@@ -199,6 +199,7 @@ struct Scope {
     workspace: PathBuf,
     permission: PermissionMode,
     trusted: bool,
+    script_cells: bool,
 }
 /// A started process with everything that belongs to it.
 pub(crate) struct Live {
@@ -851,6 +852,7 @@ impl ExternalRuntime {
             workspace: cwd.clone(),
             permission: r.permission_mode,
             trusted: false,
+            script_cells: false,
         };
         if self.config.driver == Driver::Omp {
             let opening = match &evidence.snapshot_digest {
@@ -871,6 +873,7 @@ impl ExternalRuntime {
             // A list of models needs nothing a project brings.
             let trusted = begin && omp::trusted(&self.state, self.config.driver, workspace, &cwd)?;
             scope.trusted = trusted;
+            scope.script_cells = omp::script_cells(&cwd, trusted);
             omp = Some(omp::launch(
                 home,
                 profile.path(),
@@ -1245,7 +1248,10 @@ impl ExternalRuntime {
                 &workspace.workspace_id,
                 &root,
             );
-            trust.is_ok_and(|trusted| trusted == live.scope.trusted)
+            trust.is_ok_and(|trusted| {
+                trusted == live.scope.trusted
+                    && omp::script_cells(&root, trusted) == live.scope.script_cells
+            })
         };
         // OMP's own choice of a model cannot be selected again.
         let model = r.model.is_some() || live.protocol.omp.model.is_none();

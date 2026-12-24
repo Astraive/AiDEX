@@ -109,6 +109,9 @@ pub(crate) fn launch(
         // A depth of 0 means no subagents.
         overlay["task"] = json!({"maxRecursionDepth": 0});
     }
+    if !script_cells(workspace, trusted) {
+        overlay["eval"] = json!({"js": false});
+    }
     let asks = permission != PermissionMode::FullAccess;
     if asks {
         // Rules in OMP's own settings, which a trusted project can bring too,
@@ -153,6 +156,12 @@ pub(crate) fn launch(
         cwd,
         session,
     })
+}
+/// Whether the agent has JavaScript cells. They run in Bun with the settings
+/// the project has for it, which are the project's own as long as nobody
+/// trusts the workspace.
+pub(crate) fn script_cells(workspace: &Path, trusted: bool) -> bool {
+    trusted || std::fs::symlink_metadata(workspace.join("bunfig.toml")).is_err()
 }
 /// The variables that keep OMP's lasting files on the drive and the others in
 /// `temporary`. The sandbox sets the home and the folder for temporary files.
