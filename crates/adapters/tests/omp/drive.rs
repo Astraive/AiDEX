@@ -34,6 +34,16 @@ pub fn holding(folder: &Path, text: &str) -> Vec<PathBuf> {
     });
     found
 }
+/// One way to write `path`, also when it is gone: a host can have its temporary
+/// folder behind a link, and Windows two ways to name a drive.
+fn real(path: &Path) -> PathBuf {
+    let mut folders = path.ancestors();
+    let found = folders.find_map(|folder| {
+        let rest = path.strip_prefix(folder).unwrap();
+        folder.canonicalize().ok().map(|folder| folder.join(rest))
+    });
+    found.unwrap()
+}
 impl Fixture {
     /// Run a turn; also returns every reference it reported.
     pub fn follow(
@@ -109,21 +119,21 @@ fn what_lasts_is_on_the_drive_and_the_rest_goes_with_the_process() {
     let omp = peer("normal");
     omp.turn().unwrap();
     let launch = omp.launched();
-    let place = |name: &str| PathBuf::from(launch["env"][name].as_str().unwrap());
-    let runtimes = omp.runtimes().canonicalize().unwrap();
+    let place = |name: &str| real(Path::new(launch["env"][name].as_str().unwrap()));
+    let runtimes = real(&omp.runtimes());
     for name in ["HOME", "PI_NATIVES_DIR", "XDG_CONFIG_HOME"] {
         assert!(place(name).starts_with(&runtimes), "{name}");
     }
     assert!(place("HOME").is_dir());
     // One private folder of the host held the rest, and it is gone.
     let temporary = place("XDG_STATE_HOME").parent().unwrap().to_owned();
-    assert!(!temporary.starts_with(omp.root.path().canonicalize().unwrap()));
+    assert!(!temporary.starts_with(real(omp.root.path())));
     assert!(!temporary.exists());
     for name in ["TMPDIR", "TMP", "TEMP"] {
         assert_eq!(place(name).parent(), Some(&*temporary), "{name}");
     }
     assert_eq!(
-        PathBuf::from(launch["start"].as_str().unwrap()).parent(),
+        real(Path::new(launch["start"].as_str().unwrap())).parent(),
         Some(&*temporary)
     );
     for (name, value) in [("PI_AUTO_QA", "0"), ("OMP_SKIP_SETUP", "1")] {
