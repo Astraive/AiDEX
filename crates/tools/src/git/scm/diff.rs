@@ -432,13 +432,24 @@ enum Listed {
 
 fn list(call: &Call<'_>, input: ListInput) -> Result<FileList, ToolError> {
     let range = range(call, &input.target)?;
-    let mut args = diff_args(
-        &["--raw", "--numstat", "-z"],
-        input.ignore_whitespace,
-        &range,
-    );
-    args.push("--".to_owned());
-    let output = call.read(args)?;
+    let read = |output: &[&str], ignore_whitespace| {
+        let mut args = diff_args(output, ignore_whitespace, &range);
+        args.push("--".to_owned());
+        call.read(args)
+    };
+    let output = if input.ignore_whitespace {
+        // Newer versions of git leave a file out of both when only its spaces changed. It
+        // is a changed file all the same, so only the lines are counted without them.
+        let mut files = read(&["--raw", "-z"], false)?;
+        if !files.truncated {
+            let counts = read(&["--numstat", "-z"], true)?;
+            files.bytes.extend(counts.bytes);
+            files.truncated = counts.truncated;
+        }
+        files
+    } else {
+        read(&["--raw", "--numstat", "-z"], false)?
+    };
     let mut truncated = output.truncated;
     let mut hash = Sha256::new();
     hash.update(&output.bytes);
