@@ -5,7 +5,7 @@ use std::fmt;
 use aidex_core::{EntityId, ServiceErrorCode};
 use aidex_events::RiskLevel;
 use aidex_policy::SandboxLevel;
-use aidex_tools::{PermitIssuer, ToolId, ToolOutput};
+use aidex_tools::{CancelToken, PermitIssuer, ToolId, ToolOutput};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -29,6 +29,9 @@ pub struct ToolInvocation {
     pub origin: Origin,
     /// Caller-assigned call id (the harness's tool-call id); generated when `None`.
     pub call_id: Option<EntityId>,
+    /// Ends the call at any time, also before it runs; the broker makes its own token
+    /// when `None`.
+    pub cancel: Option<CancelToken>,
 }
 
 impl ToolInvocation {
@@ -47,6 +50,7 @@ impl ToolInvocation {
             input,
             origin,
             call_id: None,
+            cancel: None,
         }
     }
 
@@ -57,6 +61,11 @@ impl ToolInvocation {
 
     pub fn with_call_id(mut self, call_id: EntityId) -> Self {
         self.call_id = Some(call_id);
+        self
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
         self
     }
 }

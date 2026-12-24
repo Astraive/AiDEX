@@ -374,10 +374,10 @@ fn references_credentials(lower: &str) -> bool {
 pub(super) fn url_target(word: &str) -> Option<(String, u16)> {
     let lower = word.to_ascii_lowercase();
     let index = lower.find("://")?;
-    let scheme_start = lower[..index]
-        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
-        .map_or(0, |position| position + 1);
-    let scheme = &lower[scheme_start..index];
+    let scheme = lower[..index]
+        .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
+        .next()
+        .unwrap_or_default();
     let rest = &lower[index + 3..];
     let end = rest
         .find(['/', '?', '#', '\'', '"', ')', ' ', '\\', ';'])

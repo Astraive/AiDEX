@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fmt,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Mutex, MutexGuard, PoisonError},
     time::Instant,
 };
@@ -186,10 +187,11 @@ impl ToolRegistry {
             .iter()
             .map(|path| LockKey::new(&root, path))
             .collect();
-        let result = self
-            .locks
-            .acquire(keys, &ctx.cancel)
-            .and_then(|_guard| tool.execute(ctx, plan, &permit));
+        let result = self.locks.acquire(keys, &ctx.cancel).and_then(|_guard| {
+            // A tool that panics fails its own call, which is recorded and ends.
+            catch_unwind(AssertUnwindSafe(|| tool.execute(ctx, plan, &permit)))
+                .unwrap_or(Err(ToolError::Crashed))
+        });
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match result {
             Ok(mut output) => {

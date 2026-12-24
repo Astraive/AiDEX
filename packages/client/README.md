@@ -31,7 +31,7 @@ The DTO files are hand-written mirrors of Rust serde output; each names its cano
 
 ## Adding a daemon method
 
-Methods are typed per domain in `src/methods/<domain>.ts`, and `RpcMethods` is the intersection of those files. Add the params/result types under `src/dto/` and an entry to the domain's file; desktop screens then call it with `useRpc`. No Tauri change is needed. Prefer a typed entry over `callUntyped`, and add a recorded fixture for a result the desktop depends on. Domains with an empty file (`scm`, `terminal`, ...) have no daemon method yet.
+Methods are typed per domain in `src/methods/<domain>.ts`, and `RpcMethods` is the intersection of those files. Add the params/result types under `src/dto/` and an entry to the domain's file; desktop screens then call it with `useRpc`. No Tauri change is needed. Prefer a typed entry over `callUntyped`, and add a recorded fixture for a result the desktop depends on. Domains with an empty file (`terminal`, `themes`, ...) have no daemon method yet.
 
 A new Tauri command gets an entry in `src/methods/desktop.ts` or `src/methods/installer.ts` and a wrapper in `src/desktop.ts` or `src/installer.ts`.
 
