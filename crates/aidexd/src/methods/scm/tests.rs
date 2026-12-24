@@ -260,10 +260,19 @@ fn going_offline_ends_a_running_fetch() {
     git(&f.root, &["remote", "add", "origin", &url]);
     std::thread::scope(|scope| {
         let fetch = scope.spawn(|| f.refused("scm.fetch", json!({"remote": "origin", "url": url})));
-        let _connection = server.accept().unwrap();
+        // Fails instead of waiting forever when the fetch ends without connecting.
+        server.set_nonblocking(true).unwrap();
+        let connection = loop {
+            match server.accept() {
+                Ok((connection, _)) => break connection,
+                Err(_) => assert!(!fetch.is_finished(), "{:?}", fetch.join()),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
         f.offline(true);
         let offline = (ErrorCode::Unavailable, "offline".to_owned());
         assert_eq!(fetch.join().unwrap(), offline);
+        drop(connection);
     });
 }
 
