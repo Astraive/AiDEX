@@ -806,14 +806,14 @@ fn a_drive_that_belongs_to_someone_else_is_read_only() {
     fixture.install("0.1.0");
     let before = installed(&fixture);
     let v2 = UpdateSource::LocalFile(fixture.package("v2", &Spec::new("0.2.0")));
-    let folders = [".aidex/runtime", ".aidex", "app/staging", "app", ""];
+    // Its folder for the lock is not there yet either.
+    fs::remove_dir_all(fixture.root().join(".aidex/runtime")).unwrap();
+    let folders = [".aidex", "app/staging", "app", ""];
     let set = |mode: u32| {
         for folder in folders {
             let path = fixture.root().join(folder);
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
         }
-        let lock = fixture.root().join(".aidex/runtime/install.lock");
-        fs::set_permissions(lock, fs::Permissions::from_mode(mode)).unwrap();
     };
     set(0o555);
     if fs::write(fixture.root().join("probe"), "").is_ok() {

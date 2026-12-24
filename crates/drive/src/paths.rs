@@ -265,6 +265,13 @@ pub(crate) fn create_dirs_beneath<'a>(
                 Ok(()) => true,
                 // A concurrent creator won the race; inspect what it created.
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+                // Whatever the reason, the drive is not this user's to write.
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                    return Err(DriveError::ReadOnly(format!(
+                        "{}: {error}",
+                        current.display()
+                    )));
+                }
                 Err(error) => {
                     return Err(DriveError::writing(
                         &current,

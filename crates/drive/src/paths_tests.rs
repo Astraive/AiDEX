@@ -298,3 +298,20 @@ fn platform_runtime_names_are_normalized() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_belongs_to_someone_else_is_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_drive, paths) = v2_drive();
+    let app = paths.ensure_dir(&paths.app()).unwrap();
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o555)).unwrap();
+    // The administrator may write anywhere.
+    let anywhere = fs::write(app.join("probe"), "").is_ok();
+    let created = paths.ensure_dir(&app.join("versions"));
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+    match created {
+        Ok(_) => assert!(anywhere),
+        Err(error) => assert!(matches!(error, DriveError::ReadOnly(_)), "{error}"),
+    }
+}
