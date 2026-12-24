@@ -15,9 +15,10 @@ import type {
 } from "./messages";
 import {
   approvalPart,
-  canComeTo,
+  canBeAbout,
   followedCallPart,
   hasEnded,
+  isLeftOut,
   savedCallPart,
   toolOf,
   type FollowedCall,
@@ -96,18 +97,17 @@ export class RunModel {
   readonly #followed = new Map<string, FollowedCall>();
   /** The `SavedCall.id` of the call each event id is for. */
   readonly #savedIds = new Map<string, string>();
-  /** Saved calls that no event id is for that comes without a name. */
-  readonly #taken = new Set<string>();
   /** Tool events so far: reasoning on either side of one is not one thought. */
   #tools = 0;
   /** The parts of calls, which change only with an event or a read: text alone costs little. */
   readonly #parts = new Map<string, AidexPart>();
-  readonly #isNew: boolean;
+  /** Every tool event so far was heard, and all were about calls of this run. */
+  #hearsAll: boolean;
 
   /** `isNew`: the run was only just started, so all of its events are going to arrive here. */
   constructor(run: Run, isNew: boolean) {
     this.#run = run;
-    this.#isNew = isNew;
+    this.#hearsAll = isNew;
     this.#text = new LiveText(isNew);
   }
 
@@ -123,6 +123,7 @@ export class RunModel {
 
   /** The stream dropped: output may be missing. */
   interrupt(): void {
+    this.#hearsAll = false;
     this.#text.interrupt();
   }
 
@@ -168,9 +169,11 @@ export class RunModel {
     messages: Message[],
     waiting: readonly EventEnvelope[] = [],
   ) {
-    const isFirst = this.#external === undefined;
     this.#run = { ...this.#run, ...session.runs.find(({ id }) => id === this.#run.id) };
     this.#external = Boolean(session.runtime_id);
+    // Tool events do not say which run they are from.
+    if (session.runs.some(({ parent_run_id }) => parent_run_id === this.#run.id))
+      this.#hearsAll = false;
     this.#messages = messages;
     this.#parts.clear();
     const approvals = session.approvals.filter(({ run_id }) => run_id === this.#run.id);
@@ -183,12 +186,10 @@ export class RunModel {
       const same = this.#sameId.get(stored);
       if (same) same.push(saved);
       else this.#sameId.set(stored, [saved]);
-      if (approval) this.#know(approval.id, { call: id });
+      // While it is open there is no doubt which call it is for.
+      if (approval?.status === "pending") this.#know(approval.id, { call: id });
     }
 
-    // Calls that were done before this run was followed belong to no event that comes now.
-    if (isFirst && !this.#isNew)
-      for (const { id, result } of this.#calls) if (result) this.#taken.add(id);
     this.#pair();
     const written = messages
       .filter(({ role }) => role === "assistant")
@@ -224,47 +225,58 @@ export class RunModel {
   }
 
   /**
-   * Finds the saved call of each event id. A daemon that does not send `stored_call_id` handles the
-   * calls of an answer one after the other, so its events belong to them in order.
+   * Finds the saved call of each event id. Calls of several messages can be saved with one id, and
+   * a daemon may not send `stored_call_id` at all, so events with the same name are told apart by
+   * order. That is certain while all events of the run came and those of no other. Otherwise only
+   * the call that is open can be told, and nothing is said of the ones that are done.
    */
   #pair(): void {
-    this.#pairNamed();
-    const free = this.#calls.filter(({ id }) => !this.#taken.has(id));
-    for (const [id, { tool_id, stored }] of this.#followed) {
-      if (stored !== undefined || this.#savedIds.has(id)) continue;
-      const at = free.findIndex(({ call }) => isTool(tool_id, call?.name));
-      if (at === -1) continue;
-      this.#savedIds.set(id, free[at].id);
-      this.#taken.add(free[at].id);
-      free.splice(0, at + 1);
+    const names = new Map<string | undefined, string[]>();
+    for (const [event, { stored }] of this.#followed) {
+      const events = names.get(stored);
+      if (events) events.push(event);
+      else names.set(stored, [event]);
+    }
+    for (const [stored, events] of names) {
+      const calls = this.#callsNamed(stored);
+      const isOne = calls.length === 1 && events.length === 1;
+      const inOrder = this.#hearsAll ? calls.filter(({ result }) => !isLeftOut(result)) : [];
+      for (const event of events) {
+        const followed = this.#followed.get(event) as FollowedCall;
+        const isIts = ({ call }: SavedCall) => isTool(followed.tool_id, call?.name);
+        if (this.#hearsAll && hasEnded(followed.state)) {
+          // Some calls are answered without an event. Their tools have another name.
+          const at = inOrder.findIndex(isIts);
+          const [its] = at === -1 ? [] : inOrder.splice(0, at + 1).slice(-1);
+          this.#setPair(event, its?.id);
+          continue;
+        }
+        // One that did not end was given up when others came after it.
+        const isLast = event === events.at(-1);
+        const open = this.#hearsAll ? inOrder.find(isIts) : calls.find(({ result }) => !result);
+        const its = isOne ? calls[0] : isLast ? open : undefined;
+        const isSo = its && isIts(its) && (this.#hearsAll || canBeAbout(followed, its));
+        this.#setPair(event, isSo ? its.id : undefined);
+      }
     }
   }
 
-  /**
-   * Calls of several messages can be saved with one id. They are handled in order, so what was heard
-   * of last is for the first of them that is not done, or else for the last one, and what was heard
-   * of before that is for those before it. What was not read or not heard yet can change this.
-   */
-  #pairNamed(): void {
-    const left = new Map<string, SavedCall[]>();
-    for (const [event, followed] of [...this.#followed].reverse()) {
-      const { stored, tool_id } = followed;
-      if (stored === undefined) continue;
-      const calls = left.get(stored) ?? this.#sameId.get(stored) ?? [];
-      const before = this.#savedIds.get(event);
-      const fitting = calls.filter(
-        ({ id, call, result }) =>
-          isTool(tool_id, call?.name) && (id === before || canComeTo(followed, result)),
-      );
-      const found = fitting.find(({ result }) => !result) ?? fitting.at(-1);
-      if (found) {
-        left.set(stored, calls.slice(0, calls.indexOf(found)));
-        this.#savedIds.set(event, found.id);
-        this.#taken.add(found.id);
-      } else this.#savedIds.delete(event);
-      if (found?.id === before) continue;
-      for (const id of [before, found?.id]) if (id !== undefined) this.#parts.delete(id);
-    }
+  /** The calls that events with this `stored_call_id` can be about. */
+  #callsNamed(stored: string | undefined): readonly SavedCall[] {
+    return stored === undefined ? this.#calls : (this.#sameId.get(stored) ?? []);
+  }
+
+  /** Whether an event is about the call found for it. A late one can be about one before that. */
+  #isTold({ stored }: FollowedCall): boolean {
+    return this.#hearsAll || this.#callsNamed(stored).length === 1;
+  }
+
+  #setPair(event: string, id: string | undefined): void {
+    const before = this.#savedIds.get(event);
+    if (id === before) return;
+    for (const one of [before, id]) if (one !== undefined) this.#parts.delete(one);
+    if (id === undefined) this.#savedIds.delete(event);
+    else this.#savedIds.set(event, id);
   }
 
   apply(envelope: EventEnvelope): Effect {
@@ -435,11 +447,13 @@ export class RunModel {
     if (last && !(isNew && hasEnded(last[1].state))) this.#askedFor.set(approval, last[0]);
   }
 
-  /** Whether the call before `call` that is saved with the same id was heard of, if there is one. */
-  #isNext(call: SavedCall): boolean {
-    const same = this.#sameId.get(call.stored) ?? [];
-    const before = same[same.indexOf(call) - 1];
-    return !before || [...this.#savedIds.values()].includes(before.id);
+  /** An open request that named its call before anything was heard of that is for this one. */
+  #join(event: string, stored: string): void {
+    for (const [approval, { named }] of this.#asked) {
+      const { status } = this.#approvals.get(approval) ?? { status: "pending" };
+      if (named === stored && status === "pending" && !this.#askedFor.has(approval))
+        this.#askedFor.set(approval, event);
+    }
   }
 
   /** Remember what an event says about a call. What it came to is saved, so an end needs a read. */
@@ -452,9 +466,7 @@ export class RunModel {
     if (!known) {
       this.#tools += 1;
       this.#mark({ kind: "call", id });
-      for (const [approval, { named }] of this.#asked)
-        if (named !== undefined && named === stored && !this.#askedFor.has(approval))
-          this.#askedFor.set(approval, id);
+      if (stored !== undefined) this.#join(id, stored);
     }
     // Events can come late: a call that runs is not requested again, and one that ended stays so.
     const isOld =
@@ -472,8 +484,7 @@ export class RunModel {
     this.#parts.delete(id);
     this.#parts.delete(this.#savedIds.get(id) ?? id);
     const call = this.#savedCall(id);
-    // It has to be sure which call this is about: late output would be shown twice.
-    if (stored !== undefined && call && !call.result && this.#isNext(call)) this.#text.goOn();
+    if (stored !== undefined && call && !call.result && this.#isTold(next)) this.#text.goOn();
     if (this.#external) return {};
     // What was read last can end before a call whose id was heard of already.
     const hasNews = !call || isRepeated || (said.state !== undefined && hasEnded(said.state));
@@ -519,7 +530,12 @@ export class RunModel {
     for (const item of this.#items) {
       if (item.kind === "approval") continue;
       if (item.kind === "call") {
-        const part = this.#partOf(item.saved.id, (followed) => savedCallPart(item.saved, followed));
+        const { saved } = item;
+        const part = this.#partOf(saved.id, (followed) => {
+          const isLate =
+            followed && hasEnded(followed.state) && !saved.result && !this.#isTold(followed);
+          return savedCallPart(saved, isLate ? undefined : followed);
+        });
         entries.push({ part, message: item.saved.index });
         continue;
       }

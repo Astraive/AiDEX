@@ -3,12 +3,15 @@ import { describe, it } from "node:test";
 import type { EventEnvelope } from "../dto/daemon";
 import type { Approval, Message } from "../dto/sessions";
 import { approval, call, conversation, message, run } from "../testing/desktop/nativeView";
-import { approvalOf, type AidexMessage } from "./messages";
-import { outline, toolsOf } from "./openChats";
+import { approvalOf, toolDetails, type AidexMessage } from "./messages";
+import { outline, textOf, toolsOf } from "./openChats";
 import { RunModel } from "./runModel";
 
-/** A run that was only just started, its events, and what is saved of it each time it is read. */
-function started(runtime_id: string | null = null) {
+/**
+ * A run, its events, and what is saved of it each time it is read. `isNew`: it was only just started,
+ * and nothing of it was missed.
+ */
+function started(runtime_id: string | null = null, isNew = true) {
   const config = {
     title: "Requests",
     workspace_id: "wsp_01FINAPP",
@@ -19,7 +22,7 @@ function started(runtime_id: string | null = null) {
     runtime_id,
   } as const;
   const running = run("run_1", { id: "session_1", ...config }, "running", 1);
-  const model = new RunModel(running, true);
+  const model = new RunModel(running, isNew);
   const read = (messages: Message[], approvals: Approval[] = []) => {
     const status = approvals.some((one) => one.status === "pending") ? "waiting_approval" : "running";
     const runs = [{ ...running, status } as const];
@@ -31,8 +34,10 @@ function started(runtime_id: string | null = null) {
   /** The calls shown, each with what it says it does and the request made for it. */
   const shown = () =>
     toolsOf(answer()).map((part) => [part.toolCallId, part.state, part.input, approvalOf(part)?.id]);
-  read([]);
-  return { read, tell, answer, shown };
+  /** What the events of each call said about it. */
+  const progress = () => toolsOf(answer()).map((part) => toolDetails(part).progress);
+  if (isNew) read([]);
+  return { read, tell, answer, shown, progress };
 }
 
 const shell = (id: string, command: string) => call(id, "shell_exec", { command });
@@ -208,5 +213,282 @@ describe("a request of another program", () => {
         ["approval:ap1", "approval-requested"],
       ],
     );
+  });
+});
+
+describe("calls that are saved with one id", () => {
+  const FIRST = "call_0";
+  const of = (event: string, stored_call_id = FIRST) => ({ call_id: event, stored_call_id });
+  const requested = (event: string, stored?: string) => ({
+    ...of(event, stored),
+    tool_id: "shell.exec",
+    summary: "",
+    risk: "medium",
+  });
+  const completed = (event: string, duration_ms: number) => ({
+    ...of(event),
+    duration_ms,
+    summary: "",
+  });
+  const made = (index: number, command: string, id = FIRST) =>
+    message(index, "assistant", `${command}. `, { calls: [shell(id, command)] });
+  const result = (index: number, text = "ok", id = FIRST) =>
+    message(index, "tool", text, { answers: id });
+
+  it("each show what their own events said", () => {
+    const { read, tell, progress } = started();
+    tell("tool.requested", requested("e1"));
+    read([made(1, "build")]);
+    tell("tool.started", of("e1"));
+    tell("tool.completed", completed("e1", 11));
+    const first = [made(1, "build"), result(2)];
+    read(first);
+    // An event comes before what it is about is read, and has to lead to a read.
+    assert.deepEqual(tell("tool.requested", requested("e2")), { read: true });
+    const e1 = { state: "completed", duration_ms: 11 };
+    assert.deepEqual(progress(), [e1]);
+    read([...first, made(3, "test")]);
+    assert.deepEqual(progress(), [e1, { state: "requested" }]);
+    // The read can be ahead of the events, too.
+    read([...first, made(3, "test"), result(4), made(5, "clean")]);
+    tell("tool.completed", completed("e2", 22));
+    tell("tool.requested", requested("e3"));
+    assert.deepEqual(progress(), [e1, { state: "completed", duration_ms: 22 }, { state: "requested" }]);
+  });
+
+  it("keep that when the run is given up before one of them began", () => {
+    const { read, tell, progress } = started();
+    tell("tool.completed", completed("e1", 11));
+    const dropped = "Tool execution did not complete successfully. Inspect the workspace first.";
+    read([made(1, "build"), result(2), made(3, "test"), result(4, dropped)]);
+    assert.deepEqual(progress(), [{ state: "completed", duration_ms: 11 }, undefined]);
+  });
+
+  it("show only how the open one is doing when some events can be missing", () => {
+    const { read, tell, progress } = started(null, false);
+    const messages = [made(1, "build"), result(2), made(3, "test"), result(4), made(5, "clean")];
+    read(messages);
+    tell("tool.requested", requested("e3"));
+    assert.deepEqual(progress(), [undefined, undefined, { state: "requested" }]);
+    // It can be about the call before this one, and only be late.
+    tell("tool.completed", completed("e3", 33));
+    assert.deepEqual(progress(), [undefined, undefined, undefined]);
+    read([...messages, result(6)]);
+    assert.deepEqual(progress(), [undefined, undefined, undefined]);
+  });
+
+  it("do not count a call that is answered without an event", () => {
+    const { read, tell, progress } = started();
+    const quiet = message(1, "assistant", "", { calls: [call("call_0", "agent_result", {})] });
+    tell("tool.requested", requested("e1"));
+    tell("tool.completed", completed("e1", 11));
+    read([quiet, result(2), made(3, "test"), result(4)]);
+    assert.deepEqual(progress(), [undefined, { state: "completed", duration_ms: 11 }]);
+  });
+
+  it("do not make late output of the run look new", () => {
+    const { read, tell, answer } = started(null, false);
+    read([made(1, "build"), result(2), made(3, "test")]);
+    // All of this was sent before the conversation was read, and comes after it.
+    tell("tool.completed", completed("e1", 11));
+    tell("agent.run_delta", { agent_id: "run_1", text: "test. " });
+    assert.equal(textOf(answer()), "build. test. ");
+    tell("tool.requested", requested("e2"));
+    tell("tool.completed", completed("e2", 22));
+    tell("agent.run_delta", { agent_id: "run_1", text: "test. " });
+    assert.equal(textOf(answer()), "build. test. test. ");
+  });
+
+  it("do not make it look new when several of them come late", () => {
+    const { read, tell, answer } = started(null, false);
+    const messages = [made(1, "build"), result(2), made(3, "test"), result(4), made(5, "clean")];
+    read(messages);
+    for (const [event, text] of [["e1", "test. "], ["e2", "clean. "]]) {
+      tell("tool.requested", requested(event));
+      tell("tool.completed", completed(event, 1));
+      tell("agent.run_delta", { agent_id: "run_1", text });
+      read(messages);
+      assert.equal(textOf(answer()), "build. test. clean. ");
+    }
+  });
+
+  it("do not make it look new when the call an event is about was over by then", () => {
+    const { read, tell, answer } = started();
+    tell("tool.completed", completed("e1", 11));
+    // None of the text came as output so far.
+    read([made(1, "build"), result(2), made(3, "test"), result(4), made(5, "clean")]);
+    tell("tool.requested", requested("e2"));
+    tell("tool.completed", completed("e2", 22));
+    tell("agent.run_delta", { agent_id: "run_1", text: "clean. " });
+    assert.equal(textOf(answer()), "build. test. clean. ");
+  });
+
+  it("say nothing of what another call came to while one waits for a person", () => {
+    const { read, tell, progress } = started();
+    tell("tool.completed", completed("e1", 11));
+    const messages = [made(1, "build"), result(2), made(3, "test")];
+    // Its request was read before its events came.
+    read(messages, [request("ap2", "test")]);
+    const e1 = { state: "completed", duration_ms: 11 };
+    assert.deepEqual(progress(), [e1, undefined]);
+    tell("tool.requested", requested("e2"));
+    assert.deepEqual(progress(), [e1, { state: "requested" }]);
+  });
+
+  it("each have their request, also when the same is asked twice", () => {
+    for (const isNamed of [true, false]) {
+      const { read, tell, shown } = started();
+      const about = (approval_id: string) => ({
+        approval_id,
+        ...(isNamed ? { stored_call_id: FIRST } : {}),
+      });
+      tell("approval.created", about("ap1"));
+      read([made(1, "test")], [request("ap1", "test")]);
+      tell("approval.approved", about("ap1"));
+      tell("approval.created", about("ap2"));
+      const calls = [made(1, "test"), result(2), made(3, "test")];
+      read(calls, [request("ap1", "test", "approved"), request("ap2", "test")]);
+      assert.deepEqual(
+        shown().map(([, state, , id]) => [state, id]),
+        [
+          ["output-available", "ap1"],
+          ["approval-requested", "ap2"],
+        ],
+      );
+    }
+  });
+
+  it("have the open request where the run waits, whatever was asked before", () => {
+    const { read, shown } = started();
+    const long = shell(FIRST, `long ${"x".repeat(2000)}`);
+    const both = message(1, "assistant", "", { calls: [long, shell(FIRST, "test")] });
+    // Nothing tells for certain which of the two calls this one was for.
+    const before = { ...request("ap1", "long", "approved"), arguments_truncated: true };
+    read([both], [before]);
+    read([both, result(2)], [before, request("ap2", "test")]);
+    assert.deepEqual(
+      shown().map(([, state, , id]) => [state, id]),
+      [
+        ["output-available", "ap1"],
+        ["approval-requested", "ap2"],
+      ],
+    );
+  });
+
+  it("have the request that goes with what came of them", () => {
+    const gaveUp = "Tool interrupted or approval expired; no automatic retry.";
+    const messages = [made(1, "test"), result(2, gaveUp), made(3, "test"), result(4)];
+    const asked = (approvals: Approval[]) => {
+      const { read, shown } = started();
+      read(messages, approvals);
+      return shown().map(([, , , id]) => id);
+    };
+    // The run stopped before it asked for the first one.
+    const approved = request("ap2", "test", "approved");
+    assert.deepEqual(asked([approved]), [undefined, "ap2"]);
+    assert.deepEqual(asked([request("ap1", "test", "expired"), approved]), ["ap1", "ap2"]);
+    assert.deepEqual(asked([request("ap1", "test", "expired")]), ["ap1", undefined]);
+  });
+
+  it("have no request when another call can be the one it was made for", () => {
+    const { read, shown } = started();
+    // The view shows four calls of a message, and nothing but the results of the others.
+    const calls = ["a", "b", "c", "d", "e"].map((command) => shell(FIRST, command));
+    const long = message(7, "assistant", "", { calls: [shell(FIRST, "x".repeat(2000))] });
+    const messages = [message(1, "assistant", "", { calls }), ...[2, 3, 4, 5, 6].map((at) => result(at))];
+    read([...messages, long, result(8)], [request("ap1", "e", "approved")]);
+    assert.deepEqual(shown().map(([, , , id]) => id), Array(6).fill(undefined));
+  });
+
+  it("are not mixed up when the view shows only some calls of a message", () => {
+    for (const isNamed of [true, false]) {
+      const { read, tell, shown } = started();
+      const ids = ["call_0", "call_1", "call_2", "call_3", "call_4"];
+      const about = {
+        approval_id: "ap1",
+        intent_id: "i1",
+        ...(isNamed ? { stored_call_id: "call_4" } : {}),
+      };
+      const five = (index: number) => {
+        const calls = ids.map((id) => shell(id, `echo ${index}`));
+        return [
+          message(index, "assistant", "", { calls }),
+          ...ids.map((id, at) => result(index + 1 + at, "ok", id)),
+        ];
+      };
+      const all = [...five(1), ...five(7)];
+      const waiting = all.slice(0, -1);
+      const tools = () => shown().map(([, state, , id]) => [state, id]);
+      const done = ["output-available", undefined];
+      // The fifth call of the first message was not asked for.
+      tell("approval.created", about);
+      read(waiting, [request("ap1", "echo 7")]);
+      const others = Array<unknown>(9).fill(done);
+      assert.deepEqual(tools(), [...others, ["approval-requested", "ap1"]]);
+      // It runs, and what it comes to is not saved yet.
+      tell("approval.approved", about);
+      read(waiting, [request("ap1", "echo 7", "approved")]);
+      assert.deepEqual(tools(), [...others, ["approval-responded", "ap1"]]);
+      read(all, [request("ap1", "echo 7", "approved")]);
+      assert.deepEqual(tools(), [...others, ["output-available", "ap1"]]);
+    }
+  });
+
+  it("have no request when they were sent back before one was made", () => {
+    const { read, tell, shown, progress } = started();
+    const refused = JSON.stringify({ is_error: true, code: "invalid", effect: "not_started" });
+    const messages = [made(1, "test"), result(2, refused), made(3, "test"), result(4)];
+    tell("approval.approved", { approval_id: "ap1", scope: "once", stored_call_id: FIRST });
+    tell("tool.completed", completed("e1", 11));
+    read(messages, [request("ap1", "test", "approved")]);
+    assert.deepEqual(
+      shown().map(([, state, , id]) => [state, id]),
+      [
+        ["output-error", undefined],
+        ["output-available", "ap1"],
+      ],
+    );
+    assert.deepEqual(progress(), [undefined, { state: "completed", duration_ms: 11 }]);
+  });
+
+  it("are never shown with what another one asks for", () => {
+    const { read, tell, shown } = started();
+    const long = (name: string) => shell(FIRST, `${name} ${"x".repeat(2000)}`);
+    const messages = [
+      message(1, "assistant", "", { calls: [long("first")] }),
+      result(2),
+      message(3, "assistant", "", { calls: [long("second")] }),
+    ];
+    const { arguments: whole } = shell(FIRST, "first");
+    // The next request was read before the events of its call came.
+    tell("tool.detail", { ...of("e1"), part: "arguments", text: whole, truncated: false });
+    tell("tool.completed", completed("e1", 11));
+    read(messages, [{ ...request("ap2", "second"), arguments_truncated: true }]);
+    const [, , input, id] = shown()[1];
+    assert.equal(id, "ap2");
+    assert.match(String(input), /"second x/);
+  });
+
+  it("have a request of their own in another program, too", () => {
+    const { read, tell, shown } = started("omp");
+    const asks = (id: string) => ({ approval_id: id, intent_id: id, stored_call_id: FIRST });
+    const bash = (id: string, status?: Approval["status"]) => ({
+      ...request(id, "bun test", status),
+      tool_name: "bash",
+      runtime_id: "omp",
+    });
+    const tools = () => shown().map(([id, state, , asked]) => [id, state, asked]);
+    const saved = [message(1, "assistant", "")];
+    tell("tool.requested", { ...requested("e1"), tool_id: "bash" });
+    tell("approval.created", asks("ap1"));
+    tell("approval.approved", asks("ap1"));
+    tell("tool.completed", completed("e1", 11));
+    // The request can come before the call it is for.
+    tell("approval.created", asks("ap2"));
+    read(saved, [bash("ap1", "approved"), bash("ap2")]);
+    const first = ["e1", "output-available", "ap1"];
+    assert.deepEqual(tools(), [first, ["approval:ap2", "approval-requested", "ap2"]]);
+    tell("tool.requested", { ...requested("e2"), tool_id: "bash" });
+    assert.deepEqual(tools(), [first, ["e2", "approval-requested", "ap2"]]);
   });
 });

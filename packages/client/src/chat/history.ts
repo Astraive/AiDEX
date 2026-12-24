@@ -2,7 +2,14 @@
 import { ATTACHMENT_ONLY_CONTENT } from "../dto/attachments";
 import type { Approval, Message, Run, SessionDetail, ToolCall } from "../dto/sessions";
 import type { AidexMessage, AidexPart, SavedText } from "./messages";
-import { approvalPart, isUnstarted, savedCallPart, type SavedCall } from "./toolParts";
+import {
+  approvalPart,
+  isDenied,
+  isLeftOut,
+  isUnstarted,
+  savedCallPart,
+  type SavedCall,
+} from "./toolParts";
 
 /** What is saved of one answer, in order. Calls stay with the message that made them. */
 export type SavedItem =
@@ -47,36 +54,24 @@ export type Asked = {
   named?: string;
   /** The `SavedCall.id` it was found with before. */
   call?: string;
-  /** The last message there was while it was open and its call was not among those shown. */
+  /** The last message there was while it was open, if its call was not among those shown. */
   after?: number;
 };
 
-/**
- * The call a request was made for, among those it can be for by their id. A run handles its calls
- * in order and waits on the first without a result, so that one has the open request, unless it
- * does something else than what was asked. An answered request belongs to the first call with the
- * same arguments, or, when those were cut, to the only call it can be for.
- */
-function callOf(
-  approval: Approval,
-  calls: readonly SavedCall[],
-  isAllShown: boolean,
-): SavedCall | undefined {
-  if (approval.status === "pending") {
-    const open = calls.filter((saved) => !saved.result && !saved.approval);
-    if (open.length && isFor(approval, open[0].call) !== false) return open[0];
-    return open.find(({ call }) => isFor(approval, call));
-  }
-  const begun = calls.filter(({ result }) => !isUnstarted(result));
-  const same = begun.find((saved) => !saved.approval && isFor(approval, saved.call));
-  if (same || !isAllShown) return same;
-  const [only, ...others] = begun.filter(({ call }) => isFor(approval, call) !== false);
-  return only?.call && !only.approval && !others.length ? only : undefined;
+/** Whether a request can be for a call, as far as their ids and what came of both tell. */
+function canBeFor({ status }: Approval, { named, after = -1 }: Asked, saved: SavedCall): boolean {
+  const { stored, result } = saved;
+  if (isUnstarted(result) || (named !== undefined && named !== stored)) return false;
+  if (!result) return true;
+  if (status === "pending" || result.original_index <= after) return false;
+  if (status === "expired" && !isLeftOut(result)) return false;
+  return isDenied(result) === (status === "denied");
 }
 
 /**
- * Gives each call the request made for it, and returns the requests that belong to none.
- * `isAllShown`: no call is left that the view does not show.
+ * Gives each call the request made for it, and returns the requests that belong to none. None is
+ * ever given to a call that does something else than what was asked for. `isAllShown`: no call is
+ * left that the view does not show.
  */
 function matchApprovals(
   calls: readonly SavedCall[],
@@ -84,35 +79,50 @@ function matchApprovals(
   asked: ReadonlyMap<string, Asked>,
   isAllShown: boolean,
 ): Approval[] {
-  let left = [...approvals];
-  const match = (find: (approval: Approval, about: Asked, can: SavedCall[]) => SavedCall | undefined) => {
-    left = left.filter((approval) => {
-      const about = asked.get(approval.id) ?? {};
-      const isNamed = ({ stored }: SavedCall) => about.named === undefined || about.named === stored;
-      const saved = find(approval, about, calls.filter(isNamed));
-      if (saved) saved.approval = approval;
-      return !saved;
-    });
+  const left = new Set(approvals);
+  const callsFor = (approval: Approval) =>
+    calls.filter((saved) => canBeFor(approval, asked.get(approval.id) ?? {}, saved));
+  /** Gives each request that is left the call that `find` has for it, out of those without one. */
+  const match = (
+    find: (approval: Approval, calls: SavedCall[], about?: Asked) => SavedCall | undefined,
+  ) => {
+    for (const approval of left) {
+      const free = callsFor(approval).filter((saved) => !saved.approval);
+      const saved = find(approval, free, asked.get(approval.id));
+      if (!saved || isFor(approval, saved.call) === false) continue;
+      saved.approval = approval;
+      left.delete(approval);
+    }
   };
-  // Never shown on a call that does something else than what is asked for.
-  const canHave = (saved: SavedCall | undefined, approval: Approval) =>
-    saved && !saved.approval && isFor(approval, saved.call) !== false ? saved : undefined;
-
-  // Those whose call was found before come first: no other request can be for it.
-  match((_, about, can) => can.find(({ id }) => id === about.call));
+  match((_, free, about) => free.find(({ id }) => id === about?.call));
+  // A run handles its calls in order and waits on the first without a result, so that one has the
+  // open request. An answered one must not take its place.
+  match((approval, free) => {
+    if (approval.status !== "pending" || !free.length) return undefined;
+    const isFirst = isFor(approval, free[0].call) !== false;
+    return isFirst ? free[0] : free.find(({ call }) => isFor(approval, call));
+  });
   // The run waited for this one, so the next result is what came of it.
-  match((approval, { after = Infinity }, can) =>
-    canHave(can.find(({ result }) => result && result.original_index > after), approval),
+  match((_, free, about) =>
+    about?.after === undefined ? undefined : free.find(({ result }) => result),
   );
-  match((approval, _, can) => callOf(approval, can, isAllShown));
-  // The arguments of an answered request can be cut. It is for the last call with the id it names.
-  left.reverse();
-  match((approval, { named }, can) =>
-    isAllShown && named !== undefined && approval.status !== "pending"
-      ? can.findLast((saved) => !isUnstarted(saved.result) && canHave(saved, approval))
-      : undefined,
+  // The rest is told by what the requests are for, which can be the same for several calls.
+  const certain = new Set(calls.filter(({ approval }) => approval));
+  // A call that was given up may never have been asked for, unless its request expired.
+  match((approval, free) =>
+    free.find(
+      ({ call, result }) =>
+        isFor(approval, call) && (approval.status === "expired" || !isLeftOut(result)),
+    ),
   );
-  return left.reverse();
+  // Any other call is only the one when no other can stand in for it.
+  match((approval) => {
+    const [only, ...others] = callsFor(approval).filter(
+      (saved) => !certain.has(saved) && isFor(approval, saved.call) !== false,
+    );
+    return isAllShown && only && !only.approval && !others.length ? only : undefined;
+  });
+  return approvals.filter((approval) => left.has(approval));
 }
 
 /**

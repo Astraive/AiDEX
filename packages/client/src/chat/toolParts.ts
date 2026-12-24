@@ -65,9 +65,12 @@ function parseJson(text: string): unknown {
 /** The arguments as an object; as text while they are cut off or not valid. */
 const inputOf = (text: string): unknown => parseJson(text) ?? text;
 
-function outcomeOf(result: string): "output-available" | "output-error" | "output-denied" {
-  const text = result.trimStart();
-  if (text.startsWith(DENIED)) return "output-denied";
+/** Whether a person refused the call. */
+export const isDenied = ({ content }: Message): boolean => content.trimStart().startsWith(DENIED);
+
+function outcomeOf(result: Message): "output-available" | "output-error" | "output-denied" {
+  const text = result.content.trimStart();
+  if (isDenied(result)) return "output-denied";
   if (startsWithOne(text, FAILURES)) return "output-error";
   return errorOf(text)?.is_error === true ? "output-error" : "output-available";
 }
@@ -79,9 +82,13 @@ const errorOf = (result: string): { is_error?: unknown; effect?: unknown } | und
 export const isUnstarted = (result: Message | undefined): boolean =>
   result !== undefined && errorOf(result.content)?.effect === "not_started";
 
-/** Whether events that say `followed` can be about a call with this result. */
-export function canComeTo({ state }: FollowedCall, result: Message | undefined): boolean {
-  if (!result) return true;
+/** Whether no event told what a call with this result came to. */
+export const isLeftOut = (result: Message | undefined): boolean =>
+  result !== undefined && (isUnstarted(result) || startsWithOne(result.content, GIVEN_UP));
+
+/** Whether what events said about a call goes with what is saved of this one. */
+export function canBeAbout({ state }: FollowedCall, { result, approval }: SavedCall): boolean {
+  if (!result) return !hasEnded(state) || approval?.status !== "pending";
   if (isUnstarted(result)) return false;
   return hasEnded(state) !== startsWithOne(result.content, GIVEN_UP);
 }
@@ -112,7 +119,7 @@ function stateOf(
   followed: FollowedCall | undefined,
   saved: boolean,
 ): State {
-  if (result) return ended(outcomeOf(result.content), result.content);
+  if (result) return ended(outcomeOf(result), result.content);
   // Nothing a call said hides that its run waits for an answer.
   if (approval?.status === "pending") return { state: "approval-requested" };
   // A saved call has ended once its result is saved. The calls of another program never are.
