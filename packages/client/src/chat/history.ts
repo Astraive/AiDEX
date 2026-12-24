@@ -2,7 +2,7 @@
 import { ATTACHMENT_ONLY_CONTENT } from "../dto/attachments";
 import type { Approval, Message, Run, SessionDetail, ToolCall } from "../dto/sessions";
 import type { AidexMessage, AidexPart, SavedText } from "./messages";
-import { approvalPart, savedCallPart, type SavedCall } from "./toolParts";
+import { approvalPart, isUnstarted, savedCallPart, type SavedCall } from "./toolParts";
 
 /** What is saved of one answer, in order. Calls stay with the message that made them. */
 export type SavedItem =
@@ -41,60 +41,113 @@ export function isFor(
   }
 }
 
+/** What is known of the call a request was made for. */
+export type Asked = {
+  /** The id its events name (`stored_call_id`), which other calls of the answer can have, too. */
+  named?: string;
+  /** The `SavedCall.id` it was found with before. */
+  call?: string;
+  /** The last message there was while it was open and its call was not among those shown. */
+  after?: number;
+};
+
 /**
- * The call a request was made for, when no event named it. A run handles its calls in order and
- * waits on the first without a result, so that one has the open request, unless it does something
- * else than what was asked. An answered request belongs to the first call with the same arguments,
- * or, when those were cut, to the only call it can be for.
+ * The call a request was made for, among those it can be for by their id. A run handles its calls
+ * in order and waits on the first without a result, so that one has the open request, unless it
+ * does something else than what was asked. An answered request belongs to the first call with the
+ * same arguments, or, when those were cut, to the only call it can be for.
  */
-function callOf(approval: Approval, calls: readonly SavedCall[]): SavedCall | undefined {
+function callOf(
+  approval: Approval,
+  calls: readonly SavedCall[],
+  isAllShown: boolean,
+): SavedCall | undefined {
   if (approval.status === "pending") {
     const open = calls.filter((saved) => !saved.result && !saved.approval);
     if (open.length && isFor(approval, open[0].call) !== false) return open[0];
     return open.find(({ call }) => isFor(approval, call));
   }
-  const same = calls.find((saved) => !saved.approval && isFor(approval, saved.call));
-  if (same) return same;
-  const [only, ...others] = calls.filter(({ call }) => isFor(approval, call) !== false);
+  const begun = calls.filter(({ result }) => !isUnstarted(result));
+  const same = begun.find((saved) => !saved.approval && isFor(approval, saved.call));
+  if (same || !isAllShown) return same;
+  const [only, ...others] = begun.filter(({ call }) => isFor(approval, call) !== false);
   return only?.call && !only.approval && !others.length ? only : undefined;
 }
 
-/** Gives each call the request made for it, and returns the requests that belong to none. */
+/**
+ * Gives each call the request made for it, and returns the requests that belong to none.
+ * `isAllShown`: no call is left that the view does not show.
+ */
 function matchApprovals(
-  calls: SavedCall[],
+  calls: readonly SavedCall[],
   approvals: readonly Approval[],
-  known: ReadonlyMap<string, string>,
+  asked: ReadonlyMap<string, Asked>,
+  isAllShown: boolean,
 ): Approval[] {
-  const unmatched: Approval[] = [];
-  // Those whose call is known come first: no other request can be for it.
-  const isKnown = ({ id }: Approval) => known.has(id);
-  const sorted = [...approvals.filter(isKnown), ...approvals.filter((one) => !isKnown(one))];
-  for (const approval of sorted) {
-    const id = known.get(approval.id);
-    // Never shown on a call that does something else than what is asked for.
-    const match = isKnown(approval)
-      ? calls.find((saved) => saved.id === id && isFor(approval, saved.call) !== false)
-      : callOf(approval, calls);
-    if (match) match.approval = approval;
-    else unmatched.push(approval);
-  }
-  return unmatched;
+  let left = [...approvals];
+  const match = (find: (approval: Approval, about: Asked, can: SavedCall[]) => SavedCall | undefined) => {
+    left = left.filter((approval) => {
+      const about = asked.get(approval.id) ?? {};
+      const isNamed = ({ stored }: SavedCall) => about.named === undefined || about.named === stored;
+      const saved = find(approval, about, calls.filter(isNamed));
+      if (saved) saved.approval = approval;
+      return !saved;
+    });
+  };
+  // Never shown on a call that does something else than what is asked for.
+  const canHave = (saved: SavedCall | undefined, approval: Approval) =>
+    saved && !saved.approval && isFor(approval, saved.call) !== false ? saved : undefined;
+
+  // Those whose call was found before come first: no other request can be for it.
+  match((_, about, can) => can.find(({ id }) => id === about.call));
+  // The run waited for this one, so the next result is what came of it.
+  match((approval, { after = Infinity }, can) =>
+    canHave(can.find(({ result }) => result && result.original_index > after), approval),
+  );
+  match((approval, _, can) => callOf(approval, can, isAllShown));
+  // The arguments of an answered request can be cut. It is for the last call with the id it names.
+  left.reverse();
+  match((approval, { named }, can) =>
+    isAllShown && named !== undefined && approval.status !== "pending"
+      ? can.findLast((saved) => !isUnstarted(saved.result) && canHave(saved, approval))
+      : undefined,
+  );
+  return left.reverse();
 }
 
 /**
- * The items of the answer `messages` hold, with the requests of its run. `asked` holds the calls of
- * requests that are known already, by their ids.
+ * An id of its own for a call. The one it is saved with is not: a provider can give it again in
+ * every message, and the daemon does when a provider gives none.
+ */
+function idOf(
+  { stored, index, position }: Omit<SavedCall, "id">,
+  taken: ReadonlyMap<string, unknown>,
+): string {
+  let id = stored ?? `result:${index}`;
+  while (taken.has(id)) id += `:${index}.${position}`;
+  return id;
+}
+
+/**
+ * The items of the answer `messages` hold, with the requests of its run. `asked` holds what is known
+ * already of the calls of those requests, by the ids of the requests.
  */
 export function savedItems(
   messages: readonly Message[],
   approvals: readonly Approval[],
-  asked: ReadonlyMap<string, string> = new Map(),
+  asked: ReadonlyMap<string, Asked> = new Map(),
 ): SavedItem[] {
   const items: SavedItem[] = [];
   const calls = new Map<string, SavedCall>();
-  const add = (saved: SavedCall) => {
+  /** The calls of the last message that made any. All before them had their results by then. */
+  let newest: SavedCall[] = [];
+  /** How many calls of that message the view leaves out, and have no result yet. */
+  let hidden = 0;
+  const add = (made: Omit<SavedCall, "id">): SavedCall => {
+    const saved = { ...made, id: idOf(made, calls) };
     calls.set(saved.id, saved);
     items.push({ kind: "call", saved });
+    return saved;
   };
   for (const message of messages) {
     const { role, content, original_index: index } = message;
@@ -107,16 +160,24 @@ export function savedItems(
             ? { cut: { index, bytes: message.content_bytes, truncated: true } }
             : {}),
         });
-      message.tool_calls.forEach((call, position) => add({ id: call.id, index, position, call }));
+      if (message.tool_calls.length) {
+        newest = message.tool_calls.map((call, position) =>
+          add({ stored: call.id, index, position, call }),
+        );
+        hidden = message.tool_calls_total - newest.length;
+      }
     } else if (role === "tool") {
-      const id = message.tool_call_id ?? `result:${index}`;
-      const known = calls.get(id);
+      const stored = message.tool_call_id;
+      const known = newest.find((saved) => saved.stored === stored && !saved.result);
       if (known) known.result = message;
-      // The view shows four calls of a message; a result past them has only the call's id.
-      else add({ id, index, position: 0, result: message });
+      else {
+        // The view shows four calls of a message; a result past them has only the call's id.
+        add({ stored, index, position: 0, result: message });
+        hidden -= 1;
+      }
     }
   }
-  const unmatched = matchApprovals([...calls.values()], approvals, asked);
+  const unmatched = matchApprovals([...calls.values()], approvals, asked, hidden <= 0);
   for (const approval of unmatched)
     if (approval.status === "pending") items.push({ kind: "approval", approval });
   return items;

@@ -64,6 +64,7 @@ export function requestApproval(state: DesktopState, { session, run }: RunRecord
         summary: "review native tool arguments",
         scope: "once",
         expires_at: null,
+        stored_call_id: call.id,
       },
     },
     scopeOf(session),

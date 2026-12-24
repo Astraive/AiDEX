@@ -177,6 +177,7 @@ describe("a saved conversation", () => {
     assert.deepEqual(savedText(question.parts[0]), { index: 0, bytes: 5000, truncated: true });
     const parts = toolsOf(answer);
     assert.deepEqual(toolDetails(parts[1]), {
+      call_id: "t2",
       arguments: { index: 1, position: 1, bytes: calls[1].arguments_bytes, truncated: true },
       result: { index: 3, bytes: 5000, truncated: true },
     });

@@ -5,7 +5,10 @@ import { UNKNOWN_TOOL, type CallState, type ToolDetails } from "./messages";
 
 /** A call in a saved answer, with its result and the request made for it. */
 export type SavedCall = {
+  /** No other call of the answer has it. */
   id: string;
+  /** The id it is saved with, which `stored_call_id` of events names. */
+  stored: string | null;
   /** The message that made the call, and the call's place in it. */
   index: number;
   position: number;
@@ -16,6 +19,8 @@ export type SavedCall = {
 
 /** What the events of a run said about one call. */
 export type FollowedCall = {
+  /** The id the call is saved with, when the events name it. */
+  stored?: string;
   state: CallState;
   duration_ms?: number;
   tool_id?: string;
@@ -34,14 +39,20 @@ const liveOutput = ({ state, output, result }: FollowedCall): LiveDetail | undef
   hasEnded(state) ? (result ?? output) : output;
 
 const DENIED = "Tool execution denied by user.";
+/** The results of calls that a run was still to handle, or to finish, when it was stopped. */
+const GIVEN_UP = [
+  "Tool execution did not complete successfully.",
+  "Tool interrupted or approval expired",
+];
 /** Results the harness writes in place of a tool's output (crates/harness/src/execution.rs). */
 const FAILURES = [
   "Tool refused:",
   "Tool failed:",
   "The MCP tool reported an error:",
-  "Tool execution did not complete successfully.",
-  "Tool interrupted or approval expired",
+  ...GIVEN_UP,
 ];
+const startsWithOne = (text: string, starts: readonly string[]): boolean =>
+  starts.some((start) => text.startsWith(start));
 
 function parseJson(text: string): unknown {
   try {
@@ -57,9 +68,22 @@ const inputOf = (text: string): unknown => parseJson(text) ?? text;
 function outcomeOf(result: string): "output-available" | "output-error" | "output-denied" {
   const text = result.trimStart();
   if (text.startsWith(DENIED)) return "output-denied";
-  if (FAILURES.some((failure) => text.startsWith(failure))) return "output-error";
-  const value = text.startsWith("{") ? (parseJson(text) as { is_error?: unknown }) : undefined;
-  return value?.is_error === true ? "output-error" : "output-available";
+  if (startsWithOne(text, FAILURES)) return "output-error";
+  return errorOf(text)?.is_error === true ? "output-error" : "output-available";
+}
+
+const errorOf = (result: string): { is_error?: unknown; effect?: unknown } | undefined =>
+  result.startsWith("{") ? (parseJson(result) as object | undefined) : undefined;
+
+/** Whether a call was sent back to the model as it was: no event and no request was about it. */
+export const isUnstarted = (result: Message | undefined): boolean =>
+  result !== undefined && errorOf(result.content)?.effect === "not_started";
+
+/** Whether events that say `followed` can be about a call with this result. */
+export function canComeTo({ state }: FollowedCall, result: Message | undefined): boolean {
+  if (!result) return true;
+  if (isUnstarted(result)) return false;
+  return hasEnded(state) !== startsWithOne(result.content, GIVEN_UP);
 }
 
 const answers: Record<Approval["status"], { approved: boolean; reason?: string } | undefined> = {
@@ -136,10 +160,13 @@ function detailsOf(followed: FollowedCall | undefined, output?: LiveDetail): Too
 
 /** The part of a call the conversation holds. */
 export function savedCallPart(saved: SavedCall, followed?: FollowedCall): DynamicToolUIPart {
-  const { id, index, position, call, result, approval } = saved;
-  const cut = !call || call.arguments_truncated;
-  const text = cut ? (followed?.arguments?.text ?? call?.arguments ?? "") : call.arguments;
+  const { id, stored, index, position, call, result, approval } = saved;
+  const start = call?.arguments ?? "";
+  const said = followed?.arguments?.text ?? "";
+  const isCut = !call || call.arguments_truncated;
+  const text = isCut && said.startsWith(start) ? said : start;
   const details = detailsOf(followed, result ? undefined : followed?.output);
+  if (stored !== null) details.call_id = stored;
   if (call)
     details.arguments = {
       index,

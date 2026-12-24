@@ -3,7 +3,7 @@
 import type { EventEnvelope } from "../dto/daemon";
 import { EPHEMERAL_EVENTS, type KnownEvent, type Subagent } from "../dto/events";
 import type { Approval, Message, Run, RunStatus, SessionDetail } from "../dto/sessions";
-import { isFor, savedItems, type SavedItem } from "./history";
+import { isFor, savedItems, type Asked, type SavedItem } from "./history";
 import { LiveText, type Place } from "./liveText";
 import type {
   AidexMetadata,
@@ -15,6 +15,7 @@ import type {
 } from "./messages";
 import {
   approvalPart,
+  canComeTo,
   followedCallPart,
   hasEnded,
   savedCallPart,
@@ -76,11 +77,14 @@ export class RunModel {
   #run: Run;
   #messages: Message[] = [];
   #items: SavedItem[] = [];
-  /** The calls in `#items`. */
+  /** The calls in `#items`, and those with one saved id, in order. */
   #calls: SavedCall[] = [];
+  #sameId = new Map<string | null, SavedCall[]>();
   readonly #approvals = new Map<string, Approval>();
-  /** The saved id of the call each request was made for: as its events say, or else as it was found. */
-  readonly #asked = new Map<string, string>();
+  /** What is known of the saved call each request was made for. */
+  readonly #asked = new Map<string, Asked>();
+  /** The event id of the call each request was made for, when both name the same saved id. */
+  readonly #askedFor = new Map<string, string>();
   #text: LiveText;
   #end?: RunEnd;
   /** Another program runs the tools: the conversation holds no record of its calls. */
@@ -90,8 +94,9 @@ export class RunModel {
   #live: LiveRun = {};
   /** By the id events use, in the order they came. */
   readonly #followed = new Map<string, FollowedCall>();
-  /** The saved call of an event's id, and the saved calls that are taken. */
+  /** The `SavedCall.id` of the call each event id is for. */
   readonly #savedIds = new Map<string, string>();
+  /** Saved calls that no event id is for that comes without a name. */
   readonly #taken = new Set<string>();
   /** Tool events so far: reasoning on either side of one is not one thought. */
   #tools = 0;
@@ -172,7 +177,14 @@ export class RunModel {
     for (const approval of approvals) this.#approvals.set(approval.id, approval);
     this.#items = savedItems(messages, approvals, this.#asked);
     this.#calls = this.#items.flatMap((item) => (item.kind === "call" ? [item.saved] : []));
-    for (const { id, approval } of this.#calls) if (approval) this.#asked.set(approval.id, id);
+    this.#sameId = new Map();
+    for (const saved of this.#calls) {
+      const { id, stored, approval } = saved;
+      const same = this.#sameId.get(stored);
+      if (same) same.push(saved);
+      else this.#sameId.set(stored, [saved]);
+      if (approval) this.#know(approval.id, { call: id });
+    }
 
     // Calls that were done before this run was followed belong to no event that comes now.
     if (isFirst && !this.#isNew)
@@ -188,9 +200,12 @@ export class RunModel {
       ({ event }) => event.type === "agent.run_delta" && event.data?.agent_id === this.#run.id,
     );
     this.#text.save(written, isResting && !hasOutput);
-    for (const item of this.#items)
-      if (item.kind === "approval" && !this.#hasMark("approval", item.approval.id))
-        this.#mark({ kind: "approval", id: item.approval.id });
+    for (const item of this.#items) {
+      if (item.kind !== "approval") continue;
+      const { id } = item.approval;
+      this.#know(id, { after: messages.at(-1)?.original_index });
+      if (!this.#hasMark("approval", id)) this.#mark({ kind: "approval", id });
+    }
   }
 
   /** Something that was announced is not saved yet: another read is going to have it. */
@@ -213,14 +228,42 @@ export class RunModel {
    * calls of an answer one after the other, so its events belong to them in order.
    */
   #pair(): void {
+    this.#pairNamed();
     const free = this.#calls.filter(({ id }) => !this.#taken.has(id));
-    for (const [id, { tool_id }] of this.#followed) {
-      if (this.#savedIds.has(id)) continue;
+    for (const [id, { tool_id, stored }] of this.#followed) {
+      if (stored !== undefined || this.#savedIds.has(id)) continue;
       const at = free.findIndex(({ call }) => isTool(tool_id, call?.name));
       if (at === -1) continue;
       this.#savedIds.set(id, free[at].id);
       this.#taken.add(free[at].id);
       free.splice(0, at + 1);
+    }
+  }
+
+  /**
+   * Calls of several messages can be saved with one id. They are handled in order, so what was heard
+   * of last is for the first of them that is not done, or else for the last one, and what was heard
+   * of before that is for those before it. What was not read or not heard yet can change this.
+   */
+  #pairNamed(): void {
+    const left = new Map<string, SavedCall[]>();
+    for (const [event, followed] of [...this.#followed].reverse()) {
+      const { stored, tool_id } = followed;
+      if (stored === undefined) continue;
+      const calls = left.get(stored) ?? this.#sameId.get(stored) ?? [];
+      const before = this.#savedIds.get(event);
+      const fitting = calls.filter(
+        ({ id, call, result }) =>
+          isTool(tool_id, call?.name) && (id === before || canComeTo(followed, result)),
+      );
+      const found = fitting.find(({ result }) => !result) ?? fitting.at(-1);
+      if (found) {
+        left.set(stored, calls.slice(0, calls.indexOf(found)));
+        this.#savedIds.set(event, found.id);
+        this.#taken.add(found.id);
+      } else this.#savedIds.delete(event);
+      if (found?.id === before) continue;
+      for (const id of [before, found?.id]) if (id !== undefined) this.#parts.delete(id);
     }
   }
 
@@ -322,7 +365,8 @@ export class RunModel {
       case "approval.cancelled": {
         const { approval_id, stored_call_id } = event.data;
         if (this.#approvals.get(approval_id)?.status === "pending") this.#text.goOn();
-        if (stored_call_id !== undefined) this.#asked.set(approval_id, stored_call_id);
+        if (stored_call_id !== undefined)
+          this.#name(approval_id, stored_call_id, event.type === "approval.created");
         // It moves to that call from wherever it was shown.
         this.#parts.clear();
         return { read: true };
@@ -378,31 +422,61 @@ export class RunModel {
       this.#mark({ kind: "process", output: { process_id, text: chunk, truncated: false } });
   }
 
+  #know(approval: string, about: Asked): void {
+    this.#asked.set(approval, { ...this.#asked.get(approval), ...about });
+  }
+
+  /** An event named the call of a request. `isNew`: the request was made just now. */
+  #name(approval: string, stored: string, isNew: boolean): void {
+    this.#know(approval, { named: stored });
+    if (this.#askedFor.has(approval)) return;
+    const last = [...this.#followed].findLast(([, followed]) => followed.stored === stored);
+    // A call that is over asks for nothing: the request is for the next one with that id.
+    if (last && !(isNew && hasEnded(last[1].state))) this.#askedFor.set(approval, last[0]);
+  }
+
+  /** Whether the call before `call` that is saved with the same id was heard of, if there is one. */
+  #isNext(call: SavedCall): boolean {
+    const same = this.#sameId.get(call.stored) ?? [];
+    const before = same[same.indexOf(call) - 1];
+    return !before || [...this.#savedIds.values()].includes(before.id);
+  }
+
   /** Remember what an event says about a call. What it came to is saved, so an end needs a read. */
   #follow(id: string, stored: string | undefined, said: Partial<FollowedCall>): Effect {
-    if (stored !== undefined) {
-      this.#savedIds.set(id, stored);
-      this.#taken.add(stored);
-      if (this.#calls.some((call) => call.id === stored && !call.result)) this.#text.goOn();
-    }
     const known = this.#followed.get(id);
+    const isRepeated =
+      !known &&
+      stored !== undefined &&
+      [...this.#followed.values()].some((other) => other.stored === stored);
     if (!known) {
       this.#tools += 1;
       this.#mark({ kind: "call", id });
+      for (const [approval, { named }] of this.#asked)
+        if (named !== undefined && named === stored && !this.#askedFor.has(approval))
+          this.#askedFor.set(approval, id);
     }
     // Events can come late: a call that runs is not requested again, and one that ended stays so.
     const isOld =
       known &&
       said.state !== undefined &&
       (said.state === "requested" || (hasEnded(known.state) && !hasEnded(said.state)));
-    const next = { ...(known ?? { state: "requested" as const }), ...said };
+    const next: FollowedCall = {
+      ...(known ?? { state: "requested" }),
+      ...(stored === undefined ? {} : { stored }),
+      ...said,
+    };
     this.#followed.set(id, isOld ? { ...next, state: known.state } : next);
     this.#pair();
     // Its part is kept under its saved id, or under this one when the call is not saved.
     this.#parts.delete(id);
     this.#parts.delete(this.#savedIds.get(id) ?? id);
+    const call = this.#savedCall(id);
+    // It has to be sure which call this is about: late output would be shown twice.
+    if (stored !== undefined && call && !call.result && this.#isNext(call)) this.#text.goOn();
     if (this.#external) return {};
-    const hasNews = !this.#savedCall(id) || (said.state !== undefined && hasEnded(said.state));
+    // What was read last can end before a call whose id was heard of already.
+    const hasNews = !call || isRepeated || (said.state !== undefined && hasEnded(said.state));
     return hasNews ? { read: true } : {};
   }
 
@@ -481,9 +555,8 @@ export class RunModel {
 
   /** Whether a request names this call, and does not ask for something else than the call does. */
   #isAbout(approval: Approval, event: string): boolean {
-    const call = this.#savedIds.get(event);
     const followed = this.#followed.get(event);
-    if (call === undefined || this.#asked.get(approval.id) !== call || !followed) return false;
+    if (!followed || this.#askedFor.get(approval.id) !== event) return false;
     if (!isTool(toolOf(followed), approval.tool_name)) return false;
     const { text, truncated } = followed.arguments ?? { text: "", truncated: true };
     const does = { name: approval.tool_name, arguments: text, arguments_truncated: truncated };
@@ -493,9 +566,8 @@ export class RunModel {
   /** Whether a request is shown with the call it was made for. */
   #isOnCall(approval: Approval): boolean {
     if (this.#calls.some((saved) => saved.approval?.id === approval.id)) return true;
-    return [...this.#followed.keys()].some(
-      (event) => this.#isUnsaved(event) && this.#isAbout(approval, event),
-    );
+    const event = this.#askedFor.get(approval.id);
+    return event !== undefined && this.#isUnsaved(event) && this.#isAbout(approval, event);
   }
 
   #entryOf(mark: Mark): PartEntry | undefined {

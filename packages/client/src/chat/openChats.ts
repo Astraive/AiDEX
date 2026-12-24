@@ -97,6 +97,24 @@ export function openChats(scenario?: DesktopScenario) {
   return { ...opened, registry: createChatRegistry(opened.daemon) };
 }
 
+/** Chats on a daemon whose events do not say which saved call they are about. */
+export function openOlder(scenario?: DesktopScenario) {
+  const opened = openDaemon(scenario);
+  const daemon: ChatDaemon = {
+    ...opened.daemon,
+    subscribe: (method, params, { onData, ...handlers }) =>
+      opened.daemon.subscribe(method, params, {
+        ...handlers,
+        onData: (data, kind) => {
+          const envelope = structuredClone(data) as EventEnvelope;
+          if (kind === "events.event") delete envelope.event.data?.stored_call_id;
+          onData(envelope, kind);
+        },
+      }),
+  };
+  return { ...opened, daemon, registry: createChatRegistry(daemon) };
+}
+
 /** Chats whose daemon does something else before or after a call, where a test needs that moment. */
 export function interposed(
   before: (method: string) => void,

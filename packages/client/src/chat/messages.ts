@@ -63,6 +63,11 @@ export type SavedText = { index: number; bytes: number; truncated: boolean };
 
 /** `toolMetadata` of a tool part. */
 export type ToolDetails = {
+  /**
+   * The id the call is saved with. Other calls of the answer can have it, too, so `run.tool_output`
+   * needs `result.index` with it. The part's `toolCallId` is the call's own.
+   */
+  call_id?: string;
   /** The saved arguments: `position` is the call's place in its message (`call_index`). */
   arguments?: SavedText & { position: number };
   result?: SavedText;
