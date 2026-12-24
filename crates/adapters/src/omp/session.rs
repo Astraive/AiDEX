@@ -290,8 +290,9 @@ struct Sent {
 enum Sending {
     /// For another thread.
     Command(Command, Option<mpsc::Sender<Reply>>),
-    /// The efforts of a model that was just selected.
-    Efforts,
+    /// The efforts of a model that was just selected, for those who wait for
+    /// the change.
+    Efforts(Option<mpsc::Sender<Reply>>),
     /// The end of the turn, to an OMP that cannot give its messages back.
     Abort,
     /// Whether the turn is over.
@@ -347,13 +348,17 @@ impl Turn {
         state.waiting = rpc.waiting.all();
         // OMP has these, whether or not it said so.
         for sent in &mut self.sent {
-            if let Sending::Command(command, reply) = &mut sent.what {
-                if let Some(text) = command.text()
-                    && !state.waiting.iter().any(|waits| waits == text)
-                {
-                    state.waiting.push(text.to_owned());
+            match &mut sent.what {
+                Sending::Command(command, reply) => {
+                    if let Some(text) = command.text()
+                        && !state.waiting.iter().any(|waits| waits == text)
+                    {
+                        state.waiting.push(text.to_owned());
+                    }
+                    answer(reply.take(), Ok(vec![]));
                 }
-                answer(reply.take(), Ok(vec![]));
+                Sending::Efforts(reply) => answer(reply.take(), Ok(vec![])),
+                Sending::Abort | Sending::Look => {}
             }
         }
         let mut replies = vec![];
@@ -499,9 +504,10 @@ impl Turn {
         match sent.what {
             Sending::Look => return Ok(self.over(&result?)),
             Sending::Abort => {}
-            Sending::Efforts => {
+            Sending::Efforts(reply) => {
                 rpc.efforts = result.map(|data| levels(&data)).unwrap_or_default();
                 self.conversation.state().efforts.clone_from(&rpc.efforts);
+                answer(reply, Ok(vec![]));
             }
             Sending::Command(Command::Interrupt, _) => match result {
                 Ok(data) => {
@@ -525,7 +531,8 @@ impl Turn {
                             self.conversation.state().model = Some(model.clone());
                             rpc.model = Some(model);
                             let efforts = "get_available_thinking_levels";
-                            self.send(rpc, t, efforts, json!({}), Sending::Efforts)?;
+                            self.send(rpc, t, efforts, json!({}), Sending::Efforts(reply))?;
+                            return Ok(false);
                         }
                         Command::Effort(effort) => {
                             rpc.effort = Some(effort.clone());

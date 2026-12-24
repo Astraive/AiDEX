@@ -436,9 +436,7 @@ fn a_model_and_an_effort_are_used_from_then_on() {
     let unknown = session.set_model("fixture-provider/unknown").unwrap_err();
     assert_eq!(unknown.code, "model_invalid");
     session.set_model("fixture-provider/small").unwrap();
-    wait_until("the efforts of the other model", || {
-        session.capabilities().efforts == ["off"]
-    });
+    assert_eq!(session.capabilities().efforts, ["off"]);
     std::fs::write(omp.workspace.join("go.txt"), "").unwrap();
     turn.end().0.unwrap();
     let sent: Vec<_> = omp
