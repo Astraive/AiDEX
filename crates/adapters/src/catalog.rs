@@ -80,6 +80,8 @@ pub struct RuntimeHealth {
     pub protocol_ready: bool,
     pub authenticated: bool,
     pub status: String,
+    /// Where the program was found; `None` when it was looked for in vain.
+    pub executable_source: Option<crate::ExecutableSource>,
     pub limitations: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -146,8 +148,13 @@ impl Driver {
         if self == Self::Antigravity {
             limitations.push("Configure the official ACP executable and literal launcher argv for this platform. No invented Windows launcher or host-keychain portability is claimed.".into());
         }
-        if matches!(self, Self::Pi | Self::Omp) {
+        if self == Self::Pi {
             limitations.push("RPC tool execution has no universal approval callback; supervised modes are unavailable.".into());
+        }
+        if self == Self::Omp {
+            limitations.push("OMP can ask before it runs a tool, but AiDEX does not show those requests yet, so tools run without asking.".into());
+            limitations.push("A project's extensions, hooks, tools, commands, MCP servers and OMP settings, and OMP's subagents, stay off until you trust the workspace. The app has no way to do that yet, so for now they are off.".into());
+            limitations.push("Project plugins, background commands and services, the language server, the debugger and the Cursor model provider are off for now.".into());
         }
         if matches!(self, Self::ClaudeCode | Self::Cursor) {
             limitations.push("Print protocol does not expose AiDEX approval mediation in this adapter; only explicit full access is supported.".into());

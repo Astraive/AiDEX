@@ -9,7 +9,9 @@ use crate::{
 use aidex_core::{CancelToken, EntityId, WorkspacePath};
 use aidex_events::{EventKind, Outcome};
 use aidex_native_sessions::*;
-use aidex_providers::{ChatMessage, ChatRequest, ModelId, ToolCallSupport, ToolChoice, ToolSpec};
+use aidex_providers::{
+    ChatMessage, ChatRequest, ModelId, Role, ToolCallSupport, ToolChoice, ToolSpec,
+};
 use aidex_tools::PermitIssuer;
 use std::sync::Arc;
 
@@ -20,6 +22,35 @@ pub(crate) struct ApprovalRequest {
     pub fingerprint: String,
     pub preview: Option<serde_json::Value>,
     pub intent_id: EntityId,
+}
+
+/// One stored tool result, as [`NativeEngine::tool_output`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredToolOutput {
+    pub content: String,
+    /// `false` when only what a model read of the result is left.
+    pub complete: bool,
+}
+
+/// The record `run` made of the result at `index` of `history`, where its own
+/// messages start at `start`. Results with one id and one model view are
+/// matched to their records in the order they ran.
+fn recorded_by(run: &Run, history: &[ChatMessage], start: usize, index: usize) -> Option<String> {
+    let stored = history.get(index)?;
+    let before = history
+        .get(start..index)?
+        .iter()
+        .filter(|m| m.tool_call_id == stored.tool_call_id && m.content == stored.content)
+        .count();
+    run.tool_outputs
+        .iter()
+        .filter(|record| {
+            Some(&record.call_id) == stored.tool_call_id.as_ref()
+                && crate::tool_view::model_tool_result(&record.output).as_deref()
+                    == Some(stored.content.as_str())
+        })
+        .nth(before)
+        .map(|record| record.output.clone())
 }
 
 impl NativeEngine {
@@ -62,6 +93,113 @@ impl NativeEngine {
             }
             Ok(())
         })
+    }
+    /// The whole result of the call `call_id` in a run's history: for a
+    /// workspace tool the output it produced, not the view of it a model
+    /// reads.
+    ///
+    /// The history of a root run is the conversation up to the next root
+    /// run's message, so it starts with the runs before it; that of a child
+    /// run is its own transcript. Providers may repeat call ids, so
+    /// `message_index` (the result message's index in that history) says
+    /// which result is meant; without it, an id with several results is
+    /// refused.
+    pub fn tool_output(
+        &self,
+        run_id: &str,
+        call_id: &str,
+        message_index: Option<usize>,
+    ) -> Result<StoredToolOutput, String> {
+        let run = self.store.run(run_id)?;
+        let session = self.store.get(&run.session_id)?;
+        let history = if run.parent_run_id.is_none() {
+            let end = session
+                .runs
+                .iter()
+                .skip_while(|r| r.id != run.id)
+                .skip(1)
+                .filter(|r| r.parent_run_id.is_none())
+                .find_map(|r| r.message_index)
+                .unwrap_or(session.messages.len());
+            &session.messages[..end.min(session.messages.len())]
+        } else {
+            &run.transcript[..]
+        };
+        let answers =
+            |m: &ChatMessage| m.role == Role::Tool && m.tool_call_id.as_deref() == Some(call_id);
+        let index = match message_index {
+            Some(index) => history.get(index).filter(|m| answers(m)).map(|_| index),
+            None => {
+                let mut found = history.iter().enumerate().filter(|(_, m)| answers(m));
+                let first = found.next().map(|(index, _)| index);
+                if found.next().is_some() {
+                    return Err(
+                        "several results have this call id: pass the message_index of one".into(),
+                    );
+                }
+                first
+            }
+        }
+        .ok_or("tool result not found")?;
+        let stored = &history[index];
+        let full = if run.parent_run_id.is_none() {
+            self.recorded_output(&session, index)?
+        } else {
+            recorded_by(&run, &run.transcript, 0, index)
+        };
+        Ok(match full {
+            Some(content) => StoredToolOutput {
+                content,
+                complete: true,
+            },
+            // Every other result is stored as it was produced, unless it is
+            // a view whose full record is gone.
+            None => StoredToolOutput {
+                content: stored.content.clone(),
+                complete: !crate::tool_view::is_model_view(&stored.content),
+            },
+        })
+    }
+    /// The full record of the result at `index` of a conversation's messages.
+    /// A fork copies messages without their runs, so the record of a copied
+    /// message is with the conversation it was forked from.
+    fn recorded_output(
+        &self,
+        session: &SessionDetail,
+        index: usize,
+    ) -> Result<Option<String>, String> {
+        let owner = session
+            .runs
+            .iter()
+            .filter(|r| r.parent_run_id.is_none())
+            .filter_map(|r| Some((r.message_index?, r)))
+            .filter(|(start, _)| *start <= index)
+            .max_by_key(|(start, _)| *start);
+        if let Some((start, run)) = owner {
+            return Ok(recorded_by(run, &session.messages, start, index));
+        }
+        let Some(origin) = session
+            .forked_from
+            .as_ref()
+            .filter(|origin| index < origin.message_count)
+        else {
+            return Ok(None);
+        };
+        let source = match self.store.get(&origin.session_id) {
+            Ok(source) => source,
+            // The source conversation was deleted.
+            Err(error) if error.contains("not found") || error.contains("no rows") => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let copied = &session.messages[index];
+        match source.messages.get(index) {
+            Some(m) if m.tool_call_id == copied.tool_call_id && m.content == copied.content => {
+                self.recorded_output(&source, index)
+            }
+            _ => Ok(None),
+        }
     }
     /// Park the run until the user decides on `request`.
     ///
@@ -129,6 +267,7 @@ impl NativeEngine {
                 summary: "review native tool arguments".into(),
                 scope: aidex_events::ApprovalScope::Once,
                 expires_at: None,
+                stored_call_id: Some(call.id.clone()),
             },
         );
         Ok(())
@@ -225,6 +364,7 @@ impl NativeEngine {
                         EventKind::ToolDenied {
                             call_id: EntityId::generate("call").map_err(|e| e.to_string())?,
                             reason: "native tool refused; details in encrypted run history".into(),
+                            stored_call_id: Some(call.id.clone()),
                         },
                     );
                     self.append_result(id, &call.id, format!("Tool refused: {refusal}"))?;
@@ -238,6 +378,7 @@ impl NativeEngine {
                     tool_id: EntityId::new(plan.tool.tool_id()).map_err(|e| e.to_string())?,
                     summary: "native tool arguments stored in encrypted history".into(),
                     risk: plan.tool.risk(),
+                    stored_call_id: Some(call.id.clone()),
                 },
             );
             if plan.needs_approval {
@@ -281,6 +422,7 @@ impl NativeEngine {
                 tool_id: prepared.plan.tool_id().entity_id().clone(),
                 summary: "native tool arguments stored in encrypted history".into(),
                 risk: prepared.plan.risk(),
+                stored_call_id: Some(call.id.clone()),
             },
         );
         if prepared.needs_approval {

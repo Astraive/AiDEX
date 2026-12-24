@@ -7,6 +7,8 @@ use aidex_events::EventError;
 use aidex_sandbox::SandboxError;
 use aidex_workspace::WorkspaceError;
 
+use crate::git::scm::ScmProblem;
+
 /// Why an input argument was rejected. The wire form (`as_str`) is stable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum InputError {
@@ -160,10 +162,17 @@ pub enum ToolError {
     SandboxRequired(String),
     /// The repository is set up in a way the git tools refuse, with why.
     GitRefused(String),
+    /// A source control action the user asked for was refused or failed.
+    SourceControl {
+        problem: ScmProblem,
+        message: String,
+    },
     /// A workspace failure not covered above (root unavailable, metadata errors).
     Workspace(WorkspaceError),
     /// The `tool.started` event could not be recorded, so nothing was executed.
     Events(EventError),
+    /// The tool panicked. What it did until then is unknown.
+    Crashed,
     /// The tool produced output that does not match its output contract.
     InvalidOutput(String),
     /// An operating-system I/O failure, with the operation that failed.
@@ -193,11 +202,13 @@ impl ToolError {
             | Self::LauncherUnavailable
             | Self::SandboxRequired(_)
             | Self::TimedOut { .. } => ServiceErrorCode::Unavailable,
+            Self::SourceControl { problem, .. } => problem.code(),
             Self::Launch(error) => error.code(),
             Self::Workspace(error) => error.code(),
             Self::Events(error) => error.code(),
             Self::Registration(_)
             | Self::ProcessFailed { .. }
+            | Self::Crashed
             | Self::InvalidOutput(_)
             | Self::Io { .. } => ServiceErrorCode::Internal,
         }
@@ -229,8 +240,10 @@ impl ToolError {
             Self::NotARepository => "not_a_repository",
             Self::SandboxRequired(_) => "sandbox_required",
             Self::GitRefused(_) => "git_refused",
+            Self::SourceControl { problem, .. } => problem.reason(),
             Self::Workspace(error) => error.reason(),
             Self::Events(_) => "events",
+            Self::Crashed => "crashed",
             Self::InvalidOutput(_) => "invalid_output",
             Self::Io { .. } => "io",
         }
@@ -357,8 +370,12 @@ impl fmt::Display for ToolError {
                  cannot enforce: {reason}"
             ),
             Self::GitRefused(reason) => write!(f, "git refused: {reason}"),
+            Self::SourceControl { message, .. } => f.write_str(message),
             Self::Workspace(error) => error.fmt(f),
             Self::Events(error) => write!(f, "the tool event could not be recorded: {error}"),
+            Self::Crashed => f.write_str(
+                "the tool crashed before returning a result; any effects it had are unknown",
+            ),
             Self::InvalidOutput(reason) => write!(f, "the tool produced invalid output: {reason}"),
             Self::Io { context, source } => write!(f, "{context}: {source}"),
         }

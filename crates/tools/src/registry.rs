@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fmt,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Mutex, MutexGuard, PoisonError},
     time::Instant,
 };
@@ -174,6 +175,7 @@ impl ToolRegistry {
             ctx.scope(),
             EventKind::ToolStarted {
                 call_id: call_id.clone(),
+                stored_call_id: None,
             },
         ) {
             self.release(plan.plan_id());
@@ -185,10 +187,11 @@ impl ToolRegistry {
             .iter()
             .map(|path| LockKey::new(&root, path))
             .collect();
-        let result = self
-            .locks
-            .acquire(keys, &ctx.cancel)
-            .and_then(|_guard| tool.execute(ctx, plan, &permit));
+        let result = self.locks.acquire(keys, &ctx.cancel).and_then(|_guard| {
+            // A tool that panics fails its own call, which is recorded and ends.
+            catch_unwind(AssertUnwindSafe(|| tool.execute(ctx, plan, &permit)))
+                .unwrap_or(Err(ToolError::Crashed))
+        });
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match result {
             Ok(mut output) => {
@@ -197,6 +200,7 @@ impl ToolRegistry {
                     call_id,
                     duration_ms,
                     summary: output.summary.clone(),
+                    stored_call_id: None,
                 };
                 if let Err(error) = ctx.events.emit(ctx.scope(), completed) {
                     warnings.push(format!("tool.completed was not recorded: {error}"));
@@ -209,6 +213,7 @@ impl ToolRegistry {
                     call_id,
                     code: error.reason().to_owned(),
                     message: text::bounded(&error.to_string(), MAX_FAILURE_MESSAGE),
+                    stored_call_id: None,
                 };
                 // The failure is returned either way; a lost event cannot be retried.
                 let _ = ctx.events.emit(ctx.scope(), failed);

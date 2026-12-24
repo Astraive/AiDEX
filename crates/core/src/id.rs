@@ -3,6 +3,7 @@
 use std::{
     error::Error,
     fmt,
+    str::FromStr,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -126,9 +127,9 @@ impl TryFrom<String> for EntityId {
     }
 }
 
-impl TryFrom<&str> for EntityId {
-    type Error = IdError;
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+impl FromStr for EntityId {
+    type Err = IdError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::new(value)
     }
 }

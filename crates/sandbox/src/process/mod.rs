@@ -17,7 +17,8 @@ pub use output::{CapturedOutput, StreamCapture};
 pub(crate) use output::{Stream, StreamBuffer};
 
 use crate::{
-    EnforcementPlan, ProcessRegistry, Requirement, SandboxError, backend::TreeHandle,
+    EnforcementPlan, ProcessRegistry, Requirement, SandboxError,
+    backend::{Reach, TreeHandle},
     request::serialize_duration_ms,
 };
 
@@ -128,23 +129,24 @@ impl ProcessShared {
         }
     }
 
-    /// Record `reason` (the first reason wins) and kill the tree if it exists yet.
+    /// Record `reason` (the first reason wins) and kill the tree if it exists yet. Once
+    /// the target has ended, this stops the descendants it left outside its container.
     pub(crate) fn kill(&self, reason: KillReason) -> Result<(), SandboxError> {
-        {
+        let reach = {
             let mut state = lock(&self.state);
             if state.finished.is_some() {
-                return Ok(());
+                Reach::Strays
+            } else {
+                state.kill_reason.get_or_insert(reason);
+                Reach::Tree
             }
-            if state.kill_reason.is_none() {
-                state.kill_reason = Some(reason);
-            }
-        }
-        self.kill_tree_now()
+        };
+        self.kill_now(reach)
     }
 
-    pub(crate) fn kill_tree_now(&self) -> Result<(), SandboxError> {
+    pub(crate) fn kill_now(&self, reach: Reach) -> Result<(), SandboxError> {
         match self.tree.get() {
-            Some(tree) => tree.kill(),
+            Some(tree) => tree.kill(reach),
             // Still launching: the monitor kills the tree as soon as it exists.
             None => Ok(()),
         }
@@ -323,7 +325,9 @@ impl ManagedProcess {
         !self.shared.is_finished()
     }
 
-    /// Kill the process and every descendant in its container.
+    /// Kill the process and every descendant, also one that left the process group on
+    /// Unix (see the crate's README for the few that cannot be found). After the process
+    /// ended by itself, this stops what it left running outside the group.
     pub fn kill_tree(&self) -> Result<(), SandboxError> {
         self.shared.kill(KillReason::Requested)
     }

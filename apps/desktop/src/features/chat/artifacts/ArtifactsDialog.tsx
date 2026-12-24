@@ -102,6 +102,7 @@ function ArtifactList({
   const artifacts = list.data?.artifacts ?? [];
   if (list.error) return <Notice tone="danger">{list.error.message}</Notice>;
   if (list.loading && !list.data) return <Text tone="muted">Loading artifacts…</Text>;
+  if (!list.data) return null;
   if (!artifacts.length && offset === 0)
     return (
       <EmptyState

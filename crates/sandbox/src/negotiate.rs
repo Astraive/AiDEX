@@ -72,7 +72,11 @@ pub(crate) struct ValidatedPaths {
 fn validate_paths(request: &SandboxRequest) -> Result<ValidatedPaths, SandboxError> {
     let scratch = paths::canonical_dir(&request.scratch_dir, "scratch_dir")?;
     let temp_dir = scratch.join("tmp");
-    let home_dir = scratch.join("home");
+    let own_home = match &request.home_dir {
+        Some(home) => Some(paths::canonical_dir(home, "home_dir")?),
+        None => None,
+    };
+    let home_dir = own_home.clone().unwrap_or_else(|| scratch.join("home"));
 
     let mut mounts: Vec<Mount> = Vec::new();
     for mount in &request.mounts {
@@ -87,6 +91,10 @@ fn validate_paths(request: &SandboxRequest) -> Result<ValidatedPaths, SandboxErr
         );
     }
     push_unique(&mut mounts, Mount::read_write(scratch));
+    if let Some(home) = own_home {
+        paths::utf8(&home, "home_dir")?;
+        push_unique(&mut mounts, Mount::read_write(home));
+    }
 
     for read_only in mounts.iter().filter(|m| m.access == MountAccess::ReadOnly) {
         if let Some(writable) = mounts.iter().find(|m| {
@@ -120,7 +128,7 @@ fn validate_paths(request: &SandboxRequest) -> Result<ValidatedPaths, SandboxErr
     })
 }
 
-/// Create the scratch `tmp/` and `home/` directories once negotiation succeeded.
+/// Create the `tmp/` and home directories once negotiation succeeded.
 fn create_scratch(validated: &ValidatedPaths) -> Result<(), SandboxError> {
     let mut to_create = vec![validated.temp_dir.clone(), validated.home_dir.clone()];
     if cfg!(windows) {

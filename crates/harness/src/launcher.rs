@@ -17,8 +17,12 @@ use aidex_tools::{
     sandbox_can_contain,
 };
 use std::{
-    path::PathBuf,
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -38,6 +42,113 @@ fn process_limit(host: &BackendCapabilities) -> Option<u32> {
     host.enforcement(Requirement::ProcessCountLimit)
         .satisfies(Requirement::ProcessCountLimit)
         .then_some(MAX_PROCESSES)
+}
+
+/// One process call's scratch folder (its `HOME` and temporary files), removed
+/// when dropped: after the process ended, and also when it never started.
+struct CallScratch(PathBuf);
+impl Drop for CallScratch {
+    fn drop(&mut self) {
+        remove_tree(&self.0);
+    }
+}
+
+/// Remove `path` and everything in it, never following links. A tool can leave
+/// read-only entries behind (package caches do), so those are opened up and the
+/// removal tried once more. What still cannot be removed (the drive is gone, a
+/// file is held open, or folders nest deeper than the process may hold open at
+/// once) is left for the sweep at the next start, which tries again.
+///
+/// The removal itself is left to `remove_dir_all`, which keeps to the tree even
+/// when an entry is replaced by a link while it runs.
+pub(crate) fn remove_tree(path: &Path) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !metadata.is_dir() {
+        let _ = std::fs::remove_file(path);
+    } else if std::fs::remove_dir_all(path).is_err() {
+        make_writable(path);
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+fn make_writable(path: &Path) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if metadata.file_type().is_symlink() {
+        return;
+    }
+    let mut permissions = metadata.permissions();
+    #[cfg(unix)]
+    if metadata.is_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(permissions.mode() | 0o700);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+    // On Windows this only clears the read-only attribute; the lint is about
+    // Unix, where it would make the entry writable by everyone.
+    #[cfg(windows)]
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+    if metadata.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            make_writable(&entry.path());
+        }
+    }
+}
+
+/// Remove each of `leftovers`, starting no further one once `stop` is set.
+fn remove_each(leftovers: &[PathBuf], stop: &AtomicBool) {
+    for path in leftovers {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        remove_tree(path);
+    }
+}
+
+/// Removes the scratch folders an earlier run left behind, on its own thread:
+/// there can be many files and a slow drive, and nothing waits for them.
+/// Dropping it ends the removal after the folder in hand, without waiting for
+/// that one; what is left goes at the next start.
+#[must_use = "dropping it stops the removal"]
+pub struct ScratchSweep {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ScratchSweep {
+    /// Remove `leftovers`. Only these: folders made later are not touched.
+    pub(crate) fn start(leftovers: Vec<PathBuf>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        // Without a thread the folders stay for the next start.
+        let thread = std::thread::Builder::new()
+            .name("aidex-scratch-sweep".into())
+            .spawn(move || remove_each(&leftovers, &stopped))
+            .ok();
+        Self { stop, thread }
+    }
+
+    /// Wait until the removal has finished.
+    pub fn wait(mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for ScratchSweep {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 pub(crate) struct NativeLauncher {
@@ -213,6 +324,8 @@ impl ProcessLauncher for NativeLauncher {
         let level = self.level_for(r);
         let scratch = self.scratch.join(r.call_id().as_str());
         std::fs::create_dir_all(&scratch).map_err(|e| LaunchError::Io(e.to_string()))?;
+        // Declared before the process, so it is dropped after it.
+        let _cleanup = CallScratch(scratch.clone());
         let mut request = SandboxRequest::new(level, r.cwd(), &scratch)
             .with_mount(Mount {
                 host_path: r.workspace_root().clone(),
@@ -450,5 +563,18 @@ mod tests {
             publishable(b"-----BEGIN CERTIFICATE-----\nAAAA\n"),
             b"-----BEGIN CERTIFICATE-----\nAAAA\n".len()
         );
+    }
+
+    #[test]
+    fn a_removal_told_to_stop_leaves_the_rest() {
+        let folder = tempfile::tempdir().unwrap();
+        let left = folder.path().join("call_left");
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("file"), "old").unwrap();
+        let leftovers = [left.clone()];
+        remove_each(&leftovers, &AtomicBool::new(true));
+        assert!(left.join("file").is_file());
+        remove_each(&leftovers, &AtomicBool::new(false));
+        assert!(!left.exists());
     }
 }

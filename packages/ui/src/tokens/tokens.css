@@ -1,4 +1,9 @@
-:root {
+/*
+ * Colors. Every color of the app belongs in this block: a surface marked data-aidex-colors="built-in"
+ * (../themes/builtInColors.ts) declares them again, so that a theme on <html> cannot reach it.
+ */
+:root,
+[data-aidex-colors="built-in"] {
   /* Surfaces */
   --aidex-color-bg: #09090a;
   --aidex-color-surface: #0b0c0d;
@@ -20,20 +25,24 @@
   /* Accent and status. The accent family derives from one color so it can be changed at runtime. */
   --aidex-color-accent: #1a8cff;
   --aidex-color-accent-border: color-mix(in srgb, var(--aidex-color-accent) 80%, black);
+  /* Hover fill of accent-filled controls. Lighter, never see-through: `on-accent` text is dark. */
+  --aidex-color-accent-hover: color-mix(in srgb, var(--aidex-color-accent) 75%, white);
   --aidex-color-accent-soft: color-mix(in srgb, var(--aidex-color-accent) 12%, var(--aidex-color-bg));
   --aidex-color-accent-subtle-border: color-mix(in srgb, var(--aidex-color-accent) 40%, var(--aidex-color-bg));
   --aidex-color-on-accent: #04111d;
   --aidex-color-success: #10c77e;
   --aidex-color-warning: #e0a33a;
-  --aidex-color-danger: #f26d78;
+  --aidex-color-danger: #f47a84;
   --aidex-color-focus: color-mix(in srgb, var(--aidex-color-accent) 75%, white);
   --aidex-color-accent-ring: color-mix(in srgb, var(--aidex-color-accent) 20%, transparent);
-  /* Link text: the accent pulled toward the text color, lighter on dark surfaces and darker on light
-     ones, so small link text keeps body-text contrast (>= 4.5:1) in both themes. */
-  --aidex-color-link: color-mix(in srgb, var(--aidex-color-accent) 75%, var(--aidex-color-text));
+  /* The accent as text or as an icon on a surface: the same hue with a lightness limit, so every accent,
+     custom ones included, keeps 4.5:1. Plain `accent` is for fills and borders only. */
+  --aidex-color-accent-text: oklch(from var(--aidex-color-accent) max(l, 0.74) c h);
+  --aidex-color-link: var(--aidex-color-accent-text);
 
   /* Elevation: shadow color for floating surfaces such as popovers. The light theme derives it from text. */
   --aidex-color-shadow: color-mix(in srgb, var(--aidex-color-bg) 72%, transparent);
+  --aidex-popup-shadow: 0 16px 40px -18px var(--aidex-color-shadow);
 
   /* Brand glyphs: share of the brand color kept when mixing with black (the light theme darkens marks). */
   --aidex-brand-color-strength: 100%;
@@ -42,14 +51,27 @@
   --aidex-color-diff-bg: var(--aidex-color-surface);
   --aidex-color-diff-addition: var(--aidex-color-success);
   --aidex-color-diff-deletion: var(--aidex-color-danger);
+  --aidex-color-diff-modified: var(--aidex-color-accent-text);
   --aidex-color-diff-addition-bg: color-mix(in srgb, var(--aidex-color-diff-addition) 12%, var(--aidex-color-diff-bg));
   --aidex-color-diff-deletion-bg: color-mix(in srgb, var(--aidex-color-diff-deletion) 12%, var(--aidex-color-diff-bg));
   --aidex-color-diff-addition-emphasis: color-mix(in srgb, var(--aidex-color-diff-addition) 30%, transparent);
   --aidex-color-diff-deletion-emphasis: color-mix(in srgb, var(--aidex-color-diff-deletion) 30%, transparent);
 
+  /* Data visualization: categorical series slots, assigned in this fixed order and never cycled.
+     The order is the colorblind-safety mechanism: validated against the dark surfaces
+     (adjacent CVD delta E >= 8.4, normal-vision >= 19.3, contrast >= 3:1). Re-validate before changing. */
+  --aidex-chart-1: #1a8cff;
+  --aidex-chart-2: #d95926;
+  --aidex-chart-3: #199e70;
+  --aidex-chart-4: #c98500;
+  --aidex-chart-5: #d55181;
+  --aidex-chart-6: #008300;
+}
+
+:root {
   /* Typography */
   --aidex-font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-  --aidex-font-display: "Inter Display", "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+  --aidex-font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
   --aidex-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, monospace;
   --aidex-text-3xs: 10px;
   --aidex-text-2xs: 11px;
@@ -175,7 +197,6 @@
   --aidex-dialog-width-lg: 720px;
   --aidex-dialog-width-xl: 960px;
   --aidex-toast-max-width: 360px;
-  --aidex-popup-shadow: 0 16px 40px -18px var(--aidex-color-shadow);
 
   /* Stacking order, lowest first. Menus, selects, CommandMenu and ModelPicker use --aidex-z-popover. */
   --aidex-z-overlay: 40;
@@ -192,14 +213,11 @@
   --aidex-ease: cubic-bezier(0.2, 0, 0, 1);
   /* Sidebar collapse and overlay slide; 0ms when motion is reduced (../styles.css). */
   --aidex-duration-panel: 180ms;
+}
 
-  /* Data visualization: categorical series slots, assigned in this fixed order and never cycled.
-     The order is the colorblind-safety mechanism: validated against the dark surfaces
-     (adjacent CVD delta E >= 8.4, normal-vision >= 19.3, contrast >= 3:1). Re-validate before changing. */
-  --aidex-chart-1: #1a8cff;
-  --aidex-chart-2: #d95926;
-  --aidex-chart-3: #199e70;
-  --aidex-chart-4: #c98500;
-  --aidex-chart-5: #d55181;
-  --aidex-chart-6: #008300;
+/* The text color is inherited as a value, not as the token, so a marked surface sets it again. */
+@layer base {
+  [data-aidex-colors="built-in"] {
+    color: var(--aidex-color-text);
+  }
 }

@@ -1,12 +1,14 @@
 # Design tokens
 
-`tokens.css` defines the shared color, elevation, typography, spacing, sizing, layout, stacking, motion, and chart tokens as `--aidex-*` custom properties on `:root`. Values are px at the comfortable density. `../styles.css` imports it alongside the base element styles, the light theme, the density blocks, and the appearance attribute blocks.
+`tokens.css` defines the shared color, elevation, typography, spacing, sizing, layout, stacking, motion, and chart tokens as `--aidex-*` custom properties on `:root`. Every color goes in its first block, which also applies to the surfaces that keep the built-in colors. Values are px at the comfortable density. `../styles.css` imports it alongside the base element styles, the light theme, the density blocks, and the appearance attribute blocks.
 
 The accent family derives from `--aidex-color-accent` with `color-mix()`, so changing that one token re-themes focus rings, tints, and borders.
 
-`--aidex-color-link` is the accent mixed 75/25 with `--aidex-color-text`, so link text stays readable on both themes (lighter on dark, darker on light) and still follows a runtime accent change.
+`--aidex-color-accent` is for fills and borders. For text and icons on a surface use `--aidex-color-accent-text` (or `--aidex-color-link`, the same color): it keeps the accent's hue but limits its lightness (`oklch(from … max(l, 0.74) c h)` on dark, `min(l, 0.45)` on light), so any accent, custom ones included, reaches 4.5:1. Accent-filled controls hover with `--aidex-color-accent-hover`, which moves away from the `on-accent` text so it stays readable.
 
-Theme-dependent values are tokens too, overridden for `html[data-theme="light"]` in `../styles.css`: `--aidex-color-shadow` (floating-surface shadow, derived from text in the light theme so it stays visible) and `--aidex-brand-color-strength` (how much brand color `BrandIcon` keeps before mixing with black; 78% in the light theme).
+`contrast.test.ts` computes every text pair (`pairs.ts`) in both themes with every accent preset and fails below 4.5:1 (3:1 for chart colors). It covers the syntax colors too, on code blocks and on diff rows. A status text may sit on at most 15% of its own color. `surface-stronger` takes only `text` and `text-secondary`. When a component needs a new pair, use a checked token or add the pair to `pairs.ts`, which theme files are held to as well. Text on an accent fill reads with any accent: `applyAccent` in `../themes/accents.ts` picks `on-accent` and `accent-hover` for the accent, and `accents.test.ts` checks 4,352 of them.
+
+Theme-dependent values are tokens too, overridden for `html[data-theme="light"]` in `../styles.css`: `--aidex-color-shadow` (floating-surface shadow, derived from text in the light theme so it stays visible), the two diff row fills (a lighter shade of the status color, since the light theme's own ones are dark), and `--aidex-brand-color-strength` (how much brand color `BrandIcon` keeps before mixing with black; 78% in the light theme).
 
 `tokens.test.ts` checks that every `var(--aidex-*)` in `packages/ui/src` is defined here, in `../styles.css`, or by the runtime setters in `../themes`, and freezes the color, chart, font, and brand declarations. Run it with `bun test src` from `packages/ui`.
 
@@ -92,5 +94,5 @@ Media and container queries cannot read custom properties, so these constants ar
 
 These are fixed names, not tokens:
 
-- `data-aidex-portal-root` marks a Dialog popup, so popovers opened inside it portal into it.
+- `data-aidex-colors="built-in"` marks a surface that keeps the built-in colors under any theme (`builtInColors` in `../themes`).
 - `data-aidex-layer` marks a dismissable layer (popover, menu, overlay sidebar) for the Escape order.

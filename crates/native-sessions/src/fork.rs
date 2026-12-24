@@ -6,7 +6,8 @@ use std::collections::HashSet;
 impl SessionStore {
     /// A new conversation with `request.configuration` whose history is a copy
     /// of `source_id`'s, and whose sent attachments are re-sealed under the
-    /// new session (new ids, same message index and order). Message indices
+    /// new session (new ids, same message index and order), in the space of the
+    /// source, if any. Message indices
     /// are kept: assistant tool calls that never got a result are stripped in
     /// place, and only trailing empty assistant placeholders are dropped. Runs,
     /// commands, checkpoints, approvals, artifacts, staged attachments and the
@@ -122,6 +123,7 @@ impl SessionStore {
                 self.save(&tx, &source)?;
             }
             self.save(&tx, &detail)?;
+            crate::spaces::copy_membership(&tx, source_id, &detail.id)?;
             Self::insert_copies(&tx, &cipher, &copies)?;
             tx.commit().map_err(|e| e.to_string())?;
             Ok(None)

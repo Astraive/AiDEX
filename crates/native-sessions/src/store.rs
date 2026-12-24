@@ -2,7 +2,6 @@ use crate::*;
 use aidex_core::EntityId;
 use aidex_vault::{
     ConsumerScope, SecretBytes, SecretKind, SecretName, SecretPolicy, VaultErrorKind, VaultService,
-    VaultState,
 };
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
@@ -12,7 +11,10 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
@@ -22,13 +24,21 @@ pub type StoreError = String;
 pub const NATIVE_RECORD_KEY_SECRET: &str = "native-record-encryption-key";
 pub struct SessionStore {
     pub(crate) db: Mutex<Connection>,
-    vault: Arc<VaultService>,
+    pub(crate) vault: Arc<VaultService>,
     /// Artifact blobs (`<db stem>-artifacts/`).
     pub(crate) blobs: crate::sealed::BlobDir,
     /// Attachment blobs and upload files (`<db stem>-attachments/`).
     pub(crate) attachment_blobs: crate::sealed::BlobDir,
     pub(crate) uploads: crate::attachments::Uploads,
     pub(crate) staged_expiry: crate::attachments::StagedExpiry,
+    /// How many conversation bodies this store has decrypted.
+    pub(crate) body_reads: AtomicU64,
+}
+/// A conversation whose records were deleted and whose files are still there.
+pub(crate) struct DeletedSession {
+    detail: SessionDetail,
+    artifacts: Vec<String>,
+    attachments: Vec<String>,
 }
 pub fn now() -> u64 {
     SystemTime::now()
@@ -58,6 +68,9 @@ impl SessionStore {
         // artifact rows; drop them so the sweep below reclaims their blobs.
         db.execute(crate::artifacts::PURGE_ORPHANS, [])
             .map_err(|e| e.to_string())?;
+        crate::meta::prepare(&db)?;
+        crate::listing::prepare(&db)?;
+        crate::spaces::prepare(&db)?;
         let blobs = crate::sealed::BlobDir::beside(path, crate::sealed::Domain::Artifact);
         blobs.sweep(|address| {
             db.query_row(
@@ -80,6 +93,7 @@ impl SessionStore {
             attachment_blobs,
             uploads: crate::attachments::Uploads::new(),
             staged_expiry: crate::attachments::StagedExpiry::new(),
+            body_reads: AtomicU64::new(0),
         };
         Ok(store)
     }
@@ -167,6 +181,7 @@ impl SessionStore {
         if session.id != id {
             return Err("record identity mismatch".into());
         }
+        self.body_reads.fetch_add(1, Ordering::Relaxed);
         for run in &mut session.runs {
             let status: String = db
                 .query_row("SELECT status FROM runs WHERE id=?", [&run.id], |r| {
@@ -219,7 +234,10 @@ impl SessionStore {
             .rev()
             .find(|r| r.parent_run_id.is_none())
             .map_or("idle".into(), |r| status(r.status));
+        // Compared with the stored run statuses before they are replaced.
+        self.note_run_changes(db, s)?;
         db.execute("INSERT INTO sessions(id,status,payload) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,payload=excluded.payload",params![s.id,status,bytes]).map_err(|e|e.to_string())?;
+        self.save_listing(db, s, &bytes)?;
         for r in &s.runs {
             db.execute("INSERT INTO runs(id,session_id,status) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status",params![r.id,s.id,status_of(r.status)]).map_err(|e|e.to_string())?;
         }
@@ -250,40 +268,6 @@ impl SessionStore {
     pub fn get(&self, id: &str) -> Result<SessionDetail, StoreError> {
         let db = self.db.lock().map_err(|_| "session store poisoned")?;
         self.load(&db, id)
-    }
-    pub fn list(&self) -> Result<Vec<SessionSummary>, StoreError> {
-        let db = self.db.lock().map_err(|_| "session store poisoned")?;
-        let mut stmt = db
-            .prepare("SELECT id,status FROM sessions ORDER BY id DESC")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| e.to_string())?;
-        let locked = self.vault.status().state != VaultState::Unlocked;
-        let mut result = vec![];
-        for row in rows {
-            let (id, status) = row.map_err(|e| e.to_string())?;
-            let s = if locked {
-                None
-            } else {
-                Some(self.load(&db, &id)?)
-            };
-            result.push(SessionSummary {
-                id,
-                status,
-                locked,
-                title: s.as_ref().map(|s| s.configuration.title.clone()),
-                pinned: s.as_ref().map(|s| s.pinned),
-                workspace_id: s
-                    .as_ref()
-                    .and_then(|s| s.configuration.workspace_id.clone()),
-                mode: s.as_ref().map(|s| s.configuration.mode),
-                provider_id: s.as_ref().map(|s| s.configuration.provider_id.clone()),
-                model_id: s.as_ref().map(|s| s.configuration.model_id.clone()),
-                created_at: s.as_ref().map(|s| s.created_at),
-            });
-        }
-        Ok(result)
     }
     pub fn begin(
         &self,
@@ -497,7 +481,9 @@ impl SessionStore {
     /// Use one step of the run's budget for an inference retry and count it in
     /// [`Run::inference_retries`], in one transaction. Refused, with nothing
     /// written, once the run has used `max_steps` steps or is no longer active
-    /// (a cancel stops further retries). Returns the run's retry count.
+    /// (a cancel stops further retries), or once its task or task graph has no
+    /// step to spare ([`TaskGraph::steps_spent`]). Returns the run's retry
+    /// count.
     pub fn reserve_inference_retry(&self, run_id: &str) -> Result<u32, StoreError> {
         let session = self.session_of(run_id)?;
         self.update(&session, |s| {
@@ -542,6 +528,11 @@ impl SessionStore {
                 }
                 if graph.steps_used >= graph.max_steps {
                     return Err("task graph step budget exhausted before inference retry".into());
+                }
+                if graph.steps_spent() {
+                    return Err("task graph step budget cannot start every remaining node; \
+                         inference retry refused"
+                        .into());
                 }
                 if graph.nodes[node_index].steps_used >= graph.nodes[node_index].step_budget {
                     return Err("task node step budget exhausted before inference retry".into());
@@ -615,29 +606,58 @@ impl SessionStore {
         Ok(out)
     }
     pub fn delete(&self, id: &str) -> Result<bool, StoreError> {
-        let s = self.get(id)?;
-        if s.runs.iter().any(|r| r.status.active()) {
-            return Err("cancel active runs before deleting session".into());
-        }
         let mut db = self.db.lock().map_err(|_| "session store poisoned")?;
         let tx = db.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM runs WHERE session_id=?", [id])
-            .map_err(|e| e.to_string())?;
-        let blobs = Self::delete_session_artifacts(&tx, id)?;
-        let attachment_blobs = Self::delete_session_attachments(&tx, id)?;
-        let n = tx
-            .execute("DELETE FROM sessions WHERE id=?", [id])
-            .map_err(|e| e.to_string())?;
+        let deleted = self.delete_in(&tx, id)?;
         tx.commit().map_err(|e| e.to_string())?;
         drop(db);
-        for blob in blobs {
-            self.blobs.remove(&blob);
+        self.remove_files(deleted);
+        Ok(true)
+    }
+    /// Delete a conversation and every record kept for it. Its files go with
+    /// [`remove_files`](Self::remove_files) once the transaction is committed.
+    pub(crate) fn delete_in(
+        &self,
+        db: &Connection,
+        id: &str,
+    ) -> Result<DeletedSession, StoreError> {
+        let mut detail = self.load(db, id)?;
+        if detail.runs.iter().any(|r| r.status.active()) {
+            return Err("cancel active runs before deleting session".into());
         }
-        for blob in attachment_blobs {
-            self.attachment_blobs.remove(&blob);
+        db.execute("DELETE FROM runs WHERE session_id=?", [id])
+            .map_err(|e| e.to_string())?;
+        let artifacts = Self::delete_session_artifacts(db, id)?;
+        let attachments = Self::delete_session_attachments(db, id)?;
+        crate::meta::delete(db, id)?;
+        crate::listing::delete(db, id)?;
+        crate::spaces::remove_member(db, id)?;
+        db.execute("DELETE FROM sessions WHERE id=?", [id])
+            .map_err(|e| e.to_string())?;
+        // Several can be deleted at once: their histories do not stay in memory.
+        detail.messages.clear();
+        detail.checkpoints.clear();
+        for run in &mut detail.runs {
+            run.transcript.clear();
+            run.tool_outputs.clear();
         }
-        self.uploads.abort_session(id);
-        Ok(n > 0)
+        Ok(DeletedSession {
+            detail,
+            artifacts,
+            attachments,
+        })
+    }
+    /// Remove the files of a conversation whose records are gone, and return
+    /// what it was, without its history.
+    pub(crate) fn remove_files(&self, deleted: DeletedSession) -> SessionDetail {
+        for blob in &deleted.artifacts {
+            self.blobs.remove(blob);
+        }
+        for blob in &deleted.attachments {
+            self.attachment_blobs.remove(blob);
+        }
+        self.uploads.abort_session(&deleted.detail.id);
+        deleted.detail
     }
 }
 fn status_of(s: RunStatus) -> String {

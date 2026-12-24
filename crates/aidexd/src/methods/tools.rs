@@ -9,7 +9,7 @@ use crate::{
     },
     router::{Router, RouterError},
     rpc::{expect_no_params, parse_params, to_result},
-    services::Services,
+    services::{Services, scm},
 };
 use aidex_broker::{Origin, ToolInvocation};
 use aidex_tools::{ToolDescriptor, ToolId};
@@ -52,7 +52,12 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
     router.register(LIST, move |_context, params| {
         expect_no_params(&params)?;
         to_result(&ToolList {
-            tools: shared.broker().tools(),
+            tools: shared
+                .broker()
+                .tools()
+                .into_iter()
+                .filter(|tool| !scm::owns(tool.id.as_str()))
+                .collect(),
         })
     })?;
 
@@ -76,6 +81,11 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         }
         let tool = ToolId::new(params.tool.trim())
             .map_err(|error| RpcError::invalid_params(format!("tool: {error}")))?;
+        if scm::owns(tool.as_str()) {
+            return Err(RpcError::invalid_params(format!(
+                "call the method `{tool}` itself"
+            )));
+        }
         let input = match params.input {
             Value::Null => Value::Object(serde_json::Map::new()),
             other => other,

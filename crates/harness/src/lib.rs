@@ -20,7 +20,10 @@ pub use children::ChildResult;
 mod inspect;
 mod launcher;
 pub use engine::{MAX_INVOKED_SKILLS, NativeEngine, RunOptions};
+pub use execution::StoredToolOutput;
 pub use extensions::{
     ExtensionError, Extensions, McpOutput, McpTool, McpToolset, NetworkState, NoExtensions,
     SkillEntry, SkillText, SkillTrust, WebHit, WebPage, WebStatus,
 };
+pub use inspect::InspectError;
+pub use launcher::ScratchSweep;

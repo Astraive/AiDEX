@@ -1,10 +1,9 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { KeyValueList, List, ListRow, SectionHeader } from "@aidex/ui/components";
-import { DownloadIcon, PlayIcon, SearchIcon, StethoscopeIcon } from "@aidex/ui/icons";
+import { PlayIcon, SearchIcon, StethoscopeIcon } from "@aidex/ui/icons";
 import { Button, Stack, StatusIndicator, Text, TextField } from "@aidex/ui/primitives";
 import { removableLabels } from "@aidex/client/dto/drive";
 import { formatBytes, formatDuration, UNKNOWN } from "@aidex/client/format";
-import { useToast } from "../../app/providers/toast";
 import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { useDriveReport, useHostProfile, useSandboxCapabilities } from "../../hooks/useCoreReports";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
@@ -15,7 +14,6 @@ type Check = { id: string; title: string; detail: string; tone: "success" | "war
 
 /** Doctor-equivalent checks (host, drive, AiDEX Core, sandbox), system details, and an event log reader. */
 export function DiagnosticsPanel() {
-  const notify = useToast();
   const aidex = useAidexStatus();
   const host = useHostProfile();
   const sandbox = useSandboxCapabilities();
@@ -123,19 +121,9 @@ export function DiagnosticsPanel() {
           title="Health checks"
           meta={`${passed} passed · ${warnings} ${warnings === 1 ? "warning" : "warnings"}`}
           actions={
-            <Stack direction="row" gap={2}>
-              <Button variant="outline" size="md" icon={<StethoscopeIcon />} onClick={rerun}>
-                Run diagnostics
-              </Button>
-              <Button
-                variant="ghost"
-                size="md"
-                icon={<DownloadIcon />}
-                onClick={() => notify("Preview: exporting logs will be available when the logging service is part of AiDEX Core.")}
-              >
-                Export logs
-              </Button>
-            </Stack>
+            <Button variant="outline" size="md" icon={<StethoscopeIcon />} onClick={rerun}>
+              Run diagnostics
+            </Button>
           }
         />
         <List>

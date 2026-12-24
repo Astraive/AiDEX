@@ -1,9 +1,8 @@
 "use client";
 
-import { useRef, type KeyboardEvent } from "react";
-import { cx } from "../utils/cx";
-import { segmentedSelection } from "./segmentedSelection";
-import styles from "./SegmentedControl.module.css";
+import { SegmentedControl as BaseSegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
+import { cn } from "cn";
+import type { KeyboardEvent } from "react";
 
 export type SegmentedOption<Value extends string> = { value: Value; label: string };
 
@@ -21,9 +20,17 @@ export type SegmentedControlProps<Value extends string> = {
   className?: string;
 };
 
-const STEP_BY_KEY: Partial<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+/** Home and End choose the first and the last option. UI SDK moves the choice with the arrow keys alone. */
+function chooseEnd(event: KeyboardEvent<HTMLElement>) {
+  if ((event.key !== "Home" && event.key !== "End") || event.altKey || event.ctrlKey || event.metaKey) return;
+  const options = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  const option = options[event.key === "Home" ? 0 : options.length - 1];
+  event.preventDefault();
+  option.focus();
+  option.click();
+}
 
-/** Single-choice switch with radio-group semantics and roving keyboard focus. */
+/** Single-choice switch with radio-group semantics; arrow keys, Home and End move the choice. */
 export function SegmentedControl<Value extends string>({
   label,
   options,
@@ -33,57 +40,34 @@ export function SegmentedControl<Value extends string>({
   disabled = false,
   className,
 }: SegmentedControlProps<Value>) {
-  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const { checkedIndex, tabStopIndex } = segmentedSelection(options, value);
-
-  const selectAt = (index: number) => {
-    if (options.length === 0) return;
-    const wrapped = (index + options.length) % options.length;
-    onValueChange(options[wrapped].value);
-    optionRefs.current[wrapped]?.focus();
-  };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    // Leave modified chords (e.g. Alt+Arrow history navigation) to the browser.
-    if (disabled || event.altKey || event.ctrlKey || event.metaKey) return;
-    const step = STEP_BY_KEY[event.key];
-    if (step !== undefined) selectAt(index + step);
-    else if (event.key === "Home") selectAt(0);
-    else if (event.key === "End") selectAt(options.length - 1);
-    else return;
-    event.preventDefault();
-  };
-
   return (
-    <div
-      role="radiogroup"
+    <BaseSegmentedControl
       aria-label={label}
-      aria-disabled={disabled || undefined}
-      className={cx(styles.group, styles[size], disabled && styles.disabled, className)}
+      disabled={disabled}
+      value={value}
+      onValueChange={(next) => {
+        if (next !== null) onValueChange(next as Value);
+      }}
+      onKeyDown={chooseEnd}
+      className={cn(
+        "inline-flex max-w-full items-stretch gap-0.5 rounded-lg bg-muted p-0.5 text-sm select-none data-disabled:opacity-50",
+        size === "sm" ? "h-(--aidex-control-sm) text-(length:--aidex-text-xs)" : "h-(--aidex-control-md)",
+        className,
+      )}
     >
-      {options.map((option, index) => {
-        const checked = index === checkedIndex;
-        return (
-          <button
-            key={option.value}
-            ref={(node) => {
-              optionRefs.current[index] = node;
-            }}
-            type="button"
-            role="radio"
-            aria-checked={checked}
-            disabled={disabled}
-            tabIndex={index === tabStopIndex ? 0 : -1}
-            className={cx(styles.option, checked && styles.checked)}
-            onClick={() => {
-              if (!disabled) onValueChange(option.value);
-            }}
-            onKeyDown={(event) => handleKeyDown(event, index)}
-          >
-            {option.label}
-          </button>
-        );
-      })}
-    </div>
+      {options.map((option) => (
+        // Options share any extra width when a layout stretches the group (e.g. a stacked settings row).
+        <SegmentedControlItem
+          key={option.value}
+          value={option.value}
+          className={cn(
+            "min-w-0 flex-auto cursor-pointer truncate rounded-md border border-transparent font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:border-input data-checked:bg-background data-checked:text-foreground data-checked:shadow-sm data-disabled:pointer-events-none dark:data-checked:bg-input/30",
+            size === "sm" ? "px-(--aidex-control-pad-x-sm)" : "px-(--aidex-control-pad-x)",
+          )}
+        >
+          {option.label}
+        </SegmentedControlItem>
+      ))}
+    </BaseSegmentedControl>
   );
 }

@@ -57,12 +57,20 @@ export type RuntimeHealthStatus =
   | "installed_auth_unverified"
   | "protocol_ready_auth_unverified";
 
+/**
+ * Where the program of a runtime was found: the runtime names it, `AIDEX_OMP` does, it came with
+ * AiDEX, or it is installed on this computer. Only OMP is looked for.
+ */
+export type RuntimeExecutableSource = "configured" | "override" | "bundle" | "path";
+
 export type RuntimeHealth = {
   id: string;
   installed: boolean;
   protocol_ready: boolean;
   authenticated: boolean;
   status: RuntimeHealthStatus | string;
+  /** Missing in the answer of an older daemon; `null` when no program was found. */
+  executable_source?: RuntimeExecutableSource | null;
   limitations: string[];
 };
 
@@ -117,6 +125,49 @@ export type RuntimeLoginStatus = {
   authorization_url: string | null;
   message: string;
   error_code: string | null;
+};
+
+/** What a workspace would have a runtime run: `file` is one that another item names. */
+export type WorkspaceTrustKind =
+  | "extension"
+  | "hook"
+  | "tool"
+  | "command"
+  | "server"
+  | "settings"
+  | "file";
+
+export type WorkspaceTrustItem = {
+  kind: WorkspaceTrustKind;
+  /** From the workspace, with `/` between names. */
+  path: string;
+  /** Of a server. */
+  name?: string;
+  /** The command line or address of a server, without credentials. */
+  command?: string;
+  /** For a folder of packages, how many files it has. */
+  files?: number;
+};
+
+/**
+ * Nothing in `items` runs unless the state is `trusted`. `undecided`: nobody decided yet.
+ * `changed`: something in the list changed since the decision, so it does not count any more.
+ */
+export type WorkspaceTrustState = "undecided" | "trusted" | "untrusted" | "changed";
+
+/**
+ * What a workspace brings for a runtime to run and what the person decided about it
+ * (`runtime.workspace_trust.get`, `runtime.workspace_trust.set`). Only OMP asks; other drivers fail
+ * with `data.reason = "trust_unsupported"`.
+ */
+export type WorkspaceTrust = {
+  id: string;
+  workspace_id: string;
+  state: WorkspaceTrustState;
+  /** Names exactly what `items` lists. A decision has to bring it back. */
+  digest: string;
+  items: WorkspaceTrustItem[];
+  decided_at?: string;
 };
 
 /** Runtime sessions record this placeholder provider id; the harness ignores it for external runtimes. */

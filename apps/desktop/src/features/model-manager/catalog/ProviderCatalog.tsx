@@ -58,6 +58,8 @@ export type ProviderCatalog = {
   /** Every listed model whose provider can stream chat with it. */
   chatModels: ProviderModel[];
   accounts: ProviderAccount[];
+  /** Whether each list was read: before that (or after a failure) an empty list says nothing. */
+  read: { accounts: boolean; presets: boolean; runtimes: boolean };
   presets: ProviderPreset[];
   runtimes: RuntimeConfig[];
   runtimeDrivers: RuntimeDriverInfo[];
@@ -231,6 +233,11 @@ export function ProviderCatalogProvider({ children }: { children: ReactNode }) {
       chatModels: listed.filter(isChatModel),
       accounts: accountList,
       presets: presetList,
+      read: {
+        accounts: accounts.data !== undefined,
+        presets: presets.data !== undefined,
+        runtimes: runtime.listed,
+      },
       runtimes: runtime.runtimes,
       runtimeDrivers: runtime.drivers,
       runtimeHealth: runtime.health,
@@ -260,6 +267,9 @@ export function ProviderCatalogProvider({ children }: { children: ReactNode }) {
     models.error,
     models.loading,
     accounts.error,
+    accounts.data,
+    presets.data,
+    runtime.listed,
     accountList,
     presetList,
     refreshing,

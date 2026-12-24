@@ -39,9 +39,13 @@ const INFERENCE_CALL_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 /// `tools/list` request, besides stopping the previous process, launching the new one, and
 /// waiting for a start already under way.
 const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Time a fetch or push is given. The daemon ends the transfer itself after 10 minutes and
+/// runs a few short checks around it.
+const TRANSFER_CALL_TIMEOUT: Duration = Duration::from_secs(12 * 60);
 /// Methods [`call_long`] accepts, each with the time it is given. The updates verify, stage,
 /// hash, and self-test a whole bundle; the inference methods copy or hash whole models; the
-/// MCP methods start a server and list its tools before they answer.
+/// MCP methods start a server and list its tools before they answer; a fetch or push sends
+/// or receives commits over the network.
 /// `LONG_RPC_METHODS` in `packages/client/src/rpc.ts` lists the same methods.
 const LONG_CALLS: &[(&str, Duration)] = &[
     ("update.check", UPDATE_CALL_TIMEOUT),
@@ -55,6 +59,8 @@ const LONG_CALLS: &[(&str, Duration)] = &[
     ("mcp.start", MCP_CALL_TIMEOUT),
     ("mcp.restart", MCP_CALL_TIMEOUT),
     ("mcp.tools", MCP_CALL_TIMEOUT),
+    ("scm.fetch", TRANSFER_CALL_TIMEOUT),
+    ("scm.push", TRANSFER_CALL_TIMEOUT),
 ];
 
 struct Live {

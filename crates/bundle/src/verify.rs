@@ -1,7 +1,7 @@
 //! Integrity verification of a bundle directory against its `bundle.json`.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs::{self, File},
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
@@ -10,12 +10,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BundleError, BundleManifest, DocumentError, IntegrityProblem, MANIFEST_FILE_NAME,
-    MAX_MANIFEST_BYTES,
-    digest::{sha256_file, sha256_hex},
+    BundleError, BundleManifest, DocumentError, FileRole, IntegrityProblem, MANIFEST_FILE_NAME,
+    MAX_MANIFEST_BYTES, Meter,
+    digest::{sha256_file_metered, sha256_hex},
     layout::BIN_DIR,
     manifest::BundleFile,
-    path::fold,
+    path::{fold, join_relative},
 };
 
 /// Which files [`verify_bundle`] hashes.
@@ -24,6 +24,7 @@ use crate::{
 pub enum VerifyScope {
     /// Critical roles (launcher, cli, daemon, helper, runtime), and `bin/` must hold
     /// nothing unlisted (an unlisted library there could be loaded by the binaries).
+    /// Other roles are checked on use with [`verify_role`].
     Critical,
     /// Every listed file, and the whole tree must hold nothing unlisted.
     All,
@@ -112,8 +113,17 @@ pub fn read_manifest(bundle_dir: &Path) -> Result<(BundleManifest, String), Bund
 /// a regular file (no links anywhere on its path) with the recorded size and SHA-256,
 /// and that no unlisted file exists where `scope` forbids one.
 pub fn verify_bundle(bundle_dir: &Path, scope: VerifyScope) -> Result<VerifiedBundle, BundleError> {
+    verify_bundle_metered(bundle_dir, scope, &mut |_| true)
+}
+
+/// [`verify_bundle`] that `meter` follows and can stop.
+pub fn verify_bundle_metered(
+    bundle_dir: &Path,
+    scope: VerifyScope,
+    meter: Meter<'_>,
+) -> Result<VerifiedBundle, BundleError> {
     let (manifest, manifest_sha256) = read_manifest(bundle_dir)?;
-    let verified_files = verify_files(bundle_dir, &manifest, scope)?;
+    let verified_files = verify_files(bundle_dir, &manifest, scope, meter)?;
     Ok(VerifiedBundle {
         dir: bundle_dir.to_path_buf(),
         manifest,
@@ -123,28 +133,71 @@ pub fn verify_bundle(bundle_dir: &Path, scope: VerifyScope) -> Result<VerifiedBu
     })
 }
 
+/// Verify the files of one role just before using them, and return their paths in
+/// manifest order. This is how a large optional payload ([`FileRole::Agent`]) is checked
+/// without hashing it on every start.
+///
+/// The files are compared with `bundle.manifest`, which was verified when the bundle was
+/// resolved; `bundle.json` is not read again, so replacing it together with a payload
+/// does not help. The directories that hold the files may contain nothing unlisted,
+/// because a library planted next to an executable can be loaded by it.
+///
+/// A bundle without files of `role` is an error rather than an empty list, so a caller
+/// cannot take "nothing was checked" for "everything is fine".
+pub fn verify_role(bundle: &VerifiedBundle, role: FileRole) -> Result<Vec<PathBuf>, BundleError> {
+    let files: Vec<&BundleFile> = bundle
+        .manifest
+        .files
+        .iter()
+        .filter(|file| file.role == role)
+        .collect();
+    if files.is_empty() {
+        return Err(BundleError::RoleNotIncluded { role });
+    }
+    require_real_dir(&bundle.dir)?;
+    let listed = listed_paths(&bundle.manifest);
+    let directories: BTreeSet<&str> = files
+        .iter()
+        .filter_map(|file| file.path.rsplit_once('/'))
+        .map(|(directory, _)| directory)
+        .collect();
+    for directory in directories {
+        reject_unlisted(&bundle.dir, directory, &listed, Subdirectories::Listed)?;
+    }
+    files
+        .into_iter()
+        .map(|file| {
+            verify_file(&bundle.dir, file, &mut |_| true)
+                .map(|()| join_relative(&bundle.dir, &file.path))
+        })
+        .collect()
+}
+
 /// Verify the files of an already-parsed manifest; returns how many were hashed.
 pub(crate) fn verify_files(
     bundle_dir: &Path,
     manifest: &BundleManifest,
     scope: VerifyScope,
+    meter: Meter<'_>,
 ) -> Result<usize, BundleError> {
-    let listed: HashSet<String> = manifest.files.iter().map(|file| fold(&file.path)).collect();
+    let listed = listed_paths(manifest);
     match scope {
-        VerifyScope::Critical => reject_unlisted(bundle_dir, BIN_DIR, &listed, false)?,
-        VerifyScope::All => reject_unlisted(bundle_dir, "", &listed, true)?,
+        VerifyScope::Critical => {
+            reject_unlisted(bundle_dir, BIN_DIR, &listed, Subdirectories::None)?;
+        }
+        VerifyScope::All => reject_unlisted(bundle_dir, "", &listed, Subdirectories::Walk)?,
     }
     let mut count = 0;
     for file in &manifest.files {
         if scope == VerifyScope::All || file.role.is_critical() {
-            verify_file(bundle_dir, file)?;
+            verify_file(bundle_dir, file, meter)?;
             count += 1;
         }
     }
     Ok(count)
 }
 
-fn verify_file(bundle_dir: &Path, file: &BundleFile) -> Result<(), BundleError> {
+fn verify_file(bundle_dir: &Path, file: &BundleFile, meter: Meter<'_>) -> Result<(), BundleError> {
     let fail = |problem| BundleError::integrity(bundle_dir, file.path.as_str(), problem);
     let segments: Vec<&str> = file.path.split('/').collect();
     let mut current = bundle_dir.to_path_buf();
@@ -176,8 +229,7 @@ fn verify_file(bundle_dir: &Path, file: &BundleFile) -> Result<(), BundleError> 
             }));
         }
     }
-    let (digest, size) = sha256_file(&current)
-        .map_err(|error| BundleError::io(format!("cannot read `{}`", current.display()), error))?;
+    let (digest, size) = sha256_file_metered(&current, meter)?;
     if size != file.size {
         return Err(fail(IntegrityProblem::SizeMismatch {
             expected: file.size,
@@ -193,15 +245,30 @@ fn verify_file(bundle_dir: &Path, file: &BundleFile) -> Result<(), BundleError> 
     Ok(())
 }
 
-/// Walk `relative` under `bundle_dir` and fail on any link, or on any regular file
+/// Case-folded paths of every listed file.
+fn listed_paths(manifest: &BundleManifest) -> HashSet<String> {
+    manifest.files.iter().map(|file| fold(&file.path)).collect()
+}
+
+/// What [`reject_unlisted`] does with a directory inside the one it checks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Subdirectories {
+    /// Refuse every one.
+    None,
+    /// Accept those that hold listed files, without looking inside.
+    Listed,
+    /// Check them as well.
+    Walk,
+}
+
+/// Check `relative` under `bundle_dir` and fail on any link, or on any regular file
 /// that is not listed (`bundle.json` and `bundle.sig` at the top are allowed; the
-/// signature is checked separately). With `recurse` false,
-/// subdirectories are themselves treated as unlisted entries.
+/// signature is checked separately).
 fn reject_unlisted(
     bundle_dir: &Path,
     relative: &str,
     listed: &HashSet<String>,
-    recurse: bool,
+    subdirectories: Subdirectories,
 ) -> Result<(), BundleError> {
     let directory = if relative.is_empty() {
         bundle_dir.to_path_buf()
@@ -248,8 +315,18 @@ fn reject_unlisted(
             ));
         }
         if metadata.is_dir() {
-            if recurse {
-                reject_unlisted(bundle_dir, &child, listed, true)?;
+            let allowed = match subdirectories {
+                Subdirectories::None => false,
+                Subdirectories::Listed => {
+                    let prefix = format!("{}/", fold(&child));
+                    listed.iter().any(|path| path.starts_with(&prefix))
+                }
+                Subdirectories::Walk => {
+                    reject_unlisted(bundle_dir, &child, listed, subdirectories)?;
+                    true
+                }
+            };
+            if allowed {
                 continue;
             }
             return Err(BundleError::integrity(

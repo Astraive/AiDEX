@@ -1,19 +1,32 @@
 "use client";
 
-import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
-import { cloneElement, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { cx } from "../utils/cx";
-import { Kbd } from "./Kbd";
-import { focusFollowsNavigationKey, trackNavigationKeys } from "./layers";
-import styles from "./Tooltip.module.css";
+import { mergeProps } from "@ui-sdk/react/primitive";
+import { cn } from "cn";
+import {
+  cloneElement,
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import { Kbd } from "#components/ui/kbd";
+import { Tooltip as BaseTooltip, TooltipContent, TooltipTrigger } from "#components/ui/tooltip";
+import { focusFollowsNavigationKey, trackNavigationKeys } from "./focusIntent";
+import { PopupColors } from "./popupColors";
 
 export type TooltipSide = "top" | "bottom" | "left" | "right" | "inline-start" | "inline-end";
+
+type TriggerProps = { "aria-label"?: string; "aria-describedby"?: string; label?: unknown };
 
 export type TooltipProps = {
   /** What the tooltip says. */
   content: ReactNode;
   /** The trigger: one element that accepts a ref and props, e.g. a button. */
-  children: ReactElement<{ "aria-label"?: string; "aria-describedby"?: string; label?: unknown }>;
+  children: ReactElement<TriggerProps>;
   /** Preferred side; it flips when there is no room (default `top`). */
   side?: TooltipSide;
   /** Gap to the trigger in pixels (default 4). */
@@ -39,25 +52,24 @@ export type TooltipProviderProps = {
   delay?: number;
   /** Close delay in milliseconds (default 0). */
   closeDelay?: number;
-  /** Another tooltip opens at once when the previous one closed within this time (default 400). */
-  timeout?: number;
 };
 
-/** Shares the open delay among tooltips, so moving along a toolbar shows the next one at once. */
-export function TooltipProvider({ children, delay = 600, closeDelay = 0, timeout = 400 }: TooltipProviderProps) {
-  return (
-    <BaseTooltip.Provider delay={delay} closeDelay={closeDelay} timeout={timeout}>
-      {children}
-    </BaseTooltip.Provider>
-  );
+const Delays = createContext({ delay: 600, closeDelay: 0 });
+
+/**
+ * Sets the delays of the tooltips inside. Moving from one tooltip to the next shows it at once with
+ * or without a provider.
+ */
+export function TooltipProvider({ children, delay = 600, closeDelay = 0 }: TooltipProviderProps) {
+  const delays = useMemo(() => ({ delay, closeDelay }), [delay, closeDelay]);
+  return <Delays.Provider value={delays}>{children}</Delays.Provider>;
 }
 
 /**
- * A short label shown on hover and keyboard focus (Base UI Tooltip). Focus shows it only when the
- * user moved focus there (Tab, an arrow key…), not when a script did, e.g. a dialog's initial focus
- * or focus going back to an opener, so the next Escape still reaches the dialog. It hides on a
- * press, on Escape, and when a container around the trigger scrolls. Text that only repeats the
- * trigger's accessible name stays visual.
+ * A short label shown on hover and keyboard focus. Focus shows it only when the user moved focus
+ * there (Tab, an arrow key…), not when a script did, so the next Escape still reaches the surface
+ * around it. It hides on a press and on Escape, and follows a trigger that scrolls. Text that only
+ * repeats the trigger's accessible name stays visual.
  */
 export function Tooltip({
   content,
@@ -72,59 +84,55 @@ export function Tooltip({
   className,
 }: TooltipProps) {
   const descriptionId = useId();
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const actionsRef = useRef<BaseTooltip.Root.Actions>(null);
-  const [open, setOpen] = useState(false);
+  const delays = useContext(Delays);
+  // The popup is in the page only while it shows, so a long list of rows does not carry one each.
+  const colors = useContext(PopupColors);
+  const [mounted, setMounted] = useState(false);
   useEffect(trackNavigationKeys, []);
-
-  // Scrolling a container around the trigger moves it away from the tooltip: close it.
-  useEffect(() => {
-    if (!open) return;
-    const onScroll = (event: Event) => {
-      const trigger = triggerRef.current;
-      if (trigger && event.target instanceof Node && event.target.contains(trigger)) actionsRef.current?.close();
-    };
-    document.addEventListener("scroll", onScroll, true);
-    return () => document.removeEventListener("scroll", onScroll, true);
-  }, [open]);
 
   // The trigger's accessible name: its `aria-label`, or the `label` an IconButton turns into one.
   const label = children.props["aria-label"] ?? children.props.label;
-  const describedBy = describe ?? (typeof content === "string" && content !== label);
-  // The trigger's own props win over the Trigger's when Base UI merges them, so extend them here.
-  const trigger = describedBy
-    ? cloneElement(children, { "aria-describedby": cx(children.props["aria-describedby"], descriptionId) })
-    : children;
+  const described = describe ?? (typeof content === "string" && content !== label);
+  const describedBy = cn(children.props["aria-describedby"], described && descriptionId) || undefined;
 
   return (
-    <BaseTooltip.Root
-      actionsRef={actionsRef}
-      disabled={disabled}
-      disableHoverablePopup
-      onOpenChange={(next, details) => {
-        // Focus a script placed (not the user's Tab or arrow key) shows no tooltip: otherwise it
-        // would open on a keyboard-opened dialog's first focus and take that dialog's first Escape.
-        if (next && details.reason === "trigger-focus" && !focusFollowsNavigationKey(performance.now())) {
-          details.cancel();
-          return;
-        }
-        setOpen(next);
-      }}
-    >
-      <BaseTooltip.Trigger ref={triggerRef} render={trigger} delay={delay} />
-      {describedBy ? (
+    <>
+      <BaseTooltip
+        disabled={disabled}
+        delay={delay ?? delays.delay}
+        closeDelay={delays.closeDelay}
+        onOpenChange={(open, details) => {
+          if (open && details.reason === "trigger-focus" && !focusFollowsNavigationKey(performance.now())) details.cancel();
+          else if (open) setMounted(true);
+        }}
+        onOpenChangeComplete={(open) => {
+          if (!open) setMounted(false);
+        }}
+      >
+        <TooltipTrigger
+          // The links to the popup are dropped: it is not always there, and `described` decides them.
+          render={({ "aria-labelledby": _name, "aria-describedby": _description, type: _type, "data-slot": _slot, ...part }) =>
+            cloneElement(children, { ...mergeProps(part, children.props), "aria-describedby": describedBy })
+          }
+        />
+        {mounted ? (
+          <TooltipContent
+            {...colors}
+            side={side}
+            sideOffset={sideOffset}
+            align={align}
+            className={cn("max-w-(--aidex-tooltip-max-width) font-medium wrap-anywhere", className)}
+          >
+            <span className="min-w-0">{content}</span>
+            {shortcut ? <Kbd>{shortcut}</Kbd> : null}
+          </TooltipContent>
+        ) : null}
+      </BaseTooltip>
+      {described ? (
         <span id={descriptionId} hidden>
           {content}
         </span>
       ) : null}
-      <BaseTooltip.Portal>
-        <BaseTooltip.Positioner side={side} sideOffset={sideOffset} align={align} className={styles.positioner}>
-          <BaseTooltip.Popup className={cx(styles.popup, className)}>
-            <span className={styles.text}>{content}</span>
-            {shortcut ? <Kbd className={styles.shortcut}>{shortcut}</Kbd> : null}
-          </BaseTooltip.Popup>
-        </BaseTooltip.Positioner>
-      </BaseTooltip.Portal>
-    </BaseTooltip.Root>
+    </>
   );
 }

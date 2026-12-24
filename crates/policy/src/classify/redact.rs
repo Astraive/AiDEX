@@ -91,18 +91,10 @@ pub fn redact_command(line: &str) -> String {
 }
 
 fn redact_token(token: &str, pending: Pending, out: &mut String) -> Pending {
-    let core_start = token
-        .find(|ch: char| !matches!(ch, '"' | '\'' | '('))
-        .unwrap_or(token.len());
-    let core_end = token
-        .rfind(|ch: char| !matches!(ch, '"' | '\'' | ')' | ';' | ','))
-        .map_or(core_start, |index| index + 1)
-        .max(core_start);
-    let (prefix, core, suffix) = (
-        &token[..core_start],
-        &token[core_start..core_end],
-        &token[core_end..],
-    );
+    let rest = token.trim_start_matches(['"', '\'', '(']);
+    let core = rest.trim_end_matches(['"', '\'', ')', ';', ',']);
+    let prefix = &token[..token.len() - rest.len()];
+    let suffix = &rest[core.len()..];
     out.push_str(prefix);
     let scheme = matches!(
         core.to_ascii_lowercase().as_str(),

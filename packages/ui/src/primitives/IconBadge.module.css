@@ -32,5 +32,5 @@
 
 .accent {
   background: var(--aidex-color-accent-soft);
-  color: var(--aidex-color-accent);
+  color: var(--aidex-color-accent-text);
 }

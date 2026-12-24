@@ -3,22 +3,40 @@
 //! [`Services`] is built once at startup and shared with handlers as
 //! `Arc<Services>`. Domain services (events, workspaces, sessions, vault, ...)
 //! are added here as fields constructed in [`Services::open`]; their JSON-RPC
-//! adapters live in `methods/<domain>.rs`.
+//! adapters live in `methods/<domain>.rs`. Services of the feature domains
+//! ([`DomainServices`]) start empty and take what they need from [`Services`]
+//! when a method calls them, so a domain changes only its own two files.
 
+mod automations;
+mod cleanup;
 pub mod contributions;
 mod extensions;
 mod inference;
 mod keep_alive;
 mod mcp;
 mod models;
+mod remote;
 mod runtime;
+pub(crate) mod scm;
+mod spaces;
+mod terminal;
+mod usage;
 mod vault_lock;
 mod web;
+mod worktrees;
 
+pub use automations::AutomationsService;
+pub use cleanup::CleanupService;
 pub use extensions::DaemonExtensions;
 pub use models::{EventsModelObserver, ModelServices, VaultCredentials, model_event_kind};
+pub use remote::RemoteService;
 pub(crate) use runtime::RuntimeSync;
+pub use scm::ScmService;
+pub use spaces::SpacesService;
+pub use terminal::TerminalService;
+pub use usage::UsageService;
 pub use web::WebServices;
+pub use worktrees::WorktreesService;
 
 use crate::{endpoint, lifecycle::ShutdownSignal};
 use aidex_broker::{Broker, BrokerConfig};
@@ -86,6 +104,21 @@ pub struct Services {
     mcp: Result<Arc<aidex_mcp::McpSupervisor>, String>,
     updates: Result<Arc<Updater>, String>,
     update_recovery: Mutex<Option<Result<UpdateRecovery, String>>>,
+    domains: DomainServices,
+}
+
+/// State of the feature domains, one service per domain. Building it opens
+/// nothing on the drive.
+#[derive(Debug, Default)]
+pub struct DomainServices {
+    pub automations: AutomationsService,
+    pub cleanup: CleanupService,
+    pub remote: RemoteService,
+    pub scm: ScmService,
+    pub spaces: SpacesService,
+    pub terminal: TerminalService,
+    pub usage: UsageService,
+    pub worktrees: WorktreesService,
 }
 
 impl Services {
@@ -248,6 +281,7 @@ impl Services {
             mcp,
             updates,
             update_recovery: Mutex::new(None),
+            domains: DomainServices::default(),
         })
     }
 
@@ -362,9 +396,16 @@ impl Services {
         self.updates.as_ref().map_err(String::as_str)
     }
 
+    /// State of the feature domains (`services/<domain>.rs`).
+    pub fn domains(&self) -> &DomainServices {
+        &self.domains
+    }
+
     /// Recover an interrupted update or rollback. The daemon calls this once it owns
-    /// the drive's endpoint and before it serves requests (the daemon is the drive's
-    /// only updater, so no other process can be mid-update).
+    /// the drive's endpoint and before it serves requests. A setup program or the packager
+    /// may be installing on the drive right now; then this changes nothing and the outcome
+    /// is that the drive is busy. If that program is killed, its next run or the next start
+    /// of the daemon recovers the drive.
     pub fn recover_updates(&self) {
         let outcome = match &self.updates {
             Ok(updater) => updater.recover().map_err(|error| error.to_string()),
@@ -396,7 +437,7 @@ fn open_updates(
     };
     let sink: Arc<dyn EventSink> = Arc::new(events.clone());
     Updater::for_host(paths.clone(), config)
-        .map(|updater| Arc::new(updater.with_events(sink)))
+        .map(|updater| Arc::new(updater.with_events(sink).in_daemon()))
         .map_err(|error| error.to_string())
 }
 
@@ -419,6 +460,10 @@ fn open_broker(
     let sink: Arc<dyn EventSink> = Arc::new(events.clone());
     let broker = Broker::builder(config, Arc::clone(workspaces) as _, sink)
         .vault(Arc::clone(vault))
+        .registry(
+            scm::broker_tools()
+                .map_err(|error| ServicesError::new("broker", error.code(), error.to_string()))?,
+        )
         .open()
         .map_err(broker_error)?;
     Ok(Arc::new(broker))

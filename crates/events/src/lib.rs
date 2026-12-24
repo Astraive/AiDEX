@@ -20,8 +20,9 @@ pub mod subscription;
 
 pub use catalog::{
     ApprovalScope, DaemonStopReason, EVENT_NAMES, EventKind, ExtensionKind, FileChange,
-    LegacyApprovalDecision, LegacyRecord, MessageRole, Outcome, ProcessStream, RiskLevel,
-    SandboxLevel, Verdict, WorkspaceKind,
+    LegacyApprovalDecision, LegacyRecord, MessageRole, NoticeLevel, Outcome, ProcessStream,
+    Question, QuestionOption, QuestionStatus, RiskLevel, SandboxLevel, SubagentStatus, TodoItem,
+    TodoPhase, TodoStatus, TokenUsage, ToolDetailPart, Verdict, WorkspaceKind,
 };
 pub use envelope::{Cursor, ENVELOPE_VERSION, EventEnvelope, EventScope};
 pub use error::EventError;

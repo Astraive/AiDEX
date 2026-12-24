@@ -1,7 +1,8 @@
 //! `aidex-packager`: build, sign, verify, install, and smoke-test portable AiDEX bundles.
 //!
-//! A developer/CI tool, never shipped inside a bundle. It drives `cargo` and `git`,
-//! collects license metadata from `cargo metadata`, and uses `aidex-bundle` for the
+//! A developer/CI tool, never shipped inside a bundle. It drives `cargo` and `git` (and
+//! `curl` for `fetch-runtime`, the only command that uses the network itself), collects
+//! license metadata from `cargo metadata`, and uses `aidex-bundle` for the
 //! manifest, archive, and install logic shared with the launcher and updater.
 
 mod build;
@@ -10,6 +11,7 @@ mod error;
 mod install;
 mod licenses;
 mod output;
+mod runtime;
 mod sbom;
 mod signing;
 mod smoke;
@@ -25,6 +27,9 @@ fn main() -> ExitCode {
     let result = match &cli.command {
         Command::Build(args) => {
             build::run(args).and_then(|report| output::build(&report, cli.json))
+        }
+        Command::FetchRuntime(args) => {
+            runtime::fetch::run(args).and_then(|report| output::fetch_runtime(&report, cli.json))
         }
         Command::Install(args) => {
             install::run(args).and_then(|report| output::install(&report, cli.json))

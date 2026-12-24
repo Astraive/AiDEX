@@ -1,29 +1,12 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type FocusEvent,
-  type ReactNode,
-  type RefObject,
-} from "react";
-import { createPortal } from "react-dom";
-import { cx } from "../utils/cx";
-import {
-  isBelowModalLayer,
-  isInsideDescendantLayer,
-  isTopLayer,
-  onLayerPush,
-  PORTAL_ROOT_ATTRIBUTE,
-  pushLayer,
-  tabbableAfter,
-  tabbablesIn,
-} from "./layers";
-import styles from "./Popover.module.css";
+import { cn } from "cn";
+import { useContext, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Popover as BasePopover, PopoverContent } from "#components/ui/popover";
+import { inNotifications, LAYER_ATTRIBUTE } from "./openLayers";
+import { PopupColors } from "./popupColors";
+import { useReturnFocus } from "./returnFocus";
+import { tabbableAfter, tabbablesIn } from "./tabbable";
 
 export type PopoverPlacement = "bottom-start" | "bottom-end" | "top-start" | "top-end";
 
@@ -31,7 +14,10 @@ export type PopoverProps = {
   open: boolean;
   /** Called with `false` on Escape, an outside pointer press, or focus leaving the popover. */
   onOpenChange: (open: boolean) => void;
-  /** Element the popover is positioned against; focus returns to it when the popover closes from inside. */
+  /**
+   * Element the popover is positioned against. Focus returns to it when the popover closes from inside,
+   * once it is enabled, unless the page has moved focus elsewhere.
+   */
   anchorRef: RefObject<HTMLElement | null>;
   /** Preferred side and alignment; the popover flips vertically when it would overflow the viewport. */
   placement?: PopoverPlacement;
@@ -52,8 +38,9 @@ export type PopoverProps = {
   /** Sizes the popover to the anchor's width, e.g. a suggestion list under a composer. */
   matchAnchorWidth?: boolean;
   /**
-   * Portal target. Defaults to the nearest `[data-aidex-portal-root]` around the anchor (a Dialog
-   * popup), so a popover opened inside a dialog stays inside its focus trap, else `document.body`.
+   * Element to render the popover into. By default that is `document.body`, so its fields never belong to
+   * a form around the anchor, which Enter in one of them would submit; Tab still reaches it right after
+   * its anchor. One that focus never enters (`autoFocus={false}`) stays where it is used.
    */
   container?: HTMLElement | null;
   /** Id of the popover surface, e.g. for the trigger's `aria-controls`. */
@@ -62,113 +49,53 @@ export type PopoverProps = {
   children: ReactNode;
 };
 
-/** Keeps the surface this far from the viewport edges (collision padding). */
-const VIEWPORT_MARGIN = 8;
-/** Exit transition length; the surface unmounts after it (or at once when motion is reduced). */
-const EXIT_MS = 150;
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+/** The room beside the anchor, for a list inside that scrolls. */
+const SIZES = {
+  "--aidex-popover-available-height": "var(--available-height)",
+  "--aidex-popover-available-width": "var(--available-width)",
+  "--aidex-popover-anchor-width": "var(--anchor-width)",
+} as CSSProperties;
 
-type Side = "top" | "bottom";
-type Position = {
-  top: number;
-  left: number;
-  side: Side;
-  availableHeight: number;
-  availableWidth: number;
-  anchorWidth: number;
-  originX: number;
-  width?: number;
-};
-
-function computePosition(
-  anchor: DOMRect,
-  width: number,
-  height: number,
-  placement: PopoverPlacement,
-  offset: number,
-): Position {
-  const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
-  const viewportHeight = window.innerHeight;
-  const [preferredSide, align] = placement.split("-") as [Side, "start" | "end"];
-  const spaceBelow = viewportHeight - anchor.bottom - offset - VIEWPORT_MARGIN;
-  const spaceAbove = anchor.top - offset - VIEWPORT_MARGIN;
-  let side = preferredSide;
-  if (side === "bottom" && height > spaceBelow && spaceAbove > spaceBelow) side = "top";
-  else if (side === "top" && height > spaceAbove && spaceBelow > spaceAbove) side = "bottom";
-  const availableHeight = Math.max(0, Math.floor(side === "bottom" ? spaceBelow : spaceAbove));
-  const renderedHeight = Math.min(height, availableHeight);
-  const preferredTop = side === "bottom" ? anchor.bottom + offset : anchor.top - offset - renderedHeight;
-  // Clamp vertically too: an anchor scrolled partly off screen must not push the surface past an edge.
-  const maxTop = Math.max(VIEWPORT_MARGIN, viewportHeight - VIEWPORT_MARGIN - renderedHeight);
-  const top = Math.min(Math.max(preferredTop, VIEWPORT_MARGIN), maxTop);
-  const preferredLeft = align === "start" ? anchor.left : anchor.right - width;
-  const left = Math.max(VIEWPORT_MARGIN, Math.min(preferredLeft, viewportWidth - width - VIEWPORT_MARGIN));
-  const originX = Math.min(Math.max(anchor.left + anchor.width / 2 - left, 0), width);
-  return {
-    top: Math.round(top),
-    left: Math.round(left),
-    side,
-    availableHeight,
-    availableWidth: Math.max(0, viewportWidth - VIEWPORT_MARGIN * 2),
-    anchorWidth: Math.round(anchor.width),
-    originX: Math.round(originX),
-  };
+/** Whether the anchor of an open popover is scrolled or clipped out of view. */
+function useAnchorHidden(open: boolean, anchorRef: RefObject<HTMLElement | null>): boolean {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    const anchor = anchorRef.current;
+    if (!open || !anchor) return;
+    const observer = new IntersectionObserver((entries) => setHidden(!entries[entries.length - 1]!.isIntersecting));
+    observer.observe(anchor);
+    return () => {
+      observer.disconnect();
+      setHidden(false);
+    };
+  }, [open, anchorRef]);
+  return hidden;
 }
 
-function samePosition(a: Position | null, b: Position): boolean {
-  return (
-    a !== null &&
-    a.top === b.top &&
-    a.left === b.left &&
-    a.side === b.side &&
-    a.availableHeight === b.availableHeight &&
-    a.availableWidth === b.availableWidth &&
-    a.anchorWidth === b.anchorWidth &&
-    a.originX === b.originX &&
-    a.width === b.width
-  );
-}
-
-function prefersReducedMotion(): boolean {
-  if (document.documentElement.dataset.reduceMotion === "true") return true;
-  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** Tab from the anchor goes into the open popover, which is elsewhere in the page. */
+function useTabFromAnchor(active: boolean, anchorRef: RefObject<HTMLElement | null>, contentRef: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const anchor = anchorRef.current;
+    if (!active || !anchor) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const content = contentRef.current;
+      if (event.key !== "Tab" || event.shiftKey || event.defaultPrevented || event.target !== anchor || !content) return;
+      event.preventDefault();
+      (tabbablesIn(content)[0] ?? content).focus({ preventScroll: true });
+    };
+    anchor.addEventListener("keydown", onKeyDown);
+    return () => anchor.removeEventListener("keydown", onKeyDown);
+  }, [active, anchorRef, contentRef]);
 }
 
 /**
- * Non-modal floating surface anchored to an element. It portals out of clipping ancestors (into the
- * enclosing dialog, if any), flips vertically and clamps to stay on screen, follows the anchor as it
- * moves, moves focus inside on open, and closes on Escape (returning focus to the anchor), on a
- * pointer press outside, or when focus leaves it. Tab past either end leaves the popover as if it
- * sat right after its anchor. Nested layers answer Escape and outside presses top-first.
+ * Non-modal floating surface anchored to an element. It shows above everything, flips to stay on
+ * screen, follows the anchor as it moves and hides while the anchor is out of view. It moves focus
+ * inside on open, and closes on Escape (returning focus to the anchor), on a pointer press outside, or
+ * when focus leaves it. The popups opened inside it answer Escape and outside presses first.
  */
-export function Popover({ open, container, anchorRef, ...props }: PopoverProps) {
-  // Portals need the DOM; skip the first (prerendered) pass so static export and hydration agree.
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  // Each opening gets its own surface; a closing one stays until its exit transition ends.
-  const [session, setSession] = useState(open ? 1 : 0);
-  const [present, setPresent] = useState(open);
-  const [wasOpen, setWasOpen] = useState(open);
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    if (open) {
-      setPresent(true);
-      setSession((current) => current + 1);
-    }
-  }
-  if (!mounted || !present) return null;
-  const target =
-    container ?? anchorRef.current?.closest<HTMLElement>(`[${PORTAL_ROOT_ATTRIBUTE}]`) ?? document.body;
-  return createPortal(
-    <PopoverSurface key={session} {...props} anchorRef={anchorRef} open={open} onExited={() => setPresent(false)} />,
-    target,
-  );
-}
-
-function PopoverSurface({
+export function Popover({
   open,
-  onExited,
   onOpenChange,
   anchorRef,
   placement = "bottom-start",
@@ -179,284 +106,86 @@ function PopoverSurface({
   initialFocusRef,
   autoFocus = true,
   matchAnchorWidth = false,
+  container,
   id,
   className,
   children,
-}: Omit<PopoverProps, "container"> & { onExited: () => void }) {
-  const surfaceRef = useRef<HTMLDivElement>(null);
-  const beforeGuardRef = useRef<HTMLSpanElement>(null);
-  const afterGuardRef = useRef<HTMLSpanElement>(null);
-  const [position, setPosition] = useState<Position | null>(null);
-  const [starting, setStarting] = useState(true);
-  const [anchorHidden, setAnchorHidden] = useState(false);
-  const restoreFocusRef = useRef(true);
-  const onOpenChangeRef = useRef(onOpenChange);
-  const onExitedRef = useRef(onExited);
-  useLayoutEffect(() => {
-    onOpenChangeRef.current = onOpenChange;
-    onExitedRef.current = onExited;
-  });
+}: PopoverProps) {
+  // The anchor may come later in the page than the popover, so its ref is read once both are there.
+  const colors = useContext(PopupColors);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const anchorHidden = useAnchorHidden(open && mounted, anchorRef);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useTabFromAnchor(open && mounted && autoFocus, anchorRef, contentRef);
+  const finalFocus = useReturnFocus(open && autoFocus, contentRef, () => anchorRef.current);
+  if (!mounted) return null;
 
-  const close = useCallback((restoreFocus: boolean) => {
-    restoreFocusRef.current = restoreFocus;
-    onOpenChangeRef.current(false);
-  }, []);
-
-  const updatePosition = useCallback(() => {
-    const surface = surfaceRef.current;
-    const anchor = anchorRef.current;
-    if (!surface || !anchor) return;
-    const anchorRect = anchor.getBoundingClientRect();
-    let width = surface.offsetWidth;
-    if (matchAnchorWidth) {
-      // Apply the width before measuring so the height reflects the final line wrapping.
-      width = Math.round(anchorRect.width);
-      surface.style.width = `${width}px`;
+  // Tab past either end leaves the popover as if it sat right after its anchor. UI SDK goes by what had
+  // focus before, which is not the anchor when a shortcut or a press in WebKit opened the popover.
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const [content, anchor, from] = [event.currentTarget, anchorRef.current, event.target as HTMLElement];
+    if (event.key !== "Tab" || event.defaultPrevented || !autoFocus || !anchor || !content.contains(from)) return;
+    const stops = tabbablesIn(content);
+    if (event.shiftKey ? from !== content && from !== stops[0] : stops.length > 0 && from !== stops.at(-1)) return;
+    event.preventDefault();
+    if (event.shiftKey) anchor.focus({ preventScroll: true });
+    else {
+      const next = tabbableAfter(anchor, content);
+      // With nothing after the anchor, closing returns focus to it.
+      if (next) next.focus();
+      else onOpenChange(false);
     }
-    const next: Position = computePosition(anchorRect, width, surface.offsetHeight, placement, offset);
-    if (matchAnchorWidth) next.width = width;
-    setPosition((previous) => (samePosition(previous, next) ? previous : next));
-  }, [anchorRef, placement, offset, matchAnchorWidth]);
-
-  // Position before the first paint, then follow the anchor while open: size changes, scrolling,
-  // and layout shifts that move the anchor without resizing it (checked once per frame).
-  useLayoutEffect(updatePosition, [updatePosition]);
-  useEffect(() => {
-    if (!open) return;
-    let frame = 0;
-    let last = "";
-    const track = () => {
-      const anchor = anchorRef.current;
-      if (anchor) {
-        const rect = anchor.getBoundingClientRect();
-        const key = `${rect.top},${rect.left},${rect.width},${rect.height},${window.innerWidth},${window.innerHeight}`;
-        if (key !== last) {
-          last = key;
-          updatePosition();
-        }
-      }
-      frame = requestAnimationFrame(track);
-    };
-    frame = requestAnimationFrame(track);
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => updatePosition());
-    if (surfaceRef.current) observer?.observe(surfaceRef.current);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer?.disconnect();
-    };
-  }, [open, anchorRef, updatePosition]);
-
-  // Hide the surface while its anchor is scrolled out of view or clipped away.
-  useEffect(() => {
-    const anchor = anchorRef.current;
-    if (!open || !anchor || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(([entry]) => setAnchorHidden(entry ? !entry.isIntersecting : false));
-    observer.observe(anchor);
-    return () => observer.disconnect();
-  }, [open, anchorRef]);
-
-  // Enter transition: paint the starting style once (two frames, since a click can flush effects
-  // before the first paint), then let it transition to the resting style.
-  useEffect(() => {
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => setStarting(false));
-    });
-    return () => cancelAnimationFrame(frame);
-  }, []);
-
-  // Exit: wait for the transition (or skip it when motion is reduced), then unmount.
-  useEffect(() => {
-    if (open) return;
-    const surface = surfaceRef.current;
-    if (!surface || prefersReducedMotion()) {
-      onExitedRef.current();
-      return;
-    }
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      onExitedRef.current();
-    };
-    const onTransitionEnd = (event: TransitionEvent) => {
-      if (event.target === surface) finish();
-    };
-    surface.addEventListener("transitionend", onTransitionEnd);
-    // Fallback for a transition that never runs (e.g. the surface was already transparent).
-    const timer = window.setTimeout(finish, EXIT_MS + 50);
-    return () => {
-      surface.removeEventListener("transitionend", onTransitionEnd);
-      window.clearTimeout(timer);
-    };
-  }, [open]);
-
-  // Register as a layer while open, so nested layers answer Escape and outside presses top-first.
-  useLayoutEffect(() => {
-    const surface = surfaceRef.current;
-    if (!open || !surface) return;
-    return pushLayer(surface);
-  }, [open]);
-
-  // A dialog or the command palette opening over the page closes the popover, which would otherwise
-  // float above the modal and stay in its layer list. Focus is the modal's to place.
-  useEffect(() => {
-    if (!open) return;
-    return onLayerPush(() => {
-      const surface = surfaceRef.current;
-      if (surface && isBelowModalLayer(surface)) close(false);
-    });
-  }, [open, close]);
-
-  // Move focus in on open.
-  useLayoutEffect(() => {
-    const surface = surfaceRef.current;
-    if (!surface || !autoFocus) return;
-    const focusInitial = () => {
-      const target = initialFocusRef?.current ?? surface.querySelector<HTMLElement>(FOCUSABLE) ?? surface;
-      target.focus({ preventScroll: true });
-    };
-    focusInitial();
-    const frame = requestAnimationFrame(() => {
-      if (!surface.contains(document.activeElement)) focusInitial();
-    });
-    return () => cancelAnimationFrame(frame);
-    // Runs once per opening; the refs are stable for the popover's lifetime.
-  }, []);
-
-  // On close, return focus to the anchor unless the user moved it elsewhere.
-  useLayoutEffect(() => {
-    const surface = surfaceRef.current;
-    if (open || !surface || !autoFocus || !restoreFocusRef.current) return;
-    const active = document.activeElement;
-    if (!active || active === document.body || surface.contains(active)) {
-      anchorRef.current?.focus({ preventScroll: true });
-    }
-  }, [open, autoFocus, anchorRef]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      const surface = surfaceRef.current;
-      // A layer opened on top (a menu or select inside this popover) closes first.
-      if (!surface || !isTopLayer(surface)) return;
-      // Capture phase: the popover closes before anything below it (including a dialog) reacts.
-      event.preventDefault();
-      event.stopPropagation();
-      close(true);
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      const surface = surfaceRef.current;
-      if (!surface || surface.contains(target) || anchorRef.current?.contains(target)) return;
-      if (isInsideDescendantLayer(target, surface)) return;
-      close(false);
-    };
-    // Focus landing anywhere else closes the popover, also when it moves on from the anchor (where
-    // Shift+Tab out of the popover leaves it open, as Radix does). Moves out of the surface and through
-    // the focus guards are handled by `handleBlur` and `handleGuardFocus`.
-    const onFocusIn = (event: globalThis.FocusEvent) => {
-      const target = event.target;
-      const surface = surfaceRef.current;
-      if (!surface || !(target instanceof Node)) return;
-      const ownedByPopover = (node: Node) =>
-        surface.contains(node) || node === beforeGuardRef.current || node === afterGuardRef.current;
-      const from = event.relatedTarget;
-      if ((from instanceof Node && ownedByPopover(from)) || ownedByPopover(target)) return;
-      if (anchorRef.current?.contains(target) || isInsideDescendantLayer(target, surface)) return;
-      close(false);
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("focusin", onFocusIn, true);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown, true);
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("focusin", onFocusIn, true);
-    };
-  }, [open, anchorRef, close]);
-
-  const isGuard = (node: unknown) => node === beforeGuardRef.current || node === afterGuardRef.current;
-
-  const handleBlur = (event: FocusEvent<HTMLDivElement>) => {
-    const next = event.relatedTarget;
-    if (!open || !(next instanceof Node) || isGuard(next)) return;
-    const surface = surfaceRef.current;
-    if (!surface || surface.contains(next) || anchorRef.current?.contains(next)) return;
-    if (isInsideDescendantLayer(next, surface)) return;
-    close(false);
   };
 
-  // Focus guards: Tab past the last item goes to whatever follows the anchor (and closes); Shift+Tab
-  // past the first returns to the anchor. Focus arriving from outside goes to the nearest end.
-  const handleGuardFocus = (edge: "before" | "after") => (event: FocusEvent<HTMLSpanElement>) => {
-    const surface = surfaceRef.current;
-    const anchor = anchorRef.current;
-    if (!surface) return;
-    const fromInside = event.relatedTarget instanceof Node && surface.contains(event.relatedTarget);
-    if (!fromInside) {
-      const items = tabbablesIn(surface);
-      const target = (edge === "before" ? items[0] : items.at(-1)) ?? surface;
-      target.focus({ preventScroll: true });
-      return;
-    }
-    if (edge === "before") {
-      anchor?.focus({ preventScroll: true });
-      return;
-    }
-    const next = anchor ? tabbableAfter(anchor, surface) : null;
-    (next ?? anchor)?.focus({ preventScroll: true });
-    close(false);
-  };
-
-  const side = position?.side ?? (placement.split("-")[0] as Side);
-  const style = {
-    top: position?.top ?? 0,
-    left: position?.left ?? 0,
-    width: position?.width,
-    transformOrigin: position ? `${position.originX}px ${side === "bottom" ? "top" : "bottom"}` : undefined,
-    "--aidex-popover-available-height": position ? `${position.availableHeight}px` : undefined,
-    "--aidex-popover-available-width": position ? `${position.availableWidth}px` : undefined,
-    "--aidex-popover-anchor-width": position ? `${position.anchorWidth}px` : undefined,
-  } as CSSProperties;
-
+  const [side, align] = placement.split("-") as ["top" | "bottom", "start" | "end"];
   return (
-    <>
-      <span
-        ref={beforeGuardRef}
-        tabIndex={open ? 0 : -1}
-        aria-hidden="true"
-        data-focus-guard=""
-        className={styles.guard}
-        onFocus={handleGuardFocus("before")}
-      />
-      <div
-        ref={surfaceRef}
+    <BasePopover
+      open={open}
+      onOpenChange={(next, details) => {
+        // The anchor toggles the popover itself, so a press on it, or focus going to it, is not outside.
+        const target = details.event?.target;
+        if (
+          !next &&
+          target instanceof Node &&
+          details.reason !== "escape-key" &&
+          (anchorRef.current?.contains(target) || inNotifications(target))
+        ) {
+          details.cancel();
+          return;
+        }
+        onOpenChange(next);
+      }}
+    >
+      <PopoverContent
+        {...colors}
+        // The part is a dialog named after its trigger; here the caller says what it is and names it.
+        render={({ "aria-labelledby": _trigger, ...part }) => (
+          <div {...part} role={role} aria-label={label} aria-labelledby={labelledBy} />
+        )}
+        ref={contentRef}
         id={id}
-        role={role}
-        aria-label={label}
-        aria-labelledby={labelledBy}
-        tabIndex={-1}
-        data-side={side}
-        data-starting-style={open && starting ? "" : undefined}
-        data-ending-style={open ? undefined : ""}
-        data-anchor-hidden={anchorHidden ? "" : undefined}
-        inert={!open}
-        className={cx(styles.popover, className)}
-        style={style}
-        onBlur={handleBlur}
+        onKeyDown={onKeyDown}
+        side={side}
+        align={align}
+        sideOffset={offset}
+        anchor={anchorRef.current}
+        container={container ?? (autoFocus ? document.body : undefined)}
+        initialFocus={autoFocus ? (initialFocusRef ? () => initialFocusRef.current : "auto") : "none"}
+        finalFocus={autoFocus ? finalFocus : "none"}
+        style={SIZES}
+        className={cn(
+          // On the screen before it is placed too, so content that scrolls itself into view, such as the
+          // chosen row of a list, never scrolls the page to its end, where the popover is rendered.
+          "fixed top-0 left-0 block w-auto max-w-(--available-width) min-w-(--aidex-popover-min-width) gap-0 overflow-auto p-0 max-h-(--available-height)",
+          matchAnchorWidth && "w-(--anchor-width)",
+          anchorHidden && "invisible",
+          className,
+        )}
+        {...{ [LAYER_ATTRIBUTE]: "", "data-anchor-hidden": anchorHidden ? "" : undefined }}
       >
         {children}
-      </div>
-      <span
-        ref={afterGuardRef}
-        tabIndex={open ? 0 : -1}
-        aria-hidden="true"
-        data-focus-guard=""
-        className={styles.guard}
-        onFocus={handleGuardFocus("after")}
-      />
-    </>
+      </PopoverContent>
+    </BasePopover>
   );
 }

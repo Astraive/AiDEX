@@ -124,6 +124,7 @@ impl Broker {
         )
         .with_limits(self.config.tool_limits.clone())
         .with_launcher(launcher)
+        .with_cancel(invocation.cancel.clone().unwrap_or_default())
     }
 
     /// Enrich and evaluate a plan under the current policy, project rules included.

@@ -43,7 +43,7 @@ Rpc { code, message, data } | Io | Protocol`; `rpc_kind()` maps `Rpc` codes back
 to `ErrorCode`. Every error type has a stable `code() -> aidex_core::ServiceErrorCode`.
 
 Embedding and tests: `Daemon::with_options(root, DaemonOptions { transport, poll_interval, drive_present, updater })`
-(`updater: Option<aidex_updater::UpdaterConfig>` injects a trust store and self-test; `None` uses the built-in trust store),
+(`drive_present: Option<DriveProbe>` replaces the drive check; `updater: Option<aidex_updater::UpdaterConfig>` injects a trust store and self-test; `None` uses the built-in trust store),
 `daemon.router_mut()` for extra methods, `daemon.start()` → `DaemonHandle`
 (`endpoint()`, `stop()`, `wait()`; dropping it stops the daemon), and
 `Client::connect_endpoint(handle.endpoint(), ClientInfo::new(..))` to skip the
@@ -67,12 +67,20 @@ handlers without sockets.
    and push `sessions.event` notifications.
 3. **Wire it** — add `pub mod sessions;` and `sessions::register(router, services)?;`
    to `methods/mod.rs`.
+   The modules `automations`, `cleanup`, `remote`, `runtime_session`,
+   `terminal`, `themes`, `usage` and `worktrees`
+   are wired already and register nothing yet. State that has to outlive a call
+   belongs in `services/<domain>.rs`, reached as `services.domains().<domain>`;
+   these services open nothing on the drive when the daemon starts.
 4. **CLI** — create `crates/aidex-cli/src/commands/sessions.rs` with a clap
    `Subcommand` enum and `pub fn run(command, output: Output) -> Result<Exit, CliError>`
    that calls `commands::daemon::connect(drive)?` and `client.call_as(..)`; add
    `pub mod sessions;` plus a dispatch arm in `commands/mod.rs`, a variant in
    `cli::Commands`, and its label in `Commands::label`.
-5. **Tests** — unit-test handlers with `Router::call`; test wire behaviour with an
+5. **Document it** — add one table row per method to `protocol/commands/<domain>.md`,
+   and the file to the index in `protocol/commands/README.md`. A test compares the
+   tables with the registered methods in both directions.
+6. **Tests** — unit-test handlers with `Router::call`; test wire behaviour with an
    in-process `Daemon` (see `tests/common`).
 
 ## Guarantees
@@ -96,7 +104,10 @@ handlers without sockets.
   16 MiB per connection, 64 subscriptions per connection, 5 s handshake.
   Slow consumers are disconnected instead of buffering without limit.
 - The daemon stops (closing connections and removing its endpoint) on
-  `daemon.stop` or when the drive disappears.
+  `daemon.stop` or when the drive disappears: the manifest no longer opens, or
+  the path leads somewhere else than at start (another device or root folder,
+  as after an unplug that leaves an empty mount point; on Windows, other
+  creation times).
 - Updates: right after publishing its endpoint (so this daemon owns the drive)
   and before serving, the daemon runs `Updater::recover`, finishing or rolling
   back an interrupted update; `update.apply`/`update.rollback` switch
@@ -172,7 +183,8 @@ handlers without sockets.
   login. Nor do the reads clients poll: methods registered with
   `Router::register_passive` (`vault.status`, `vault.secret.list`,
   `conversation.list|get`, `run.get`, `approval.list`, `execution.status`,
-  `checkpoint.list`, `history.list`, `runtime.list|health|account.status|login.status`)
+  `checkpoint.list`, `history.list`,
+  `runtime.list|health|account.status|login.status|workspace_trust.get`)
   run inside `VaultService::passively`, so what they read through the vault
   leaves the idle period running; every other method that uses the vault counts
   as use. Once the vault locks they answer as for any locked vault: `vault.status`
@@ -279,7 +291,9 @@ Code, Cursor, Grok, OpenCode, Antigravity, Pi, Oh My Pi, Muse, and ACP drivers) 
 why it failed to open; a failure never stops the daemon, and `runtime.*` then
 reports `unavailable` (`data.reason = "runtime_unavailable"`). `methods/runtime.rs`
 serves `runtime.catalog|list|add|update|config.save|remove|config.get|health|models|install`,
-`runtime.auth.start|status|cancel`, and the managed accounts
+`runtime.auth.start|status|cancel`, `runtime.workspace_trust.get|set` (OMP
+only: what a workspace would run and the decision about it, by the workspace's
+exact id), and the managed accounts
 `runtime.account.status`, `runtime.profile.import`, and
 `runtime.login.start|status|cancel|logout` (Codex only; errors carry the adapter's
 code as `data.reason`, and results never carry credential bytes, file contents, or
@@ -335,7 +349,7 @@ the conversation's references name and its legacy-named one
 conversations record `provider_id: "runtime"`; `model_id: "default"`
 (`aidex_native_sessions::RUNTIME_DEFAULT_MODEL`) makes the harness send no model so
 the runtime uses its own default. A paused vendor process that ended on its own
-(the sandbox's 300 s wall timeout, a crash) cannot take a decision:
+(silent for ten minutes, a crash) cannot take a decision:
 `approval.respond` is then `conflict` (`approval_expired`), records no decision,
 and the harness settles the run `interrupted` with its approval `expired`
 (`RuntimeExecutor::awaits_decision`); `run.resume` continues it. A run being

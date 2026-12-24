@@ -34,7 +34,7 @@ sandbox.registry().shutdown(StopReason::EmergencyStop); // every tree, with a re
 | `Sandbox::negotiate` | Returns `EnforcementPlan` or fails with `SandboxError::Unsupported { level, missing }`, `DirectNotAllowed`, `InvalidRequest`, or `HelperUnavailable`. Never downgrades. |
 | `EnforcementPlan` | Serializable audit record (for a later `sandbox.negotiated` event): `plan_id`, `negotiated_at`, `backend`, `level`, `direct_mode`, one `PlannedControl { requirement, required, enforcement, limitations }` per requirement, canonical `mounts` (including the implicit read-write scratch mount), `cwd`, `temp_dir`, `home_dir`, `network`, `limits`, and environment variable **names** only. |
 | `Sandbox::spawn(&plan, CommandSpec { program, args, stdin })` | Returns a `ManagedProcess` only after the helper confirmed every planned restriction; otherwise `SandboxError::EnforcementFailed { stage, message }` and the target never ran. |
-| `ManagedProcess` | `id()` (`proc_<ULID>`), `pid()`, `plan()`, `wait()`, `wait_timeout()`, `try_wait()`, `is_running()`, `kill_tree()`, `output_so_far()`, `take_output()`, `member_pids()`. Dropping it kills the tree. |
+| `ManagedProcess` | `id()` (`proc_<ULID>`), `pid()`, `plan()`, `wait()`, `wait_timeout()`, `try_wait()`, `is_running()`, `kill_tree()`, `output_so_far()`, `take_output()`, `member_pids()` (the process group on Unix). Dropping it kills the tree. |
 | `ExitStatusInfo` | `code`, `signal` (Unix), `killed_by: Option<KillReason>` (`Requested`, `Dropped`, `WallTimeout`, `LimitExceeded(Requirement)`, `Stopped(StopReason)`, `HandshakeFailed`), `elapsed`, `output_complete`. |
 | `ProcessRegistry` | Clone-shared registry of live trees: `terminate_all(StopReason)` / `terminate_all_within(reason, grace)` return a `TerminationReport { terminated, already_exited, failed }`; `shutdown(reason)` also closes the registry (`RegistryClosed` for new spawns) until `reopen()`. `StopReason`: `Cancelled`, `DaemonShutdown`, `EmergencyStop`, `DriveRemoved`. |
 | `resolve_program`, `is_secret_like`, `DEFAULT_ENV_ALLOWLIST`, `MANAGED_ENV_VARS` | Environment helpers. |
@@ -50,7 +50,7 @@ Every request requires `process_tree_termination` and `env_isolation`. `Restrict
 
 | Requirement | Windows (Job Object backend) | Linux (Landlock backend) | macOS (Seatbelt backend) |
 | --- | --- | --- | --- |
-| Process tree termination | Enforced: Job Object with `KILL_ON_JOB_CLOSE`; the helper joins the job before starting the target, so no descendant can predate the job | Enforced: `SIGKILL` to the process group; target dies with its parent thread (`PR_SET_PDEATHSIG`). Limitation: `setsid()`/`setpgid()` escapes the group | Enforced: process-group `SIGKILL`. Limitations: `setsid()` escapes; no parent-death signal |
+| Process tree termination | Enforced: Job Object with `KILL_ON_JOB_CLOSE`; the helper joins the job before starting the target, so no descendant can predate the job | Enforced: `SIGKILL` to the process group and, on a stop, to its descendants outside the group; target dies with its parent thread (`PR_SET_PDEATHSIG`). See "Stopping a tree" for what stays | Enforced: as on Linux, but no parent-death signal, and more stays (see "Stopping a tree") |
 | Process count | Watchdog (25 ms): job membership sampled, tree killed above the limit; creation is not refused. Helper and its `conhost.exe` are not counted | Enforced: `RLIMIT_NPROC` inside a private user namespace (counts threads). Unavailable without unprivileged user namespaces, and when AiDEX runs as the host's root user, whom the kernel exempts; the probe checks that a task is really refused | Not enforced (`RLIMIT_NPROC` is per user) |
 | Memory | Watchdog: per-process private commit | Enforced: `RLIMIT_AS` per process (virtual address space) | Not enforced (macOS ignores `RLIMIT_AS`) |
 | CPU time | Watchdog: per-process user+kernel time | Enforced: `RLIMIT_CPU` per process (`SIGKILL`) | Enforced: `RLIMIT_CPU` per process |
@@ -67,9 +67,19 @@ The table states design intent; the probe on each host reports what is actually 
 
 Windows note: Level 1 on Windows contains runaway and accidental behaviour, not hostile native code. A process running as the same user can open other processes of that user, including the daemon. Restricted and Ephemeral requests fail closed on Windows because restricted tokens, AppContainer, and WFP filters are not reachable through a safe Rust API, and this workspace forbids `unsafe` code. For the same reason the safe `win32job` 2.0 API exposes only `KILL_ON_JOB_CLOSE`, so the process, memory, and CPU limits are watchdog-enforced rather than kernel-enforced; plans say `watchdog` for them.
 
+## Stopping a tree
+
+On Windows no process can leave the Job Object, so every end is the end of the whole tree. On Unix a program leaves the process group when it gets a session or group of its own, as some agent CLIs give every command they run. A stop (`kill_tree()`, dropping the handle, a limit, `terminate_all()`) therefore pauses the group, looks for its descendants outside it, pauses those too until it finds no more, and kills them all. Descendants are told by the process that started them and, on Linux, by the variable `AIDEX_PROCESS` that each tree has in its environment. What a stop does not find or end:
+
+- Linux: a program outside the group that cleared its environment and whose starter has ended.
+- macOS: every program outside the group whose starter has ended. The system hides the environment of its own programs, so the variable does not help there.
+- Both: it cannot end a program that runs as another user, for example through `sudo`, and returns an error then.
+
+When the target ends by itself, only its group is killed: a program that detached itself on purpose goes on, unlike on Windows. `kill_tree()` stops that one as well on Linux.
+
 ## Environment
 
-The child starts from an empty environment. The default allowlist copies only `PATH`, `PATHEXT`, `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `OS`, `LANG` (Windows) or `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` (Unix). `TEMP`/`TMP`/`TMPDIR` point at `<scratch>/tmp` and `HOME` (plus `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` on Windows) at `<scratch>/home`; these managed names cannot be inherited or overridden. Allowlisting a credential-like name (`*_TOKEN`, `*_KEY`, `*SECRET*`, `AWS_*`, `SSH_*`, ...) is rejected: the broker passes a resolved secret through `SandboxRequest::env` for the one tool that needs it. Environment values never appear in plans, `Debug` output, serialized records, or the helper protocol.
+The child starts from an empty environment. The default allowlist copies only `PATH`, `PATHEXT`, `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `OS`, `LANG` (Windows) or `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` (Unix). `TEMP`/`TMP`/`TMPDIR` point at `<scratch>/tmp` and `HOME` (plus `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` on Windows) at `<scratch>/home`; `SandboxRequest::home_dir` names another home for a program whose home outlives the run. These managed names cannot be inherited or overridden. Allowlisting a credential-like name (`*_TOKEN`, `*_KEY`, `*SECRET*`, `AWS_*`, `SSH_*`, ...) is rejected: the broker passes a resolved secret through `SandboxRequest::env` for the one tool that needs it. Environment values never appear in plans, `Debug` output, serialized records, or the helper protocol.
 
 ## Helper binary
 
@@ -78,7 +88,7 @@ The child starts from an empty environment. The default allowlist copies only `P
 ## Limitations and follow-ups
 
 - Windows: no filesystem or network confinement; limits are watchdog-enforced (overshoot up to one 25 ms interval). AppContainer/restricted-token support needs a vetted safe binding.
-- Linux: process-group termination is escapable via `setsid()`; a PID namespace or delegated cgroup would close that. `RLIMIT_AS` bounds address space, not RSS. Network denial and the process-count limit need unprivileged user namespaces (often restricted by AppArmor on Ubuntu 24.04 hosts, where they fail closed). Signal and abstract-socket scoping require Landlock ABI 6.
+- Linux: a program that means to can still leave the tree (see "Stopping a tree"); a PID namespace or delegated cgroup would close that. `RLIMIT_AS` bounds address space, not RSS. Network denial and the process-count limit need unprivileged user namespaces (often restricted by AppArmor on Ubuntu 24.04 hosts, where they fail closed). Signal and abstract-socket scoping require Landlock ABI 6.
 - macOS: `sandbox-exec` is deprecated by Apple but still shipped; reads are not confined; no process-count or memory limit.
 - No network allowlist proxy and no ephemeral (container/VM/overlay) backend yet; copy-on-write workspaces live in `aidex-workspace`.
 - Programs, arguments, and mount paths must be valid UTF-8 (they travel in the JSON helper plan).

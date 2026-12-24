@@ -1,9 +1,11 @@
 "use client";
 
+import { cn } from "cn";
 import { useId, type ComponentPropsWithRef, type ReactNode } from "react";
-import { cx } from "../utils/cx";
-import styles from "./IconButton.module.css";
+import { Button as BaseButton } from "#components/ui/button";
+import { pressHandler } from "./Button";
 import { Tooltip, type TooltipSide } from "./Tooltip";
+import { EASED, TOUCH_TARGET } from "./touchTarget";
 
 export type IconButtonVariant = "ghost" | "soft" | "solid" | "primary";
 export type IconButtonSize = "sm" | "md" | "lg" | "xl";
@@ -32,6 +34,28 @@ export type IconButtonProps = Omit<ComponentPropsWithRef<"button">, "children"> 
   title?: string;
 };
 
+/** `solid` is a neutral fill that doubles as the idle look of a primary action, so it never dims. */
+const VARIANTS = {
+  ghost: { variant: "ghost", className: "dark:hover:bg-muted dark:aria-expanded:bg-muted" },
+  soft: { variant: "secondary", className: "hover:bg-(--aidex-color-surface-stronger)" },
+  solid: {
+    variant: "secondary",
+    className: "bg-(--aidex-color-surface-stronger) hover:bg-(--aidex-color-surface-stronger) disabled:opacity-100",
+  },
+  primary: { variant: "default", className: "disabled:opacity-100" },
+} as const;
+
+/** Upstream has no 40px size. */
+const SIZES = {
+  sm: { size: "icon-sm", className: "" },
+  md: { size: "icon", className: "" },
+  lg: { size: "icon-lg", className: "[&_svg:not([class*='size-'])]:size-(--aidex-icon-lg)" },
+  xl: { size: "icon-lg", className: "size-(--aidex-control-xl) [&_svg:not([class*='size-'])]:size-(--aidex-icon-xl)" },
+} as const;
+
+const SELECTED =
+  "bg-(--aidex-color-accent-soft) text-accent-text hover:bg-(--aidex-color-accent-soft) hover:text-accent-text dark:hover:bg-(--aidex-color-accent-soft)";
+
 /**
  * A square or round button that shows only an icon. Its label is the accessible name and the
  * tooltip (shown on hover and keyboard focus). Refs and other props reach the `<button>`, so it can
@@ -44,7 +68,7 @@ export function IconButton({
   size = "md",
   shape = "rounded",
   selected = false,
-  type = "button",
+  onClick,
   className,
   tooltip,
   tooltipSide,
@@ -58,11 +82,22 @@ export function IconButton({
   // A caller's description wins; otherwise text beyond the name (e.g. a disabled reason) describes it.
   const describe = typeof content === "string" && content !== label && !props["aria-describedby"];
   const button = (
-    <button
-      type={type}
+    <BaseButton
+      variant={VARIANTS[variant].variant}
+      size={SIZES[size].size}
       aria-label={label}
-      className={cx(styles.button, styles[variant], styles[size], styles[shape], selected && styles.selected, className)}
+      className={cn(
+        "cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+        EASED,
+        TOUCH_TARGET,
+        VARIANTS[variant].className,
+        SIZES[size].className,
+        shape === "circle" && "rounded-full",
+        selected && SELECTED,
+        className,
+      )}
       {...props}
+      onClick={pressHandler(onClick)}
       aria-describedby={describe ? descriptionId : props["aria-describedby"]}
     >
       {icon}
@@ -71,7 +106,7 @@ export function IconButton({
           {content}
         </span>
       ) : null}
-    </button>
+    </BaseButton>
   );
   if (content === null || content === undefined || content === "") return button;
   return (

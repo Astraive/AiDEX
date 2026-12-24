@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "cn";
 import {
   Fragment,
   useImperativeHandle,
@@ -13,10 +14,8 @@ import { BrandIcon } from "../../icons/brands/BrandIcon";
 import { StarFilledIcon } from "../../icons/interface";
 import { StatusDot } from "../../primitives/StatusDot";
 import { Tooltip } from "../../primitives/Tooltip";
-import { cx } from "../../utils/cx";
 import type { ModelPickerProvider } from "./types";
 import { isProviderSelectable, providerRailLabel, providerStatusTone, type RailSelection } from "./view";
-import styles from "./ModelPickerRail.module.css";
 
 export type ModelPickerRailHandle = {
   /** Focuses the selected rail button (or the first enabled one). */
@@ -35,6 +34,8 @@ type ModelPickerRailProps = {
 };
 
 const INDICATOR_HALF_HEIGHT = 10;
+
+const DIVIDER = "mx-1 my-0.5 h-px shrink-0 bg-border";
 
 /** Vertical provider toolbar: Favorites, then one button per provider, with roving focus. */
 export function ModelPickerRail({ providers, selected, onSelect, onFocusSearch, ref }: ModelPickerRailProps) {
@@ -99,12 +100,17 @@ export function ModelPickerRail({ providers, selected, onSelect, onFocusSearch, 
       role="toolbar"
       aria-orientation="vertical"
       aria-label="Providers"
-      className={styles.rail}
+      className="min-h-0 w-[calc(var(--aidex-control-md)+var(--spacing)*2)] shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain bg-card/60 scrollbar-none"
       onKeyDown={handleKeyDown}
     >
-      <div ref={contentRef} className={styles.content}>
+      <div ref={contentRef} className="relative flex min-h-full flex-col gap-1 p-1">
         {indicatorTop !== null ? (
-          <span className={styles.indicator} style={{ top: indicatorTop }} aria-hidden="true" />
+          // The shape next to the tint shows which provider is open; it slides from one to the next.
+          <span
+            className="pointer-events-none absolute right-0 z-1 h-5 w-0.75 rounded-l-full bg-primary transition-[top] motion-reduce:transition-none"
+            style={{ top: indicatorTop }}
+            aria-hidden="true"
+          />
         ) : null}
         {items.map((item, index) => {
           const isSelected = item.selection === selected;
@@ -116,15 +122,19 @@ export function ModelPickerRail({ providers, selected, onSelect, onFocusSearch, 
           if (provider) previousKind = provider.kind ?? "model";
           return (
             <Fragment key={item.selection ?? "\u0000favorites"}>
-              {startsRuntimeGroup ? <span className={styles.divider} aria-hidden="true" /> : null}
-              <div className={styles.item}>
+              {startsRuntimeGroup ? <span className={DIVIDER} aria-hidden="true" /> : null}
+              <div className="relative w-full">
                 <Tooltip content={label} side="right">
                   <button
                     ref={(node) => {
                       buttonRefs.current[index] = node;
                     }}
                     type="button"
-                    className={cx(styles.button, isSelected && styles.selected, !item.enabled && styles.disabled)}
+                    className={cn(
+                      "group/provider grid aspect-square w-full place-items-center rounded-md text-muted-foreground transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      item.enabled ? "cursor-pointer hover:bg-muted hover:text-foreground" : "cursor-not-allowed opacity-45",
+                      isSelected && "bg-secondary text-foreground hover:bg-secondary",
+                    )}
                     aria-label={label}
                     aria-pressed={isSelected}
                     aria-disabled={item.enabled ? undefined : true}
@@ -135,23 +145,31 @@ export function ModelPickerRail({ providers, selected, onSelect, onFocusSearch, 
                     }}
                   >
                     {provider ? (
-                      <span className={styles.glyph}>
+                      <span className="relative inline-grid size-5 place-items-center">
                         <BrandIcon
                           brand={provider.brand}
                           monogramLabel={provider.name}
                           size={20}
                           aria-hidden
                         />
-                        <StatusDot tone={providerStatusTone(provider.status)} size="sm" className={styles.status} />
+                        {/* The ring in the color behind it keeps the dot apart from the logo. */}
+                        <span
+                          className={cn(
+                            "absolute -right-0.5 -bottom-0.5 inline-flex rounded-full ring-2",
+                            isSelected ? "ring-secondary" : item.enabled ? "ring-popover group-hover/provider:ring-muted" : "ring-popover",
+                          )}
+                        >
+                          <StatusDot tone={providerStatusTone(provider.status)} size="sm" />
+                        </span>
                       </span>
                     ) : (
-                      <StarFilledIcon size={20} className={styles.favorites} />
+                      <StarFilledIcon className="size-5 text-warning" />
                     )}
                   </button>
                 </Tooltip>
               </div>
               {item.selection === null && providers.length > 0 ? (
-                <span className={styles.divider} aria-hidden="true" />
+                <span className={DIVIDER} aria-hidden="true" />
               ) : null}
             </Fragment>
           );

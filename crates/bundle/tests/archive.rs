@@ -5,9 +5,12 @@ mod common;
 use std::{fs, io::Write, path::Path};
 
 use aidex_bundle::{
-    BundleErrorKind, InstallSource, Target, VerifyScope,
-    archive::{ArchiveFormat, ExtractLimits, archive_file_name, extract_archive, write_archive},
-    install, resolve_active, verify_bundle,
+    BundleError, BundleErrorKind, InstallSource, Target, VerifyScope,
+    archive::{
+        ArchiveFormat, ExtractLimits, archive_file_name, bundle_root_name, extract_archive,
+        extract_archive_metered, unpacked_bytes, write_archive,
+    },
+    resolve_active, verify_bundle,
 };
 use aidex_drive::DrivePaths;
 
@@ -42,7 +45,8 @@ fn archives_are_deterministic_and_install_onto_a_drive() {
             InstallSource::Archive(_)
         ));
         let drive = common::temp_drive();
-        let report = install(&InstallSource::from_path(&archive).unwrap(), drive.path()).unwrap();
+        let report =
+            common::install(&InstallSource::from_path(&archive).unwrap(), drive.path()).unwrap();
         assert_eq!(report.target, target);
         assert_eq!(common::staging_leftovers(drive.path()), 0);
         let paths = DrivePaths::open(drive.path()).unwrap();
@@ -132,7 +136,7 @@ fn a_tampered_archive_fails_verification_and_installs_nothing() {
     let archive = out.path().join("aidex-0.1.0-linux-x64.tar.gz");
     write_tar(&archive, &dir);
     let drive = common::temp_drive();
-    let error = install(&InstallSource::Archive(archive), drive.path()).unwrap_err();
+    let error = common::install(&InstallSource::Archive(archive), drive.path()).unwrap_err();
     assert_eq!(error.kind(), BundleErrorKind::Integrity, "{error}");
     assert!(common::pointer_bytes(drive.path()).is_none());
     assert!(common::version_dirs(drive.path()).is_empty());
@@ -252,4 +256,47 @@ fn extraction_limits_are_enforced() {
     };
     let destination = tempfile::tempdir().unwrap();
     assert!(extract_archive(&archive, destination.path(), &few).is_err());
+}
+
+#[test]
+fn the_unpacked_size_is_known_before_extracting_and_extraction_counts_up_to_it() {
+    for target in [Target::WindowsX64, Target::LinuxX64] {
+        let out = tempfile::tempdir().unwrap();
+        let (source, archive) = build_archive(target, out.path());
+        let dir = source.path().join(bundle_root_name("0.1.0", target));
+        let content = verify_bundle(&dir, VerifyScope::All)
+            .unwrap()
+            .manifest
+            .total_bytes()
+            + fs::metadata(dir.join("bundle.json")).unwrap().len();
+        let expected = unpacked_bytes(&archive).unwrap();
+        if target.is_windows() {
+            assert_eq!(expected, content);
+        } else {
+            // A tar file also holds a header for every entry and fills up blocks.
+            assert!((content..content + 64 * 1024).contains(&expected));
+        }
+
+        let destination = tempfile::tempdir().unwrap();
+        let limits = ExtractLimits::default();
+        let mut extracted = 0;
+        extract_archive_metered(&archive, destination.path(), &limits, &mut |bytes| {
+            extracted += bytes;
+            true
+        })
+        .unwrap();
+        assert_eq!(extracted, content);
+
+        let destination = tempfile::tempdir().unwrap();
+        let stopped =
+            extract_archive_metered(&archive, destination.path(), &limits, &mut |bytes| {
+                bytes == 0
+            });
+        assert!(matches!(stopped, Err(BundleError::Cancelled)));
+    }
+    let out = tempfile::tempdir().unwrap();
+    let broken = out.path().join("broken.zip");
+    fs::write(&broken, "not a zip").unwrap();
+    assert_eq!(unpacked_bytes(&broken), None);
+    assert_eq!(unpacked_bytes(&out.path().join("missing.tar.gz")), None);
 }

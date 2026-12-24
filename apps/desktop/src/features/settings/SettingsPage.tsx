@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { PageHeader } from "@aidex/ui/components";
 import { PageFrame } from "@aidex/ui/desktop";
-import { StatusIndicator, TabPanel, Tabs } from "@aidex/ui/primitives";
+import { TabPanel, Tabs } from "@aidex/ui/primitives";
 import { useNavigation } from "../../app/providers/navigation";
 import { tabOf } from "../../lib/routes";
 import { AppearancePanel } from "./AppearancePanel";
@@ -32,7 +32,6 @@ export function SettingsPage() {
       <PageHeader
         title="Settings"
         description="Appearance and preferences for this drive."
-        meta={<StatusIndicator tone="neutral" label="Diagnostics, Drive, and signed updates are live; cleanup is sample data" />}
       />
       <Tabs
         id={TABS_ID}

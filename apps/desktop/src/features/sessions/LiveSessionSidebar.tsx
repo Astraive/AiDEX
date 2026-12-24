@@ -3,6 +3,7 @@ import { ChatIcon, ClockIcon, LockIcon, PlusIcon } from "@aidex/ui/icons";
 import { Text } from "@aidex/ui/primitives";
 import { useNavigation } from "../../app/providers/navigation";
 import { usePreferences } from "../../app/providers/preferences";
+import { readEmpty } from "../../hooks/emptyRead";
 import { usePoll } from "../../hooks/usePoll";
 import { useRpc } from "../../hooks/useRpc";
 import { SectionSidebar } from "../../layouts/SectionSidebar";
@@ -59,8 +60,8 @@ export function LiveSessionSidebar({
             }
           />
         ))}
-        {sessions.error && <Text tone="muted">{sessions.error.message}</Text>}
-        {!sessions.loading && !sessions.data?.sessions.length && (
+        {sessions.error && <Text tone="muted">Sessions could not be read: {sessions.error.message}</Text>}
+        {readEmpty(sessions, (data) => data.sessions) && (
           <Text tone="muted">No saved sessions yet.</Text>
         )}
       </SidebarSection>

@@ -5,7 +5,7 @@ use std::{error::Error, fmt, io, path::PathBuf};
 use aidex_core::ServiceErrorCode;
 use aidex_drive::DriveError;
 
-use crate::{InstallStep, Target};
+use crate::{FileRole, InstallStep, Target};
 
 /// Why a JSON document (`bundle.json` or `current.json`) was rejected.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -184,11 +184,12 @@ pub enum BundleErrorKind {
     /// The bundle is unsigned (and that is not allowed), or its signature is not valid
     /// for a trusted, unrevoked key; nothing was run.
     Untrusted,
-    /// A drive-root path holds a file that is not an AiDEX launcher.
+    /// Something is in the way: a drive-root path holds a file that is not an AiDEX
+    /// launcher, or another install is running.
     Occupied,
     /// The install source or archive is not a usable bundle.
     InvalidInput,
-    /// An install observer stopped the install.
+    /// The caller stopped the install.
     Aborted,
     /// An unexpected filesystem error.
     Io,
@@ -235,6 +236,10 @@ pub enum BundleError {
     },
     /// The bundle declares that it must be extracted to the host, which is unsupported.
     HostExtractionUnsupported,
+    /// The bundle is intact but was built without any file of this role.
+    RoleNotIncluded {
+        role: FileRole,
+    },
     Integrity {
         bundle: PathBuf,
         path: String,
@@ -260,6 +265,12 @@ pub enum BundleError {
     /// An archive over the entry-count or size limits.
     ArchiveLimit(String),
     Aborted(InstallStep),
+    /// The caller's [`Meter`](crate::Meter) stopped a copy or a hash.
+    Cancelled,
+    /// Another install, update, or rollback is changing the drive.
+    Busy {
+        holder: String,
+    },
     Io {
         context: String,
         error: io::Error,
@@ -289,9 +300,9 @@ impl BundleError {
     pub fn kind(&self) -> BundleErrorKind {
         match self {
             Self::Drive(_) => BundleErrorKind::Drive,
-            Self::NotInstalled { .. } | Self::TargetNotInstalled { .. } => {
-                BundleErrorKind::NotInstalled
-            }
+            Self::NotInstalled { .. }
+            | Self::TargetNotInstalled { .. }
+            | Self::RoleNotIncluded { .. } => BundleErrorKind::NotInstalled,
             Self::Manifest {
                 error: DocumentError::UnsupportedSchema { .. },
                 ..
@@ -310,13 +321,13 @@ impl BundleError {
             | Self::VersionMismatch { .. }
             | Self::Integrity { .. } => BundleErrorKind::Integrity,
             Self::Signature { .. } => BundleErrorKind::Untrusted,
-            Self::Occupied { .. } => BundleErrorKind::Occupied,
+            Self::Occupied { .. } | Self::Busy { .. } => BundleErrorKind::Occupied,
             Self::Trust(_)
             | Self::InvalidSource(_)
             | Self::Archive(_)
             | Self::ArchiveEntry { .. }
             | Self::ArchiveLimit(_) => BundleErrorKind::InvalidInput,
-            Self::Aborted(_) => BundleErrorKind::Aborted,
+            Self::Aborted(_) | Self::Cancelled => BundleErrorKind::Aborted,
             Self::Io { .. } => BundleErrorKind::Io,
         }
     }
@@ -385,6 +396,11 @@ impl fmt::Display for BundleError {
             Self::HostExtractionUnsupported => f.write_str(
                 "the bundle requires extraction to the host, which this launcher does not support",
             ),
+            Self::RoleNotIncluded { role } => write!(
+                f,
+                "the installed AiDEX bundle does not include any {} files",
+                role.as_str()
+            ),
             Self::Integrity {
                 bundle,
                 path,
@@ -414,6 +430,11 @@ impl fmt::Display for BundleError {
                 write!(f, "bundle archive exceeds the extraction limits: {reason}")
             }
             Self::Aborted(step) => write!(f, "install stopped before step `{step}`"),
+            Self::Cancelled => f.write_str("the operation was cancelled"),
+            Self::Busy { holder } => write!(
+                f,
+                "another install, update, or rollback is in progress on this drive ({holder})"
+            ),
             Self::Io { context, error } => write!(f, "{context}: {error}"),
         }
     }

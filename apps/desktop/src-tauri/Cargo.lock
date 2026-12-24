@@ -108,6 +108,7 @@ dependencies = [
  "aidex-drive",
  "ed25519-dalek",
  "flate2",
+ "fs2",
  "getrandom 0.3.4",
  "serde",
  "serde_json",
@@ -166,6 +167,7 @@ name = "aidex-drive"
 version = "0.1.0"
 dependencies = [
  "aidex-core",
+ "fs2",
  "serde",
  "serde_json",
 ]
@@ -243,6 +245,7 @@ name = "aidex-native-sessions"
 version = "0.1.0"
 dependencies = [
  "aidex-core",
+ "aidex-events",
  "aidex-providers",
  "aidex-vault",
  "chacha20poly1305",

@@ -8,6 +8,8 @@ import { useProviderActions } from "./useProviderActions";
 type Props = {
   accounts: readonly AccountItem[];
   runtimes: readonly RuntimeItem[];
+  /** Which lists were read; an unread one gets no count and no "none yet". */
+  read: { accounts: boolean; runtimes: boolean };
   selectedId: string | null;
   onSelect: (selectionId: string) => void;
   onAdd: () => void;
@@ -16,7 +18,7 @@ type Props = {
 };
 
 /** Left pane: model provider accounts and agent runtimes, each with an enable switch. */
-export function ProviderList({ accounts, runtimes, selectedId, onSelect, onAdd, runtimesNotice }: Props) {
+export function ProviderList({ accounts, runtimes, read, selectedId, onSelect, onAdd, runtimesNotice }: Props) {
   const actions = useProviderActions();
   const row = (item: ProviderItem) => {
     const enabled = item.kind === "provider" ? item.account.enabled : item.runtime.enabled;
@@ -59,22 +61,22 @@ export function ProviderList({ accounts, runtimes, selectedId, onSelect, onAdd, 
         </Notice>
       )}
       <Stack gap={2}>
-        <SectionHeader level={3} title="Model providers" meta={String(accounts.length)} />
+        <SectionHeader level={3} title="Model providers" meta={read.accounts ? String(accounts.length) : undefined} />
         {accounts.length ? (
           <List>{accounts.map(row)}</List>
-        ) : (
+        ) : read.accounts ? (
           <Text tone="muted">No model providers yet.</Text>
-        )}
+        ) : null}
       </Stack>
       <Stack gap={2}>
-        <SectionHeader level={3} title="Agent runtimes" meta={String(runtimes.length)} />
+        <SectionHeader level={3} title="Agent runtimes" meta={read.runtimes ? String(runtimes.length) : undefined} />
         {runtimesNotice ? (
           <Text tone="muted">{runtimesNotice}</Text>
         ) : runtimes.length ? (
           <List>{runtimes.map(row)}</List>
-        ) : (
+        ) : read.runtimes ? (
           <Text tone="muted">No agent runtimes yet.</Text>
-        )}
+        ) : null}
       </Stack>
       <List>
         <ListRow

@@ -132,6 +132,7 @@ impl Broker {
                 &EventScope::session(record.workspace_id.clone(), record.session_id.clone()),
                 EventKind::ApprovalCancelled {
                     approval_id: record.approval_id.clone(),
+                    stored_call_id: None,
                 },
             )?;
         }
@@ -141,6 +142,7 @@ impl Broker {
                 EventKind::ApprovalRevoked {
                     approval_id: record.approval_id.clone(),
                     reason: Some(reason.to_owned()),
+                    stored_call_id: None,
                 },
             )?;
         }

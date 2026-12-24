@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::unix::Listed;
 pub(crate) use super::unix::{TreeHandle, Watchdog, configure, contain};
 use crate::{
     BackendCapabilities, BackendKind, Capability, Enforcement, EnforcementPlan, HelperStatus,
@@ -110,9 +111,10 @@ pub(crate) fn probe(helper: HelperStatus) -> BackendCapabilities {
     let capabilities = vec![
         Capability::new(
             Requirement::ProcessTreeTermination,
-            Enforcement::enforced("SIGKILL to the process group led by the target; the target dies with its parent thread (PR_SET_PDEATHSIG)"),
+            Enforcement::enforced("SIGKILL to the process group led by the target and, on a stop, to its descendants outside the group; the target dies with its parent thread (PR_SET_PDEATHSIG)"),
         )
-        .limited("a descendant that calls setsid() or setpgid() leaves the group and is not terminated"),
+        .limited("a descendant outside the group outlives a target that ends by itself")
+        .limited("a descendant outside the group that cleared its environment is not found once the process that started it has ended"),
         if report.process_limit {
             Capability::new(
                 Requirement::ProcessCountLimit,
@@ -234,31 +236,31 @@ pub(crate) fn check_program(plan: &EnforcementPlan, program: &Path) -> Result<()
     }
 }
 
-/// Live (non-zombie) members of a process group, from `/proc`.
-pub(crate) fn group_members(pgid: i32) -> Result<Vec<u32>, SandboxError> {
+/// Every live process, from `/proc`.
+pub(crate) fn processes() -> Result<Vec<Listed>, SandboxError> {
     let entries =
         fs::read_dir("/proc").map_err(|error| SandboxError::io("reading /proc", &error))?;
-    let mut members = Vec::new();
-    for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        // Fields after the parenthesised command: state ppid pgrp ...
-        let Some(after) = stat.rfind(')').map(|index| &stat[index + 1..]) else {
-            continue;
-        };
-        let fields: Vec<&str> = after.split_whitespace().collect();
-        if fields.len() > 2 && fields[0] != "Z" && fields[2].parse::<i32>().ok() == Some(pgid) {
-            members.push(pid);
-        }
-    }
-    members.sort_unstable();
-    Ok(members)
+    Ok(entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let pid = name.to_str().filter(|name| name.parse::<u32>().is_ok())?;
+            let stat = fs::read(entry.path().join("stat")).ok()?;
+            let stat = String::from_utf8_lossy(&stat);
+            // Fields after the parenthesised command: state ppid pgrp ...
+            let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
+            let (state, parent, group) = (fields.next()?, fields.next()?, fields.next()?);
+            Listed::parse(pid, parent, group, state)
+        })
+        .collect())
+}
+
+/// Whether `pid` started with `entry` in its environment. False for a process of
+/// another user, whose environment cannot be read.
+pub(crate) fn carries(pid: i32, entry: &str) -> bool {
+    fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environment| {
+        environment
+            .split(|byte| *byte == 0)
+            .any(|found| found == entry.as_bytes())
+    })
 }

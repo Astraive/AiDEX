@@ -19,6 +19,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use zeroize::Zeroizing;
 pub struct RuntimeManager {
@@ -28,6 +29,7 @@ pub struct RuntimeManager {
     auth: Arc<AuthService>,
     sandbox: Sandbox,
     network: NetworkGate,
+    idle_limit: Duration,
     executors: Mutex<BTreeMap<String, (String, Arc<ExternalRuntime>)>>,
     /// Every executor this manager made, also those a configuration change
     /// replaced but the engine may still hold: their parked launches are
@@ -168,12 +170,18 @@ impl RuntimeManager {
             auth,
             sandbox,
             network: network_gate,
+            idle_limit: crate::transport::IDLE_LIMIT,
             executors: Mutex::new(BTreeMap::new()),
             made: Mutex::new(Vec::new()),
             probes: Mutex::new(BTreeMap::new()),
             swept,
             accounts,
         })
+    }
+    /// Stop a launch that stays silent for `limit` instead of ten minutes.
+    pub fn with_idle_limit(mut self, limit: Duration) -> Self {
+        self.idle_limit = limit;
+        self
     }
     /// How many stale temporary roots (each holding the homes of a crashed
     /// daemon's launches and account commands) the sweep at `open` removed.
@@ -203,6 +211,43 @@ impl RuntimeManager {
             .into_iter()
             .find(|c| c.id == id)
             .ok_or_else(|| error("not_found", "Runtime configuration not found"))
+    }
+    /// What the workspace at `root` would have the runtime run, and what was
+    /// decided about it. Only OMP has such a decision.
+    pub fn workspace_trust(
+        &self,
+        id: &str,
+        workspace_id: &str,
+        root: &Path,
+    ) -> Result<WorkspaceTrust, RuntimeError> {
+        let driver = self.trusting(id)?;
+        omp::trust(&self.state, driver, id, workspace_id, root)
+    }
+    /// Save whether what the workspace at `root` would run is trusted.
+    /// `digest` is the one [`Self::workspace_trust`] gave for what the person
+    /// saw; `conflict` when the workspace has something else by now. It counts
+    /// from the next launch on, for every runtime of the same driver, and only
+    /// until one of the files changes.
+    pub fn set_workspace_trust(
+        &self,
+        id: &str,
+        workspace_id: &str,
+        root: &Path,
+        trusted: bool,
+        digest: &str,
+    ) -> Result<WorkspaceTrust, RuntimeError> {
+        let driver = self.trusting(id)?;
+        omp::decide_trust(&self.state, driver, id, workspace_id, root, trusted, digest)
+    }
+    /// The driver of a runtime that asks before it runs what a project brings.
+    fn trusting(&self, id: &str) -> Result<Driver, RuntimeError> {
+        match self.get(id)?.driver {
+            Driver::Omp => Ok(Driver::Omp),
+            _ => Err(error(
+                "trust_unsupported",
+                "This runtime does not ask whether a workspace is trusted",
+            )),
+        }
     }
     /// How many times this manager wrote the configuration list: a save, a
     /// removal, or a login or import that bound an account (a login binds
@@ -303,6 +348,7 @@ impl RuntimeManager {
         }
         // Nothing resumes the removed runtime's native sessions any more.
         self.state.remove_runtime_snapshots(id)?;
+        omp::Home::of(&self.state.root, id).remove()?;
         self.configs.write(&configs)?;
         self.executors
             .lock()
@@ -347,6 +393,7 @@ impl RuntimeManager {
             self.auth.clone(),
             self.sandbox.clone(),
             self.network.clone(),
+            self.idle_limit,
         ));
         let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
         made.retain(|executor| executor.strong_count() > 0);
@@ -414,8 +461,8 @@ impl RuntimeManager {
     }
     pub fn health(&self, id: &str) -> Result<RuntimeHealth, RuntimeError> {
         let config = self.get(id)?;
-        let executable = self.executable(&config.executable)?;
-        let installed = executable.is_file();
+        let executable = crate::runtime::executable(&config, &self.root);
+        let installed = executable.as_ref().is_some_and(|(path, _)| path.is_file());
         let mut status = if installed {
             "installed_auth_unverified"
         } else {
@@ -477,6 +524,7 @@ impl RuntimeManager {
             protocol_ready,
             authenticated,
             status,
+            executable_source: executable.map(|(_, source)| source),
             limitations: config.driver.info().limitations,
         })
     }

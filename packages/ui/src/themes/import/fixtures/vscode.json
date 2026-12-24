@@ -1,0 +1,35 @@
+{
+  // Comments and commas after the last item are how these files are written.
+  "$schema": "vscode://schemas/color-theme",
+  "name": "Paper Lantern",
+  "type": "light",
+  "semanticHighlighting": true,
+  "colors": {
+    "editor.background": "#FBF7EF",
+    "editor.foreground": "#2D2A26",
+    "sideBar.background": "#F3EDE0",
+    "editorWidget.background": "#FFFDF8",
+    "list.hoverBackground": "#8A6D3B1A", /* painted on the background */
+    "panel.border": "#D9CFBC",
+    "descriptionForeground": "#5F574B",
+    "button.background": "#A8431F",
+    "button.foreground": "#FFFFFF",
+    "textLink.foreground": "#8A3512",
+    "focusBorder": "#00000000",
+    "editorError.foreground": "#A31621",
+    "editorWarning.foreground": null,
+    "gitDecoration.addedResourceForeground": "#2C6135",
+    "terminal.ansiRed": "#A31621",
+    "terminal.ansiBrightRed": "#8F0F19",
+    "terminal.selectionBackground": "#A8431F33",
+    "notebook.cellBorderColor": "#D9CFBC",
+  },
+  "tokenColors": [
+    { "settings": { "foreground": "#2D2A26", "background": "#FBF7EF" } },
+    { "name": "Comment", "scope": "comment,punctuation.definition.comment,", "settings": { "foreground": "#6B6255", "fontStyle": "italic" } },
+    { "scope": ["string // not a comment", "string"], "settings": { "foreground": "#2C6135" } },
+    { "scope": "keyword", "settings": { "foreground": "#7A2E8A", "fontStyle": "normal" } },
+    { "scope": "meta.empty", "settings": {} },
+  ],
+  "semanticTokenColors": { "variable.readonly": "#7A2E8A" },
+}

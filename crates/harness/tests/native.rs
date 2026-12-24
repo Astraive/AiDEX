@@ -3805,6 +3805,94 @@ fn an_approval_for_the_last_graph_step_can_still_be_answered() {
 }
 
 #[test]
+fn stopping_every_run_saves_its_task_graph_as_cancelled() {
+    // An emergency stop and a vault lock the user asked for. The graph's
+    // thread races the stop, so each is tried several times.
+    let stops: [fn(&NativeEngine); 2] = [
+        NativeEngine::cancel_all,
+        NativeEngine::cancel_all_but_paused,
+    ];
+    for stop in stops.into_iter().cycle().take(6) {
+        let (_drive, _ws, e, s, p, _events) = fixture(
+            vec![
+                graph_call(
+                    1,
+                    6,
+                    serde_json::json!([
+                        {"id":"slow","prompt":"Perform slow work","role":"worker","depends_on":[],"input_artifacts":[],"step_budget":2},
+                        {"id":"verify","prompt":"Verify completed work","role":"verifier","depends_on":["slow"],"input_artifacts":[],"step_budget":2}
+                    ]),
+                ),
+                FakeTurn::text("The orchestration request was accepted."),
+                FakeTurn::text("This response should be cancelled.")
+                    .with_delay(Duration::from_secs(30)),
+            ],
+            Mode::Agent,
+        );
+        let root = e
+            .start(&s, "perform and verify slow work", "graph-stop", None)
+            .unwrap();
+        // The child is waiting for its model, so only the stop can end it.
+        wait_for_request_count(&p, 3);
+        let running = wait_for_node_status(&e, &s, &root.id, "slow", TaskNodeStatus::Running);
+        let child = running
+            .nodes
+            .iter()
+            .find_map(|node| node.run_id.clone())
+            .unwrap();
+        stop(&e);
+        assert_eq!(wait(&e, &root.id).status, RunStatus::Cancelled);
+        assert_eq!(wait(&e, &child).status, RunStatus::Cancelled);
+        let graph = saved_graph(&e, &s, &root.id);
+        assert_eq!(graph.status, TaskGraphStatus::Cancelled);
+        assert!(
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.status == TaskNodeStatus::Cancelled)
+        );
+    }
+}
+
+#[test]
+fn a_graph_that_cannot_finish_grants_no_further_step() {
+    let node = |id: &str, role: &str, after: &[&str]| serde_json::json!({"id":id,"prompt":format!("Do {id}"),"role":role,"depends_on":after,"input_artifacts":[],"step_budget":6});
+    let writes = (1..=5)
+        .map(|index| fs_write_call(&format!("step-{index}.txt"), "effect"))
+        .collect();
+    let (_drive, ws, e, s, p, _events) = fixture(
+        vec![
+            graph_call(
+                1,
+                6,
+                serde_json::json!([
+                    node("first", "worker", &[]),
+                    node("second", "worker", &["first"]),
+                    node("third", "worker", &["second"]),
+                    node("verify", "verifier", &["third"])
+                ]),
+            ),
+            FakeTurn::text("The orchestration request was accepted."),
+            FakeTurn::tool_calls(writes),
+        ],
+        Mode::Agent,
+    );
+    set_permission(&e, &s, PermissionMode::AutoAcceptEdits);
+    let root = e.start(&s, "work in a chain", "chain", None).unwrap();
+    assert_eq!(wait(&e, &root.id).status, RunStatus::Failed);
+    // The model turn and three writes leave two steps for three more nodes.
+    let written = (1..=5)
+        .filter(|index| ws.path().join(format!("step-{index}.txt")).exists())
+        .collect::<Vec<_>>();
+    assert_eq!(written, [1, 2, 3]);
+    let graph = saved_graph(&e, &s, &root.id);
+    assert_eq!(graph.status, TaskGraphStatus::Failed);
+    assert_eq!(graph.steps_used, 4);
+    assert!(graph.nodes[1..].iter().all(|node| node.run_id.is_none()));
+    assert_eq!(p.requests().len(), 3);
+}
+
+#[test]
 fn parent_cancellation_cancels_active_graph_children_and_persists_states() {
     let (_drive, _ws, e, s, p, _events) = fixture(
         vec![

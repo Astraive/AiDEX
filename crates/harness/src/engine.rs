@@ -890,6 +890,7 @@ impl NativeEngine {
                 EventKind::ApprovalApproved {
                     approval_id: approval_id.clone(),
                     scope: aidex_events::ApprovalScope::Once,
+                    stored_call_id: Some(call.id.clone()),
                 },
             );
             let current = self.store.run(&run.id)?;
@@ -910,6 +911,7 @@ impl NativeEngine {
                 EventKind::ApprovalDenied {
                     approval_id: EntityId::new(id).map_err(|e| e.to_string())?,
                     reason: None,
+                    stored_call_id: Some(call.id.clone()),
                 },
             );
             self.emit(
@@ -917,6 +919,7 @@ impl NativeEngine {
                 EventKind::ToolDenied {
                     call_id: prepared.call_id().clone(),
                     reason: "user denied native tool".into(),
+                    stored_call_id: Some(call.id.clone()),
                 },
             );
             self.append_result(&run.id, &call.id, "Tool execution denied by user.".into())?;
@@ -1280,14 +1283,24 @@ impl NativeEngine {
     /// cleanup cannot save a cancel, so [`Self::reconcile_after_unlock`]
     /// interrupts the run (its approval expires) and an explicit
     /// [`Self::resume`] continues it from its saved reference. A paused
-    /// child whose parent is executing is still cancelled with its parent
-    /// ([`Self::cancel`] cancels a run's active children).
+    /// child whose parent is executing is still cancelled with its parent.
     pub fn cancel_all_but_paused(&self) {
-        let paused = relock(&self.live)
-            .iter()
-            .filter(|(_, entry)| !entry.executing && entry.runtime.is_some())
-            .map(|(id, _)| id.clone())
-            .collect::<HashSet<_>>();
+        let (mut paused, mut executing) = (HashSet::new(), HashSet::new());
+        for (id, entry) in relock(&self.live).iter() {
+            if entry.executing {
+                executing.insert(id.clone());
+            } else if entry.runtime.is_some() {
+                paused.insert(id.clone());
+            }
+        }
+        // An executing parent may record itself cancelled before it is reached
+        // here, and then no longer cancels its children.
+        paused.retain(|id| {
+            !self.store.run(id).is_ok_and(|run| {
+                run.parent_run_id
+                    .is_some_and(|parent| executing.contains(&parent))
+            })
+        });
         self.cancel_all_except(&paused);
     }
     fn cancel_all_except(&self, paused: &HashSet<String>) {
@@ -1296,6 +1309,10 @@ impl NativeEngine {
         // state cannot be saved (a locked vault): `reconcile_after_unlock`
         // then interrupts its run.
         relock(&self.pending).clear();
+        // Every token first: the runs are cancelled newest first, so a parent
+        // would otherwise see its child stopped before knowing that it is
+        // being stopped too, and record its task graph as failed.
+        self.signal_cancel_all();
         if let Ok(runs) = self.store.run_summaries() {
             for run in runs {
                 if run.status.active() && !paused.contains(&run.id) {
@@ -1303,6 +1320,7 @@ impl NativeEngine {
                 }
             }
         }
+        // Again, for whatever launched meanwhile.
         self.signal_cancel_all();
         // A runtime paused for approval whose run could not be cancelled (a
         // locked vault) gives up its process and restored home now; its run

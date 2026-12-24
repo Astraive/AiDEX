@@ -19,6 +19,7 @@ import {
 import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
 import type { SessionSummary } from "@aidex/client/dto/sessions";
+import { readEmpty } from "../../hooks/emptyRead";
 import { useRpc } from "../../hooks/useRpc";
 import { firstControl, useRemovalFocus } from "../../hooks/useRemovalFocus";
 import { useNavigation } from "../../app/providers/navigation";
@@ -184,8 +185,10 @@ export function LiveHistoryPage() {
             </Button>
           </Stack>
         )}
-        {!sessions.loading && !items.length && (
-          <Text tone="muted">No saved conversations match this search.</Text>
+        {readEmpty(sessions, () => items) && (
+          <Text tone="muted">
+            {query ? "No saved conversations match this search." : "No saved conversations yet."}
+          </Text>
         )}
       </Stack>
       <Dialog

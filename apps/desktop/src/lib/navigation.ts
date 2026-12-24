@@ -8,7 +8,6 @@ import {
   HomeIcon,
   SettingsIcon,
   ShieldIcon,
-  SmartphoneIcon,
   UsersIcon,
   type IconProps,
 } from "@aidex/ui/icons";
@@ -20,7 +19,6 @@ export const railItems = [
   { id: "workspaces", label: "Workspaces", Icon: FolderIcon, route: { page: "workspaces" } },
   { id: "chat", label: "Chat", Icon: ChatIcon, route: { page: "chat" } },
   { id: "history", label: "History", Icon: ClockIcon, route: { page: "history" } },
-  { id: "remote", label: "Remote access", Icon: SmartphoneIcon, route: { page: "remote" } },
   { id: "extensions", label: "Plugins", Icon: GridIcon, route: { page: "extensions" } },
   { id: "agents", label: "Agents", Icon: UsersIcon, route: { page: "agents" } },
   { id: "models", label: "Local models", Icon: BoxIcon, route: { page: "models", tab: "local" } },
@@ -34,6 +32,9 @@ export type RailId = (typeof railItems)[number]["id"];
 /** Which rail destination a route belongs to, so drill-in pages keep their section highlighted. */
 export function railIdFor(route: Route): RailId {
   switch (route.page) {
+    // Remote access has no navigation entry until it works (issue #29).
+    case "remote":
+      return "home";
     case "workspace-create":
     case "workspace":
       return "workspaces";

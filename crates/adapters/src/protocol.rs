@@ -1,4 +1,4 @@
-use crate::{Driver, RuntimeModel, state::error, transport::Transport};
+use crate::{Driver, RuntimeModel, omp, state::error, transport::Transport};
 use aidex_core::CancelToken;
 use aidex_native_sessions::{
     RuntimeError, RuntimeEvent, RuntimeOperation, RuntimeRequest, RuntimeToolStatus,
@@ -14,6 +14,8 @@ pub(crate) struct Protocol {
     pub events: VecDeque<Value>,
     /// Whether an ACP agent advertised `agentCapabilities.loadSession`.
     load_session: bool,
+    /// OMP's own protocol; unused by every other driver.
+    pub omp: omp::Rpc,
 }
 /// Notifications one request may leave buffered for the turn.
 const MAX_BUFFERED: usize = 1024;
@@ -55,6 +57,7 @@ impl Protocol {
             prompt_id: Value::Null,
             events: VecDeque::new(),
             load_session: false,
+            omp: omp::Rpc::default(),
         }
     }
     fn rpc(&mut self, method: &str, mut params: Value) -> Value {
@@ -84,7 +87,7 @@ impl Protocol {
         cancel: &CancelToken,
         dropped: &dyn Fn(&Value) -> bool,
     ) -> Result<Value, RuntimeError> {
-        let frame = if matches!(self.driver, Driver::Pi | Driver::Omp) {
+        let frame = if self.driver == Driver::Pi {
             self.seq += 1;
             let mut frame = params;
             frame["type"] = json!(method);
@@ -124,7 +127,10 @@ impl Protocol {
         t: &mut Transport,
         cancel: &CancelToken,
     ) -> Result<Value, RuntimeError> {
-        if matches!(self.driver, Driver::Pi | Driver::Omp) {
+        if self.driver == Driver::Omp {
+            return self.omp.start(t, cancel);
+        }
+        if self.driver == Driver::Pi {
             return self.call(t, "get_state", json!({}), cancel);
         }
         if matches!(self.driver, Driver::ClaudeCode | Driver::Cursor) {
@@ -172,7 +178,12 @@ impl Protocol {
         if matches!(self.driver, Driver::ClaudeCode | Driver::Cursor) {
             return Ok(());
         }
-        if matches!(self.driver, Driver::Pi | Driver::Omp) {
+        if self.driver == Driver::Omp {
+            self.session = self.omp.open(t, r.model.as_deref(), cancel)?;
+            checkpoint(self)?;
+            return self.omp.prompt(t, &prompt(r, resume && native.is_none()));
+        }
+        if self.driver == Driver::Pi {
             if let Some(model) = &r.model {
                 let (provider, model) = model
                     .split_once('/')
@@ -301,7 +312,10 @@ impl Protocol {
         t: &mut Transport,
         cancel: &CancelToken,
     ) -> Result<Vec<RuntimeModel>, RuntimeError> {
-        let result = if matches!(self.driver, Driver::Pi | Driver::Omp) {
+        let result = if self.driver == Driver::Omp {
+            self.omp
+                .call(t, "get_available_models", json!({}), cancel)?
+        } else if self.driver == Driver::Pi {
             self.call(t, "get_available_models", json!({}), cancel)?
         } else if matches!(self.driver, Driver::Codex | Driver::Muse) {
             self.call(t, "model/list", json!({}), cancel)?
@@ -335,6 +349,9 @@ impl Protocol {
             .collect())
     }
     pub fn next(&mut self, t: &mut Transport, cancel: &CancelToken) -> Result<Value, RuntimeError> {
+        if self.driver == Driver::Omp {
+            return self.omp.next(t, cancel);
+        }
         match self.events.pop_front() {
             Some(v) => Ok(v),
             None => t.next(cancel),
@@ -349,7 +366,7 @@ impl Protocol {
         let text = match self.driver {
             Driver::Codex if method == "item/agentMessage/delta" => p["delta"].as_str(),
             Driver::Muse if method == "item/delta" => p["delta"].as_str(),
-            Driver::Pi | Driver::Omp
+            Driver::Pi
                 if v["type"] == "message_update"
                     && v.pointer("/assistantMessageEvent/type") == Some(&json!("text_delta")) =>
             {
@@ -415,7 +432,10 @@ impl Protocol {
             .into_owned(),
         })
     }
-    pub fn events(&self, v: &Value) -> Vec<RuntimeEvent> {
+    pub fn events(&mut self, v: &Value) -> Vec<RuntimeEvent> {
+        if self.driver == Driver::Omp {
+            return self.omp.event(v).into_iter().collect();
+        }
         let progress =
             |id: &str, name: &str, status: RuntimeToolStatus| RuntimeEvent::ToolProgress {
                 call_id: id.into(),
@@ -467,7 +487,7 @@ impl Protocol {
                 },
             )];
         }
-        if matches!(self.driver, Driver::Pi | Driver::Omp)
+        if self.driver == Driver::Pi
             && matches!(
                 v["type"].as_str(),
                 Some("tool_execution_start" | "tool_execution_end")
@@ -538,7 +558,22 @@ impl Protocol {
         }
         true
     }
-    pub fn completed(&self, v: &Value) -> Result<bool, RuntimeError> {
+    /// The answer to a request AiDEX does not handle, so the vendor goes on
+    /// instead of waiting for one.
+    pub fn refusal(&self, v: &Value) -> Option<Value> {
+        if self.driver == Driver::Omp {
+            return omp::dismissal(v);
+        }
+        (v.get("id").is_some() && v.get("method").is_some()).then(|| json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"AiDEX does not implement this client method"}}))
+    }
+    /// Whether the reply is complete although the turn is still open.
+    pub fn answered(&self) -> bool {
+        self.omp.answered
+    }
+    pub fn completed(&mut self, v: &Value) -> Result<bool, RuntimeError> {
+        if self.driver == Driver::Omp {
+            return self.omp.completed(v);
+        }
         // Only an answer to a request fails the turn. An event may carry an
         // `error` its vendor recovers from by itself (Claude Code's
         // `api_retry`), and Claude Code and Cursor report a failed turn in
@@ -550,16 +585,11 @@ impl Protocol {
         {
             return Err(classify_error(v));
         }
-        if matches!(self.driver, Driver::Pi | Driver::Omp) {
+        if self.driver == Driver::Pi {
             if v["type"] == "prompt_result" && v["status"] == "error" {
                 return Err(error("runtime_failed", "Runtime prompt failed"));
             }
-            return Ok(v["type"]
-                == if self.driver == Driver::Pi {
-                    "agent_settled"
-                } else {
-                    "session_settled"
-                });
+            return Ok(v["type"] == "agent_settled");
         }
         if matches!(self.driver, Driver::ClaudeCode | Driver::Cursor) {
             if v["type"] == "result" {

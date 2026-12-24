@@ -26,24 +26,43 @@ document describes their JSON form. Events are served by the daemon as
 - `occurred_at` is wall-clock time (RFC 3339 UTC). Order by `cursor`, not time.
 - `event` is `{"type": "<dotted.name>", "data": {...}}`. The catalog is closed:
   unknown types and unknown `data` fields are rejected. `null` marks an absent
-  optional field. Identifiers are opaque `EntityId`s (`[A-Za-z0-9._:-]`, at most
-  128 bytes); `text` fields are free text, redacted and truncated on append.
+  optional field, except where the catalog says that it is left out. Identifiers
+  are opaque `EntityId`s (`[A-Za-z0-9._:-]`, at most 128 bytes); `text` fields are
+  free text, redacted and truncated on append.
 
-**Ephemeral** events (`agent.delta`, `agent.run_delta`, `process.output`) are
-live-only: never stored or replayed, they take no cursor and carry the latest
-durable cursor instead (they follow that event). Never acknowledge or deduplicate
-by an ephemeral cursor. A root run's text arrives twice, as `agent.delta` and as
-`agent.run_delta`; a consumer that wants per-run output reads only
-`agent.run_delta`, and the saved history is authoritative once a run ends.
+**Ephemeral** events (`agent.delta`, `agent.run_delta`, `process.output`, and the
+live details) are live-only: never stored or replayed, they take no cursor and
+carry the latest durable cursor instead (they follow that event). Never
+acknowledge or deduplicate by an ephemeral cursor. A root run's text arrives
+twice, as `agent.delta` and as `agent.run_delta`; a consumer that wants per-run
+output reads only `agent.run_delta`, and the saved history is authoritative once
+a run ends.
+
+**Live details** carry the private content of a run, which the unencrypted event
+log must not hold: its reasoning (`agent.thinking_delta`), usage
+(`agent.usage`), todo list (`agent.todos`), subagents (`agent.subagent`), waiting
+messages (`agent.queue`), questions (`agent.question`) and notices
+(`agent.notice`), and the arguments, output and result of a tool call
+(`tool.detail`). They are ephemeral events with one more rule: the daemon sends
+them only while the vault is unlocked. It checks this for each one, so what still
+waited in the event queue when the vault locked is dropped, not sent later.
+`agent.thinking_delta` is incremental and each `agent.notice` stands alone; every
+other one carries the whole current state (of the run, subagent, question
+request, or part of a call it names) and replaces the one before it, so a client
+that missed some is right again with the next one.
+
+External runtimes report live details to the daemon as `RuntimeEvent`s
+(`crates/native-sessions/README.md`). None of the runtime adapters reports one
+yet, and nothing emits `run.interrupted` yet.
 
 ## Filters
 
 `{"workspace_id"?, "session_id"?, "kinds"?: ["prefix", ...]}`. Scope ids match
 exactly (drive-wide events do not match a workspace filter). Kind prefixes match
 whole dotted segments: `tool` matches `tool.requested`, `agent.subagent` matches
-`agent.subagent.created`, an exact name matches itself (`agent.delta` does not
-match `agent.run_delta`; `agent` matches both). A prefix that matches no
-catalog name is rejected. At most 32 prefixes.
+`agent.subagent` and `agent.subagent.created`, an exact name matches itself
+(`agent.delta` does not match `agent.run_delta`; `agent` matches both). A prefix
+that matches no catalog name is rejected. At most 32 prefixes.
 
 Filtered subscriptions also send `events.watermark` notifications with
 `data: {"cursor": N}`. Every durable event through `N` was either sent in a
@@ -78,7 +97,18 @@ refuses the event. Secrets are referenced by handle and name only, never by valu
 ## Catalog
 
 `id` = `EntityId`, `text` = redacted free text, `?` = may be `null`. All events are
-durable unless marked *ephemeral*.
+durable unless marked *ephemeral* or *live detail*.
+
+Every `tool.*` and `approval.*` event may also have `stored_call_id: text`: the id
+of the tool call in the conversation's stored messages (`ToolCall.id`), chosen by
+the provider or runtime. It is left out when the emitter does not know it or the
+call has none. `call_id` joins the events of one call either way.
+
+`token usage` is `{input_tokens, output_tokens, cache_read_tokens,
+cache_write_tokens, cost_micro_usd, context_tokens, context_window}`, each a `u64`
+that is left out when nobody reported it (never zero for unknown).
+`input_tokens` excludes cached tokens, `cost_micro_usd` is in millionths of a US
+dollar, and the two `context_*` values describe the model's context now.
 
 | Event | Data fields |
 | --- | --- |
@@ -91,10 +121,18 @@ durable unless marked *ephemeral*.
 | `task.started` / `completed` / `cancelled` | `task_id: id` |
 | `task.failed` | `task_id: id`, `reason: text` |
 | `task.verification` | `task_id: id`, `passed: bool`, `summary: text` |
+| `run.interrupted` | `run_id: id` (the `task_id` of the run's `task.*` events), `reason: text`; the run stopped without completing, failing or being cancelled, and can be resumed |
 | `agent.started` | `agent_id: id`, `model: id?` |
 | `agent.message` | `role: user\|assistant\|system\|tool`, `content: text` |
 | `agent.delta` (*ephemeral*) | `text: text`; live output of root runs only (kept for existing clients); child runs emit only `agent.run_delta` |
 | `agent.run_delta` (*ephemeral*) | `agent_id: id` (the run), `text: text`; live output of every run, root and child, native and external runtime |
+| `agent.thinking_delta` (*live detail*) | `agent_id: id` (the run), `text: text`; incremental |
+| `agent.usage` (*live detail*) | `agent_id: id` (the run), `usage: token usage` so far |
+| `agent.todos` (*live detail*) | `agent_id: id` (the run), `phases: [{name: text, items: [{text: text, status: pending\|in_progress\|completed\|blocked\|abandoned}]}]` |
+| `agent.subagent` (*live detail*) | `agent_id: id` (the run), `subagent_id: id`, `name: text`, `status: pending\|running\|completed\|failed\|cancelled`, `description: text?`, `current_tool: text?`, `tool_calls: u64?`, `tokens: u64?`; an agent the runtime started inside the run, without a conversation of its own |
+| `agent.queue` (*live detail*) | `agent_id: id` (the run), `steering: [text]` (join the running turn), `queued: [text]` (follow it) |
+| `agent.question` (*live detail*) | `agent_id: id` (the run), `request_id: text`, `status: asked\|answered\|cancelled`, `questions: [{id: text, text: text, options: [{label: text, description: text (left out when absent)}], multiple: bool}]` (empty unless `asked`; no options means a typed answer) |
+| `agent.notice` (*live detail*) | `agent_id: id` (the run), `level: info\|warning\|error`, `message: text`, `source: text?` (the part of the runtime it came from) |
 | `agent.subagent.created` | `child_session_id: id`, `role: text` |
 | `agent.error` | `code: text`, `message: text` |
 | `agent.retry` | `attempt: u32`, `reason: text` |
@@ -104,6 +142,7 @@ durable unless marked *ephemeral*.
 | `tool.completed` | `call_id: id`, `duration_ms: u64`, `summary: text` |
 | `tool.failed` | `call_id: id`, `code: text`, `message: text` |
 | `tool.denied` | `call_id: id`, `reason: text` |
+| `tool.detail` (*live detail*) | `call_id: id`, `part: arguments\|output\|result`, `text: text`, `truncated: bool` (the emitter left some of it out); `arguments` is JSON text, and `output` is everything printed so far |
 | `approval.created` | `approval_id: id`, `intent_id: id`, `summary: text`, `scope: once\|session\|workspace\|always`, `expires_at: timestamp?` |
 | `approval.approved` | `approval_id: id`, `scope` |
 | `approval.denied` / `revoked` | `approval_id: id`, `reason: text?` |

@@ -569,13 +569,15 @@ fn open_link_error(error: AuthError) -> RpcError {
 /// vendor process makes its own network calls), pending official runtime
 /// logins, and every vendor process and official CLI command still running
 /// (an account status, import or sign-out), whose launches parked for an
-/// approval are released too. Native runs keep going: their remote model calls
-/// pass the offline switch on each request, and runs on local models are
-/// unaffected. Best effort: a run that cannot be cancelled is also stopped by
-/// the runtime gate, which closes with the switch.
+/// approval are released too, and running `scm.fetch` and `scm.push` calls.
+/// Native runs keep going: their remote model calls pass the offline switch on
+/// each request, and runs on local models are unaffected. Best effort: a run
+/// that cannot be cancelled is also stopped by the runtime gate, which closes
+/// with the switch.
 fn stop_external_work(services: &Services) {
     super::runtime::cancel_external_runs(services);
     super::runtime::stop_runtime_processes(services, aidex_sandbox::StopReason::Cancelled);
+    crate::services::scm::stop_transfers(services);
 }
 
 fn network_status(services: &Services) -> NetworkStatus {

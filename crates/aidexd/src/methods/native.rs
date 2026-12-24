@@ -15,6 +15,22 @@ use std::{collections::BTreeSet, sync::Arc};
 pub struct IdParams {
     pub id: String,
 }
+/// Params of `run.tool_output`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolOutputParams {
+    pub run_id: String,
+    /// The call's id in the stored messages.
+    pub call_id: String,
+    /// Which result, when the id has several: its `original_index` in the
+    /// run's history.
+    #[serde(default)]
+    pub message_index: Option<usize>,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionParams {
@@ -254,11 +270,11 @@ fn forget_snapshots(services: &Services, dropped: &[Value], kept: &[Value]) {
     }
 }
 
-/// After `conversation.delete`: a launch still parked for one of its runs
+/// After a conversation was deleted: a launch still parked for one of its runs
 /// (none should be: a cancel releases it), then every snapshot the
 /// conversation's references name, and the one a daemon from before branch
 /// snapshots kept for it under each runtime it used. Best effort.
-fn forget_conversation_snapshots(services: &Services, detail: &SessionDetail) {
+pub(super) fn forget_conversation_snapshots(services: &Services, detail: &SessionDetail) {
     let Ok(manager) = services.runtime() else {
         return;
     };
@@ -310,7 +326,46 @@ pub(crate) fn validate_workspace(
 pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<(), RouterError> {
     let s = services.clone();
     router.register_passive("conversation.list", move |_, p| {
-        let p:view::PageParams=if p.is_null(){Default::default()}else{parse_params(p)?};let sessions=s.native().store().list().map_err(native_error)?;let total=sessions.len();let offset=p.offset.unwrap_or(0).min(total);let end=(offset+view::page_limit(p.limit)?).min(total);view::bounded(json!({"sessions":&sessions[offset..end],"total_sessions":total,"offset":offset,"next_offset":(end<total).then_some(end),"truncated":end<total}),false)
+        let p: view::ListParams = if p.is_null() {
+            Default::default()
+        } else {
+            parse_params(p)?
+        };
+        let limit = view::page_limit(p.limit)?;
+        let mut sessions = s.native().store().list().map_err(native_error)?;
+        if p.filtered() {
+            // Nothing to filter by can be read while the vault is locked.
+            if sessions.iter().any(|session| session.locked) {
+                return Err(native_error("vault is locked".into()));
+            }
+            let now = aidex_native_sessions::now();
+            sessions.retain(|session| p.keeps(session, now));
+        }
+        let total = sessions.len();
+        let offset = p.offset.unwrap_or(0).min(total);
+        let end = (offset + limit).min(total);
+        view::bounded(
+            json!({
+                "sessions": &sessions[offset..end],
+                "total_sessions": total,
+                "offset": offset,
+                "next_offset": (end < total).then_some(end),
+                "truncated": end < total,
+            }),
+            false,
+        )
+    })?;
+    let s = services.clone();
+    router.register("run.tool_output", move |_, p| {
+        let p: ToolOutputParams = parse_params(p)?;
+        let output = s
+            .native()
+            .tool_output(&p.run_id, &p.call_id, p.message_index)
+            .map_err(native_error)?;
+        let chunk = view::chunk(Some(&output.content), p.offset, p.limit)?;
+        let mut result = to_result(&chunk)?;
+        result["complete"] = output.complete.into();
+        Ok(result)
     })?;
     let s = services.clone();
     router.register("conversation.create", move |_, p| {

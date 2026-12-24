@@ -36,10 +36,11 @@ pub(crate) fn write_staged(path: &Path, bytes: &[u8]) -> Result<(), DriveError> 
         .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()));
     result.map_err(|error| {
         remove_staged(path);
-        DriveError::Io(format!(
-            "cannot write staging file `{}`: {error}",
-            path.display()
-        ))
+        DriveError::writing(
+            path,
+            format!("cannot write staging file `{}`", path.display()),
+            &error,
+        )
     })
 }
 

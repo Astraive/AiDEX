@@ -153,7 +153,7 @@ export function AgentCenterPage() {
       <section>
         <Stack gap={4}>
           <Stack gap={2}>
-            <SectionHeader title="Agent runtimes" meta={String(catalog.runtimes.length)} />
+            <SectionHeader title="Agent runtimes" meta={catalog.read.runtimes ? String(catalog.runtimes.length) : undefined} />
             <Text tone="secondary">
               Optional: Codex, Claude Code, and other agents you already use, run inside a project with full access.
               AiDEX Native works without them.

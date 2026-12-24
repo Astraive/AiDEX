@@ -989,6 +989,7 @@ export function ConversationPage({
     anchorRef: composerRef,
     skills: extensions.skills,
     skillsLoading: extensions.skillsLoading,
+    skillsFailed: extensions.skillsFailed,
     skillsEnabled: !external,
     commands: slashCommandStates,
     onCommand: runSlashCommand,
@@ -1249,12 +1250,12 @@ export function ConversationPage({
               key={approval.id}
               approval={approval}
               busy={busy}
-              onDecide={(approved) => {
+              onDecide={(approved, shown) => {
                 decisionFocus.begin(approval.id);
                 void act(() =>
                   call(
                     "approval.respond",
-                    approvalDecision(approval, approved, crypto.randomUUID()),
+                    approvalDecision(shown, approved, crypto.randomUUID()),
                   ).catch((caught: unknown) => {
                     decisionFocus.cancel();
                     throw caught;
@@ -1345,6 +1346,7 @@ export function ConversationPage({
           open={continuing}
           onClose={() => setPopup(null)}
           workspaces={workspaces.data?.workspaces ?? []}
+          workspacesError={workspaces.error?.message}
           workspaceIds={[session.data?.workspace_id, preferences.workspaceId]}
           models={agentModels}
           modelKeys={[resolved.key]}
@@ -1393,6 +1395,7 @@ export function ConversationPage({
           open={popup === "attach"}
           onClose={() => setPopup(null)}
           workspaces={workspaces.data?.workspaces ?? []}
+          workspacesError={workspaces.error?.message}
           defaultWorkspaceId={workspaceId}
           onAttach={(id, path, name) => {
             const problem = attachments.draft.addProjectFile(id, path, name);

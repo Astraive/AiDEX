@@ -255,6 +255,15 @@ export type SessionSummary = {
   provider_id?: string;
   model_id?: string;
   created_at?: number;
+  /** When the conversation was last saved; archiving, snoozing and reading leave it. */
+  updated_at?: number;
+  archived_at?: number;
+  /** May lie in the past: the conversation is snoozed only until then. */
+  snoozed_until?: number;
+  settled_at?: number;
+  unread?: boolean;
+  /** The space the conversation is in. */
+  space_id?: string;
 };
 export type ContentChunk = {
   content: string;
@@ -294,6 +303,8 @@ export type CheckpointList = PageInfo & {
 };
 /** Params of `approval.list`: one run's approvals or all of them, optionally of one status. */
 export type ApprovalListParams = PageParams & { run_id?: string; status?: ApprovalStatus };
+/** Params of `approval.arguments` and `approval.preview`; `offset` counts bytes. */
+export type ApprovalContentParams = { id: string; offset?: number; limit?: number };
 /**
  * Result of `approval.list`: approvals oldest first by creation time, across conversations (ties
  * keep conversation and request order). Without `offset` the last page, holding the newest

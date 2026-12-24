@@ -3,14 +3,16 @@
 //! hardening options (`core.fsmonitor=false`, hooks disabled, no pager, no colour,
 //! no external diff or textconv drivers), `GIT_TERMINAL_PROMPT=0`, and
 //! `GIT_CEILING_DIRECTORIES` set so git never discovers a repository above the
-//! workspace root.
+//! workspace root, and `GIT_WORK_TREE` set so the files it reads and writes are always
+//! those of the workspace.
 
 mod history;
 mod inspect;
 mod mutate;
 mod remote;
+pub mod scm;
 
-use std::fs;
+use std::{fs, time::Duration};
 
 use aidex_core::WorkspacePath;
 use aidex_sandbox::{KillReason, MountAccess, SandboxError};
@@ -46,6 +48,12 @@ pub(crate) struct GitRun {
     pub network: bool,
     /// `GIT_ALLOW_PROTOCOL`: the only transports git may use; none by default.
     pub protocols: Option<&'static str>,
+    /// Keep the output for the tool alone (never a `process.output` event).
+    pub private: bool,
+    /// Most bytes kept of each output stream, instead of the call's own bound.
+    pub max_output: Option<usize>,
+    /// Longest run time, instead of the call's own bound.
+    pub timeout: Option<Duration>,
 }
 
 /// Configuration that makes a git tool other than `git.push` run a command despite the
@@ -211,6 +219,8 @@ fn base_args() -> Vec<String> {
         "core.quotePath=false",
         "-c",
         "log.showSignature=false",
+        "-c",
+        "diff.suppressBlankEmpty=false",
         // If `.git` is broken, git would take a repository laid out in the workspace root
         // itself, whose configuration nothing here has looked at.
         "-c",
@@ -234,9 +244,22 @@ pub(crate) fn run(
     ctx: &ToolContext,
     plan: &ToolPlan,
     permit: &ExecutionPermit,
+    args: Vec<String>,
+    options: GitRun,
+    stdin: Option<Vec<u8>>,
+) -> Result<LaunchOutcome, ToolError> {
+    run_with_env(ctx, plan, permit, args, options, stdin, &[])
+}
+
+/// [`run`] with further fixed, non-secret environment variables.
+pub(crate) fn run_with_env(
+    ctx: &ToolContext,
+    plan: &ToolPlan,
+    permit: &ExecutionPermit,
     mut args: Vec<String>,
     options: GitRun,
     stdin: Option<Vec<u8>>,
+    env: &[(&str, &str)],
 ) -> Result<LaunchOutcome, ToolError> {
     let uncontained = lacks_sandbox(ctx, plan)?;
     if uncontained {
@@ -246,7 +269,10 @@ pub(crate) fn run(
             permit,
             PROGRAM_KEYS,
             |_| true,
-            GitRun::default(),
+            GitRun {
+                private: options.private,
+                ..GitRun::default()
+            },
             "a program git would run, and this host has no sandbox to run it in; remove it from \
              the repository's git configuration, or run git yourself",
         )?;
@@ -255,7 +281,10 @@ pub(crate) fn run(
         }
         args.splice(0..0, UNCONTAINED_OPTIONS.map(str::to_owned));
     }
-    let request = request(ctx, plan, permit, args, options, stdin)?;
+    let mut request = request(ctx, plan, permit, args, options, stdin)?;
+    for (name, value) in env {
+        request = request.with_env(*name, *value);
+    }
     let contained = plan.facts().contained && !uncontained;
     launch(
         ctx,
@@ -392,6 +421,10 @@ fn request(
         // workspace is read-only here, so it uses the launcher's scratch home instead.
         full.push("--config-env=lfs.storage=HOME".to_owned());
     }
+    if options.network {
+        // Only the planned address was judged, so a server cannot send git on to another.
+        full.extend(["-c".to_owned(), "http.followRedirects=false".to_owned()]);
+    }
     full.extend(args);
     let root = ctx.root.display_root();
     let mut request = LaunchRequest::new(ctx, plan, permit, "git", full)?
@@ -407,6 +440,8 @@ fn request(
         .with_env("PAGER", "cat")
         .with_env("LC_ALL", "C")
         .with_env("GIT_ALLOW_PROTOCOL", options.protocols.unwrap_or("none"))
+        // The workspace is the working tree, whatever folder the repository configures.
+        .with_env("GIT_WORK_TREE", ".")
         // A partial clone would fetch missing objects, which runs configured programs.
         .with_env("GIT_NO_LAZY_FETCH", "1");
     if !options.writes {
@@ -417,6 +452,15 @@ fn request(
     }
     if let Some(bytes) = stdin {
         request = request.with_stdin(bytes);
+    }
+    if options.private {
+        request = request.with_private_output();
+    }
+    if let Some(bytes) = options.max_output {
+        request = request.with_max_output_bytes(bytes);
+    }
+    if let Some(timeout) = options.timeout {
+        request = request.with_timeout(timeout);
     }
     Ok(request)
 }

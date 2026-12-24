@@ -4,8 +4,14 @@ use std::{path::Path, process::Command};
 
 use crate::DriveError;
 
-/// Free bytes on the volume holding `root` (any directory on a lettered volume on Windows).
-pub(crate) fn available_bytes(root: &Path) -> Result<u64, DriveError> {
+/// Bytes this user can still write to the volume holding the existing path `root`.
+pub fn available_bytes(root: &Path) -> Result<u64, DriveError> {
+    fs2::available_space(root).or_else(|_| queried_bytes(root))
+}
+
+/// What the system's own tool reports, for volumes that do not answer directly (any
+/// directory on a lettered volume on Windows).
+fn queried_bytes(root: &Path) -> Result<u64, DriveError> {
     #[cfg(windows)]
     let output = {
         let letter = volume_letter(root).ok_or_else(|| {

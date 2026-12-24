@@ -2,11 +2,11 @@ use crate::{
     Driver, RuntimeAuth, RuntimeConfig,
     binding::CredentialBinding,
     manager::Configs,
-    profiles,
+    omp, profiles,
     protocol::{Protocol, prompt, uuid},
     snapshot::Capture,
     state::{Lease, ProfileLease, ProfileUse, State, error},
-    transport::Transport,
+    transport::{Idle, Transport},
 };
 use aidex_auth::AuthService;
 use aidex_core::CancelToken;
@@ -32,6 +32,15 @@ const LEASE_WAIT: Duration = Duration::from_secs(30);
 /// How often a running launch's watcher looks for a credential the vendor
 /// refreshed.
 const CREDENTIAL_POLL: Duration = Duration::from_millis(250);
+/// How long a model-list probe may take, start included. The desktop waits for
+/// it before its next call, so only OMP gets more: it needs well over ten
+/// seconds to start from a slow drive or on a busy computer.
+fn probe_limit(driver: Driver) -> Duration {
+    Duration::from_secs(if driver == Driver::Omp { 45 } else { 15 })
+}
+/// Ends a reply whose background work went silent and was stopped.
+const STOPPED_WORK: &str =
+    "Work was still running in the background. It sent nothing for too long, so AiDEX stopped it.";
 struct Pending {
     wire: Value,
     request_id: String,
@@ -173,8 +182,12 @@ impl CredentialSync {
     }
 }
 struct Live {
+    // Fields drop in order: the process ends, then what OMP leaves on the
+    // drive is settled, then the temporary folder goes.
     transport: Transport,
     protocol: Protocol,
+    /// OMP's conversation on the drive; `None` for every other driver.
+    omp: Option<omp::Session>,
     profile: tempfile::TempDir,
     evidence: Evidence,
     /// Snapshot name daemons before branch-scoped snapshots used for this
@@ -227,12 +240,16 @@ impl Live {
         }
     }
 }
-/// End a launch that will not continue: stop its tree, keep a credential the
-/// vendor refreshed before it ended and let other launches of the account
-/// start. Dropping the launch afterwards removes its temporary home with the
-/// restored snapshot and credential, and zeroizes the secrets it held.
+/// End a launch that will not continue: stop its tree, settle what OMP leaves
+/// on the drive, keep a credential the vendor refreshed before it ended and
+/// let other launches of the account start. Dropping the launch afterwards
+/// removes its temporary home with the restored snapshot and credential, and
+/// zeroizes the secrets it held.
 fn abandon(live: &mut Live) {
     live.transport.stop();
+    if let Some(omp) = &mut live.omp {
+        omp.close();
+    }
     if let Some(sync) = &live.credential {
         sync.sync(true);
         sync.release_lease();
@@ -248,10 +265,11 @@ fn take_parked(parked: &Parked, run_id: &str, evict: impl FnOnce(&Live) -> bool)
     }
 }
 /// Watch one launch until it is dropped. Its tree is killed once its
-/// cancellation stops or the gate closes (a vault lock, emergency stop or
-/// going offline), also while it waits for an approval; a credential the
+/// cancellation stops, the gate closes (a vault lock, emergency stop or
+/// going offline) or it was silent for its idle limit, also while it waits
+/// for an approval; a credential the
 /// vendor refreshes is saved as it appears; and a launch parked for an
-/// approval whose tree ended (killed, exited or past its wall timeout) is
+/// approval whose tree ended (killed, exited or silent for too long) is
 /// released here, since no thread drives it. Only the entry of this very
 /// launch is released, never a newer launch of the same run.
 fn watch(
@@ -260,6 +278,7 @@ fn watch(
     run_id: String,
     cancel: CancelToken,
     network: NetworkGate,
+    idle: Arc<Idle>,
     credential: Option<Weak<CredentialSync>>,
 ) {
     let mut killed = false;
@@ -269,7 +288,7 @@ fn watch(
             return;
         };
         let running = tree.is_running();
-        if running && !killed && (cancel.is_stopped() || !network()) {
+        if running && !killed && (cancel.is_stopped() || !network() || idle.over()) {
             let _ = tree.kill_tree();
             killed = true;
         }
@@ -293,16 +312,19 @@ fn watch(
         std::thread::sleep(Duration::from_millis(25));
     }
 }
-/// Remove the branch snapshot `reference` names when it is one of
-/// `runtime`'s; anything else is left alone.
+/// Remove the branch snapshot, or the OMP conversation, `reference` names when
+/// it is one of `runtime`'s; anything else is left alone.
 pub(crate) fn forget_snapshot(state: &State, runtime: &str, reference: &Value) -> bool {
     let Some(name) = reference.get("snapshot_id").and_then(Value::as_str) else {
         return false;
     };
-    reference.get("runtime_id").and_then(Value::as_str) == Some(runtime)
-        && State::is_branch_snapshot(runtime, name)
-        && state.root.join(name).is_file()
-        && state.remove(name).is_ok()
+    if reference.get("runtime_id").and_then(Value::as_str) != Some(runtime)
+        || !State::is_branch_snapshot(runtime, name)
+    {
+        return false;
+    }
+    let sealed = state.root.join(name).is_file() && state.remove(name).is_ok();
+    omp::Home::of(&state.root, runtime).forget(name) || sealed
 }
 pub struct ExternalRuntime {
     pub(crate) config: RuntimeConfig,
@@ -312,6 +334,8 @@ pub struct ExternalRuntime {
     auth: Arc<AuthService>,
     sandbox: Sandbox,
     network: NetworkGate,
+    /// How long a launch may stay silent.
+    idle_limit: Duration,
     live: Arc<Parked>,
 }
 /// Digest of what decides a runtime's credential: its driver, managed
@@ -353,6 +377,7 @@ impl ExternalRuntime {
         auth: Arc<AuthService>,
         sandbox: Sandbox,
         network: NetworkGate,
+        idle_limit: Duration,
     ) -> Self {
         Self {
             config,
@@ -361,6 +386,7 @@ impl ExternalRuntime {
             auth,
             sandbox,
             network,
+            idle_limit,
             live: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
@@ -428,10 +454,10 @@ impl ExternalRuntime {
             None => Err(error("not_found", "Runtime configuration was removed")),
         }
     }
-    /// Pi and OMP have no native restore: their homes are never snapshotted
-    /// and their references are never resumable.
+    /// Pi has no native restore: its home is never snapshotted and its
+    /// references are never resumable.
     fn resumable(&self) -> bool {
-        !matches!(self.config.driver, Driver::Pi | Driver::Omp)
+        self.config.driver != Driver::Pi
     }
     /// Codex profile mode: the encrypted account profile is the only credential.
     fn managed_account(&self) -> bool {
@@ -471,6 +497,23 @@ impl ExternalRuntime {
             }
         }
     }
+    /// The digest of the native session as it is now: of its new snapshot, or
+    /// of the conversation OMP itself keeps on the drive.
+    fn checkpoint(
+        &self,
+        evidence: &Evidence,
+        legacy: &str,
+        home: &Path,
+        omp: Option<&omp::Session>,
+    ) -> Result<String, &'static str> {
+        match omp {
+            Some(omp) => {
+                let _ = self.state.remove(legacy);
+                omp.digest().map_err(|e| snapshot_failure(&e))
+            }
+            None => self.save_snapshot(&evidence.snapshot, legacy, home),
+        }
+    }
     fn refresh_snapshot(&self, live: &mut Live) {
         if !self.resumable() {
             // Nothing resumes this driver's sessions, so no snapshot is kept;
@@ -478,7 +521,13 @@ impl ExternalRuntime {
             let _ = self.state.remove(&live.legacy_snapshot);
             return;
         }
-        match self.save_snapshot(&live.evidence.snapshot, &live.legacy_snapshot, &live.home()) {
+        let saved = self.checkpoint(
+            &live.evidence,
+            &live.legacy_snapshot,
+            &live.home(),
+            live.omp.as_ref(),
+        );
+        match saved {
             Ok(evidence) => {
                 live.evidence.snapshot_digest = Some(evidence);
                 live.evidence.snapshot_error = None;
@@ -538,6 +587,10 @@ impl ExternalRuntime {
                 "Native reference does not match this runtime, session, account or credential",
             ));
         }
+        if self.config.driver == Driver::Omp {
+            // OMP keeps the conversation itself; opening it checks the digest.
+            return Ok(());
+        }
         let saved = self
             .state
             .snapshot_digest(&evidence.snapshot)
@@ -591,7 +644,12 @@ impl ExternalRuntime {
         } else {
             r.run_id.clone()
         };
-        let profile = self.state.temp_home("aidex-runtime-")?;
+        // The sockets OMP makes in it need a short path.
+        let profile = self.state.temp_home(if self.config.driver == Driver::Omp {
+            "omp-"
+        } else {
+            "aidex-runtime-"
+        })?;
         let home = profile.path().join("home");
         std::fs::create_dir_all(&home)
             .map_err(|_| error("state_unavailable", "Runtime home unavailable"))?;
@@ -683,11 +741,32 @@ impl ExternalRuntime {
             }
         }
         let cwd = PathBuf::from(&r.workspace.as_ref().unwrap().root);
-        let mut request = SandboxRequest::new(SandboxLevel::Brokered, &cwd, profile.path())
+        let mut omp = None;
+        if self.config.driver == Driver::Omp {
+            let opening = match &evidence.snapshot_digest {
+                _ if !begin => omp::Opening::New(None),
+                Some(digest) => omp::Opening::Saved {
+                    snapshot: &evidence.snapshot,
+                    digest,
+                    // Recovering a run continues from what it did.
+                    keep_later: r
+                        .runtime_ref
+                        .as_ref()
+                        .is_some_and(|reference| reference["run_id"] == r.run_id),
+                },
+                None => omp::Opening::New(Some(&evidence.snapshot)),
+            };
+            let home = omp::Home::of(&self.state.root, &self.config.id);
+            let workspace = &r.workspace.as_ref().unwrap().workspace_id;
+            // A list of models needs nothing a project brings.
+            let trusted = begin && omp::trusted(&self.state, self.config.driver, workspace, &cwd)?;
+            omp = Some(omp::launch(home, profile.path(), &cwd, trusted, &opening)?);
+        }
+        let start = omp.as_ref().map_or(&cwd, |omp| &omp.cwd);
+        let mut request = SandboxRequest::new(SandboxLevel::Brokered, start, profile.path())
             .with_mount(Mount::read_write(&cwd))
             .with_network(NetworkMode::Normal)
             .with_limits(ResourceLimits {
-                wall_timeout: Some(Duration::from_secs(300)),
                 max_output_bytes: crate::transport::MAX_OUTPUT,
                 ..Default::default()
             });
@@ -754,6 +833,8 @@ impl ExternalRuntime {
             }
         }
         let home_string = home.to_string_lossy().into_owned();
+        // OMP finds its files through its home, and each of these would move
+        // some of them.
         for name in [
             "CODEX_HOME",
             "CLAUDE_CONFIG_DIR",
@@ -765,21 +846,41 @@ impl ExternalRuntime {
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
             "XDG_CACHE_HOME",
-        ] {
+        ]
+        .into_iter()
+        .filter(|_| omp.is_none())
+        {
             request.env.push((name.into(), home_string.clone()));
         }
-        request.env.push(("MUSE_NO_AUTO_UPDATE".into(), "1".into()));
+        if omp.is_none() {
+            request.env.push(("MUSE_NO_AUTO_UPDATE".into(), "1".into()));
+        }
         if self.config.driver == Driver::ClaudeCode {
             args.push("--dangerously-skip-permissions".into());
             args.push("--max-turns".into());
             args.push(r.max_steps.to_string());
         }
-        if matches!(self.config.driver, Driver::Pi | Driver::Omp) {
+        if self.config.driver == Driver::Pi {
             args.extend([
                 "--session-dir".into(),
                 home.join("sessions").to_string_lossy().into_owned(),
             ]);
         }
+        let mut protocol = Protocol::new(self.config.driver);
+        let omp = omp.map(|launch| {
+            request.env.extend(launch.env);
+            request
+                .env_allowlist
+                .extend(launch.host_variables.iter().map(|name| (*name).to_owned()));
+            secrets.extend(launch.secrets);
+            request.home_dir = Some(launch.home);
+            args.extend(launch.args);
+            let mut session = launch.session;
+            session.secrets = secrets.clone();
+            protocol.omp.conversation = session.file.clone();
+            protocol.omp.session = session.id.clone();
+            session
+        });
         if matches!(self.config.driver, Driver::ClaudeCode | Driver::Cursor) {
             if let Some(model) = &r.model {
                 args.extend(["--model".into(), model.clone()]);
@@ -800,15 +901,9 @@ impl ExternalRuntime {
                 "Requested runtime process controls are unavailable on this host",
             )
         })?;
-        let executable = if PathBuf::from(&self.config.executable).is_absolute() {
-            PathBuf::from(&self.config.executable)
-        } else {
-            self.state
-                .root
-                .parent()
-                .unwrap()
-                .join(&self.config.executable)
-        };
+        let executable = executable(&self.config, self.state.root.parent().unwrap())
+            .ok_or_else(|| error("launch_failed", "OMP was not found on this computer"))?
+            .0;
         // The credential the process receives is the one the reference binds.
         evidence
             .credential_binding
@@ -826,9 +921,17 @@ impl ExternalRuntime {
                     "Configured runtime executable could not be launched",
                 )
             })?;
+        let idle = Idle::new(self.idle_limit);
+        let mut transport = Transport::new(process, secrets, idle.clone());
+        if self.config.driver == Driver::Omp {
+            transport = transport
+                .without_total_limit()
+                .with_text(omp::outside_workspace);
+        }
         let mut live = Live {
-            transport: Transport::new(process, secrets),
-            protocol: Protocol::new(self.config.driver),
+            transport,
+            protocol,
+            omp,
             profile,
             evidence,
             legacy_snapshot,
@@ -850,11 +953,12 @@ impl ExternalRuntime {
             r.run_id.clone(),
             cancel.clone(),
             self.network.clone(),
+            idle,
             live.credential.as_ref().map(Arc::downgrade),
         );
         std::thread::spawn(move || {
-            let (process, parked, run_id, cancel, network, credential) = watched;
-            watch(process, parked, run_id, cancel, network, credential);
+            let (process, parked, run_id, cancel, network, idle, credential) = watched;
+            watch(process, parked, run_id, cancel, network, idle, credential);
         });
         if let Err(e) = self.start_turn(&mut live, r, cancel, begin, on_event) {
             abandon(&mut live);
@@ -893,6 +997,7 @@ impl ExternalRuntime {
         let Live {
             transport,
             protocol,
+            omp,
             evidence,
             legacy_snapshot,
             checkpointed,
@@ -903,7 +1008,7 @@ impl ExternalRuntime {
             if !self.resumable() {
                 return Ok(());
             }
-            match self.save_snapshot(&evidence.snapshot, legacy_snapshot, &home) {
+            match self.checkpoint(evidence, legacy_snapshot, &home, omp.as_ref()) {
                 Ok(saved) => {
                     evidence.snapshot_digest = Some(saved);
                     evidence.snapshot_error = None;
@@ -917,6 +1022,9 @@ impl ExternalRuntime {
                             "interrupted",
                             "Native session checkpoint was refused before turn execution",
                         ));
+                    }
+                    if let Some(omp) = omp {
+                        omp.referenced = true;
                     }
                 }
                 // Continue without a checkpoint; the reference is not resumable.
@@ -1053,7 +1161,18 @@ impl ExternalRuntime {
                     "External runtimes were paused: offline mode, a locked vault or an emergency stop",
                 ));
             }
-            let v = live.protocol.next(&mut live.transport, cancel)?;
+            let v = match live.protocol.next(&mut live.transport, cancel) {
+                // The reply is complete; what went silent is work the vendor
+                // left running behind it. The user learns that it was stopped.
+                Err(e) if e.code == "idle_timeout" && live.protocol.answered() => {
+                    let gap = if live.text.is_empty() { "" } else { "\n\n" };
+                    let text = format!("{gap}{STOPPED_WORK}");
+                    live.text.push_str(&text);
+                    on_event(&RuntimeEvent::TextDelta { text });
+                    return Ok(self.finish(live));
+                }
+                frame => frame?,
+            };
             if live
                 .credential
                 .as_ref()
@@ -1131,8 +1250,8 @@ impl ExternalRuntime {
                     .send(json!({"jsonrpc":"2.0","id":pending.wire,"result":pending.deny}))?;
                 continue;
             }
-            if v.get("id").is_some() && v.get("method").is_some() {
-                live.transport.send(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"AiDEX does not implement this client method"}}))?;
+            if let Some(refusal) = live.protocol.refusal(&v) {
+                live.transport.send(refusal)?;
                 continue;
             }
             let mut events = live.protocol.events(&v);
@@ -1181,25 +1300,33 @@ impl ExternalRuntime {
                 {
                     live.text = aidex_events::redact_text(text).into_owned();
                 }
-                live.transport.stop();
-                // The vendor's work already ran: a snapshot that cannot be saved
-                // leaves the turn completed with a reference that is not resumable.
-                self.refresh_snapshot(live);
-                live.responded();
-                live.keep_credential();
-                if let Some(sync) = &live.credential {
-                    sync.release_lease();
-                }
-                let reference = self.reference(&live.protocol, &live.evidence);
-                // Frames are scrubbed one by one; the assembled text is scrubbed
-                // again for a credential split across streamed fragments.
-                let text = live.transport.scrub_text(std::mem::take(&mut live.text));
-                return Ok(RuntimeResponse {
-                    status: RuntimeStatus::Completed,
-                    runtime_ref: Some(reference),
-                    message: Some(aidex_providers::ChatMessage::assistant(text)),
-                });
+                return Ok(self.finish(live));
             }
+        }
+    }
+    /// End a completed turn: stop its tree and keep what it leaves.
+    fn finish(&self, live: &mut Live) -> RuntimeResponse {
+        live.transport.stop();
+        if let Some(omp) = &mut live.omp {
+            omp.referenced = true;
+            omp.close();
+        }
+        // The vendor's work already ran: a snapshot that cannot be saved
+        // leaves the turn completed with a reference that is not resumable.
+        self.refresh_snapshot(live);
+        live.responded();
+        live.keep_credential();
+        if let Some(sync) = &live.credential {
+            sync.release_lease();
+        }
+        let reference = self.reference(&live.protocol, &live.evidence);
+        // Frames are scrubbed one by one; the assembled text is scrubbed
+        // again for a credential split across streamed fragments.
+        let text = live.transport.scrub_text(std::mem::take(&mut live.text));
+        RuntimeResponse {
+            status: RuntimeStatus::Completed,
+            runtime_ref: Some(reference),
+            message: Some(aidex_providers::ChatMessage::assistant(text)),
         }
     }
     pub(crate) fn discover_models(
@@ -1207,7 +1334,7 @@ impl ExternalRuntime {
         r: &RuntimeRequest,
     ) -> Result<Vec<crate::RuntimeModel>, RuntimeError> {
         // Start no turn: protocol initialization and model/list cannot invoke model tools.
-        let cancel = CancelToken::new().with_timeout(Duration::from_secs(15));
+        let cancel = CancelToken::new().with_timeout(probe_limit(self.config.driver));
         let mut probe = r.clone();
         probe.messages.clear();
         let mut live = self.launch_probe(&probe, &cancel)?;
@@ -1219,6 +1346,19 @@ impl ExternalRuntime {
     fn launch_probe(&self, r: &RuntimeRequest, cancel: &CancelToken) -> Result<Live, RuntimeError> {
         self.launch(r, cancel, false, None)
     }
+}
+/// The program a runtime starts and where it was found. Only OMP is looked
+/// for; every other runtime names its program, on the drive if the path is
+/// relative.
+pub(crate) fn executable(
+    config: &RuntimeConfig,
+    drive: &Path,
+) -> Option<(PathBuf, omp::ExecutableSource)> {
+    if config.driver == Driver::Omp {
+        return omp::resolve(&config.executable, drive, |name| std::env::var_os(name));
+    }
+    let named = drive.join(&config.executable);
+    Some((named, omp::ExecutableSource::Configured))
 }
 fn is_approval_request(v: &Value) -> bool {
     v.get("id").is_some()
@@ -1285,12 +1425,10 @@ impl RuntimeExecutor for ExternalRuntime {
         {
             return Err(error("invalid_request", "Runtime request bounds exceeded"));
         }
-        if r.operation == RuntimeOperation::Resume
-            && matches!(self.config.driver, Driver::Pi | Driver::Omp)
-        {
+        if r.operation == RuntimeOperation::Resume && !self.resumable() {
             return Err(error(
                 "resume_unsupported",
-                "Pi and OMP native session restore is not implemented",
+                "Pi native session restore is not implemented",
             ));
         }
         Ok(())
@@ -1396,7 +1534,7 @@ impl RuntimeExecutor for ExternalRuntime {
         self.release_run(run_id);
     }
     /// A launch parked for `run_id` whose request is still open and whose
-    /// tree still runs (not ended by its wall timeout, a crash, a cancel or
+    /// tree still runs (not ended by its idle limit, a crash, a cancel or
     /// the closed gate): what an `Approval` continuation needs.
     fn awaits_decision(&self, run_id: &str) -> bool {
         let open = (self.network)();
@@ -1418,6 +1556,17 @@ fn sanitize_json(v: Value) -> Value {
             Value::Object(m.into_iter().map(|(k, v)| (k, sanitize_json(v))).collect())
         }
         v => v,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_program_that_hangs_holds_a_status_check_no_longer_than_it_needs() {
+        for driver in Driver::ALL {
+            let short = probe_limit(driver) <= Duration::from_secs(15);
+            assert_eq!(short, driver != Driver::Omp, "{driver:?}");
+        }
     }
 }
 
@@ -1468,6 +1617,7 @@ mod live_tests {
             Arc::new(AuthService::new(vault).unwrap()),
             Sandbox::locate(),
             Arc::new(|| true),
+            crate::transport::IDLE_LIMIT,
         );
         let r = RuntimeRequest {
             session_id: "probe".into(),

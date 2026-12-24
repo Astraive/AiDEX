@@ -18,6 +18,8 @@ pub enum AgentCommand {
 pub struct AgentRuntime {
     pub id: &'static str,
     pub name: &'static str,
+    /// An external agent AiDEX works without.
+    pub optional: bool,
     pub available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -38,6 +40,7 @@ pub fn oh_my_pi() -> AgentRuntime {
     AgentRuntime {
         id: "omp",
         name: "Oh My Pi",
+        optional: true,
         available: version.is_some(),
         version,
         error,

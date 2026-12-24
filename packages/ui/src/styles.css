@@ -1,16 +1,27 @@
+/*
+ * Cascade layers, lowest first: ui-sdk, then Tailwind's theme, base, components and utilities.
+ * CSS Modules are unlayered and beat all of them, so style an element with one or the other, not both.
+ *
+ * `source(none)` turns off Tailwind's search of the consuming app. The one @source below means only
+ * classes written in this package produce CSS; a class written in an app does nothing.
+ */
+@layer ui-sdk;
+@import "tailwindcss" source(none);
+@import "tw-animate-css";
+@import "./fonts/fonts.css";
 @import "./tokens/tokens.css";
+@import "./styles/shadcn-utilities.css";
+@import "./styles/shadcn.css";
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
+@source "./**/*.{ts,tsx}";
+@source not "./**/*.test.{ts,tsx}";
 
 html {
   color-scheme: dark;
 }
 
-html[data-theme="light"] {
+html[data-theme="light"],
+html[data-theme="light"] [data-aidex-colors="built-in"] {
   color-scheme: light;
   --aidex-color-bg: #f7f8fa;
   --aidex-color-surface: #ffffff;
@@ -24,11 +35,21 @@ html[data-theme="light"] {
   --aidex-color-text: #151a23;
   --aidex-color-text-secondary: #354359;
   --aidex-color-text-muted: #56657a;
-  --aidex-color-success: #08794f;
-  --aidex-color-warning: #936010;
-  --aidex-color-danger: #b82940;
+  --aidex-color-accent-text: oklch(from var(--aidex-color-accent) min(l, 0.45) c h);
+  --aidex-color-success: #056240;
+  --aidex-color-warning: #7a4c04;
+  --aidex-color-danger: #a31a32;
   --aidex-color-shadow: color-mix(in srgb, var(--aidex-color-text) 16%, transparent);
+  /* The status colors are dark here and would gray the rows, so a lighter shade tints them. */
+  --aidex-color-diff-addition-bg: color-mix(in srgb, oklch(from var(--aidex-color-diff-addition) max(l, 0.8) c h) 14%, var(--aidex-color-diff-bg));
+  --aidex-color-diff-deletion-bg: color-mix(in srgb, oklch(from var(--aidex-color-diff-deletion) max(l, 0.8) c h) 14%, var(--aidex-color-diff-bg));
   --aidex-brand-color-strength: 78%;
+  --aidex-chart-1: #1a74d9;
+  --aidex-chart-2: #c9501f;
+  --aidex-chart-3: #0a8068;
+  --aidex-chart-4: #b07500;
+  --aidex-chart-5: #c23c6c;
+  --aidex-chart-6: #006e00;
 }
 
 /*
@@ -112,84 +133,85 @@ html[data-reduce-motion="true"] {
   --aidex-duration-panel: 0ms;
 }
 
-html[data-reduce-motion="true"] *,
-html[data-reduce-motion="true"] *::before,
-html[data-reduce-motion="true"] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
-  scroll-behavior: auto !important;
-}
-
-html[data-keyboard-hints="false"] kbd {
-  display: none;
-}
-
-/* The app frames scroll inside their own regions; the document itself never scrolls. */
-html,
-body {
-  overflow: hidden;
-}
-
-body {
-  margin: 0;
-  background: var(--aidex-color-bg);
-  color: var(--aidex-color-text);
-  font-family: var(--aidex-font-sans);
-  font-size: var(--aidex-text-md);
-  /* Unitless, so text that sets only its own font size gets a proportional line height. */
-  line-height: var(--aidex-leading-body);
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-}
-
-button,
-input,
-textarea,
-select {
-  font: inherit;
-  color: inherit;
-}
-
-:focus-visible {
-  outline: 2px solid var(--aidex-color-focus);
-  outline-offset: 2px;
-}
-
-/*
- * Thin scrollbars everywhere. Chromium ignores these rules on any element that sets `scrollbar-width`
- * or `scrollbar-color` (and scrollbar-color inherits), so components leave both unset unless they
- * hide the bar on purpose with `scrollbar-width: none`.
- */
-::-webkit-scrollbar {
-  width: var(--aidex-scrollbar-size);
-  height: var(--aidex-scrollbar-size);
-}
-
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  border-radius: var(--aidex-radius-full);
-  background: var(--aidex-color-border);
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: var(--aidex-color-border-strong);
-}
-
 @media (prefers-reduced-motion: reduce) {
   :root {
     --aidex-duration-panel: 0ms;
   }
+}
 
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
+/* Unlayered on purpose: it has to beat the display a Kbd sets on itself. */
+html[data-keyboard-hints="false"] kbd {
+  display: none;
+}
+
+/*
+ * Element defaults on top of Tailwind's preflight. They are in the base layer so that utilities and CSS
+ * Modules both override them; the !important motion rules win from here because layer order is reversed
+ * for !important declarations.
+ */
+@layer base {
+  /* The app frames scroll inside their own regions; the document itself never scrolls. */
+  html,
+  body {
+    overflow: hidden;
+  }
+
+  body {
+    background: var(--aidex-color-bg);
+    color: var(--aidex-color-text);
+    font-family: var(--aidex-font-sans);
+    font-size: var(--aidex-text-md);
+    /* Unitless, so text that sets only its own font size gets a proportional line height. */
+    line-height: var(--aidex-leading-body);
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--aidex-color-focus);
+    outline-offset: 2px;
+  }
+
+  /*
+   * Thin scrollbars everywhere. Chromium ignores these rules on any element that sets `scrollbar-width`
+   * or `scrollbar-color` (and scrollbar-color inherits), so components leave both unset unless they
+   * hide the bar on purpose with `scrollbar-width: none`.
+   */
+  ::-webkit-scrollbar {
+    width: var(--aidex-scrollbar-size);
+    height: var(--aidex-scrollbar-size);
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border-radius: var(--aidex-radius-full);
+    background: var(--aidex-color-border);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--aidex-color-border-strong);
+  }
+
+  html[data-reduce-motion="true"] *,
+  html[data-reduce-motion="true"] *::before,
+  html[data-reduce-motion="true"] *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0s !important;
+    }
   }
 }

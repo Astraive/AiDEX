@@ -218,6 +218,7 @@ export function CheckpointsPage() {
 
   const problem =
     error ??
+    sessions.error?.message ??
     session.error?.message ??
     checkpoints.error?.message ??
     compare.error?.message;

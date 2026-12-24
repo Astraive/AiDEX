@@ -7,6 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use aidex_bundle::{
@@ -19,6 +20,7 @@ use aidex_drive::DrivePaths;
 use aidex_updater::{
     ApplyOptions, Checkpoint, Interrupted, SelfTestFn, SelfTestReport, UpdateSource, Updater,
     UpdaterConfig,
+    jobs::{InstallJobs, JobState},
 };
 use aidexd::{
     Client, ErrorCode,
@@ -210,4 +212,56 @@ fn the_daemon_recovers_an_interrupted_update_when_it_starts() {
         )
         .unwrap();
     assert_eq!(events["events"].as_array().unwrap().len(), 1);
+}
+
+/// The version folders on the drive.
+fn versions(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(root.join("app/versions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The daemon may be running from any version that is there, also one that is neither the
+/// active nor the previous one any more.
+#[test]
+fn a_setup_program_removes_no_version_while_a_daemon_runs() {
+    let root = common::temp_drive();
+    let out = tempfile::tempdir().unwrap();
+    let key = KeyPair::generate("daemon-tests").unwrap();
+    let setup = InstallJobs::new(config(&key));
+    let install = |version: &str| {
+        let package = package(&out.path().join(version), version, Some(&key));
+        let id = setup
+            .start(UpdateSource::LocalFile(package), root.path())
+            .unwrap()
+            .id;
+        let job = setup.wait(&id, Duration::from_secs(120)).unwrap();
+        assert_eq!(job.state, JobState::Completed, "{job:?}");
+    };
+    install("0.1.0");
+    let mut opts = options();
+    opts.updater = Some(config(&key));
+    let daemon = start(root.path(), opts, |_| {});
+    install("0.2.0");
+    install("0.3.0");
+    assert_eq!(versions(root.path()).len(), 3);
+
+    // The daemon knows what it runs from, so it does remove what nobody needs.
+    let mut client = Client::connect(root.path(), "test-update").unwrap();
+    let next = package(&out.path().join("0.4.0"), "0.4.0", Some(&key));
+    let applied: ApplyReport = client.call_as(APPLY, source(&next)).unwrap();
+    assert_eq!(applied.pruned.len(), 2, "{applied:?}");
+    install("0.5.0");
+    assert_eq!(versions(root.path()).len(), 3);
+    drop(client);
+    drop(daemon);
+    install("0.6.0");
+    let host = host();
+    assert_eq!(
+        versions(root.path()),
+        [format!("0.5.0-{host}"), format!("0.6.0-{host}")]
+    );
 }

@@ -1,22 +1,27 @@
 //! `check` and `apply`: stage → verify → self-test → switch → commit.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use aidex_bundle::{
-    CurrentPointer, JournalOperation, JournalState, LauncherPlacement, SignatureState,
-    TargetPointer, UPDATE_ID_PREFIX, UpdateJournal, VersionRef, layout, pointer_dir, steps,
+    CurrentPointer, InstallSource, IntegrityProblem, JournalOperation, JournalState,
+    LauncherPlacement, SignatureState, TargetPointer, UPDATE_ID_PREFIX, UpdateJournal, VersionRef,
+    archive, layout, pointer_dir, required_free_bytes, steps,
 };
 use aidex_core::EntityId;
 use aidex_events::EventKind;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApplyOptions, CandidateInfo, Checkpoint, ChecksumStatus, Hook, SelfTestReport, UpdateAction,
-    UpdateError, UpdateSource, Updater,
+    ApplyOptions, CancelToken, CandidateInfo, Checkpoint, ChecksumStatus, Hook, Monitor, Phase,
+    SelfTestReport, UpdateAction, UpdateError, UpdateSource, Updater,
+    drive::{Presence, first_write},
     journalled::{Journalled, remove_any},
-    lock::DriveLock,
+    monitor::Watch,
     service::Candidate,
-    source::{self, ResolvedSource},
+    source::{self, Package},
     version::decide,
 };
 
@@ -56,9 +61,17 @@ pub struct ApplyReport {
 
 /// A package staged and verified in `app/staging/<id>/`.
 struct Staged {
-    resolved: ResolvedSource,
-    dir: std::path::PathBuf,
+    checksum: ChecksumStatus,
+    dir: PathBuf,
     candidate: Candidate,
+}
+
+/// What a failed apply has to know about how far it came.
+struct Attempt {
+    presence: Presence,
+    /// Free space the package needs, for the error when there is not enough.
+    required: u64,
+    switched: bool,
 }
 
 impl Updater {
@@ -70,33 +83,66 @@ impl Updater {
         options: &ApplyOptions,
     ) -> Result<CheckReport, UpdateError> {
         let _gate = self.gate()?;
+        let presence = Presence::of(&self.paths)?;
+        self.require_trust(options)?;
         let id = EntityId::generate(UPDATE_ID_PREFIX).map_err(|error| {
             UpdateError::io(
                 "cannot name the check",
                 std::io::Error::other(error.to_string()),
             )
         })?;
-        let staging = self.staging_root()?.join(id.as_str());
-        let result = (|| {
-            let staged = self.stage_and_verify(source, options, &staging)?;
-            let pointer = self.load_pointer()?;
-            let current = pointer.as_ref().and_then(|p| p.get(self.target)).cloned();
-            let action = self.decide(current.as_ref(), &staged.candidate, options)?;
-            Ok(CheckReport {
-                source: source.clone(),
-                package: staged.resolved.package.display().to_string(),
-                checksum: staged.resolved.checksum,
-                candidate: staged.candidate.info(),
-                current: current.as_ref().map(TargetPointer::current),
-                previous: current.and_then(|entry| entry.previous),
-                action,
+        let mut required = required_free_bytes(0);
+        let result = self
+            .lock(&format!("check {}", id.as_str()), false)
+            .and_then(|(_lock, _)| {
+                let package = source::locate(source, self.target, &self.config.limits)?;
+                required = required_free_bytes(package.unpacked_bytes);
+                self.require_space(package.unpacked_bytes)?;
+                let staging = self.staging_root()?.join(id.as_str());
+                let report = self.check_in(&staging, source, options, &package);
+                if presence.require().is_ok() {
+                    let _ = remove_any(&staging);
+                }
+                report
             })
-        })();
-        let _ = remove_any(&staging);
+            .map_err(|error| presence.explain(error, required));
         if let Err(error) = &result {
             self.emit_failed(Some(&id), "check", error);
         }
         result
+    }
+
+    fn check_in(
+        &self,
+        staging: &Path,
+        source: &UpdateSource,
+        options: &ApplyOptions,
+        package: &Package,
+    ) -> Result<CheckReport, UpdateError> {
+        let cancel = CancelToken::new();
+        let mut unwatched = |_| {};
+        let mut watch = Watch::new(&cancel, &mut unwatched);
+        let staged = self.stage_and_verify(package, options, staging, &mut watch)?;
+        let pointer = self.load_pointer()?;
+        let current = pointer.as_ref().and_then(|p| p.get(self.target)).cloned();
+        let action = self.decide(current.as_ref(), &staged.candidate, options, &mut watch)?;
+        Ok(CheckReport {
+            source: source.clone(),
+            package: package.path.display().to_string(),
+            checksum: staged.checksum,
+            candidate: staged.candidate.info(),
+            current: current.as_ref().map(TargetPointer::current),
+            previous: current.and_then(|entry| entry.previous),
+            action,
+        })
+    }
+
+    /// Refuse to look at any package if this build could not trust it anyway.
+    pub(crate) fn require_trust(&self, options: &ApplyOptions) -> Result<(), UpdateError> {
+        if !options.allow_unsigned && self.config.trust.keys().next().is_none() {
+            return Err(UpdateError::NoTrustedKey);
+        }
+        Ok(())
     }
 
     /// Apply `source`: stage, verify, self-test, switch `app/current.json`, commit,
@@ -109,30 +155,51 @@ impl Updater {
         self.apply_with(source, options, &mut |_| Ok(()))
     }
 
-    /// [`apply`](Self::apply) with a checkpoint hook (fault injection / progress).
+    /// [`apply`](Self::apply) with a checkpoint hook (fault injection).
     pub fn apply_with(
         &self,
         source: &UpdateSource,
         options: &ApplyOptions,
         hook: Hook<'_>,
     ) -> Result<ApplyReport, UpdateError> {
+        self.apply_monitored(
+            source,
+            options,
+            Monitor {
+                cancel: &CancelToken::new(),
+                progress: &mut |_| {},
+                checkpoint: hook,
+            },
+        )
+    }
+
+    /// [`apply`](Self::apply) that reports its progress and can be cancelled until the
+    /// new version is activated.
+    pub fn apply_monitored(
+        &self,
+        source: &UpdateSource,
+        options: &ApplyOptions,
+        monitor: Monitor<'_>,
+    ) -> Result<ApplyReport, UpdateError> {
         let _gate = self.gate()?;
-        self.ensure_no_pending()?;
-        let app = self.app()?;
+        let presence = Presence::of(&self.paths)?;
+        self.require_trust(options)?;
         let id = EntityId::generate(UPDATE_ID_PREFIX).map_err(|error| {
             UpdateError::io(
                 "cannot name the update",
                 std::io::Error::other(error.to_string()),
             )
         })?;
-        let lock = DriveLock::acquire(&app, &id)?;
-        let before = match self.load_pointer() {
-            Ok(before) => before,
-            Err(error) => {
-                lock.release();
-                return Err(error);
-            }
+        let mut attempt = Attempt {
+            presence,
+            required: required_free_bytes(0),
+            switched: false,
         };
+        let (lock, _) = self
+            .lock(&format!("update {}", id.as_str()), false)
+            .map_err(|error| attempt.presence.explain(error, attempt.required))?;
+        self.ensure_no_pending()?;
+        let before = self.load_pointer()?;
         let journal = UpdateJournal::new(
             id.clone(),
             JournalOperation::Apply,
@@ -140,23 +207,46 @@ impl Updater {
             JournalState::Staging,
             before.clone(),
         );
-        let mut op = Journalled::new(journal, self.journal_file(), hook);
-        let mut switched = false;
-        let result = self.run_apply(&mut op, source, options, before, &mut switched);
+        let mut op = Journalled::new(journal, self.journal_file(), monitor.checkpoint);
+        let mut watch = Watch::new(monitor.cancel, monitor.progress);
+        let result = self
+            .run_apply(&mut op, source, options, before, &mut watch, &mut attempt)
+            .map_err(|error| attempt.presence.explain(error, attempt.required));
         match result {
-            Ok(report) => {
-                lock.release();
+            Ok(mut report) => {
+                // Also what an earlier, killed install left behind.
+                self.clean_staging(&mut report.warnings);
                 Ok(report)
             }
             Err(UpdateError::Interrupted(checkpoint)) => {
                 lock.abandon();
                 Err(UpdateError::Interrupted(checkpoint))
             }
-            Err(error) => {
+            // Nothing may be written or removed where the drive was, also after a cancel.
+            // What is on it is recovered when it is back.
+            Err(error)
+                if matches!(error, UpdateError::DriveRemoved)
+                    || attempt.presence.require().is_err() =>
+            {
+                lock.abandon();
+                // Whoever cancelled was told that this ends as cancelled.
+                let error = if watch.cancel.is_cancelled() {
+                    UpdateError::Cancelled
+                } else {
+                    UpdateError::DriveRemoved
+                };
+                self.emit_failed(Some(&id), op.journal.state.as_str(), &error);
+                Err(error)
+            }
+            Err(mut error) => {
                 let stage = op.journal.state.as_str();
-                self.abort_apply(&mut op, &error, switched);
+                self.abort_apply(&mut op, &error, attempt.switched);
+                // What cannot be removed now is tried again at the next start.
+                self.clean_staging(&mut Vec::new());
+                if let UpdateError::LowSpace { available, .. } = &mut error {
+                    *available = attempt.presence.available();
+                }
                 self.emit_failed(Some(&id), stage, &error);
-                lock.release();
                 Err(error)
             }
         }
@@ -164,29 +254,50 @@ impl Updater {
 
     fn stage_and_verify(
         &self,
-        source: &UpdateSource,
+        package: &Package,
         options: &ApplyOptions,
         staging: &Path,
+        watch: &mut Watch<'_>,
     ) -> Result<Staged, UpdateError> {
-        let resolved = source::resolve(source, self.target, &self.config.limits)?;
+        let bytes = package.unpacked_bytes;
+        watch.expect(bytes.saturating_mul(2).saturating_add(package.hashed_bytes));
+        watch.begin(Phase::Check, package.hashed_bytes)?;
+        let policy = self.policy(options.allow_unsigned)?;
+        if let InstallSource::Directory(dir) = &package.install {
+            // Refuse it now rather than after copying it; what is copied is checked again.
+            self.verify_manifest(dir, &policy, None)
+                .map_err(|error| match error {
+                    // The folder, or its manifest, was there when it was located.
+                    UpdateError::Tampered {
+                        problem: IntegrityProblem::Missing,
+                        ..
+                    } => UpdateError::SourceNotFound { path: dir.clone() },
+                    other => other,
+                })?;
+        }
+        let checksum = package.check_sums(&mut |bytes| watch.advance(bytes))?;
+
+        watch.begin(Phase::Copy, bytes)?;
         fs::create_dir(staging).map_err(|error| {
             UpdateError::io(format!("cannot create `{}`", staging.display()), error)
         })?;
-        let dir = match &resolved.install {
-            aidex_bundle::InstallSource::Archive(archive) => {
-                aidex_bundle::archive::extract_archive(
-                    archive,
-                    staging,
-                    &self.config.limits.extract,
-                )
-            }
-            directory => steps::stage(directory, staging),
+        let meter = &mut |bytes| watch.advance(bytes);
+        let dir = match &package.install {
+            InstallSource::Archive(archive) => archive::extract_archive_metered(
+                archive,
+                staging,
+                &self.config.limits.extract,
+                meter,
+            ),
+            directory => steps::stage(directory, staging, meter),
         }
         .map_err(|error| UpdateError::from_package(error, &[]))?;
-        let policy = self.policy(options.allow_unsigned)?;
-        let candidate = self.verify_dir(&dir, &policy, None, true)?;
+
+        watch.begin(Phase::Verify, bytes)?;
+        let candidate = self.verify_dir(&dir, &policy, None, &mut |bytes| watch.advance(bytes))?;
+        steps::apply_modes(&dir, candidate.manifest())?;
         Ok(Staged {
-            resolved,
+            checksum,
             dir,
             candidate,
         })
@@ -197,9 +308,10 @@ impl Updater {
         current: Option<&TargetPointer>,
         candidate: &Candidate,
         options: &ApplyOptions,
+        watch: &mut Watch<'_>,
     ) -> Result<UpdateAction, UpdateError> {
         let manifest = candidate.manifest();
-        decide(
+        let action = decide(
             current,
             &manifest.version,
             &candidate.bundle.manifest_sha256,
@@ -207,15 +319,22 @@ impl Updater {
             &mut || {
                 current.is_some_and(|entry| {
                     let allow = candidate.signature == SignatureState::UnsignedAllowed;
+                    let _ = watch.begin(Phase::Verify, manifest.total_bytes());
                     self.policy(allow).is_ok_and(|policy| {
                         self.version_path(&entry.dir).is_ok_and(|dir| {
-                            self.verify_dir(&dir, &policy, Some(&entry.manifest_sha256), false)
-                                .is_ok()
+                            let pinned = Some(entry.manifest_sha256.as_str());
+                            self.verify_dir(&dir, &policy, pinned, &mut |bytes| {
+                                watch.advance(bytes)
+                            })
+                            .is_ok()
                         })
                     })
                 })
             },
-        )
+        );
+        // A comparison that was cancelled says nothing about the installed copy.
+        watch.require()?;
+        action
     }
 
     fn run_apply(
@@ -224,13 +343,17 @@ impl Updater {
         source: &UpdateSource,
         options: &ApplyOptions,
         before: Option<CurrentPointer>,
-        switched: &mut bool,
+        watch: &mut Watch<'_>,
+        attempt: &mut Attempt,
     ) -> Result<ApplyReport, UpdateError> {
         let id = op.journal.id.clone();
-        op.enter(JournalState::Staging, Checkpoint::JournalStaging)?;
+        let package = source::locate(source, self.target, &self.config.limits)?;
+        attempt.required = required_free_bytes(package.unpacked_bytes);
+        self.require_space(package.unpacked_bytes)?;
+        op.enter(JournalState::Staging, Checkpoint::JournalStaging)
+            .map_err(first_write)?;
         let staging = self.staging_root()?.join(id.as_str());
-        let staged = self.stage_and_verify(source, options, &staging);
-        let staged = staged?;
+        let staged = self.stage_and_verify(&package, options, &staging, watch)?;
         let manifest = staged.candidate.manifest().clone();
         self.emit(EventKind::UpdateStaged {
             update_id: id.clone(),
@@ -241,28 +364,31 @@ impl Updater {
 
         let current = before.as_ref().and_then(|p| p.get(self.target)).cloned();
         let from = current.as_ref().map(TargetPointer::current);
-        let action = self.decide(current.as_ref(), &staged.candidate, options)?;
+        let action = self.decide(current.as_ref(), &staged.candidate, options, watch)?;
         let candidate = staged.candidate.info();
-        if action == UpdateAction::UpToDate {
+        if let (UpdateAction::UpToDate, Some(entry)) = (action, &current) {
+            watch.cancel.close()?;
+            attempt.presence.require()?;
             let _ = remove_any(&staging);
+            // Reinstalling is how a launcher that was lost comes back.
+            let mut warnings = Vec::new();
+            let active = self.version_path(&entry.dir)?;
+            let launchers = self.place_launchers(&active, &manifest, &mut warnings);
             op.finish(
                 JournalState::Aborted,
                 format!("{} is already active and intact", manifest.version),
             )?;
-            let to = from.clone().ok_or(UpdateError::NotInstalled {
-                target: self.target,
-            })?;
             return Ok(ApplyReport {
                 update_id: id,
                 action,
-                checksum: staged.resolved.checksum,
+                checksum: staged.checksum,
                 candidate,
                 from,
-                to,
+                to: entry.current(),
                 self_test: None,
-                launchers: Vec::new(),
+                launchers,
                 pruned: Vec::new(),
-                warnings: Vec::new(),
+                warnings,
                 restart_required: false,
             });
         }
@@ -278,16 +404,24 @@ impl Updater {
             unsigned_allowed: unsigned,
         });
 
+        watch.begin(Phase::Test, 0)?;
         op.enter(JournalState::SelfTest, Checkpoint::JournalSelfTest)?;
-        let self_test = self
-            .config
-            .self_test
-            .run(&staged.dir, &manifest, self.paths.root())?;
+        let self_test =
+            self.config
+                .self_test
+                .run_until(&staged.dir, &manifest, self.paths.root(), &|| {
+                    watch.cancel.is_cancelled()
+                })?;
         op.checkpoint(Checkpoint::SelfTested)?;
 
         // Switching: decide the version directory, record it, commit it, switch.
+        attempt.presence.require()?;
         let versions = self.paths.ensure_dir(&layout::versions_dir(&self.paths))?;
-        let plan = steps::plan_commit(&versions, &staged.candidate.bundle)?;
+        let plan = steps::plan_commit(&versions, &staged.candidate.bundle, &mut |bytes| {
+            watch.advance(bytes)
+        })?;
+        watch.begin(Phase::Activate, 0)?;
+        watch.cancel.close()?;
         let to = VersionRef {
             version: manifest.version.clone(),
             dir: pointer_dir(plan.name()),
@@ -296,8 +430,10 @@ impl Updater {
         op.journal.to = Some(to.clone());
         op.journal.created_version_dir = !plan.is_reuse();
         op.enter(JournalState::Switching, Checkpoint::JournalSwitching)?;
+        attempt.presence.require()?;
         steps::execute_commit(&staged.dir, &versions, &plan)?;
         op.checkpoint(Checkpoint::VersionCommitted)?;
+        attempt.presence.require()?;
 
         let mut pointer = self.load_pointer()?.unwrap_or_default();
         match (action, current) {
@@ -316,7 +452,8 @@ impl Updater {
             _ => pointer.switch(self.target, to.clone()),
         }
         op.write_pointer(&pointer, &self.pointer_file())?;
-        *switched = true;
+        attempt.switched = true;
+        attempt.presence.require()?;
         self.emit(EventKind::UpdateSwitched {
             update_id: id.clone(),
             operation: JournalOperation::Apply.as_str().to_owned(),
@@ -347,10 +484,12 @@ impl Updater {
         let _ = remove_any(&staging);
         let pruned = self.prune(&pointer, id.as_str(), &mut warnings);
         op.checkpoint(Checkpoint::Pruned)?;
+        // Everything above only warns, so say it here if the drive went away meanwhile.
+        attempt.presence.require()?;
         Ok(ApplyReport {
             update_id: id,
             action,
-            checksum: staged.resolved.checksum,
+            checksum: staged.checksum,
             candidate,
             from,
             to,
@@ -400,7 +539,10 @@ impl Updater {
         if let Ok(root) = self.staging_root() {
             let _ = remove_any(&root.join(op.journal.id.as_str()));
         }
-        let mut outcome = format!("refused: {error}");
+        let mut outcome = match error {
+            UpdateError::Cancelled => "cancelled".to_owned(),
+            _ => format!("refused: {error}"),
+        };
         for warning in warnings {
             outcome.push_str("; ");
             outcome.push_str(&warning);

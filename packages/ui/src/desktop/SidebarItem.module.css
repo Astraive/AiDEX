@@ -60,7 +60,7 @@
 
 .active .icon,
 .icon.accent {
-  color: var(--aidex-color-accent);
+  color: var(--aidex-color-accent-text);
 }
 
 .icon.success {
