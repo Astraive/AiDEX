@@ -403,10 +403,24 @@ fn a_fetch_takes_no_pack_from_another_address() {
         let head = format!("200 OK\r\nContent-Type: application/x-git-upload-pack-{kind}");
         (head, [lines, b"0000".to_vec()].concat())
     });
+    let shown = set_origin(&repo, &url);
+    let input = json!({"remote": "origin", "url": shown});
+    // A commit named by its id is asked for even when the server lists no branches.
+    let commit = "1".repeat(40);
+    let tracking = "refs/remotes/origin/x";
+    for refspec in [
+        commit.clone(),
+        format!("{commit}:{tracking}"),
+        format!("+{commit}:{tracking}"),
+    ] {
+        repo.git(&["config", "remote.origin.fetch", &refspec]);
+        let refused = repo.refused("scm.fetch", input.clone());
+        assert_eq!(refused, "git_refused", "{refspec}");
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
     let refspec = "+refs/heads/*:refs/remotes/origin/*";
     repo.git(&["config", "remote.origin.fetch", refspec]);
-    let shown = set_origin(&repo, &url);
-    let _ = repo.call("scm.fetch", json!({"remote": "origin", "url": shown}));
+    let _ = repo.call("scm.fetch", input);
     assert!(asked.load(Ordering::SeqCst) > 0);
     assert_eq!(reached.load(Ordering::SeqCst), 0);
 }
