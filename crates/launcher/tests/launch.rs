@@ -275,6 +275,20 @@ fn the_launcher_runs_the_cli_with_the_drive_root_and_passthrough_arguments() {
     assert_eq!(stdout_json(&output)["args"], serde_json::json!([]));
 }
 
+/// Nothing of the host is needed, and no program is looked for in the folder the
+/// launcher happens to run in.
+#[test]
+fn a_host_without_a_path_gets_only_the_programs_of_the_bundle() {
+    let drive = Drive::new();
+    for path in ["", if cfg!(windows) { ";" } else { ":" }] {
+        let output = drive.run_with(&["--version"], &[("PATH", path)]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let report = stdout_json(&output);
+        assert_eq!(report["path"], report["path_first"]);
+        same_dir(&report["path"], &drive.bundle_dir.join("bin"));
+    }
+}
+
 /// Shells wait only for console programs, and only those write to the caller's terminal.
 #[cfg(windows)]
 #[test]
