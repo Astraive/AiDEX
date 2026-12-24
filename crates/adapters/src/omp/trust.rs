@@ -6,9 +6,10 @@
 //! listed here, so after any change to one of them it no longer counts.
 //!
 //! Listed are the files OMP itself finds, and the files of the project those
-//! name by a path. Programs of the computer and packages a project installed
-//! are not part of it, unless an extension brings its own.
-use super::{launch::argument, settings};
+//! name by a path or, in Python, by the name of a module. Programs of the
+//! computer and packages a project installed are not part of it, unless an
+//! extension brings its own.
+use super::{launch::argument, python, settings};
 use crate::{
     Driver,
     state::{State, error},
@@ -21,7 +22,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -68,15 +69,17 @@ const SERVERS: [&str; 6] = [
     ".mcp.json",
 ];
 /// What a file with a program in it is called.
-const PROGRAMS: [&str; 20] = [
-    "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py", "sh", "bash", "zsh", "rb", "pl",
-    "php", "lua", "ps1", "cmd", "bat", "exe",
+const PROGRAMS: [&str; 28] = [
+    "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "node", "wasm", "py", "pyw", "pyz", "sh",
+    "bash", "zsh", "rb", "pl", "php", "lua", "ps1", "cmd", "bat", "exe", "dll", "so", "dylib",
+    "jar",
 ];
 /// Where a package names its extensions, and what its package manager starts.
 const MANIFEST: &str = "package.json";
 /// What Windows adds to the name of a program, also when there is a file with
 /// just that name.
 const PROGRAM_ENDINGS: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+const JAVASCRIPT: [&str; 4] = [".js", ".jsx", ".mjs", ".cjs"];
 /// What can follow a path in an import.
 const IMPORT_ENDINGS: [&str; 19] = [
     ".ts",
@@ -265,6 +268,11 @@ struct Inventory {
     named: Vec<PathBuf>,
     /// Files whose text can name others.
     texts: Vec<(PathBuf, TrustKind, String)>,
+    /// Folders a server gives Python to look for modules in.
+    modules: Vec<PathBuf>,
+    /// The names in each folder something was looked for in, or `None` when it
+    /// cannot be listed.
+    names: BTreeMap<PathBuf, Option<BTreeSet<String>>>,
     bytes: u64,
     lookups: usize,
 }
@@ -288,6 +296,8 @@ impl Inventory {
             folders: BTreeSet::new(),
             named: vec![],
             texts: vec![],
+            modules: vec![],
+            names: BTreeMap::new(),
             bytes: 0,
             lookups: 0,
         };
@@ -503,6 +513,7 @@ impl Inventory {
             command,
             files: None,
         };
+        let mut modules = vec![];
         let items = match settings::json(text).map_err(|_| self.unclear(path))? {
             // Nothing for now, but a file the person should know of.
             None => vec![item(None, None)],
@@ -511,9 +522,18 @@ impl Inventory {
                 .into_iter()
                 .flatten()
                 .filter(|(_, server)| server["enabled"] != false)
-                .map(|(name, server)| item(Some(&short(name)), Some(command(server))))
+                .map(|(name, server)| {
+                    let folders = server["env"]["PYTHONPATH"].as_str().unwrap_or_default();
+                    let start = self.root.join(server["cwd"].as_str().map_or("", bare));
+                    modules.extend(std::env::split_paths(folders).filter_map(|folder| {
+                        let folder = self.place(&start, bare(&folder.to_string_lossy()))?;
+                        Some(plain(&folder))
+                    }));
+                    item(Some(&short(name)), Some(command(server)))
+                })
                 .collect(),
         };
+        self.modules.extend(modules);
         for item in items {
             self.list(item)?;
         }
@@ -531,7 +551,12 @@ impl Inventory {
         };
         let mut names = BTreeSet::new();
         match &value {
-            Some(value) => settings::strings(value, &mut names),
+            Some(value) => {
+                settings::strings(value, &mut names);
+                // What a package is loaded by, which can lack its ending.
+                let main = value["main"].as_str().filter(|_| file.ends_with(MANIFEST));
+                names.extend(main.map(|main| format!("./{main}")));
+            }
             None => settings::words(text, &mut names),
         }
         // A program finds its imports from where it is, not from a link to it.
@@ -582,11 +607,126 @@ impl Inventory {
                 }
             }
         }
+        if ends(file, "py") || ends(file, "pyw") || python::runs(text) {
+            self.python(text, &places)?;
+        }
         Ok(())
+    }
+    /// Take in the modules of the project a Python program with this `text` in
+    /// one of `places` imports. Python looks for them where the first program
+    /// of a process is, which can be any folder above this one, and where a
+    /// server tells it to. Many projects have theirs in `src`.
+    fn python(&mut self, text: &str, places: &[PathBuf]) -> Result<(), RuntimeError> {
+        let mut above = BTreeSet::new();
+        for place in places {
+            let folders = place.ancestors();
+            let mine = folders.take_while(|f| f == place || f.starts_with(&self.root));
+            above.extend(mine.flat_map(|folder| [folder.to_owned(), folder.join("src")]));
+        }
+        above.extend(self.modules.iter().cloned());
+        for import in python::imports(text) {
+            self.look()?;
+            let folders: Vec<_> = match import.dots.checked_sub(1) {
+                None => above.iter().cloned().collect(),
+                Some(up) => places
+                    .iter()
+                    .filter_map(|place| place.ancestors().nth(up))
+                    .map(Path::to_owned)
+                    .collect(),
+            };
+            'folders: for mut folder in folders {
+                if import.dots > 0 {
+                    self.python_module(&folder, "__init__")?;
+                }
+                for name in &import.module {
+                    self.python_module(&folder, name)?;
+                    if !self
+                        .names(&folder)
+                        .is_some_and(|names| names.contains(name))
+                    {
+                        continue 'folders;
+                    }
+                    folder.push(name);
+                }
+                for name in &import.names {
+                    self.python_module(&folder, name)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Take in what Python loads for the module `name` from `folder`: a file,
+    /// or what a folder starts with. `*` is every module there.
+    fn python_module(&mut self, folder: &Path, name: &str) -> Result<(), RuntimeError> {
+        let start = if name == "*" { "" } else { name };
+        // Python too finds nothing in a folder it cannot list.
+        let names = self.names(folder).into_iter();
+        let names = names.flat_map(|names| names.range(start.to_owned()..));
+        let names = names.take_while(|entry| entry.starts_with(start));
+        let mut found = vec![];
+        for entry in names {
+            let (module, ending) = entry.split_once('.').unwrap_or((entry, ""));
+            // A module in machine code can say what it is for.
+            let known = matches!(ending, "" | "py" | "pyw" | "pyc")
+                || ending.ends_with("so")
+                || ending.ends_with("pyd");
+            if known && (start.is_empty() || module == name) {
+                found.push((folder.join(entry), ending.is_empty()));
+            }
+        }
+        for (path, package) in found {
+            if !package {
+                self.file(TrustKind::File, &path)?;
+            } else if path.is_dir() {
+                self.python_module(&path, "__init__")?;
+            }
+        }
+        Ok(())
+    }
+    /// What is in `folder`, by name: nothing when there is no such folder, and
+    /// `None` when it cannot be listed.
+    fn names(&mut self, folder: &Path) -> Option<&BTreeSet<String>> {
+        let list = || match fs::read_dir(folder) {
+            Ok(entries) => {
+                let names = entries.flatten().map(|entry| entry.file_name());
+                Some(names.filter_map(|name| name.into_string().ok()).collect())
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Some(BTreeSet::new())
+            }
+            Err(_) => None,
+        };
+        let names = self.names.entry(folder.to_owned());
+        names.or_insert_with(list).as_ref()
+    }
+    /// Whether there can be something at `path`, or at that with another
+    /// ending. Most words in a program that look like a path lead nowhere, and
+    /// this asks the system once for each folder.
+    fn may_have(&mut self, path: &Path) -> bool {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return true;
+        };
+        let name = name.to_string_lossy();
+        // How systems compare other letters, and a dot at the end, differs.
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-@+".contains(&byte);
+        if name.ends_with('.') || !name.bytes().all(plain) {
+            return true;
+        }
+        let start = JAVASCRIPT
+            .iter()
+            .find_map(|ending| name.strip_suffix(ending));
+        let start = start.unwrap_or(&name).as_bytes();
+        self.names(folder).is_none_or(|names| {
+            let mut starts = names.iter().filter_map(|n| n.as_bytes().get(..start.len()));
+            starts.any(|there| there.eq_ignore_ascii_case(start))
+        })
     }
     /// Take in the file that is loaded or run by the name `path`, which can be
     /// without its ending or a folder's own.
     fn module(&mut self, kind: TrustKind, path: &Path) -> Result<(), RuntimeError> {
+        if !self.may_have(path) {
+            return Ok(());
+        }
         let whole = path.to_string_lossy();
         for ending in PROGRAM_ENDINGS {
             self.file(kind, &PathBuf::from(format!("{whole}{ending}")))?;
@@ -595,7 +735,7 @@ impl Inventory {
             return self.file(kind, path);
         }
         // An import can name a TypeScript file by what it becomes.
-        let stem = [".js", ".jsx", ".mjs", ".cjs"]
+        let stem = JAVASCRIPT
             .iter()
             .find_map(|ending| whole.strip_suffix(ending));
         for stem in [Some(&*whole), stem].into_iter().flatten() {
@@ -612,13 +752,26 @@ impl Inventory {
             settings::json(text).map(|value| {
                 let value = value.unwrap_or_default();
                 let extensions = settings::entries(&value["extensions"]);
-                (settings::programs(&value), extensions)
+                let named = |list| settings::named(&value, list);
+                (
+                    named(&settings::PROGRAMS),
+                    named(&settings::FOLDERS),
+                    extensions,
+                )
             })
         } else {
-            settings::yaml_programs(text)
-                .and_then(|programs| Ok((programs, settings::yaml_extensions(text)?)))
+            let named = |list| settings::yaml_named(text, list);
+            named(&settings::PROGRAMS).and_then(|programs| {
+                let extensions = settings::yaml_extensions(text)?;
+                Ok((programs, named(&settings::FOLDERS)?, extensions))
+            })
         };
-        let (programs, extensions) = read.map_err(|_| self.unclear(file))?;
+        let (programs, folders, extensions) = read.map_err(|_| self.unclear(file))?;
+        for folder in folders {
+            if let Some(path) = self.place(&self.root, folder.trim()) {
+                self.folder(TrustKind::File, &path, 0)?;
+            }
+        }
         for program in programs {
             // One of the computer or of the project, or a command line.
             let mut names = BTreeSet::new();
@@ -687,8 +840,8 @@ impl Inventory {
         Ok(())
     }
     /// Add to `names` what a server names from the folder it starts in or from
-    /// one it is given, the module Python runs by its name, and the scripts a
-    /// package manager starts.
+    /// one it is given, and the scripts a package manager starts. Take in the
+    /// modules Python starts by their names.
     fn server(
         &mut self,
         server: &Value,
@@ -698,17 +851,6 @@ impl Inventory {
         let mut mine = BTreeSet::new();
         for part in ["command", "args", "env"] {
             settings::strings(&server[part], &mut mine);
-        }
-        let args = server["args"].as_array().into_iter().flatten();
-        let args: Vec<_> = args.filter_map(Value::as_str).collect();
-        for (at, arg) in args.iter().enumerate() {
-            let module = match arg.strip_prefix("-m") {
-                Some("") => args.get(at + 1).copied(),
-                module => module,
-            };
-            if let Some(module) = module.map(|module| module.replace('.', "/")) {
-                mine.extend([format!("{module}.py"), format!("{module}/__main__.py")]);
-            }
         }
         let has = |names: &[&str]| names.iter().any(|name| mine.contains(*name));
         if has(&["npm", "pnpm", "yarn", "bun"]) || has(&["node", "tsx"]) && has(&["."]) {
@@ -729,10 +871,14 @@ impl Inventory {
             }
         }
         folders.insert(start);
-        for folder in folders {
-            names.extend(mine.iter().map(|name| below(&folder, bare(name))));
+        for folder in &folders {
+            names.extend(mine.iter().map(|name| below(folder, bare(name))));
         }
-        Ok(())
+        let args = server["args"].as_array().into_iter().flatten();
+        let args: Vec<_> = args.filter_map(Value::as_str).collect();
+        let starts = |place: &PathBuf| folders.iter().map(|f| plain(&place.join(f))).collect();
+        let starts: Vec<Vec<_>> = places.iter().map(starts).collect();
+        self.python(&args.join("\n"), &starts.concat())
     }
     fn look(&mut self) -> Result<(), RuntimeError> {
         self.lookups += 1;

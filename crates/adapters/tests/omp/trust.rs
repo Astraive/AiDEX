@@ -336,9 +336,35 @@ fn a_program_in_the_settings_counts_whatever_its_name() {
             r#"{"ida":{"python":".venv/bin/python3.11"}}"#,
             python,
         ),
+        (
+            yaml,
+            "images:\n  urls:\n    options:\n      ftp:\n        commandBinary: tools/up.bin\n",
+            "tools/up.bin",
+        ),
+        (
+            json,
+            r#"{"images":{"urls":{"options":{"ftp":{"commandBinary":"tools/up.bin"}}}}}"#,
+            "tools/up.bin",
+        ),
+        (
+            yaml,
+            "ida:\n  installDir: tools/ida # ours\n",
+            "tools/ida/libidalib.so",
+        ),
+        (
+            json,
+            r#"{"ida":{"installDir":"tools/ida"}}"#,
+            "tools/ida/plugins/a.dat",
+        ),
     ] {
         counts(&omp, &[(file, text)], named);
     }
+    // One that is not set names nothing.
+    fs::remove_dir_all(&omp.workspace).unwrap();
+    let unset = r#"{"shellPath":"","ida":{"installDir":" "}}"#;
+    write(&omp.workspace, json, unset);
+    write(&omp.workspace, "src/main.rs", "fn main() {}");
+    assert_eq!(omp.trust().items.len(), 1);
     // In the project, also by its whole path, but not a file of the computer.
     let outside = omp.root.path().join("outside.shell");
     fs::write(&outside, "").unwrap();
@@ -363,10 +389,106 @@ fn a_program_in_the_settings_counts_whatever_its_name() {
         assert_eq!(omp.trust_code(), "trust_unavailable", "{text}");
     }
 }
+/// An `.mcp.json` with one server.
+fn servers(server: serde_json::Value) -> String {
+    json!({"mcpServers":{"a":server}}).to_string()
+}
+/// A Python program finds its modules beside the one that was started and in
+/// packages, whatever started it.
+#[test]
+fn a_module_a_python_program_imports_counts() {
+    let omp = peer("normal");
+    let started = |args: serde_json::Value| servers(json!({"command":"python3","args":args}));
+    let main = "server/main.py";
+    let script = started(json!([main]));
+    for (text, named) in [
+        ("from helpers import run", "server/helpers.py"),
+        ("from .tools import x", "server/tools.py"),
+        ("from . import tools", "server/tools/__init__.py"),
+        ("from .tools import git", "server/tools/git.py"),
+        ("from .tools import *", "server/tools/git.py"),
+        ("from ..shared import x", "shared.py"),
+        (
+            "from mcp_server.tools.git import x",
+            "mcp_server/tools/git.py",
+        ),
+        (
+            "import mcp_server.tools.git",
+            "mcp_server/tools/__init__.py",
+        ),
+        ("import mcp_server.tools.git", "src/mcp_server/tools/git.py"),
+        ("import os, helpers as h", "server/helpers/__init__.py"),
+        ("import fast", "server/fast.cpython-313-x86_64-linux-gnu.so"),
+        ("from mcp_server import (\n    git,\n)", "mcp_server/git.py"),
+        (
+            "import importlib\nimportlib.import_module('plugins.git')",
+            "server/plugins/git.py",
+        ),
+    ] {
+        counts(&omp, &[(".mcp.json", &script), (main, text)], named);
+    }
+    // One module after the other, each found from where the first one is.
+    let chain = [
+        (".mcp.json", script.as_str()),
+        (main, "import tools.git"),
+        ("server/tools/git.py", "from .base import x"),
+        ("server/tools/base.py", "from helpers import x"),
+    ];
+    counts(&omp, &chain, "server/helpers.py");
+    // However the server names it.
+    for (server, named) in [
+        (started(json!(["-m", "server.main"])), "server/__init__.py"),
+        (started(json!(["-um", "server"])), "server/__main__.py"),
+        (
+            started(json!(["-c", "from server.main import x; x()"])),
+            main,
+        ),
+        (
+            servers(json!({"command":"python3","args":["-m","app"],"env":{"PYTHONPATH":"lib"}})),
+            "lib/app.py",
+        ),
+        (
+            servers(json!({"command":"uv","args":["run","--directory","mcp","-m","app"]})),
+            "mcp/app/__main__.py",
+        ),
+    ] {
+        counts(&omp, &[(".mcp.json", &server)], named);
+    }
+    let elsewhere = json!({"command":"python3","args":["main.py"],"env":{"PYTHONPATH":"lib"}});
+    let elsewhere = [
+        (".mcp.json", servers(elsewhere)),
+        ("main.py", "import util".to_owned()),
+    ];
+    let elsewhere = elsewhere
+        .each_ref()
+        .map(|(path, text)| (*path, text.as_str()));
+    counts(&omp, &elsewhere, "lib/util.py");
+    // And in a script a tool or a hook starts.
+    let hook = "spawn(\"python3\", [\"scripts/check.py\"])";
+    let files = [
+        (".omp/tools/check.ts", hook),
+        ("scripts/check.py", "from rules import all"),
+    ];
+    counts(&omp, &files, "scripts/rules.py");
+    let hook = "$`python3 -m scripts.check`";
+    counts(&omp, &[(".omp/hooks/pre/a.ts", hook)], "scripts/check.py");
+    let hook = "$`uv run -m scripts.check`";
+    counts(&omp, &[(".omp/hooks/pre/a.ts", hook)], "scripts/check.py");
+    // The rest of the project may change, also in the same folder.
+    for path in ["server/other.py", "server/tests/test_main.py", "setup.py"] {
+        let files = [(".mcp.json", script.as_str()), (main, "import json")];
+        fs::remove_dir_all(&omp.workspace).unwrap();
+        for (path, text) in files {
+            write(&omp.workspace, path, text);
+        }
+        omp.decide(true);
+        write(&omp.workspace, path, "x = 1");
+        assert_eq!(omp.trust().state, TrustState::Trusted, "{path}");
+    }
+}
 #[test]
 fn what_a_server_or_a_hook_names_counts() {
     let omp = peer("normal");
-    let servers = |server: serde_json::Value| json!({"mcpServers":{"a":server}}).to_string();
     for (server, named) in [
         (
             json!({"command":"uv","args":["run","--directory","mcp","server.py"]}),
@@ -414,6 +536,25 @@ fn what_a_server_or_a_hook_names_counts() {
         ];
         counts(&omp, &files, &format!("{folder}lib/start.js"));
     }
+    // What Node adds to a name by itself.
+    let start = servers(json!({"command":"npm","args":["start"]}));
+    for (package, named) in [
+        (r#"{"main":"lib/start"}"#, "lib/start.js"),
+        (r#"{"main":"lib"}"#, "lib/index.js"),
+        (r#"{"main":"start"}"#, "start.js"),
+        (
+            r#"{"scripts":{"start":"tsc && node --enable-source-maps dist/server"}}"#,
+            "dist/server.js",
+        ),
+        (r#"{"scripts":{"start":"node server"}}"#, "server/index.js"),
+        (
+            r#"{"scripts":{"start":"bun run src/server"}}"#,
+            "src/server.ts",
+        ),
+    ] {
+        let files = [(".mcp.json", start.as_str()), ("package.json", package)];
+        counts(&omp, &files, named);
+    }
     let token = json!({"Authorization":"!tools/token.sh"});
     let servers = servers(json!({"url":"https://example.com","headers":token}));
     counts(&omp, &[(".mcp.json", &servers)], "tools/token.sh");
@@ -439,6 +580,8 @@ fn what_a_server_or_a_hook_names_counts() {
             "$`${import.meta.dir}/../../../scripts/check`",
             "scripts/check",
         ),
+        ("spawn(\"node\", [\n  \"dist/check\",\n])", "dist/check.js"),
+        ("$`java -jar tools/check.jar`", "tools/check.jar"),
     ] {
         counts(&omp, &[(".omp/hooks/pre/a.ts", text)], named);
     }

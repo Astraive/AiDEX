@@ -23,17 +23,21 @@ pub(super) fn json(text: &str) -> Result<Option<Value>, Unclear> {
     }
 }
 /// The settings that name a program, besides `extensions`.
-const PROGRAMS: [&str; 5] = [
+pub(super) const PROGRAMS: [&str; 6] = [
     "/shellPath",
     "/python/interpreter",
     "/ida/python",
     "/images/urls/command",
     "/images/urls/options/command/command",
+    "/images/urls/options/ftp/commandBinary",
 ];
-/// The programs a JSON value names in those settings.
-pub(super) fn programs(settings: &Value) -> Vec<String> {
-    let named = PROGRAMS.iter().filter_map(|at| settings.pointer(at));
-    named.filter_map(Value::as_str).map(str::to_owned).collect()
+/// The setting that names a folder with a program in it.
+pub(super) const FOLDERS: [&str; 1] = ["/ida/installDir"];
+/// What a JSON value has in the settings of `list`.
+pub(super) fn named(settings: &Value, list: &[&str]) -> Vec<String> {
+    let named = list.iter().filter_map(|at| settings.pointer(at)?.as_str());
+    let named = named.filter(|name| !name.trim().is_empty());
+    named.map(str::to_owned).collect()
 }
 /// Whether an object in `value` takes in the keys of another one, as YAML can.
 fn merges(value: &Value) -> bool {
@@ -113,14 +117,15 @@ pub(super) fn yaml_extensions(text: &str) -> Result<Vec<String>, Unclear> {
     };
     yaml_list(value, &below).ok_or(Unclear)
 }
-/// The programs a `config.yml` names. A setting that is called like one with a
-/// program counts wherever it is.
-pub(super) fn yaml_programs(text: &str) -> Result<Vec<String>, Unclear> {
+/// What a `config.yml` has in the settings of `list`. A setting that is called
+/// like one of them counts wherever it is.
+pub(super) fn yaml_named(text: &str, list: &[&str]) -> Result<Vec<String>, Unclear> {
+    let wanted = |name: &str| list.iter().any(|at| at.ends_with(&format!("/{name}")));
     if let Some(value) = json(text)? {
         return if merges(&value) {
             Err(Unclear)
         } else {
-            Ok(programs(&value))
+            Ok(named(&value, list))
         };
     }
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -145,14 +150,14 @@ pub(super) fn yaml_programs(text: &str) -> Result<Vec<String>, Unclear> {
     let quoted = comments.iter().filter(|(_, c)| c.contains(['"', '\'']));
     if quoted
         .chain(&lines)
-        .any(|(_, content)| hides(content, runs))
+        .any(|(_, content)| hides(content, wanted))
     {
         return Err(Unclear);
     }
     let mut lines = lines.into_iter().peekable();
     let mut found = vec![];
     while let Some((start, content)) = lines.next() {
-        let Some((_, value)) = yaml_key(content).filter(|(name, _)| runs(name)) else {
+        let Some((_, value)) = yaml_key(content).filter(|(name, _)| wanted(name)) else {
             continue;
         };
         let value = skip(value);
@@ -189,10 +194,6 @@ pub(super) fn yaml_programs(text: &str) -> Result<Vec<String>, Unclear> {
 /// Whether a sign of YAML with `rest` after it stands on its own.
 fn alone(rest: &str) -> bool {
     rest.is_empty() || rest.starts_with(BLANK)
-}
-/// Whether a setting with this name can name a program.
-fn runs(name: &str) -> bool {
-    PROGRAMS.iter().any(|at| at.ends_with(&format!("/{name}")))
 }
 /// Whether a line has a `wanted` key anywhere but at its start, or one that does
 /// not show what it is called.
@@ -342,15 +343,37 @@ pub(super) fn strings(value: &Value, names: &mut BTreeSet<String>) {
         _ => {}
     }
 }
+/// What runs JavaScript. The name of the program follows, and does not need the
+/// ending of its file.
+const RUNNERS: [&str; 9] = [
+    "node",
+    "nodejs",
+    "bun",
+    "deno",
+    "tsx",
+    "ts-node",
+    "nodemon",
+    "fork",
+    "process.execPath",
+];
 /// What in `text` can be a path: its words, what is in quotes on one line, and
-/// what follows the key or dash a line of settings starts with.
+/// what follows the key or dash a line of settings starts with. What JavaScript
+/// is loaded by starts with `./`.
 pub(super) fn words(text: &str, names: &mut BTreeSet<String>) {
     let quotes = ['"', '\'', '`'];
+    let end = |c: char| c.is_whitespace() || quotes.contains(&c) || "()[]{}<>,;|&=!".contains(c);
+    // A folder in a variable is one word with what follows it.
+    let text = text.replace("${", "$").replace("}/", "/");
+    let mut rest = text.split(end).filter(|word| !word.is_empty());
+    while let Some(word) = rest.next() {
+        let program = word.rsplit(['/', '\\']).next().unwrap_or_default();
+        if RUNNERS.contains(&program.trim_end_matches(".exe")) {
+            // After a subcommand and flags with a value.
+            let next = rest.clone().filter(|word| !word.starts_with('-')).take(3);
+            names.extend(next.map(|word| format!("./{word}")));
+        }
+    }
     for line in text.lines() {
-        // A folder in a variable is one word with what follows it.
-        let line = line.replace("${", "$").replace("}/", "/");
-        let end =
-            |c: char| c.is_whitespace() || quotes.contains(&c) || "()[]{}<>,;|&=!".contains(c);
         let setting = line.split(" #").next().unwrap_or_default();
         let setting = setting.trim_start().trim_start_matches("- ");
         let value = setting.split_once(": ").map_or(setting, |(_, value)| value);
@@ -465,7 +488,7 @@ extensions:\r
             "tools/up",
         ];
         for text in [settings, &settings.replace('\r', "")] {
-            assert_eq!(yaml_programs(text).unwrap(), expected);
+            assert_eq!(yaml_named(text, &PROGRAMS).unwrap(), expected);
         }
         for (text, expected) in [
             ("shellPath: 'a b'", &["a b"][..]),
@@ -475,7 +498,7 @@ extensions:\r
             (r#"{"python":{"interpreter":"a\u002fb"}}"#, &["a/b"]),
             ("theme: dark", &[]),
         ] {
-            assert_eq!(yaml_programs(text).unwrap(), expected, "{text}");
+            assert_eq!(yaml_named(text, &PROGRAMS).unwrap(), expected, "{text}");
         }
     }
     #[test]
@@ -514,7 +537,7 @@ extensions:\r
             "a: b\r? shellPath\r: b c",
             "{\"python\": {\"<<\": {\"interpreter\": \"a\"}}}",
         ] {
-            assert_eq!(yaml_programs(text), Err(Unclear), "{text}");
+            assert_eq!(yaml_named(text, &PROGRAMS), Err(Unclear), "{text}");
         }
     }
     #[test]

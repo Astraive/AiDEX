@@ -5,6 +5,7 @@ mod cwd;
 mod home;
 mod launch;
 mod protocol;
+mod python;
 mod resolve;
 mod settings;
 mod trust;
