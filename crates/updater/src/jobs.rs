@@ -10,7 +10,8 @@
 //!
 //! Every job leaves a receipt in the drive's `.aidex/runtime/install-jobs/`, without any
 //! path of the computer. Receipts are a history, not a journal: a drive that is full or
-//! gone does not get one, and nothing is ever recovered from them.
+//! gone does not get one, nothing is ever recovered from them, and only the newest
+//! [`KEEP_RECEIPTS`] stay.
 
 use std::{
     collections::HashMap,
@@ -36,6 +37,8 @@ use crate::{
 };
 
 const RECEIPTS_DIR: &str = "install-jobs";
+/// Receipts a drive keeps; the end of a job removes the oldest ones beyond that.
+pub const KEEP_RECEIPTS: usize = 20;
 const RECEIPT_SCHEMA_VERSION: u32 = 1;
 /// Largest receipt that is read back.
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
@@ -379,6 +382,7 @@ impl Job {
         // First the receipt, so that whoever sees the end also finds it in the history.
         if !silent {
             self.keep_receipt(&job);
+            self.prune_receipts();
         }
         *self.seen() = job;
         self.ended.notify_all();
@@ -394,6 +398,40 @@ impl Job {
             let _ = write_atomic(path, &bytes);
         }
     }
+
+    /// Best effort, and only where the drive still is.
+    fn prune_receipts(&self) {
+        let Some((presence, own)) = &self.receipt else {
+            return;
+        };
+        let Some(dir) = own.parent().filter(|_| presence.require().is_ok()) else {
+            return;
+        };
+        let mut others: Vec<(Option<Timestamp>, PathBuf)> = receipt_files(dir)
+            .filter(|path| path != own)
+            .map(|path| (Receipt::read(&path).map(|receipt| receipt.started_at), path))
+            .collect();
+        // One that cannot be read counts as the oldest.
+        others.sort();
+        let extra = (others.len() + 1).saturating_sub(KEEP_RECEIPTS);
+        for (_, path) in others.drain(..extra) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// The files in `dir` that have the name of a receipt.
+fn receipt_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let id = path.file_name().and_then(|name| name.to_str());
+            id.is_some_and(|name| name.starts_with("install_") && name.ends_with(".json"))
+        })
 }
 
 /// Decides at every checkpoint of a job whether it ends there as if the power had failed.
@@ -529,15 +567,7 @@ impl InstallJobs {
     /// interrupted, or that another program is still running.
     pub fn history(&self, root: &Path) -> Result<Vec<InstallJob>, JobError> {
         let paths = open(root).map_err(|error| JobError::from(&error))?;
-        let mut history: Vec<InstallJob> = fs::read_dir(paths.runtime_state().join(RECEIPTS_DIR))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "json")
-            })
+        let mut history: Vec<InstallJob> = receipt_files(&paths.runtime_state().join(RECEIPTS_DIR))
             .filter_map(|path| Receipt::read(&path))
             .map(|receipt| {
                 self.status(&receipt.id)

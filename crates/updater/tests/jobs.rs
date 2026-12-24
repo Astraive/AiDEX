@@ -20,7 +20,7 @@ use aidex_bundle::{
 use aidex_updater::{
     CancelToken, Checkpoint, Interrupted, Monitor, Phase, Progress, UpdateAction, UpdateError,
     UpdateSource, Updater,
-    jobs::{InstallJob, InstallJobs, JobErrorCode, JobState},
+    jobs::{InstallJob, InstallJobs, JobErrorCode, JobState, KEEP_RECEIPTS},
 };
 use common::{
     Fixture, Spec, host,
@@ -118,12 +118,8 @@ fn a_new_program_reads_the_history_and_receipts_name_no_folder_of_the_computer()
     let v1 = UpdateSource::Directory(fixture.bundle_dir("v1", &Spec::new("0.1.0"), true));
     run(&jobs(&fixture), &v1, fixture.root());
 
-    for name in ["damaged.json", "large.json"] {
-        let size = if name.starts_with("large") {
-            1 << 20
-        } else {
-            3
-        };
+    for name in ["install_damaged.json", "install_large.json"] {
+        let size = if name.contains("large") { 1 << 20 } else { 3 };
         fs::write(folder.join(name), vec![b'{'; size]).unwrap();
     }
     let history = jobs(&fixture).history(fixture.root()).unwrap();
@@ -141,6 +137,34 @@ fn a_new_program_reads_the_history_and_receipts_name_no_folder_of_the_computer()
             "{receipt}"
         );
     }
+}
+
+#[test]
+fn a_drive_keeps_the_newest_receipts_only() {
+    let fixture = Fixture::new();
+    let missing = UpdateSource::LocalFile(fixture.out.path().join("missing.zip"));
+    let first = run(&jobs(&fixture), &missing, fixture.root());
+    let folder = fixture.root().join(".aidex/runtime/install-jobs");
+    let receipt = fs::read_to_string(folder.join(format!("{}.json", first.id))).unwrap();
+    let year = |year: usize| format!("{year}-01-01T00:00:00.000Z");
+    assert!(receipt.contains(first.started_at.as_str()), "{receipt}");
+    for index in 0..KEEP_RECEIPTS {
+        let old = receipt
+            .replace(&first.id, &format!("install_old{index}"))
+            .replace(first.started_at.as_str(), &year(2000 + index));
+        fs::write(folder.join(format!("install_old{index}.json")), old).unwrap();
+    }
+    fs::write(folder.join("install_damaged.json"), "{").unwrap();
+    fs::write(folder.join("notes.txt"), "not a receipt").unwrap();
+
+    let last = run(&jobs(&fixture), &missing, fixture.root());
+    let history = jobs(&fixture).history(fixture.root()).unwrap();
+    assert_eq!(history.len(), KEEP_RECEIPTS);
+    let ids: Vec<&str> = history.iter().map(|job| &*job.id).collect();
+    assert_eq!(ids[KEEP_RECEIPTS - 2..], [&*first.id, &*last.id]);
+    assert_eq!(ids[0], "install_old2", "the oldest two are gone");
+    assert!(!folder.join("install_damaged.json").exists());
+    assert!(folder.join("notes.txt").exists());
 }
 
 /// A package the job must refuse, by name.
