@@ -237,7 +237,20 @@ exit 1
 
 #[test]
 fn the_daemon_uses_it_and_reports_it() {
-    let aidex = Installed::new(Some(OMP.as_bytes()));
+    uses_and_reports(OMP.as_bytes());
+}
+
+/// Run by hand with the executable of a release:
+/// `AIDEX_TEST_OMP=/path/to/omp cargo test -p aidexd --test bundled_omp -- --ignored`.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, the executable of OMP 18.8.7"]
+fn the_daemon_uses_the_real_one_and_reports_it() {
+    let omp = std::env::var_os("AIDEX_TEST_OMP").expect("set AIDEX_TEST_OMP");
+    uses_and_reports(&fs::read(omp).unwrap());
+}
+
+fn uses_and_reports(omp: &[u8]) {
+    let aidex = Installed::new(Some(omp));
     let mut options = common::options();
     options.updater = Some(UpdaterConfig::new(aidex.trust()));
     let _daemon = common::start(&aidex.drive, options, |daemon| {
@@ -264,10 +277,7 @@ fn the_daemon_uses_it_and_reports_it() {
         .unwrap();
     assert_eq!(found["executable"], "bundle:omp");
     let program = aidex.open().check().unwrap().program;
-    assert_eq!(
-        found["verified_sha256"],
-        aidex_bundle::sha256_hex(OMP.as_bytes())
-    );
+    assert_eq!(found["verified_sha256"], aidex_bundle::sha256_hex(omp));
     let health = client.call("runtime.health", json!({"id": "omp"})).unwrap();
     assert_eq!(health["executable_source"], "bundle");
     assert_eq!(health["tested_version"], "18.8.7");
