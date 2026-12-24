@@ -104,8 +104,22 @@ describe("what a run says only while it works", () => {
   it("holds the newest of each report the run makes about itself", async () => {
     const { script, tell, answer, answered, run } = await external();
     const live = () => answer().metadata?.live;
-    tell("agent.usage", { usage: { input_tokens: 10, output_tokens: 2 } });
+    const none = {
+      input_tokens: null,
+      output_tokens: null,
+      cache_read_tokens: null,
+      cache_write_tokens: null,
+      cost_micro_usd: null,
+      context_tokens: null,
+      context_window: null,
+    };
+    tell("agent.usage", { usage: { input_tokens: 10, output_tokens: 2, context_tokens: 190_000 } });
+    await until(() => live()?.usage);
+    const first = { ...none, input_tokens: 10, output_tokens: 2, context_tokens: 190_000 };
+    assert.deepEqual(live()?.usage, first);
+    // Shown after the first, not together with it, and with nothing of it.
     tell("agent.usage", { usage: { input_tokens: 25, context_window: 200_000 } });
+    await until(() => live()?.usage?.input_tokens === 25);
     const items = [{ text: "Find the race", status: "completed" }];
     tell("agent.todos", { phases: [] });
     tell("agent.todos", { phases: [{ name: "Fix", items }] });
@@ -122,7 +136,7 @@ describe("what a run says only while it works", () => {
     tell("agent.usage", { agent_id: "run_CHILD", usage: { input_tokens: 1 } });
     await until(() => live()?.questions?.length === 1);
     assert.deepEqual(live(), {
-      usage: { input_tokens: 25, context_window: 200_000 },
+      usage: { ...none, input_tokens: 25, context_window: 200_000 },
       todos: [{ name: "Fix", items }],
       subagents: [
         { ...helper, status: "completed", tokens: 90 },

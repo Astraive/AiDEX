@@ -14,9 +14,12 @@ export type SentWith = {
   web_search?: boolean;
 };
 
+/** What a run used so far. `null` is what it did not report, which is not zero. */
+export type RunUsage = Record<keyof TokenUsage, number | null>;
+
 /** Private details a run reports while it works. They are never saved. */
 export type LiveRun = {
-  usage?: TokenUsage;
+  usage?: RunUsage;
   todos?: TodoPhase[];
   subagents?: Subagent[];
   queue?: { steering: string[]; queued: string[] };

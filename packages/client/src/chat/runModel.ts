@@ -11,6 +11,7 @@ import type {
   LiveRun,
   ProcessOutput,
   RunNotice,
+  RunUsage,
 } from "./messages";
 import {
   approvalPart,
@@ -49,6 +50,19 @@ type Entry = { text: { start: number; end: number } } | PartEntry;
 /** `message`: the saved message that made the call. `aside`: it does not end the text it comes in. */
 type PartEntry = { part: AidexPart; message?: number; aside?: boolean };
 
+/**
+ * The AI SDK merges metadata into what a message has, so a value that is only left out would keep
+ * the one it had before.
+ */
+const NOT_REPORTED: RunUsage = {
+  input_tokens: null,
+  output_tokens: null,
+  cache_read_tokens: null,
+  cache_write_tokens: null,
+  cost_micro_usd: null,
+  context_tokens: null,
+  context_window: null,
+};
 /** Most text kept of one process, from its end. */
 const OUTPUT_LIMIT = 64 * 1024;
 
@@ -218,7 +232,7 @@ export class RunModel {
         return {};
       case "agent.usage":
         if (isOurs(event.data.agent_id))
-          this.#live = { ...this.#live, usage: event.data.usage };
+          this.#live = { ...this.#live, usage: { ...NOT_REPORTED, ...event.data.usage } };
         return {};
       case "agent.todos":
         if (isOurs(event.data.agent_id)) this.#live = { ...this.#live, todos: event.data.phases };

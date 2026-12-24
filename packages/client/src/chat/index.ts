@@ -13,6 +13,7 @@ export {
   type LiveRun,
   type ProcessOutput,
   type RunNotice,
+  type RunUsage,
   type SavedText,
   type SentWith,
   type ToolDetails,
