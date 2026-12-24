@@ -200,7 +200,7 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
                 if let Some(target) = found.network_target() {
                     for intent in intents
                         .iter_mut()
-                        .filter(|intent| intent.action == Action::GitPush)
+                        .filter(|intent| matches!(intent.action, Action::GitPush | Action::GitPull))
                     {
                         intent.attributes.network = Some(target.clone());
                     }
@@ -208,8 +208,8 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
                 if !found.exact {
                     warnings.push(
                         "git configuration (insteadOf, includes, several URLs, a proxy or other \
-                         http settings, or syntax AiDEX does not read) may change where this pushes; \
-                         the destination is treated as unknown"
+                         http settings, or syntax AiDEX does not read) may change where this \
+                         remote leads; the destination is treated as unknown"
                             .to_owned(),
                     );
                 }
@@ -242,7 +242,8 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
             }
             None if push.external => warnings.push(format!(
                 "configuration outside this repository's .git/config decides where remote `{name}` \
-                 pushes, so the destination is unknown and git.push will refuse it"
+                 leads, so the destination is unknown and {} will refuse it",
+                plan.tool_id().as_str()
             )),
             None => warnings.push(format!(
                 "this repository's .git/config gives remote `{name}` no URL AiDEX can resolve; the destination is unknown"

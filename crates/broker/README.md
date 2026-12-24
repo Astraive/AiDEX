@@ -16,7 +16,7 @@ ToolRegistry::plan  (closed schema, ConfinedRoot paths, facts, diff preview; no 
 intents = plan.intents() + broker facts
   │  protected paths (vault, identity, sessions, config, memory, index, runtime) → `protected`
   │  writes beneath policies/ → `policy.change`; remote origin → `remote.action`
-  │  git.push: .git/config remote → classified destination; stored HTTPS credential → `secret.use`
+  │  pushes and fetches: .git/config remote → classified destination; stored HTTPS credential → `secret.use`
   ▼
 aidex_policy::evaluate (profile, privacy, host trust, network mode, policy documents, project rules)
   │  agent-side origin + policy.change/broker.disable/vault.modify/credential.export/secret.dump → Deny

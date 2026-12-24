@@ -5,8 +5,12 @@ use std::{
     process::Command,
 };
 
-use aidex_broker::approvals::{ApprovalFilter, ApprovalStatus};
+use aidex_broker::{
+    Origin, ToolInvocation,
+    approvals::{ApprovalFilter, ApprovalStatus},
+};
 use aidex_native_sessions::digest;
+use aidex_tools::ToolId;
 use aidex_vault::{KdfParams, SecretString};
 
 use super::*;
@@ -98,6 +102,14 @@ impl Fixture {
         fs::write(self.root.join(path), content).unwrap();
     }
 
+    /// Put `document` in effect as the user's policy.
+    fn policy(&self, document: &str) {
+        let policies = self.services.paths().policies();
+        let policies = self.services.paths().ensure_dir(&policies).unwrap();
+        fs::write(policies.join("test.toml"), document).unwrap();
+        self.ok("policy.reload", json!({}));
+    }
+
     fn state(&self) -> Value {
         self.ok("scm.status", json!({}))["state"].clone()
     }
@@ -186,10 +198,13 @@ fn branches_are_created_and_switched() {
 #[test]
 fn the_call_of_the_user_is_the_approval() {
     let Some(f) = Fixture::new() else { return };
-    f.ok("policy.profile.set", json!({"profile": "safe"}));
+    f.policy(
+        "schema_version = 1\nscope = \"global\"\n[[rules]]\nid = \"ask\"\n\
+         action = \"git.commit\"\nverdict = \"require_approval\"\n",
+    );
     f.write("a.txt", "two\n");
     let staged = f.ok("scm.stage", json!({"expected": f.state(), "all": true}));
-    f.ok(
+    let done = f.ok(
         "scm.commit",
         json!({"expected": staged["state"], "message": "second"}),
     );
@@ -198,20 +213,33 @@ fn the_call_of_the_user_is_the_approval() {
         .ok("events.replay", json!({"after": 0, "limit": 256}))
         .to_string();
     assert!(
-        events.contains("scm.commit") && events.contains("tool.completed"),
+        events.contains("scm.commit")
+            && events.contains("approval.")
+            && events.contains("tool.completed"),
         "{events}"
     );
+
+    // The strictest profile also wants a sandbox, and refuses where there is none.
+    f.ok("policy.profile.set", json!({"profile": "safe"}));
+    f.write("a.txt", "three\n");
+    let stage = json!({"expected": done["state"], "all": true});
+    if aidex_tools::sandbox_can_contain(f.services.broker().sandbox()) {
+        f.ok("scm.stage", stage);
+        assert_eq!(f.waiting_approvals(), 0);
+    } else {
+        let denied = (ErrorCode::PolicyDenied, "policy_denied".to_owned());
+        assert_eq!(f.refused("scm.stage", stage), denied);
+        assert_eq!(f.state(), done["state"]);
+    }
 }
 
 #[test]
 fn what_policy_denies_stays_denied() {
     let Some(f) = Fixture::new() else { return };
-    let policies = f.services.paths().policies();
-    let policies = f.services.paths().ensure_dir(&policies).unwrap();
-    let rule = "schema_version = 1\nscope = \"global\"\n[[rules]]\nid = \"no-commits\"\n\
-                action = \"git.commit\"\nverdict = \"deny\"\n";
-    fs::write(policies.join("commits.toml"), rule).unwrap();
-    f.ok("policy.reload", json!({}));
+    f.policy(
+        "schema_version = 1\nscope = \"global\"\n[[rules]]\nid = \"no-commits\"\n\
+         action = \"git.commit\"\nverdict = \"deny\"\n",
+    );
     f.write("a.txt", "two\n");
     let before = f.state();
     let stage = json!({"expected": before, "all": true});
@@ -224,6 +252,51 @@ fn what_policy_denies_stays_denied() {
     let stopped = (ErrorCode::PolicyDenied, "emergency_stop".to_owned());
     assert_eq!(f.refused("scm.create_branch", create), stopped);
     assert_eq!(f.state(), before);
+}
+
+/// Policy judges a fetch and a push by the address they go to.
+#[test]
+fn policy_sees_where_a_transfer_goes() {
+    let Some(f) = Fixture::new() else { return };
+    f.policy(
+        "schema_version = 1\nscope = \"global\"\n[network]\nlocal_network = \"deny\"\n\
+         allow_domains = [\"git.example.com\"]\n",
+    );
+    let local = "http://10.255.255.1/x.git";
+    git(&f.root, &["remote", "add", "origin", local]);
+    let preview = f.ok("scm.push_preview", json!({}));
+    let push = json!({
+        "branch": "main",
+        "remote": "origin",
+        "remote_branch": "main",
+        "digest": preview["digest"],
+    });
+    let fetch = |url: &str| json!({"remote": "origin", "url": url});
+    let denied = (ErrorCode::PolicyDenied, "policy_denied".to_owned());
+    assert_eq!(f.refused("scm.fetch", fetch(local)), denied);
+    assert_eq!(f.refused("scm.push", push.clone()), denied);
+
+    // The strictest profile lets only listed addresses through.
+    f.ok("policy.profile.set", json!({"profile": "safe"}));
+    let is_denied = |tool: &str, input: Value| {
+        let call = ToolInvocation::new(
+            EntityId::new("ses_test").unwrap(),
+            EntityId::new(f.workspace.as_str()).unwrap(),
+            ToolId::new(tool).unwrap(),
+            input,
+            Origin::User,
+        );
+        let explained = f.services.broker().explain(&call).unwrap();
+        explained.decision.verdict.is_deny()
+    };
+    for (url, expected) in [
+        ("https://git.example.com/x.git", false),
+        ("https://git.example.org/x.git", true),
+    ] {
+        git(&f.root, &["remote", "set-url", "origin", url]);
+        assert_eq!(is_denied("scm.fetch", fetch(url)), expected, "{url}");
+        assert_eq!(is_denied("scm.push", push.clone()), expected, "{url}");
+    }
 }
 
 #[test]
@@ -274,6 +347,30 @@ fn going_offline_ends_a_running_fetch() {
         assert_eq!(fetch.join().unwrap(), offline);
         drop(connection);
     });
+}
+
+/// Offline mode can be turned on at any moment between the look at the switch and the
+/// start of git, while the call is planned, judged, approved, and recorded.
+#[test]
+fn a_fetch_that_has_not_started_yet_never_does_once_offline() {
+    let Some(f) = Fixture::new() else { return };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/x.git", server.local_addr().unwrap());
+    git(&f.root, &["remote", "add", "origin", &url]);
+    let workspace = EntityId::new(f.workspace.as_str()).unwrap();
+    let transfer = scm::Transfer::start(&f.services).unwrap();
+    f.offline(true);
+    let input = json!({"remote": "origin", "url": url});
+    let error = transfer
+        .run(&f.services, workspace, "scm.fetch", input)
+        .unwrap_err();
+    assert_eq!(error.kind(), Some(ErrorCode::Unavailable));
+    assert_eq!(error.data.unwrap()["reason"], "offline");
+    assert!(server.accept().is_err(), "the server was contacted");
+    assert!(scm::Transfer::start(&f.services).is_err());
+    f.offline(false);
+    assert!(scm::Transfer::start(&f.services).is_ok());
 }
 
 #[test]
@@ -349,30 +446,6 @@ fn conversation(f: &Fixture) -> String {
         edit("one", "a.txt", Some("one\n"), "x\n"),
         edit("one", "a.txt", Some("x\n"), "one\ntwo\n"),
         edit("one", "new.txt", None, "new\n"),
-/// Offline mode can be turned on at any moment between the look at the switch and the
-/// start of git, while the call is planned, judged, approved, and recorded.
-#[test]
-fn a_fetch_that_has_not_started_yet_never_does_once_offline() {
-    let Some(f) = Fixture::new() else { return };
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    server.set_nonblocking(true).unwrap();
-    let url = format!("http://{}/x.git", server.local_addr().unwrap());
-    git(&f.root, &["remote", "add", "origin", &url]);
-    let workspace = EntityId::new(f.workspace.as_str()).unwrap();
-    let transfer = scm::Transfer::start(&f.services).unwrap();
-    f.offline(true);
-    let input = json!({"remote": "origin", "url": url});
-    let error = transfer
-        .run(&f.services, workspace, "scm.fetch", input)
-        .unwrap_err();
-    assert_eq!(error.kind(), Some(ErrorCode::Unavailable));
-    assert_eq!(error.data.unwrap()["reason"], "offline");
-    assert!(server.accept().is_err(), "the server was contacted");
-    assert!(scm::Transfer::start(&f.services).is_err());
-    f.offline(false);
-    assert!(scm::Transfer::start(&f.services).is_ok());
-}
-
         edit("two_sub", "a.txt", Some("one\ntwo\n"), "one\n2\n"),
     ];
     store
