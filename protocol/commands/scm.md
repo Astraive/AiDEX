@@ -31,7 +31,7 @@ workspace).
 
 `FileChange` is `{path, orig_path, kind: "added"|"modified"|"deleted"|"renamed"|"copied"|"type_changed"|"conflicted"|"untracked", additions, deletions, binary, submodule, edited_later}`; `additions` and `deletions` are `null` for binary and very large files. `edited_later` is only set for a turn: a checkpoint holds a file as it was before a change, so when something else edited the file since, the change is shown up to the file as it is now.
 
-`Branch` is `{name, remote, current, oid, subject, committed_at, upstream, ahead, behind, upstream_gone}`; times are Unix seconds.
+`Branch` is `{name, remote, current, oid, subject, committed_at, upstream, ahead, behind, upstream_gone}`; times are Unix seconds. A subject or author longer than 512 bytes is cut and ends in `…`.
 
 `HunkSelection` is `{path, digest, indices}`: the `digest` of the `scm.diff_file` patch (target `unstaged` to stage, `staged` to unstage) and the `index` of each hunk, ascending. `hunks` is empty when only the whole file can be staged: a new, deleted, renamed, binary or very large file, a link, a submodule, a conflict, or a patch without whitespace changes.
 

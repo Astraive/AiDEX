@@ -109,6 +109,21 @@ fn a_push_sends_what_the_preview_showed() {
 }
 
 #[test]
+fn a_commit_with_an_endless_subject_is_shown_cut() {
+    let Some(remote) = Remote::new() else { return };
+    let repo = &remote.repo;
+    repo.write("message", "ü".repeat(1024 * 1024));
+    repo.git(&["commit", "-q", "--allow-empty", "-F", "message"]);
+    let preview = repo.ok("scm.push_preview", json!({}));
+    let branches = repo.ok("scm.branches", json!({}));
+    for commit in [&preview["commits"][0], &branches["branches"][0]] {
+        let subject = commit["subject"].as_str().unwrap();
+        assert!(subject.starts_with("üü") && subject.ends_with('…'));
+        assert!(subject.len() <= 512, "{}", subject.len());
+    }
+}
+
+#[test]
 fn a_push_of_something_else_than_previewed_is_refused() {
     let Some(remote) = Remote::new() else { return };
     let repo = &remote.repo;

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Call, Effect, ScmProblem, ScmTool, owned,
+    Call, Effect, ScmProblem, ScmTool, label, owned,
     remotes::{TRANSFER_OPTIONS, explain, known_destination, transfer_options, transfer_plan},
     repository::{PUSH_HOOKS, skipped_hooks},
     repository_only,
@@ -221,9 +221,9 @@ fn commits(call: &Call<'_>, range: &str, unseen: &[String]) -> Result<Vec<Commit
             let mut fields = line.splitn(4, '\0');
             Some(Commit {
                 oid: fields.next()?.to_owned(),
-                author: fields.next()?.to_owned(),
+                author: label(fields.next()?),
                 committed_at: fields.next()?.parse().ok(),
-                subject: fields.next()?.to_owned(),
+                subject: label(fields.next()?),
             })
         })
         .collect())

@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Call, Effect, Page, ScmTool, owned, page, repository_only};
+use super::{Call, Effect, Page, ScmTool, label, owned, page, repository_only};
 use crate::{
     ToolError,
     git::remote::{Direction, destination, remote_names},
@@ -141,7 +141,7 @@ fn parse(line: &str) -> Option<Branch> {
         remote,
         current: head == "*",
         oid: oid.to_owned(),
-        subject: subject.to_owned(),
+        subject: label(subject),
         committed_at: time.parse().ok(),
         upstream: (!upstream.is_empty()).then(|| {
             ["refs/remotes/", "refs/heads/"]

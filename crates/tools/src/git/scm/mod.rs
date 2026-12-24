@@ -46,6 +46,7 @@ use crate::{
     builtin::descriptor,
     fs::{parse_path, plan_path, resolve, stat},
     schema::{normalized, parse_input},
+    text,
 };
 
 /// Most bytes read of one git output (lists of changes, a file's patch).
@@ -353,6 +354,14 @@ impl Call<'_> {
             .map(|output| output.line())
             .filter(|oid| !oid.is_empty()))
     }
+}
+
+/// Longest commit subject or author shown, in bytes, so that a list of commits fits one
+/// message whatever the commits hold.
+const MAX_LABEL_BYTES: usize = 512;
+
+fn label(text: &str) -> String {
+    text::truncate(text, MAX_LABEL_BYTES)
 }
 
 /// A page of a list: at most `limit` items and [`PAGE_BYTES`] of JSON.
