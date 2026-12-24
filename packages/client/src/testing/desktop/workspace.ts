@@ -1,11 +1,9 @@
-import type { FileContent, FileEntry, FileSearch, FileTree } from "../../dto/files";
 import type { GitCommit, GitStatus } from "../../dto/git";
 import type { Workspace } from "../../dto/workspace";
 import type { WorkspaceMethods } from "../../methods/workspace";
 import { find, refuse, type Handlers } from "../handlers";
-import { middlewareChange } from "./conversationRecords";
 import { hostProfile } from "./drive";
-import { AFTER, bytesOf } from "./nativeView";
+import { projectFile, projectSearch, projectTree } from "./projectFiles";
 import { isoAgo, type DesktopState } from "./state";
 
 /** Why a project whose folder is gone is unavailable (crates/workspace/src/registry/mod.rs). */
@@ -50,57 +48,6 @@ const projects: Workspace[] = [
     available: false,
   }),
 ];
-
-/** The files that can be read; every other one is not there. */
-const texts: Record<string, string> = {
-  "README.md": "# finapp-web\n\nThe web client and public API of the finance app.\n",
-  "package.json": '{\n  "name": "finapp-web",\n  "private": true\n}\n',
-  "tsconfig.json": '{\n  "compilerOptions": { "strict": true }\n}\n',
-  [middlewareChange.path]: middlewareChange.after,
-};
-const entry = (path: string): FileEntry => {
-  const text = texts[path];
-  return text === undefined
-    ? { path, kind: "directory", size: null }
-    : { path, kind: "file", size: bytesOf(text) };
-};
-const tree: FileTree = {
-  path: "",
-  entries: [".github", "src", "tests", "README.md", "package.json", "tsconfig.json"].map(entry),
-  truncated: false,
-  unsupported_names: 0,
-};
-
-function file(path: string): FileContent {
-  const content = texts[path] ?? refuse("not_found", `\`${path}\` does not exist in the workspace`);
-  return {
-    path,
-    size: bytesOf(content),
-    sha256: AFTER,
-    binary: false,
-    lossy_utf8: false,
-    content,
-    start_line: 1,
-    end_line: content.trimEnd().split("\n").length,
-    truncated: false,
-    next_line: null,
-  };
-}
-
-const search: FileSearch = {
-  matches: [
-    {
-      path: "src/lib/token.ts",
-      line: 12,
-      text: "export async function refresh(token: Token)",
-      before: [],
-      after: [],
-    },
-  ],
-  files_searched: 214,
-  skipped: { binary: 3, too_large: 0, sensitive: 1, unreadable: 0 },
-  truncated: false,
-};
 
 const gitStatus: GitStatus = {
   branch: {
@@ -191,15 +138,15 @@ export function workspaceHandlers(state: DesktopState): Handlers<WorkspaceMethod
     },
     "workspace.files.tree": ({ workspace_id, path }) => {
       opened(workspace_id);
-      return path ? { ...tree, path, entries: [] } : tree;
+      return projectTree(path);
     },
-    "workspace.files.read": ({ workspace_id, path }) => {
-      opened(workspace_id);
-      return file(path);
+    "workspace.files.read": (params) => {
+      opened(params.workspace_id);
+      return projectFile(params);
     },
     "workspace.files.search": ({ workspace_id }) => {
       opened(workspace_id);
-      return search;
+      return projectSearch;
     },
     "workspace.git.status": ({ workspace_id }) => {
       repository(workspace_id);

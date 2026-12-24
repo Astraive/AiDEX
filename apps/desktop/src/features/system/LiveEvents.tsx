@@ -4,7 +4,7 @@ import { ActivityIcon } from "@aidex/ui/icons";
 import type { EventEnvelope, EventStreamError } from "@aidex/client/dto/daemon";
 import { useRpc } from "../../hooks/useRpc";
 import { useSubscription } from "../../hooks/useSubscription";
-import { activityEntry } from "./events";
+import { activityEntry, withActivity } from "./events";
 
 type Props = {
   /** Events kept on screen, newest first. */
@@ -25,8 +25,7 @@ export function LiveEvents({ limit = 12 }: Props) {
         return;
       }
       if (method !== "events.event") return;
-      const envelope = data as EventEnvelope;
-      setEvents((current) => [envelope, ...current.filter((existing) => existing.cursor !== envelope.cursor)].slice(0, limit));
+      setEvents((current) => withActivity(current, data as EventEnvelope, limit));
     },
     [limit],
   );

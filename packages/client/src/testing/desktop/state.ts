@@ -3,13 +3,15 @@ import type { EventLog } from "../events";
 import { refuse, type HandlerTable } from "../handlers";
 import type { DesktopScenario } from "./options";
 
-/** A call a run still has to handle, the approval it asks for, and what running it comes to. */
+/** A call a run asks approval for, and what running it comes to. */
 export type PendingCall = {
   call: ToolCall;
   approval: Approval;
   /** The result that is saved, or the error that fails the run. */
   outcome: { result: string } | { error: string };
 };
+/** A call that runs without asking. */
+export type FreeCall = { call: ToolCall; approval?: undefined };
 
 /** What the domains share. Records a single domain owns live in its own file. */
 export type DesktopState = {
@@ -21,7 +23,7 @@ export type DesktopState = {
   /** Newest first. Runs, approvals and checkpoints are the ones inside their conversation. */
   conversations: SessionDetail[];
   /** What each run still has to handle, in order: it asks for one approval at a time. */
-  readonly pendingCalls: Map<string, PendingCall[]>;
+  readonly pendingCalls: Map<string, (PendingCall | FreeCall)[]>;
   readonly events: EventLog;
 };
 

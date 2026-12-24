@@ -5,7 +5,7 @@ import {
   type DesktopOptions,
   type MockWindow,
 } from "@aidex/client/testing";
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Page, type Request } from "@playwright/test";
 import type { Route } from "../src/lib/routes";
 
 /** The page's window, for scripting the host with `page.evaluate`. */
@@ -18,12 +18,28 @@ type Fixtures = {
   open: (options?: DesktopOptions) => Promise<void>;
 };
 
+/** The files a page still loads, and how many it asked for so far. */
+type Loads = { open: Set<Request>; asked: number };
+const loads = new WeakMap<Page, Loads>();
+
+function watchLoads(page: Page): void {
+  const watched: Loads = { open: new Set(), asked: 0 };
+  loads.set(page, watched);
+  page.on("request", (request) => {
+    watched.asked += 1;
+    watched.open.add(request);
+  });
+  page.on("requestfinished", (request) => void watched.open.delete(request));
+  page.on("requestfailed", (request) => void watched.open.delete(request));
+}
+
 export const test = base.extend<Fixtures, { mockHost: string }>({
   mockHost: [async ({}, use) => use(bundleMock("desktop")), { scope: "worker" }],
 
   problems: [
     async ({ page, baseURL }, use) => {
       const problems: string[] = [];
+      watchLoads(page);
       page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
       page.on("console", (message) => {
         if (message.type() === "error") problems.push(`console error: ${message.text()}`);
@@ -68,16 +84,43 @@ export const shotsDir = (width: number, height: number, theme: string): string =
 export const mainNavigation = (page: Page) =>
   page.getByRole("navigation", { name: "Main navigation" });
 
-/** Waits until the host has answered everything the page asked for, and nothing more is asked. */
+/**
+ * Waits until the page has everything it asked for, shows it, and asks for nothing more: the host's
+ * answers, and the parts of the app that load when they are first shown, such as a diff.
+ */
 export async function settled(page: Page): Promise<void> {
-  await page.waitForFunction(async () => {
-    const host = (window as HostWindow).__AIDEX_MOCK_HOST__;
-    if (!host || host.pending() > 0) return false;
-    const asked = host.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    return host.pending() === 0 && host.calls.length === asked;
-  });
+  const files = loads.get(page);
+  if (!files) throw new Error("this page was not opened by the `page` fixture");
+  let asked: number;
+  do asked = files.asked;
+  while (!(await staysTheSame(page)) || files.open.size > 0 || files.asked !== asked);
 }
+
+/** Whether the page has all it asked the host for, and nothing changes on it for a moment. */
+const staysTheSame = (page: Page): Promise<boolean> =>
+  page.evaluate(async () => {
+    const host = (window as HostWindow).__AIDEX_MOCK_HOST__;
+    const calls = host?.calls.length;
+    let hasChanged = false;
+    const observer = new MutationObserver(() => {
+      hasChanged = true;
+    });
+    observer.observe(document, { childList: true, characterData: true, subtree: true });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    // Not longer than this: a page that shows a run reads it again every 250 ms.
+    const isQuiet = host?.calls.length === calls;
+    // Its turn comes after the work that waits, which a slow machine has not done by now.
+    await new Promise((resolve) => requestIdleCallback(resolve, { timeout: 2000 }));
+    observer.disconnect();
+
+    const isLoading =
+      document.body.innerText.includes("Loading diff…") ||
+      // A diff is empty until its code is colored, which is the last thing that happens to it.
+      [...document.querySelectorAll("diffs-container")].some(
+        ({ shadowRoot }) => !shadowRoot?.querySelector("[data-line]"),
+      );
+    return host?.pending() === 0 && isQuiet && !hasChanged && !isLoading;
+  });
 
 /** Goes through the launch screens to the workspace, whatever they ask for on this drive. */
 export async function enterWorkspace(page: Page): Promise<void> {
