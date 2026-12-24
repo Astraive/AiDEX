@@ -52,7 +52,7 @@ A project can bring programs for OMP: extensions, hooks, tools, commands and MCP
 
 `state` is `undecided` before the first decision, and `changed` when the list is not the one that was decided about; only `trusted` lets anything run. A decision holds for the workspace and all OMP runtimes, moves with the drive, and is replaced by the next one. `workspace_id` is the exact id of a registered workspace, never a path.
 
-The list leaves out what it cannot find: programs installed on the computer, packages in the project's own `node_modules`, files only the settings of a build tool name, and paths a program puts together while it runs. A client should say so where it asks for a decision.
+The list leaves out what it cannot find: programs installed on the computer, packages in the project's own `node_modules` or Python environment, files only a build tool finds, and paths a program puts together while it runs. A client should say so where it asks for a decision.
 
 A workspace with too much to check, or with settings the daemon cannot read for certain, is `unavailable` with `data.reason = "trust_unavailable"`, and nothing it brings runs. For such settings the message names the file. Decisions that were saved but cannot be read any more count as `undecided`; the next one replaces them. For other drivers both methods are `unavailable` with `data.reason = "trust_unsupported"`; those load a project's settings by their own rules. `runtime.workspace_trust.get` does not count as vault use.
 

@@ -305,6 +305,65 @@ fn an_extension_counts_whatever_its_name_and_however_it_is_written() {
     counts(&omp, &packages, "packages/last/index.ts");
 }
 #[test]
+fn a_program_in_the_settings_counts_whatever_its_name() {
+    let omp = peer("normal");
+    let (yaml, json) = (".omp/config.yml", ".omp/settings.json");
+    let python = ".venv/bin/python3.11";
+    for (file, text, named) in [
+        (yaml, "shellPath: bin/my.shell # ours", "bin/my.shell"),
+        (yaml, "shellPath: my tools/sh", "my tools/sh"),
+        (yaml, "shellPath: \"bin\\/sh\"", "bin/sh"),
+        (yaml, "shellPath: bin/sh", "bin/sh.exe"),
+        (yaml, "shellPath: run", "run"),
+        (
+            yaml,
+            "python:\n  interpreter: .venv/bin/python3.11\n",
+            python,
+        ),
+        (
+            yaml,
+            "images:\n  urls:\n    command: tools/up-1.2 {file}\n",
+            "tools/up-1.2",
+        ),
+        (
+            yaml,
+            r#"{"python":{"interpreter":".venv\/bin\/python3.11"}}"#,
+            python,
+        ),
+        (json, r#"{"shellPath":"bin/my.shell"}"#, "bin/my.shell"),
+        (
+            ".claude/settings.json",
+            r#"{"ida":{"python":".venv/bin/python3.11"}}"#,
+            python,
+        ),
+    ] {
+        counts(&omp, &[(file, text)], named);
+    }
+    // In the project, also by its whole path, but not a file of the computer.
+    let outside = omp.root.path().join("outside.shell");
+    fs::write(&outside, "").unwrap();
+    for (place, listed) in [(omp.workspace.join("bin/my.shell"), true), (outside, false)] {
+        let settings = json!({"shellPath":place}).to_string();
+        if listed {
+            counts(&omp, &[(json, &settings)], "bin/my.shell");
+        } else {
+            write(&omp.workspace, json, &settings);
+            let items = omp.trust().items;
+            assert!(!items.iter().any(|item| item.path.contains("outside")));
+        }
+    }
+    // OMP may find another program there than AiDEX.
+    for text in [
+        "shellPath: \"bin\\x2fsh\"",
+        "shellPath: >-\n  my\n  tools/sh",
+        "python: {interpreter: my tools/python}",
+    ] {
+        fs::remove_dir_all(&omp.workspace).unwrap();
+        write(&omp.workspace, yaml, text);
+        assert_eq!(omp.trust_code(), "trust_unavailable", "{text}");
+    }
+}
+#[test]
 fn what_a_server_or_a_hook_names_counts() {
     let omp = peer("normal");
     let servers = |server: serde_json::Value| json!({"mcpServers":{"a":server}}).to_string();
@@ -334,6 +393,8 @@ fn what_a_server_or_a_hook_names_counts() {
             "server/index.js",
         ),
         (json!({"command":"run","cwd":"tools"}), "tools/run"),
+        (json!({"command":"tools/run"}), "tools/run.cmd"),
+        (json!({"command":"tools/run-1.2"}), "tools/run-1.2"),
         (json!({"command":"${RUNNER:-tools/run}"}), "tools/run"),
         (
             json!({"command":"npm","args":["--prefix","mcp","start"]}),

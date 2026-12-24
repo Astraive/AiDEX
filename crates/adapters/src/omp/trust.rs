@@ -74,6 +74,9 @@ const PROGRAMS: [&str; 20] = [
 ];
 /// Where a package names its extensions, and what its package manager starts.
 const MANIFEST: &str = "package.json";
+/// What Windows adds to the name of a program, also when there is a file with
+/// just that name.
+const PROGRAM_ENDINGS: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
 /// What can follow a path in an import.
 const IMPORT_ENDINGS: [&str; 19] = [
     ".ts",
@@ -454,7 +457,7 @@ impl Inventory {
             return Err(too_much());
         }
         if kind == TrustKind::Settings {
-            self.extensions(path, text.as_deref().unwrap_or_default())?;
+            self.settings(path, text.as_deref().unwrap_or_default())?;
         }
         if kind == TrustKind::Server {
             self.servers(path, text.as_deref().unwrap_or_default())?;
@@ -581,13 +584,16 @@ impl Inventory {
         }
         Ok(())
     }
-    /// Take in the file a program names for loading, which can be without its
-    /// ending or a folder's own.
+    /// Take in the file that is loaded or run by the name `path`, which can be
+    /// without its ending or a folder's own.
     fn module(&mut self, kind: TrustKind, path: &Path) -> Result<(), RuntimeError> {
+        let whole = path.to_string_lossy();
+        for ending in PROGRAM_ENDINGS {
+            self.file(kind, &PathBuf::from(format!("{whole}{ending}")))?;
+        }
         if path.is_file() {
             return self.file(kind, path);
         }
-        let whole = path.to_string_lossy();
         // An import can name a TypeScript file by what it becomes.
         let stem = [".js", ".jsx", ".mjs", ".cjs"]
             .iter()
@@ -599,19 +605,36 @@ impl Inventory {
         }
         Ok(())
     }
-    /// Take in what the `extensions` setting in `file` names. OMP looks from the
-    /// workspace.
-    fn extensions(&mut self, file: &Path, text: &str) -> Result<(), RuntimeError> {
-        let names = if ends(file, "json") {
-            let value = settings::json(text).map_err(|_| self.unclear(file))?;
-            value.map_or(vec![], |value| settings::entries(&value["extensions"]))
+    /// Take in the programs and extensions the settings in `file` name. OMP
+    /// looks from the workspace.
+    fn settings(&mut self, file: &Path, text: &str) -> Result<(), RuntimeError> {
+        let read = if ends(file, "json") {
+            settings::json(text).map(|value| {
+                let value = value.unwrap_or_default();
+                let extensions = settings::entries(&value["extensions"]);
+                (settings::programs(&value), extensions)
+            })
         } else {
-            settings::yaml_extensions(text).map_err(|_| self.unclear(file))?
+            settings::yaml_programs(text)
+                .and_then(|programs| Ok((programs, settings::yaml_extensions(text)?)))
         };
+        let (programs, extensions) = read.map_err(|_| self.unclear(file))?;
+        for program in programs {
+            // One of the computer or of the project, or a command line.
+            let mut names = BTreeSet::new();
+            settings::strings(&Value::String(program), &mut names);
+            for name in names {
+                let path = self.root.join(&name);
+                if !Path::new(&name).is_absolute() || self.inside(&path) {
+                    self.look()?;
+                    self.module(TrustKind::File, &path)?;
+                }
+            }
+        }
         let absolute = |rest: &str| {
             rest.starts_with(['/', '\\', '~']) || rest.as_bytes().get(1) == Some(&b':')
         };
-        for name in names {
+        for name in extensions {
             // OMP's home, which has nothing of the project, unless it leads out.
             if name.starts_with('~') && !name.contains("..") {
                 continue;

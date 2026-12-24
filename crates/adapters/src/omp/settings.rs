@@ -3,8 +3,8 @@
 //! A person trusts the list `trust.rs` makes of them, so a value that decides
 //! what runs is read the way OMP reads it, or not at all. JSON is read as a
 //! whole. `config.yml` can say one thing in many ways, and AiDEX has no reader
-//! for all of them: it takes a list of plain or quoted entries, as people and
-//! OMP write it, and anything else is [`Unclear`].
+//! for all of them: it takes a plain or quoted value on one line and a list of
+//! those, as people and OMP write them, and anything else is [`Unclear`].
 use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -22,6 +22,29 @@ pub(super) fn json(text: &str) -> Result<Option<Value>, Unclear> {
         Err(_) => Ok(None),
     }
 }
+/// The settings that name a program, besides `extensions`.
+const PROGRAMS: [&str; 5] = [
+    "/shellPath",
+    "/python/interpreter",
+    "/ida/python",
+    "/images/urls/command",
+    "/images/urls/options/command/command",
+];
+/// The programs a JSON value names in those settings.
+pub(super) fn programs(settings: &Value) -> Vec<String> {
+    let named = PROGRAMS.iter().filter_map(|at| settings.pointer(at));
+    named.filter_map(Value::as_str).map(str::to_owned).collect()
+}
+/// Whether an object in `value` takes in the keys of another one, as YAML can.
+fn merges(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(merges),
+        Value::Object(values) => values
+            .iter()
+            .any(|(key, value)| key == "<<" || merges(value)),
+        _ => false,
+    }
+}
 /// The paths in an `extensions` setting.
 pub(super) fn entries(extensions: &Value) -> Vec<String> {
     let one = extensions.as_str().into_iter();
@@ -33,8 +56,7 @@ pub(super) fn entries(extensions: &Value) -> Vec<String> {
 /// The `extensions` setting of a `config.yml`.
 pub(super) fn yaml_extensions(text: &str) -> Result<Vec<String>, Unclear> {
     if let Some(value) = json(text)? {
-        // This key takes in the ones of another value.
-        return if value.get("<<").is_some() {
+        return if merges(&value) {
             Err(Unclear)
         } else {
             Ok(entries(&value["extensions"]))
@@ -78,7 +100,7 @@ pub(super) fn yaml_extensions(text: &str) -> Result<Vec<String>, Unclear> {
         } else {
             let (name, rest) = yaml_key(line).ok_or(Unclear)?;
             key = Some(name == "extensions");
-            if name == "extensions" && value.replace(rest).is_some() {
+            if name == "<<" || name == "extensions" && value.replace(rest).is_some() {
                 return Err(Unclear);
             }
         }
@@ -88,11 +110,105 @@ pub(super) fn yaml_extensions(text: &str) -> Result<Vec<String>, Unclear> {
     };
     yaml_list(value, &below).ok_or(Unclear)
 }
+/// The programs a `config.yml` names. A setting that is called like one with a
+/// program counts wherever it is.
+pub(super) fn yaml_programs(text: &str) -> Result<Vec<String>, Unclear> {
+    if let Some(value) = json(text)? {
+        return if merges(&value) {
+            Err(Unclear)
+        } else {
+            Ok(programs(&value))
+        };
+    }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // Where what a line says starts, and what it says.
+    let lines = text.split(['\n', '\r']).map(|line| {
+        let mut content = line.trim_matches(BLANK);
+        while let Some(item) = content.strip_prefix('-').filter(|c| c.starts_with(BLANK)) {
+            content = item.trim_start_matches(BLANK);
+        }
+        let start = line.trim_end_matches(BLANK).len() - content.len();
+        (start, content)
+    });
+    let (comments, lines): (Vec<_>, Vec<_>) = lines
+        .filter(|(_, content)| !content.is_empty())
+        .partition(|(_, content)| content.starts_with('#'));
+    // Such a line can still be the rest of a text in quotes.
+    let quoted = comments.iter().filter(|(_, c)| c.contains(['"', '\'']));
+    if quoted.chain(&lines).any(|(_, content)| hides(content)) {
+        return Err(Unclear);
+    }
+    let mut lines = lines.into_iter().peekable();
+    let mut found = vec![];
+    while let Some((start, content)) = lines.next() {
+        let Some((_, value)) = yaml_key(content).filter(|(name, _)| runs(name)) else {
+            continue;
+        };
+        let value = skip(value);
+        // A group of settings can follow the key, but no more of its value.
+        if let Some((next, content)) = lines.peek() {
+            let key = yaml_key(content).is_some() || ["-", "---", "..."].contains(content);
+            if !key || *next > start && !value.is_empty() {
+                return Err(Unclear);
+            }
+        }
+        if value.starts_with(['"', '\'']) {
+            let (value, rest) = scalar(value, false).ok_or(Unclear)?;
+            if !skip(rest).is_empty() {
+                return Err(Unclear);
+            }
+            found.push(value);
+        } else if value.starts_with(['&', '*', '!', '|', '>', '{', '[']) {
+            return Err(Unclear);
+        } else {
+            let mut comment = value.match_indices('#').map(|(at, _)| at);
+            let end = comment.find(|at| value[..*at].ends_with(BLANK));
+            let value = value[..end.unwrap_or(value.len())].trim_end_matches(BLANK);
+            found.push(value.to_owned());
+            // A list or map on more than one line ends it earlier.
+            if let Some((value, _)) = value.split_once([',', '[', ']', '{', '}']) {
+                found.push(value.trim_end_matches(BLANK).to_owned());
+            }
+        }
+    }
+    found.retain(|program| !program.is_empty());
+    Ok(found)
+}
+/// Whether a setting with this name can name a program.
+fn runs(name: &str) -> bool {
+    PROGRAMS.iter().any(|at| at.ends_with(&format!("/{name}")))
+}
+/// Whether a line has a key of a program anywhere but at its start, or one that
+/// does not show what it is called.
+fn hides(content: &str) -> bool {
+    // A key or its value on a line of its own.
+    let alone = |rest: &str| rest.is_empty() || rest.starts_with(BLANK);
+    if content.starts_with(':') || content.strip_prefix('?').is_some_and(alone) {
+        return true;
+    }
+    let edge = |c: char| " \t,[]{}".contains(c);
+    content.match_indices(':').any(|(at, _)| {
+        let key = content[..at].trim_end_matches(BLANK);
+        let quote = key.chars().last().filter(|c| "\"'".contains(*c));
+        if let Some(quote) = quote {
+            let key = &key[..key.len() - 1];
+            let start = key.rfind(quote).map_or(0, |at| at + 1);
+            let name = &key[start..];
+            let plain = name.replace(r"\\", "").replace(r"\/", "");
+            return quote == '"' && plain.contains('\\') || start > 1 && runs(name);
+        }
+        let start = key.rfind(edge).map_or(0, |at| at + 1);
+        let name = &key[start..];
+        content[at + 1..].chars().next().is_none_or(edge)
+            && (name.starts_with('*') || start > 0 && runs(name))
+    })
+}
 /// The key a line starts with, and what follows its colon.
 fn yaml_key(line: &str) -> Option<(&str, &str)> {
-    let (name, rest) = match line.chars().next()? {
-        quote @ ('"' | '\'') => line[1..].split_once(quote)?,
-        _ => {
+    let quote = line.chars().next().filter(|c| "\"'".contains(*c));
+    let (name, rest) = match quote {
+        Some(quote) => line[1..].split_once(quote)?,
+        None => {
             let part = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
             line.split_at(line.find(|c| !part(c)).unwrap_or(line.len()))
         }
@@ -101,7 +217,7 @@ fn yaml_key(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let rest = rest.trim_start_matches(BLANK).strip_prefix(':')?;
-    (rest.is_empty() || rest.starts_with(BLANK)).then_some((name, rest))
+    (quote.is_some() || rest.is_empty() || rest.starts_with(BLANK)).then_some((name, rest))
 }
 /// The entries of a list that starts beside its key or on the lines below it.
 fn yaml_list(value: &str, below: &[&str]) -> Option<Vec<String>> {
@@ -154,10 +270,25 @@ fn skip(mut text: &str) -> &str {
 }
 /// The entry `text` starts with, which is all on one line, and what follows.
 fn scalar(text: &str, flow: bool) -> Option<(String, &str)> {
-    if let Some(quote) = text.chars().next().filter(|c| "\"'".contains(*c)) {
-        let (entry, rest) = text[1..].split_once(quote)?;
-        let escape = quote == '"' && entry.contains('\\');
-        return (!escape && !entry.contains('\n')).then(|| (entry.to_owned(), rest));
+    if text.starts_with('\'') {
+        let (entry, rest) = text[1..].split_once('\'')?;
+        return (!entry.contains('\n')).then(|| (entry.to_owned(), rest));
+    }
+    if text.starts_with('"') {
+        let mut chars = text.char_indices().skip(1);
+        let end = loop {
+            match chars.next()? {
+                (at, '"') => break at + 1,
+                // JSON and YAML read these alike.
+                (_, '\\') => chars
+                    .next()
+                    .filter(|(_, c)| "\"\\/".contains(*c))
+                    .map(drop)?,
+                _ => {}
+            }
+        };
+        let entry = serde_json::from_str(&text[..end]).ok()?;
+        return Some((entry, &text[end..]));
     }
     let comment = text.match_indices('#').map(|(at, _)| at);
     let end = comment
@@ -227,8 +358,8 @@ mod tests {
             ("extensions: []", &[]),
             ("theme: dark\nextensions:\n  []\n", &[]),
             (
-                "extensions: [a.ts, 'b c', \"d#e\",]",
-                &["a.ts", "b c", "d#e"],
+                r#"extensions: [a.ts, 'b c', "d#e", "C:\\f\/g",]"#,
+                &["a.ts", "b c", "d#e", r"C:\f/g"],
             ),
             ("---\n# mine\nextensions: [ a, # one\n  b\n]\n", &["a", "b"]),
             (
@@ -278,11 +409,87 @@ mod tests {
             "\"\\x65xtensions\": [a]",
             "all: &all\n  extensions: [a]\n<<: *all",
             "{\"<<\": {\"extensions\": [\"a\"]}}",
+            "a: &a\n  extensions: [b]\n\"<<\" : *a",
             "a: b\rextensions: [c]",
             "a: b\u{2028}extensions: [c]",
             "%YAML 1.2\n---\nextensions: [a]",
         ] {
             assert_eq!(yaml_extensions(text), Err(Unclear), "{text}");
+        }
+    }
+    #[test]
+    fn a_program_in_the_settings_is_read_as_yaml_does() {
+        let settings = "\u{feff}# shellPath: /bin/zsh\r
+theme: {dark: titanium} # don't change\r
+shellPath: my tools/sh # ours\r
+python:\r
+    # The project's own.\r
+    interpreter: \"bin/python3.11\"\r
+bash:\r
+    patterns:\r
+    - 'git commit: *'\r
+    - image python:3.11 &\r
+images:\r
+    urls:\r
+        command: tools/up {file}\r
+        options: []\r
+ida:\r
+    python:\r
+extensions:\r
+    - a\r
+";
+        let expected = [
+            "my tools/sh",
+            "bin/python3.11",
+            "tools/up {file}",
+            "tools/up",
+        ];
+        for text in [settings, &settings.replace('\r', "")] {
+            assert_eq!(yaml_programs(text).unwrap(), expected);
+        }
+        for (text, expected) in [
+            ("shellPath: 'a b'", &["a b"][..]),
+            (r#"shellPath: "C:\\a\/b""#, &[r"C:\a/b"]),
+            ("a: |\n  a program:\n   shellPath: b", &["b"]),
+            ("{\n\"shellPath\":a b, c: d\n}", &["a b, c: d", "a b"]),
+            (r#"{"python":{"interpreter":"a\u002fb"}}"#, &["a/b"]),
+            ("theme: dark", &[]),
+        ] {
+            assert_eq!(yaml_programs(text).unwrap(), expected, "{text}");
+        }
+    }
+    #[test]
+    fn a_program_in_other_yaml_is_not_guessed() {
+        for text in [
+            "shellPath: \"bin\\x2fsh\"",
+            "shellPath: 'it''s'",
+            "shellPath: a\n  b",
+            "shellPath: \"a\n  b\"",
+            "shellPath:\n  a b",
+            "shellPath:\n  - a",
+            "shellPath: >-\n  a\n  b",
+            "shellPath: |-\n  a",
+            "shellPath: !!str a b",
+            "shellPath: &a b c",
+            "a: &a b c\nshellPath: *a",
+            "a: &a shellPath\n*a : b c",
+            "a: &a shellPath\nb: {*a : b c}",
+            "&a shellPath: b c",
+            "!!str shellPath: b c",
+            "? shellPath\n: b c",
+            "a: {? shellPath\n: b c}",
+            "a: {shellPath: b c}",
+            "a: {'shellPath':b c}",
+            "a: {b: \"c\n#\", shellPath: b c}",
+            "\"shell\\x50ath\": b c",
+            "python:\n  \"interp\\x72eter\": b c",
+            "python: {interpreter: b c}",
+            "{\n  shellPath: b\nc}",
+            "python:\n  interpreter: a\n    -  \n",
+            "a: b\r? shellPath\r: b c",
+            "{\"python\": {\"<<\": {\"interpreter\": \"a\"}}}",
+        ] {
+            assert_eq!(yaml_programs(text), Err(Unclear), "{text}");
         }
     }
     #[test]
