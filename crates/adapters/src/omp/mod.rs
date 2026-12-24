@@ -4,6 +4,7 @@ mod arguments;
 mod chunks;
 mod credentials;
 mod cwd;
+mod edits;
 mod home;
 mod launch;
 mod protocol;
