@@ -164,9 +164,7 @@ pub fn ineligible_reason(root: &Path, volume: &VolumeInfo) -> Option<String> {
     }
     match volume.removable {
         RemovableStatus::Fixed => {
-            return Some(
-                "This is an internal disk. AiDEX installs only on removable or USB drives.".into(),
-            );
+            return Some("This is an internal disk or the disk this computer runs from. AiDEX installs only on other removable or USB drives.".into());
         }
         RemovableStatus::Unknown => {
             return Some(
@@ -401,10 +399,11 @@ mod tests {
         assert!(ineligible_reason(Path::new(root), &system)
             .unwrap()
             .contains("system drive"));
+        // Every volume of the disk the computer runs from is `Fixed` as well.
         let internal = volume(root, RemovableStatus::Fixed, false);
-        assert!(ineligible_reason(Path::new(root), &internal)
-            .unwrap()
-            .contains("internal disk"));
+        let reason = ineligible_reason(Path::new(root), &internal).unwrap();
+        assert!(reason.contains("internal disk"), "{reason}");
+        assert!(reason.contains("the disk this computer runs from"), "{reason}");
         let unknown = volume(root, RemovableStatus::Unknown, false);
         assert!(ineligible_reason(Path::new(root), &unknown).is_some());
 

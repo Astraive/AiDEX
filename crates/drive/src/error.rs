@@ -78,7 +78,10 @@ impl fmt::Display for DriveError {
         match self {
             Self::InvalidRoot(message) => write!(f, "invalid drive root: {message}"),
             Self::NotRemovable(root) => {
-                write!(f, "target is not a recognized removable drive: {root}")
+                write!(
+                    f,
+                    "target is not a removable or USB drive, or it is on the disk this computer runs from: {root}"
+                )
             }
             Self::ReadOnly(root) => write!(f, "drive is not writable: {root}"),
             Self::LowSpace {

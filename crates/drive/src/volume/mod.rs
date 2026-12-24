@@ -46,7 +46,8 @@ impl RemovableStatus {
     }
 
     /// The status of a volume on the disk that holds the running operating system, if
-    /// `system_disk`: nobody can take that disk along, whatever its bus says.
+    /// `system_disk`: whatever its bus says, it cannot be taken out while the computer
+    /// runs, and AiDEX leaves all of it to the operating system.
     fn on_system_disk(self, system_disk: bool) -> Self {
         if system_disk { Self::Fixed } else { self }
     }
