@@ -4,6 +4,7 @@ import type {
   ConversationMetaMethods,
 } from "../../methods/conversationMeta";
 import { find, refuse, type Handlers } from "../handlers";
+import { announce } from "./runs";
 import { whileUnlocked, type DesktopState } from "./state";
 
 /** What the daemon keeps beside a conversation, and the commands it has applied. */
@@ -79,6 +80,7 @@ export function conversationMetaHandlers(state: DesktopState): Handlers<Conversa
       } else if (applied !== fingerprint) {
         refuse("conflict", "command id reused with different arguments");
       }
+      announce(state, session);
       return summaryOf(session);
     };
   };

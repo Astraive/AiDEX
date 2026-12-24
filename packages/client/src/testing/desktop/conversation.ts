@@ -9,7 +9,7 @@ import { find, pageOf, refuse, type Handlers } from "../handlers";
 import { conversation } from "./nativeView";
 import { metaOf, passes, summaryOf } from "./conversationMeta";
 import { sandbox } from "./drive";
-import { requireIdle } from "./runs";
+import { announce, requireIdle } from "./runs";
 import { requireVault, whileUnlocked, type DesktopState } from "./state";
 
 /** Everything about conversations but sending and running, which is in `chat.ts`. */
@@ -27,6 +27,7 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
   const create = (config: SessionConfig, messages: SessionDetail["messages"] = []) => {
     const session = conversation(`session_NEW${++created}`, config, Date.now(), { messages });
     state.conversations = [session, ...state.conversations];
+    announce(state, session);
     return session;
   };
   const fork = ({ source_id, configuration, title }: ConversationForkParams) => {
@@ -106,18 +107,21 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
       "conversation.pin": ({ id, pinned }) => {
         const session = byId(id);
         session.pinned = pinned;
+        announce(state, session);
         return summary(session);
       },
       "conversation.delete": ({ id }) => {
         const session = byId(id);
         requireIdle(session, "deleting session");
         state.conversations = state.conversations.filter((existing) => existing !== session);
+        announce(state, session);
         return { deleted: true };
       },
       "agent.configuration.set": ({ session_id, configuration }) => {
         const session = byId(session_id);
         requireIdle(session, "changing configuration");
         Object.assign(session, configuration);
+        announce(state, session);
         return configuration;
       },
       "history.list": ({ session_id, run_id, ...params }) => {

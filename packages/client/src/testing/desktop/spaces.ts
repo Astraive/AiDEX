@@ -3,7 +3,7 @@ import type { Space, SpaceSettings, SpaceSummary } from "../../dto/spaces";
 import type { SpaceMember, SpacesMethods } from "../../methods/spaces";
 import { find, refuse, type Handlers } from "../handlers";
 import { metaOf, summaryOf } from "./conversationMeta";
-import { isActive } from "./runs";
+import { announce, isActive } from "./runs";
 import { whileUnlocked, type DesktopState } from "./state";
 
 /** What the daemon seals; what depends on the conversations is added to an answer. */
@@ -84,6 +84,7 @@ export function spacesHandlers(state: DesktopState): Handlers<SpacesMethods> {
       if (member) meta.space_id = space.id;
       else delete meta.space_id;
     }
+    announce(state, session);
     return summaryOf(session);
   };
 

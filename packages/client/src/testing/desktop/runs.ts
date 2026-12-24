@@ -10,6 +10,10 @@ import type { DesktopState } from "./state";
 export type RunRecord = { session: SessionDetail; run: Run };
 export type EndStatus = Extract<RunStatus, "completed" | "failed" | "cancelled" | "interrupted">;
 
+/** As the daemon does, once what lists show of `session` changed. */
+export const announce = (state: DesktopState, session: SessionDetail) =>
+  state.events.emit({ type: "conversation.changed", data: {} }, scopeOf(session));
+
 export const scopeOf = ({ id, workspace_id }: SessionDetail) => ({
   session_id: id,
   ...(workspace_id === null ? {} : { workspace_id }),
