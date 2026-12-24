@@ -216,17 +216,23 @@ impl Turn {
         workspace: &EntityId,
         target: TurnTarget,
     ) -> Result<Self, RpcError> {
-        let detail = services
-            .native()
-            .store()
-            .get(&target.session_id)
-            .map_err(|error| native_error(error.to_string()))?;
         let missing = |message: &str| {
             refusal(
                 RpcError::new(ErrorCode::NotFound, message),
                 "turn_not_found",
             )
         };
+        let detail = services
+            .native()
+            .store()
+            .get(&target.session_id)
+            .map_err(|error| {
+                let error = native_error(error.to_string());
+                match error.kind() {
+                    Some(ErrorCode::NotFound) => missing("There is no such conversation."),
+                    _ => error,
+                }
+            })?;
         if detail.configuration.workspace_id.as_deref() != Some(workspace.as_str()) {
             return Err(missing("This conversation belongs to another workspace."));
         }

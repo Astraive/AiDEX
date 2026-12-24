@@ -175,6 +175,25 @@ fn a_change_is_reviewed_staged_and_committed() {
 }
 
 #[test]
+fn a_change_can_be_named_in_any_script() {
+    let Some(f) = Fixture::new() else { return };
+    let new = json!({"expected": f.state(), "name": "menü"});
+    f.ok("scm.create_branch", new);
+    f.write("メモ", "語\n");
+    let shown = json!({"target": {"kind": "unstaged"}, "path": "メモ"});
+    assert_eq!(f.ok("scm.diff_file", shown)["additions"], 1);
+    f.ok("scm.stage", json!({"expected": f.state(), "all": true}));
+    let commit = json!({"expected": f.state(), "message": "修复登录问题 🎉"});
+    f.ok("scm.commit", commit);
+    assert_eq!(
+        git(&f.root, &["log", "-1", "--format=%s", "menü"]),
+        "修复登录问题 🎉"
+    );
+    let back = json!({"expected": f.state(), "branch": "main"});
+    assert_eq!(f.ok("scm.switch", back)["previous"], "menü");
+}
+
+#[test]
 fn branches_are_created_and_switched() {
     let Some(f) = Fixture::new() else { return };
     let created = f.ok(
@@ -528,7 +547,7 @@ fn a_turn_is_looked_up_in_its_own_workspace() {
     let missing = (ErrorCode::NotFound, "turn_not_found".to_owned());
     let ask = |session: &str, run: &str| json!({"target": {"kind": "turn", "session_id": session, "run_id": run}});
     assert_eq!(f.refused("scm.diff", ask(&session, "three")), missing);
-    assert!(f.call("scm.diff", ask("nses_unknown", "one")).is_err());
+    assert_eq!(f.refused("scm.diff", ask("nses_unknown", "one")), missing);
     let other = f.services.workspaces().create_drive("other").unwrap();
     let mut elsewhere = ask(&session, "one");
     elsewhere["workspace_id"] = json!(other.id);
