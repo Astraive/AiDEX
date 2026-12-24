@@ -60,7 +60,7 @@ H:\AiDEX.exe doctor
 
 `--bundle` takes an archive or an unpacked bundle directory. The signature is checked first: the bundle must be signed by a key the packager trusts (release keys, plus `--trust-key <file.pub.json>`), or `--allow-unsigned` must be given (development only; the launcher then also needs `AIDEX_ALLOW_UNSIGNED=1`). For a developer folder or a test directory that is not removable media, `--init-dev-drive` initializes it first with the removable-media check skipped (the same as `aidex_drive::init_with(.., InitOptions { require_removable: false })`); it is never implied.
 
-Install steps (each is reported to `install_with`'s observer, which can stop the install before it starts):
+Install steps (each is reported to `install_signed`'s observer, which can stop the install before it starts):
 
 | Step | What happens |
 | --- | --- |
@@ -105,7 +105,7 @@ Guarantees:
 │   │       ├── desktop/   installer/           optional prebuilt apps
 │   ├── launcher/<target>/aidex-launcher        Unix launchers (selected by ./aidex)
 │   ├── update-journal.json           last or in-progress update/rollback (see Updates)
-│   ├── update.lock                   held while an update or rollback runs
+│   ├── update.lock                   who installs, updates, or rolls back right now
 │   └── staging/                      installs, updates, and launcher copies in progress (removed when done)
 └── manifests/
     ├── revoked-keys.json             drive revocation list (optional, additive)

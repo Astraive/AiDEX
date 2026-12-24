@@ -304,6 +304,13 @@ impl BundleManifest {
         self.files.iter().find(|file| file.path == path)
     }
 
+    /// The sizes of all listed files together.
+    pub fn total_bytes(&self) -> u64 {
+        self.files
+            .iter()
+            .fold(0, |total, file| total.saturating_add(file.size))
+    }
+
     /// Files verified before every launch.
     pub fn critical_files(&self) -> impl Iterator<Item = &BundleFile> {
         self.files.iter().filter(|file| file.role.is_critical())

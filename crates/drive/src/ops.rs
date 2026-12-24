@@ -9,10 +9,10 @@ use std::{
 };
 
 use crate::{
-    CURRENT_SCHEMA_VERSION, DriveError, DriveManifest, MANIFEST_FILE_NAME, RelativePath,
+    CURRENT_SCHEMA_VERSION, DriveError, DriveLayout, DriveManifest, MANIFEST_FILE_NAME,
     StoredManifest,
     migration::migrate_v1_manifest,
-    paths::create_dirs_beneath,
+    paths::{Access, create_dirs_beneath},
     platform::{available_bytes, is_windows_drive_root, require_removable},
     staged::{remove_staged, sync_directory, write_staged},
 };
@@ -20,7 +20,7 @@ use crate::{
 /// Root-level staging file for a new manifest; stale copies are replaced.
 pub(crate) const INIT_TEMP_FILE_NAME: &str = "aidex-drive.json.init-tmp";
 
-const MIN_FREE_BYTES: u64 = 10 * 1024 * 1024;
+pub(crate) const MIN_FREE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Filesystem health for a resolved AiDEX drive.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -179,8 +179,13 @@ pub(crate) fn initialize_at(root: &Path) -> Result<(), DriveError> {
     };
     writable_probe(root)?;
 
-    for (_, relative) in manifest.layout.entries() {
-        create_owned_dir(root, relative)?;
+    for (name, relative) in manifest.layout.entries() {
+        let access = if DriveLayout::is_private(name) {
+            Access::Owner
+        } else {
+            Access::Default
+        };
+        create_dirs_beneath(root, relative.as_str().split('/').map(OsStr::new), access)?;
     }
 
     install_manifest(root, &manifest, &mut |staged, live| {
@@ -231,10 +236,6 @@ fn install_manifest(
     result
 }
 
-fn create_owned_dir(root: &Path, relative: &RelativePath) -> Result<(), DriveError> {
-    create_dirs_beneath(root, relative.as_str().split('/').map(OsStr::new)).map(drop)
-}
-
 fn status_at(
     root: &Path,
     writable: bool,
@@ -282,7 +283,14 @@ fn writable_probe(root: &Path) -> Result<(), DriveError> {
         .create_new(true)
         .open(&path)
         .and_then(|mut file| file.write_all(b"aidex"))
-        .map_err(|error| DriveError::ReadOnly(format!("{}: {error}", root.display())))?;
+        .map_err(|error| {
+            // A full drive takes the name of the file, but not its content.
+            let _ = fs::remove_file(&path);
+            match DriveError::writing(root, String::new(), &error) {
+                DriveError::Io(_) => DriveError::ReadOnly(format!("{}: {error}", root.display())),
+                typed => typed,
+            }
+        })?;
     fs::remove_file(&path).map_err(|error| {
         DriveError::ReadOnly(format!("cannot remove temporary write probe: {error}"))
     })

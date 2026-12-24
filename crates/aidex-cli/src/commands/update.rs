@@ -1,8 +1,8 @@
 //! `aidex update status|check|apply|rollback|verify`.
 //!
 //! `status`, `check`, `apply`, and `rollback` go through the daemon's `update.*`
-//! methods (the daemon is the drive's only updater and recovers interrupted updates
-//! when it starts). `verify` checks the installed bundle locally, exactly as the
+//! methods (the daemon knows which version it runs from, and recovers interrupted
+//! updates when it starts). `verify` checks the installed bundle locally, exactly as the
 //! launcher does, plus every file and the SBOM. A switched version takes effect on
 //! the next launch: running processes keep their binaries.
 

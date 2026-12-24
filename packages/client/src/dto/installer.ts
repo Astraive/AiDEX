@@ -13,15 +13,51 @@ export type BundleCatalog = {
   file_count: number;
   manifest_sha256: string;
 };
+
+/** Why an install job failed. Mirrors `JobErrorCode` in crates/updater/src/jobs.rs. */
+export type InstallJobErrorCode =
+  | "low_space"
+  | "read_only"
+  | "drive_removed"
+  | "busy"
+  | "not_signed"
+  | "untrusted_key"
+  | "damaged"
+  | "incompatible"
+  | "not_newer"
+  | "no_package"
+  | "self_test_failed"
+  | "occupied"
+  | "failed";
+
+/** An install in the background. Mirrors `InstallJob` in crates/updater/src/jobs.rs. */
 export type InstallJob = {
   id: string;
   drive_root: string;
+  started_at: string;
   state: "running" | "completed" | "failed" | "cancelled" | "interrupted";
-  step: string;
-  completed_steps: number;
-  total_steps: number;
-  report: { version: string; dir: string } | null;
-  error: string | null;
+  phase: "check" | "copy" | "verify" | "test" | "activate";
+  /** Bytes read and written so far, over all phases; never goes back. */
+  bytes_done: number;
+  /** All bytes the job will read and write; 0 while that is not known. */
+  bytes_total: number;
+  report: {
+    action: "install" | "upgrade" | "repair" | "downgrade_to_previous" | "up_to_date";
+    version: string;
+    dir: string;
+    /** The version that stays on the drive for a rollback. */
+    previous: string | null;
+    warnings: string[];
+  } | null;
+  error: {
+    code: InstallJobErrorCode;
+    reason: string;
+    /** A sentence for the person who started the job. */
+    message: string;
+    detail: string | null;
+    required_bytes: number | null;
+    available_bytes: number | null;
+  } | null;
 };
 
 /** `inspect_drive` / `inspect_normal_target`: target volume, eligibility, and existing AiDEX state. */

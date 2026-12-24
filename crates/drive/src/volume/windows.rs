@@ -3,7 +3,9 @@
 //!
 //! `DriveType` 2 (removable) is removable media. Portable SSDs report `DriveType` 3
 //! (fixed); a fixed volume whose disk sits on the USB bus is classified
-//! [`RemovableStatus::UsbFixed`]. Internal SATA/NVMe/RAID/virtual disks stay `Fixed`.
+//! [`RemovableStatus::UsbFixed`]. Internal SATA/NVMe/RAID/virtual disks stay `Fixed`,
+//! and so does every volume of the disk Windows runs from: laptops report their eMMC
+//! storage on the SD or MMC bus, and Windows can start from a USB disk.
 
 use std::path::PathBuf;
 
@@ -19,13 +21,19 @@ pub(super) const SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 $filter = $env:AIDEX_DRIVE_LETTER
 $rows = foreach ($volume in @(Get-Volume | Where-Object { $_.DriveLetter -and (-not $filter -or [string]$_.DriveLetter -eq $filter) })) {
   $bus = ''
-  try { $bus = [string](Get-Partition -DriveLetter $volume.DriveLetter -ErrorAction Stop | Get-Disk -ErrorAction Stop).BusType } catch { $bus = '' }
+  $runs = $false
+  try {
+    $disk = Get-Partition -DriveLetter $volume.DriveLetter -ErrorAction Stop | Get-Disk -ErrorAction Stop
+    $bus = [string]$disk.BusType
+    $runs = [bool]($disk.IsBoot -or $disk.IsSystem)
+  } catch { $bus = '' }
   [pscustomobject]@{
     letter = [string]$volume.DriveLetter
     label = [string]$volume.FileSystemLabel
     filesystem = [string]$volume.FileSystem
     drive_type = [string]$volume.DriveType
     bus_type = $bus
+    system_disk = $runs
     size = [uint64]$volume.Size
     free = [uint64]$volume.SizeRemaining
   }
@@ -44,6 +52,9 @@ pub(super) struct Row {
     drive_type: Option<String>,
     #[serde(default)]
     bus_type: Option<String>,
+    /// The disk holds the running Windows or the partition it started from.
+    #[serde(default)]
+    system_disk: Option<bool>,
     #[serde(default)]
     size: Option<u64>,
     #[serde(default)]
@@ -107,14 +118,17 @@ pub(super) fn parse(json: &str, system_drive: Option<&str>) -> Result<Vec<RawVol
             if is_skipped_drive_type(drive_type) {
                 return None;
             }
+            let system = system_letter == Some(letter);
+            let bus_type = row.bus_type.as_deref().unwrap_or_default();
             Some(RawVolume {
                 root: PathBuf::from(format!("{letter}:\\")),
                 label: non_empty(row.label),
                 filesystem: non_empty(row.filesystem),
                 total_bytes: reported_bytes(row.size),
                 free_bytes: row.size.filter(|size| *size > 0).and(row.free),
-                removable: classify(drive_type, row.bus_type.as_deref().unwrap_or_default()),
-                system: system_letter == Some(letter),
+                removable: classify(drive_type, bus_type)
+                    .on_system_disk(system || row.system_disk == Some(true)),
+                system,
             })
         })
         .collect())

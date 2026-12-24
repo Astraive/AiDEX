@@ -8,6 +8,8 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
+use crate::{BundleError, Meter};
+
 const BUFFER_BYTES: usize = 256 * 1024;
 
 /// SHA-256 of `bytes` as lowercase hex.
@@ -15,11 +17,14 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     to_hex(&Sha256::digest(bytes))
 }
 
-/// SHA-256 and byte count of everything `reader` yields.
-pub fn sha256_reader(mut reader: impl Read) -> io::Result<(String, u64)> {
+/// SHA-256 and byte count of everything `reader` yields; `None` if `meter` stopped it.
+fn hash(mut reader: impl Read, meter: Meter<'_>) -> io::Result<Option<(String, u64)>> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; BUFFER_BYTES];
     let mut total = 0_u64;
+    if !meter(0) {
+        return Ok(None);
+    }
     loop {
         let read = match reader.read(&mut buffer) {
             Ok(0) => break,
@@ -29,13 +34,25 @@ pub fn sha256_reader(mut reader: impl Read) -> io::Result<(String, u64)> {
         };
         hasher.update(&buffer[..read]);
         total += read as u64;
+        if !meter(read as u64) {
+            return Ok(None);
+        }
     }
-    Ok((to_hex(&hasher.finalize()), total))
+    Ok(Some((to_hex(&hasher.finalize()), total)))
 }
 
 /// SHA-256 and size of a file's contents.
 pub fn sha256_file(path: &Path) -> io::Result<(String, u64)> {
-    sha256_reader(File::open(path)?)
+    let digest = hash(File::open(path)?, &mut |_| true)?;
+    digest.ok_or_else(|| ErrorKind::Interrupted.into())
+}
+
+/// [`sha256_file`] that `meter` follows and can stop.
+pub fn sha256_file_metered(path: &Path, meter: Meter<'_>) -> Result<(String, u64), BundleError> {
+    File::open(path)
+        .and_then(|file| hash(file, meter))
+        .map_err(|error| BundleError::io(format!("cannot read `{}`", path.display()), error))?
+        .ok_or(BundleError::Cancelled)
 }
 
 /// Whether `value` is a lowercase-hex SHA-256 digest.
@@ -93,8 +110,14 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        let (digest, size) = sha256_reader(&b"abc"[..]).unwrap();
-        assert_eq!((digest.as_str(), size), (sha256_hex(b"abc").as_str(), 3));
+        let mut seen = Vec::new();
+        let digest = hash(&b"abc"[..], &mut |bytes| {
+            seen.push(bytes);
+            true
+        });
+        assert_eq!(digest.unwrap(), Some((sha256_hex(b"abc"), 3)));
+        assert_eq!(seen, [0, 3]);
+        assert_eq!(hash(&b"abc"[..], &mut |_| false).unwrap(), None);
         assert!(is_sha256_hex(&sha256_hex(b"")));
         assert!(!is_sha256_hex(&sha256_hex(b"").to_uppercase()));
         assert!(!is_sha256_hex("abc"));

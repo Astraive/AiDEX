@@ -167,6 +167,7 @@ name = "aidex-drive"
 version = "0.1.0"
 dependencies = [
  "aidex-core",
+ "fs2",
  "serde",
  "serde_json",
 ]

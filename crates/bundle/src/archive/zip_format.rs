@@ -60,7 +60,16 @@ pub(super) fn write(
         .map_err(|e| BundleError::io(format!("cannot sync `{}`", out.display()), e))
 }
 
-pub(super) fn extract(archive: &Path, sink: &mut Extractor) -> Result<(), BundleError> {
+/// The sum of the sizes the zip declares for its entries.
+pub(super) fn unpacked_bytes(archive: &Path) -> Option<u64> {
+    let mut zip = ZipArchive::new(BufReader::new(File::open(archive).ok()?)).ok()?;
+    (0..zip.len()).try_fold(0_u64, |total, index| {
+        let entry = zip.by_index_raw(index).ok()?;
+        Some(total.saturating_add(entry.size()))
+    })
+}
+
+pub(super) fn extract(archive: &Path, sink: &mut Extractor<'_>) -> Result<(), BundleError> {
     let file = File::open(archive)
         .map_err(|e| BundleError::io(format!("cannot open `{}`", archive.display()), e))?;
     let mut zip = ZipArchive::new(BufReader::new(file))

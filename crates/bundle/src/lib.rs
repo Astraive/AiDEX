@@ -18,10 +18,10 @@ mod entry;
 mod error;
 mod fsutil;
 mod install;
-mod jobs;
 mod journal;
 pub mod layout;
 mod manifest;
+mod meter;
 mod path;
 mod pointer;
 mod signature;
@@ -31,15 +31,15 @@ mod verify;
 
 pub use active::{ActiveBundle, resolve_active};
 pub use catalog::{BundleCatalog, desktop_catalog};
-pub use digest::{is_sha256_hex, sha256_file, sha256_hex};
+pub use digest::{is_sha256_hex, sha256_file, sha256_file_metered, sha256_hex};
 pub use entry::{LAUNCHER_MARKER, is_aidex_launcher, unix_entry_script};
 pub use error::{BundleError, BundleErrorKind, DocumentError, IntegrityProblem, SignatureError};
 pub use fsutil::{FileLock, stale_temporaries, sync_dir, write_atomic, write_atomic_with};
 pub use install::{
-    InstallReport, InstallSource, InstallStep, LauncherPlacement, PlacementAction, StagingLock,
-    install, install_signed, install_with, lock_staging_for_cleanup, steps,
+    DAEMON_LOCK_FILE_NAME, InstallLock, InstallReport, InstallSource, InstallStep,
+    LOCK_RECORD_FILE_NAME, LauncherPlacement, PlacementAction, daemon_is_running, install_signed,
+    steps,
 };
-pub use jobs::{InstallJob, InstallJobs, JobState};
 pub use journal::{
     JOURNAL_FILE_NAME, JOURNAL_SCHEMA_VERSION, JournalOperation, JournalState, UPDATE_ID_PREFIX,
     UpdateJournal, journal_path,
@@ -48,6 +48,7 @@ pub use manifest::{
     BundleFile, BundleManifest, FileRole, LicenseEntry, MANIFEST_FILE_NAME,
     MANIFEST_SCHEMA_VERSION, MAX_MANIFEST_BYTES, PRODUCT_NAME, RUNTIME_STATE_PATH, StatePaths,
 };
+pub use meter::{Meter, required_free_bytes};
 pub use path::{
     parse_pointer_dir, pointer_dir, validate_bundle_path, validate_git_commit, validate_version,
     version_dir_name,
@@ -65,5 +66,6 @@ pub use signature::{
 pub use sums::{SHA256SUMS_FILE_NAME, Sha256Sums};
 pub use target::{Target, UnknownTarget};
 pub use verify::{
-    VerifiedBundle, VerifyScope, read_manifest, read_manifest_bytes, verify_bundle, verify_role,
+    VerifiedBundle, VerifyScope, read_manifest, read_manifest_bytes, verify_bundle,
+    verify_bundle_metered, verify_role,
 };

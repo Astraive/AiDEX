@@ -7,7 +7,7 @@ use std::{fs, path::PathBuf};
 
 use aidex_bundle::{
     ActiveBundle, BundleError, BundleErrorKind, FileRole, InstallSource, IntegrityProblem,
-    VerifyScope, install, resolve_active, verify_role,
+    VerifyScope, resolve_active, verify_role,
 };
 use aidex_drive::DrivePaths;
 
@@ -28,7 +28,7 @@ impl Installed {
             b"agent program",
         );
         common::add_file(&bundle, "runtime/omp/data/x", FileRole::Agent, b"data");
-        let report = install(&InstallSource::Directory(bundle), drive.path()).unwrap();
+        let report = common::install(&InstallSource::Directory(bundle), drive.path()).unwrap();
         let omp = drive
             .path()
             .join("app")
@@ -158,7 +158,7 @@ fn nothing_may_be_planted_next_to_the_payload() {
 fn a_bundle_without_the_payload_says_so() {
     let drive = common::temp_drive();
     let (_source, bundle) = common::bundle(common::host(), "0.1.0", "a");
-    install(&InstallSource::Directory(bundle), drive.path()).unwrap();
+    common::install(&InstallSource::Directory(bundle), drive.path()).unwrap();
     let paths = DrivePaths::open(drive.path()).unwrap();
     let active = resolve_active(
         &paths,

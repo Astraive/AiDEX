@@ -58,6 +58,15 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: cargo test --workspace --no-fail-fast
 
+      # Full, failing and unplugged drives are real file systems, and only an
+      # administrator can mount those.
+      - name: Test installs on mounted drives
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          AIDEX_TEST_MOUNTS: "1"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo --preserve-env=AIDEX_TEST_MOUNTS
+        run: cargo test -p aidex-updater --test mounts
+
   apps:
     name: Apps (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

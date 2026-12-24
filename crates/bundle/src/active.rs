@@ -101,7 +101,7 @@ pub fn resolve_active(
         return Err(BundleError::HostExtractionUnsupported);
     }
     let signature = verify_signature(&bundle_dir, &bytes, &manifest.created_at, policy)?;
-    let verified_files = verify_files(&bundle_dir, &manifest, scope)?;
+    let verified_files = verify_files(&bundle_dir, &manifest, scope, &mut |_| true)?;
     Ok(ActiveBundle {
         target,
         pointer: entry,

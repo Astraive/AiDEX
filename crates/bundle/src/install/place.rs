@@ -44,7 +44,7 @@ pub struct LauncherPlacement {
 
 /// Launcher destinations for `target`: `AiDEX.exe` at the root on Windows; the
 /// launcher binary under `app/launcher/<target>/` plus the root `aidex` script elsewhere.
-fn destinations(paths: &DrivePaths, target: Target) -> Vec<PathBuf> {
+pub(super) fn destinations(paths: &DrivePaths, target: Target) -> Vec<PathBuf> {
     if target.is_windows() {
         vec![paths.root().join(WINDOWS_ROOT_LAUNCHER)]
     } else {
@@ -140,7 +140,7 @@ impl Contents {
 
     fn write_new(&self, destination: &Path) -> Result<(), BundleError> {
         match self {
-            Self::File(path) => copy_synced(path, destination, true),
+            Self::File(path) => copy_synced(path, destination, true, &mut |_| true),
             Self::Bytes(bytes) => OpenOptions::new()
                 .write(true)
                 .create_new(true)

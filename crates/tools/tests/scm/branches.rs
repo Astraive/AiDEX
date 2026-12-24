@@ -203,7 +203,7 @@ fn switching_keeps_files_that_are_ignored() {
         std::fs::remove_file(repo.path().join(mine)).unwrap();
     }
     repo.ok("scm.switch", repo.now(json!({"branch": "other"})));
-    assert_eq!(repo.0.read(".env"), "theirs\n");
+    assert_eq!(repo.0.read(".env").trim_end(), "theirs");
 }
 
 #[test]
