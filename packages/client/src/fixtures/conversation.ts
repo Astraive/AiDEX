@@ -34,4 +34,5 @@ export const runToolOutput = {
   offset: 0,
   total_bytes: 597,
   truncated: false,
+  complete: true,
 } satisfies RpcResult<"run.tool_output">;

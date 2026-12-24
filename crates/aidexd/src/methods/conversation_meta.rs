@@ -253,8 +253,7 @@ mod tests {
         let output = "é".repeat(40_000);
         store
             .update(&first, |s| {
-                s.runs[0]
-                    .transcript
+                s.messages
                     .push(aidex_providers::ChatMessage::tool_result("call_1", &output));
                 Ok(())
             })
@@ -285,6 +284,24 @@ mod tests {
             )),
             -32002
         );
+
+        assert_eq!(head["complete"], true);
+        // A repeated call id needs the result's message index.
+        store
+            .update(&first, |s| {
+                for output in ["one", "two"] {
+                    s.messages
+                        .push(aidex_providers::ChatMessage::tool_result("call_0", output));
+                }
+                Ok(())
+            })
+            .unwrap();
+        let repeated = json!({"run_id":run.id,"call_id":"call_0"});
+        assert_eq!(code(call("run.tool_output", repeated.clone())), -32004);
+        let messages = store.get(&first).unwrap().messages.len();
+        let mut chosen = repeated;
+        chosen["message_index"] = json!(messages - 2);
+        assert_eq!(call("run.tool_output", chosen).unwrap()["content"], "one");
 
         services.vault().lock();
         let locked = call("conversation.search", json!({"query":"zebra"})).unwrap();

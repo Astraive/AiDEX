@@ -34,4 +34,21 @@ describe("the mock host's conversation metadata", () => {
       locked: true,
     });
   });
+
+  it("asks which result is meant when a call id repeats", async () => {
+    const { call, refusal } = open();
+    const { sessions } = await call("conversation.list");
+    for (const { id } of sessions) {
+      const { messages, runs } = await call("conversation.get", { id });
+      const result = messages.find((message) => message.tool_call_id);
+      if (!result?.tool_call_id || !runs[0]) continue;
+      const params = { run_id: runs[0].id, call_id: result.tool_call_id };
+      const chosen = { ...params, message_index: result.original_index };
+      assert.equal((await call("run.tool_output", chosen)).complete, true);
+      const missing = await refusal("run.tool_output", { ...chosen, message_index: -1 });
+      assert.equal(missing.kind, "not_found");
+      return;
+    }
+    assert.fail("no conversation with a tool result");
+  });
 });

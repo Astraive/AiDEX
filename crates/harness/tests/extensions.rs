@@ -1683,7 +1683,7 @@ fn every_native_tool_publishes_the_stored_call_id() {
         } else {
             &done
         };
-        let output = f.engine.tool_output(&of.id, id).unwrap();
+        let output = f.engine.tool_output(&of.id, id, None).unwrap().content;
         assert!(!output.is_empty(), "{name}");
         if name == "fs_patch" {
             assert!(output.contains("-one"), "the applied diff: {output}");
@@ -1691,10 +1691,129 @@ fn every_native_tool_publishes_the_stored_call_id() {
         // A later run carries the history: it reads the same whole result.
         if name != "plan_propose" {
             assert_eq!(
-                f.engine.tool_output(&planned.id, id).unwrap(),
+                f.engine.tool_output(&planned.id, id, None).unwrap().content,
                 output,
                 "{name}"
             );
         }
     }
+}
+
+/// A call with the id a provider without call ids gives every step's first.
+fn write_call(path: &str, content: &str) -> FakeTurn {
+    FakeTurn::tool_calls(vec![aidex_providers::ToolCall {
+        id: "call_0".into(),
+        name: "fs_write".into(),
+        arguments: json!({"path":path,"content":content}).to_string(),
+        provider_metadata: None,
+    }])
+}
+
+/// Run `text` to its end, approving every call that asks.
+fn approve_all(f: &Fixture, session: &str, text: &str, command: &str) -> Run {
+    let run = f.engine.start(session, text, command, None).unwrap();
+    for decided in 0.. {
+        let run = wait(&f.engine, &run.id);
+        if run.status != RunStatus::WaitingApproval {
+            assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+            return run;
+        }
+        let approval = f
+            .engine
+            .approvals(Some(&run.id))
+            .unwrap()
+            .into_iter()
+            .find(|a| a.status == "pending")
+            .unwrap();
+        let command = format!("{command}-{decided}");
+        f.engine
+            .respond(&approval.id, &approval.fingerprint, true, &command)
+            .unwrap();
+    }
+    unreachable!()
+}
+
+#[test]
+fn stored_output_of_a_repeated_call_id_is_chosen_by_message_index() {
+    let turns = vec![
+        write_call("a.txt", "first\n"),
+        write_call("a.txt", "same\n"),
+        write_call("a.txt", "third\n"),
+        // The same view as the second write, of a different diff.
+        write_call("a.txt", "same\n"),
+        FakeTurn::text("done"),
+        write_call("b.txt", "later\n"),
+        FakeTurn::text("done"),
+        FakeTurn::text("forked"),
+    ];
+    let f = fixture(turns, Mode::Agent, true, Fake::default());
+    let first = approve_all(&f, &f.session, "write", "one");
+    let results = |session: &str| {
+        f.engine
+            .store()
+            .get(session)
+            .unwrap()
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.tool_call_id.is_some())
+            .map(|(index, m)| (index, m.content.clone()))
+            .collect::<Vec<_>>()
+    };
+    let written = results(&f.session);
+    assert_eq!(written.len(), 4);
+    assert_eq!(written[1].1, written[3].1, "one view for both writes");
+    let read = |run: &str, index: usize| f.engine.tool_output(run, "call_0", Some(index)).unwrap();
+    let whole: Vec<_> = written
+        .iter()
+        .map(|(index, _)| read(&first.id, *index))
+        .collect();
+    assert!(whole.iter().all(|output| output.complete));
+    for (output, line) in whole.iter().zip(["+first", "-first", "+third", "-third"]) {
+        assert!(output.content.contains(line), "{line}: {}", output.content);
+    }
+    // Without an index the id names no single result.
+    let refused = f.engine.tool_output(&first.id, "call_0", None).unwrap_err();
+    assert!(refused.contains("message_index"), "{refused}");
+    assert!(
+        f.engine
+            .tool_output(&first.id, "call_0", Some(0))
+            .unwrap_err()
+            .contains("not found")
+    );
+
+    // A later run reads the same results, and its own are not the first run's.
+    let later = approve_all(&f, &f.session, "again", "two");
+    let (added, _) = results(&f.session)[4].clone();
+    assert_eq!(read(&later.id, written[0].0), whole[0]);
+    assert!(read(&later.id, added).content.contains("+later"));
+    assert!(
+        f.engine
+            .tool_output(&first.id, "call_0", Some(added))
+            .is_err()
+    );
+
+    // A fork has the messages and reads their records from its source.
+    let source = f.engine.store().get(&f.session).unwrap();
+    let fork = f
+        .engine
+        .store()
+        .fork(
+            &f.session,
+            aidex_native_sessions::ForkRequest {
+                configuration: source.configuration,
+                title: None,
+                command_id: None,
+            },
+        )
+        .unwrap();
+    let again = approve_all(&f, &fork.id, "carry on", "three");
+    for ((index, _), output) in written.iter().zip(&whole) {
+        assert_eq!(&read(&again.id, *index), output);
+    }
+    // With the source gone only the view is left, and it says so.
+    f.engine.store().delete(&f.session).unwrap();
+    let view = read(&again.id, written[0].0);
+    assert!(!view.complete);
+    assert_eq!(view.content, written[0].1);
 }

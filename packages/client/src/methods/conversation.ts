@@ -48,10 +48,20 @@ export type ConversationMethods = {
   "agent.start": { params: SendParams; result: Run };
   "run.get": { params: { id: string }; result: Run };
   "run.cancel": { params: { id: string }; result: Run };
-  /** The whole result of one tool call, by its id in the stored messages, in 64 KiB pages. */
+  /**
+   * The result of one tool call, by its id in the stored messages, in 64 KiB pages. An id with
+   * several results needs the `original_index` of one as `message_index`. `complete` is false when
+   * only what a model read of the result is left.
+   */
   "run.tool_output": {
-    params: { run_id: string; call_id: string; offset?: number; limit?: number };
-    result: ContentChunk;
+    params: {
+      run_id: string;
+      call_id: string;
+      message_index?: number;
+      offset?: number;
+      limit?: number;
+    };
+    result: ContentChunk & { complete: boolean };
   };
   "run.resume": { params: { id: string }; result: Run };
   "agent.configuration.set": {

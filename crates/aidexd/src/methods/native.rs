@@ -22,6 +22,10 @@ pub struct ToolOutputParams {
     pub run_id: String,
     /// The call's id in the stored messages.
     pub call_id: String,
+    /// Which result, when the id has several: its `original_index` in the
+    /// run's history.
+    #[serde(default)]
+    pub message_index: Option<usize>,
     #[serde(default)]
     pub offset: usize,
     #[serde(default)]
@@ -356,9 +360,12 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         let p: ToolOutputParams = parse_params(p)?;
         let output = s
             .native()
-            .tool_output(&p.run_id, &p.call_id)
+            .tool_output(&p.run_id, &p.call_id, p.message_index)
             .map_err(native_error)?;
-        to_result(&view::chunk(Some(&output), p.offset, p.limit)?)
+        let chunk = view::chunk(Some(&output.content), p.offset, p.limit)?;
+        let mut result = to_result(&chunk)?;
+        result["complete"] = output.complete.into();
+        Ok(result)
     })?;
     let s = services.clone();
     router.register("conversation.create", move |_, p| {

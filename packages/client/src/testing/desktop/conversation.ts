@@ -5,7 +5,7 @@ import type {
   SessionSummary,
 } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
-import { find, pageOf, type Handlers } from "../handlers";
+import { find, pageOf, refuse, type Handlers } from "../handlers";
 import { conversation } from "./nativeView";
 import { passes, summaryOf } from "./conversationMeta";
 import { sandbox } from "./drive";
@@ -72,17 +72,20 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
       };
     },
     ...whileUnlocked<Handlers<ConversationMethods>>(state, {
-      "run.tool_output": ({ run_id, call_id, offset = 0 }) => {
+      "run.tool_output": ({ run_id, call_id, message_index, offset = 0 }) => {
         const session = find(
           state.conversations,
           ({ runs }) => runs.some(({ id }) => id === run_id),
           "run",
         );
-        const stored = find(
-          session.messages,
-          ({ tool_call_id }) => tool_call_id === call_id,
-          "tool result",
+        const results = session.messages.filter(
+          (message, index) =>
+            message.tool_call_id === call_id && (message_index ?? index) === index,
         );
+        if (results.length > 1) {
+          refuse("conflict", "several results have this call id: pass the message_index of one");
+        }
+        const stored = find(results, () => true, "tool result");
         const total_bytes = new TextEncoder().encode(stored.content).length;
         return {
           content: offset === 0 ? stored.content : "",
@@ -92,6 +95,7 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
           offset,
           total_bytes,
           truncated: false,
+          complete: true,
         };
       },
       "conversation.get": ({ id }) => byId(id),
