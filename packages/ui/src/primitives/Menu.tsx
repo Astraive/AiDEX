@@ -1,6 +1,7 @@
 "use client";
 
 import { cn } from "cn";
+import { useContext } from "react";
 import type { ComponentProps, ComponentPropsWithRef, MouseEventHandler, ReactNode, RefObject } from "react";
 import {
   DropdownMenu,
@@ -18,6 +19,7 @@ import {
   DropdownMenuTrigger,
 } from "#components/ui/dropdown-menu";
 import { Kbd } from "./Kbd";
+import { PopupColors } from "./popupColors";
 import { ignoreHeldKey, openerOf, returnFocusTo } from "./returnFocus";
 
 export type MenuProps = ComponentProps<typeof DropdownMenu>;
@@ -74,9 +76,11 @@ function focusTarget(finalFocus: MenuPopupProps["finalFocus"]): ContentProps["fi
 
 /** The floating list, on the `side` of the trigger that has room. It never grows past the viewport and scrolls when it would. */
 export function MenuPopup({ className, anchor, finalFocus, ...props }: MenuPopupProps) {
+  const colors = useContext(PopupColors);
   return (
     <DropdownMenuContent
       {...props}
+      {...colors}
       anchor={isRef(anchor) ? anchor.current : anchor}
       finalFocus={focusTarget(finalFocus)}
       className={cn("w-auto max-w-[calc(100vw-2rem)] min-w-[max(var(--anchor-width),var(--aidex-popover-min-width))]", className)}
@@ -222,5 +226,6 @@ export type MenuSubPopupProps = Omit<ComponentProps<typeof DropdownMenuSubConten
 
 /** A submenu's list, beside its trigger and lined up with it. */
 export function MenuSubPopup({ className, ...props }: MenuSubPopupProps) {
-  return <DropdownMenuSubContent {...props} className={cn("max-w-[calc(100vw-2rem)]", className)} />;
+  const colors = useContext(PopupColors);
+  return <DropdownMenuSubContent {...props} {...colors} className={cn("max-w-[calc(100vw-2rem)]", className)} />;
 }

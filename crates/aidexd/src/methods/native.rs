@@ -270,11 +270,11 @@ fn forget_snapshots(services: &Services, dropped: &[Value], kept: &[Value]) {
     }
 }
 
-/// After `conversation.delete`: a launch still parked for one of its runs
+/// After a conversation was deleted: a launch still parked for one of its runs
 /// (none should be: a cancel releases it), then every snapshot the
 /// conversation's references name, and the one a daemon from before branch
 /// snapshots kept for it under each runtime it used. Best effort.
-fn forget_conversation_snapshots(services: &Services, detail: &SessionDetail) {
+pub(super) fn forget_conversation_snapshots(services: &Services, detail: &SessionDetail) {
     let Ok(manager) = services.runtime() else {
         return;
     };

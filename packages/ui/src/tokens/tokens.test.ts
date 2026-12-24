@@ -2,11 +2,15 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { block, blocks, read, sourceFiles, stripComments, type Block } from "./stylesheets";
+import { block, blocks, declarationsOf, read, sourceFiles, stripComments, type Block } from "./stylesheets";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const TOKENS_CSS = join(SRC, "tokens", "tokens.css");
 const STYLES_CSS = join(SRC, "styles.css");
+const SHADCN_CSS = join(SRC, "styles", "shadcn.css");
+/** Surfaces that keep the built-in colors under any theme (`builtInColors` in ../themes). */
+const PINNED = '[data-aidex-colors="built-in"]';
+const LIGHT = 'html[data-theme="light"]';
 
 /** Files whose `"--aidex-*"` string literals are written at runtime on `<html>`. */
 const RUNTIME_SETTERS = [join(SRC, "themes", "appearance.ts"), join(SRC, "themes", "accents.ts")];
@@ -21,7 +25,7 @@ const INLINE_COMPONENT_VARIABLES = [/^--aidex-popover-(available|anchor)-[a-z]+$
 const IDENTITY = /^--aidex-(color|chart|font|brand)-/;
 
 /**
- * The agreed identity values, in order: tokens.css `:root`, then the `html[data-theme="light"]` block.
+ * The agreed identity values, in order: the `:root` blocks of tokens.css, then the `html[data-theme="light"]` block.
  * A change here changes how every screen looks, so make it on purpose and look at the screens.
  */
 const FROZEN_ROOT = [
@@ -60,15 +64,15 @@ const FROZEN_ROOT = [
   "--aidex-color-diff-deletion-bg: color-mix(in srgb, var(--aidex-color-diff-deletion) 12%, var(--aidex-color-diff-bg))",
   "--aidex-color-diff-addition-emphasis: color-mix(in srgb, var(--aidex-color-diff-addition) 30%, transparent)",
   "--aidex-color-diff-deletion-emphasis: color-mix(in srgb, var(--aidex-color-diff-deletion) 30%, transparent)",
-  '--aidex-font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif',
-  '--aidex-font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
-  '--aidex-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, monospace',
   "--aidex-chart-1: #1a8cff",
   "--aidex-chart-2: #d95926",
   "--aidex-chart-3: #199e70",
   "--aidex-chart-4: #c98500",
   "--aidex-chart-5: #d55181",
   "--aidex-chart-6: #008300",
+  '--aidex-font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif',
+  '--aidex-font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
+  '--aidex-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, monospace',
 ];
 
 const FROZEN_LIGHT = [
@@ -155,12 +159,12 @@ describe("tokens", () => {
   });
 
   test("color, chart, font and brand declarations match the agreed values", () => {
-    const root = block(read(TOKENS_CSS), ":root").declarations.filter(([name]) => IDENTITY.test(name));
+    const root = declarationsOf(read(TOKENS_CSS), ":root").filter(([name]) => IDENTITY.test(name));
     assert.deepEqual(
       root.map(([name, value]) => `${name}: ${value}`),
       FROZEN_ROOT,
     );
-    const light = block(read(STYLES_CSS), 'html[data-theme="light"]').declarations.filter(([name]) => IDENTITY.test(name));
+    const light = declarationsOf(read(STYLES_CSS), LIGHT).filter(([name]) => IDENTITY.test(name));
     assert.deepEqual(
       light.map(([name, value]) => `${name}: ${value}`),
       FROZEN_LIGHT,
@@ -170,15 +174,35 @@ describe("tokens", () => {
   test("identity tokens are declared only in :root and the light theme", () => {
     const stray: string[] = [];
     for (const [path, allowed] of [
-      [TOKENS_CSS, ":root"],
-      [STYLES_CSS, 'html[data-theme="light"]'],
+      [TOKENS_CSS, [":root", `:root, ${PINNED}`]],
+      [STYLES_CSS, [`${LIGHT}, ${LIGHT} ${PINNED}`]],
     ] as const) {
       for (const b of blocks(read(path))) {
-        if (b.selector === allowed) continue;
+        if ((allowed as readonly string[]).includes(b.selector)) continue;
         for (const [name] of b.declarations) if (IDENTITY.test(name)) stray.push(`${b.selector}: ${name}`);
       }
     }
     assert.deepEqual(stray, []);
+  });
+
+  test("a surface with the built-in colors declares every variable that holds a color", () => {
+    const missing: string[] = [];
+    for (const [path, everywhere, pinned] of [
+      [TOKENS_CSS, ":root", PINNED],
+      [STYLES_CSS, LIGHT, `${LIGHT} ${PINNED}`],
+      [SHADCN_CSS, ":root", PINNED],
+    ] as const) {
+      // Any variable, not only `--aidex-*`: a value made from a color is inherited as that color.
+      const variables = (selector: string) =>
+        blocks(read(path))
+          .filter((b) => b.selector.split(", ").includes(selector))
+          .flatMap((b) => [...b.body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)]);
+      const kept = new Set(variables(pinned).map(([, name]) => name));
+      for (const [, name, value] of variables(everywhere)) {
+        if (/#[\da-f]{3,8}\b|--aidex-(?:color|chart|brand)-|color-mix|oklch/i.test(value) && !kept.has(name)) missing.push(`${relative(SRC, path)}: ${name}`);
+      }
+    }
+    assert.deepEqual(missing, []);
   });
 
   test("density blocks remap only spacing, controls, rows and the page rhythm", () => {
@@ -192,8 +216,8 @@ describe("tokens", () => {
         `${b.selector} must override exactly the density tokens`,
       );
     }
-    const value = (b: Block, name: string) => b.declarations.find(([n]) => n === name)?.[1];
-    const root = block(read(TOKENS_CSS), ":root");
+    const value = (b: Pick<Block, "declarations">, name: string) => b.declarations.find(([n]) => n === name)?.[1];
+    const root = { declarations: declarationsOf(read(TOKENS_CSS), ":root") };
     assert.equal(value(root, "--aidex-control-md"), "32px");
     assert.equal(value(compact, "--aidex-control-md"), "28px");
     assert.equal(value(spacious, "--aidex-control-md"), "36px");
@@ -205,12 +229,12 @@ describe("tokens", () => {
     const body = block(read(STYLES_CSS), "body").body;
     assert.match(body, /line-height:\s*var\(--aidex-leading-body\);/);
     assert.match(body, /font-size:\s*var\(--aidex-text-md\);/);
-    const leading = block(read(TOKENS_CSS), ":root").declarations.find(([name]) => name === "--aidex-leading-body");
+    const leading = declarationsOf(read(TOKENS_CSS), ":root").find(([name]) => name === "--aidex-leading-body");
     assert.ok(leading && /^\d+(\.\d+)?$/.test(leading[1]), "--aidex-leading-body must be a plain number");
   });
 
   test("runtime appearance variables have :root defaults", () => {
-    const root = new Set(block(read(TOKENS_CSS), ":root").declarations.map(([name]) => name));
+    const root = new Set(declarationsOf(read(TOKENS_CSS), ":root").map(([name]) => name));
     for (const match of read(RUNTIME_SETTERS[0]).matchAll(/["'`](--aidex-[a-z0-9-]+)["'`]/g)) {
       assert.ok(root.has(match[1]), `${match[1]} needs a default in tokens.css`);
     }

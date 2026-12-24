@@ -16,6 +16,7 @@ import {
 import { Kbd } from "#components/ui/kbd";
 import { Tooltip as BaseTooltip, TooltipContent, TooltipTrigger } from "#components/ui/tooltip";
 import { focusFollowsNavigationKey, trackNavigationKeys } from "./focusIntent";
+import { PopupColors } from "./popupColors";
 
 export type TooltipSide = "top" | "bottom" | "left" | "right" | "inline-start" | "inline-end";
 
@@ -85,6 +86,7 @@ export function Tooltip({
   const descriptionId = useId();
   const delays = useContext(Delays);
   // The popup is in the page only while it shows, so a long list of rows does not carry one each.
+  const colors = useContext(PopupColors);
   const [mounted, setMounted] = useState(false);
   useEffect(trackNavigationKeys, []);
 
@@ -115,6 +117,7 @@ export function Tooltip({
         />
         {mounted ? (
           <TooltipContent
+            {...colors}
             side={side}
             sideOffset={sideOffset}
             align={align}

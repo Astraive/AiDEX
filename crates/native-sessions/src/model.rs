@@ -514,4 +514,7 @@ pub struct SessionSummary {
     pub settled_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<bool>,
+    /// The space the conversation is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
 }

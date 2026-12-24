@@ -25,4 +25,5 @@ pub use extensions::{
     ExtensionError, Extensions, McpOutput, McpTool, McpToolset, NetworkState, NoExtensions,
     SkillEntry, SkillText, SkillTrust, WebHit, WebPage, WebStatus,
 };
+pub use inspect::InspectError;
 pub use launcher::ScratchSweep;

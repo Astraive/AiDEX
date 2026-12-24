@@ -7,7 +7,7 @@ import type {
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, pageOf, refuse, type Handlers } from "../handlers";
 import { conversation } from "./nativeView";
-import { passes, summaryOf } from "./conversationMeta";
+import { metaOf, passes, summaryOf } from "./conversationMeta";
 import { sandbox } from "./drive";
 import { requireIdle } from "./runs";
 import { requireVault, whileUnlocked, type DesktopState } from "./state";
@@ -33,6 +33,8 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
     const source = byId(source_id);
     const copy = create({ ...configuration, title: title ?? configuration.title }, source.messages);
     copy.forked_from = { session_id: source.id, message_count: source.messages.length };
+    const { space_id } = metaOf(source);
+    if (space_id) metaOf(copy).space_id = space_id;
     return copy;
   };
 

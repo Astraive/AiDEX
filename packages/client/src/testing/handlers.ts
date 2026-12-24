@@ -19,6 +19,7 @@ const daemonErrors = {
   method_not_found: [-32601, "not_found"],
   invalid_params: [-32602, "invalid_argument"],
   internal: [-32603, "internal"],
+  invalid_argument: [-32001, "invalid_argument"],
   not_found: [-32002, "not_found"],
   conflict: [-32004, "conflict"],
   unavailable: [-32006, "unavailable"],

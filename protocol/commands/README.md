@@ -150,9 +150,11 @@ tables all fail. The test reads the first cell of the rows below a
 | [web.md](web.md) | `web.*` | Web search and fetch |
 | [runtime.md](runtime.md) | `runtime.*` | External agent runtimes and their accounts |
 | [conversation.md](conversation.md) | `conversation.*`, `message.*`, `agent.*`, `run.*`, `approval.*`, `history.*`, `checkpoint.*`, `execution.*` | Conversations and the runs in them |
+| [spaces.md](spaces.md) | `space.*` | Groups of conversations with shared instructions and defaults |
 | [attachments.md](attachments.md) | `attachment.*` | Files sent with a message |
 | [artifacts.md](artifacts.md) | `artifact.*` | Files produced by runs |
 | [workspace.md](workspace.md) | `workspace.*` | Project folders, their files and git state |
+| [scm.md](scm.md) | `scm.*` | Source control: changes, commits, branches and remotes |
 | [context.md](context.md) | `context.*`, `memory.*`, `rules.*`, `native.memory.*` | Workspace index, context packs and memory |
 | [session.md](session.md) | `session.*` | Portable agent session records |
 | [tools.md](tools.md) | `tool.*`, `broker.approval.*`, `policy.*`, `emergency.*` | The execution broker, policy and emergency stop |

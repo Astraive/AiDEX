@@ -179,6 +179,7 @@ fn fixture() -> Fixture {
     crate::methods::native::register(&mut router, &services).unwrap();
     crate::methods::emergency::register(&mut router, &services).unwrap();
     crate::methods::models::register(&mut router, &services).unwrap();
+    crate::methods::spaces::register(&mut router, &services).unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let workspace_id = services
         .workspaces()
@@ -1908,6 +1909,19 @@ fn an_ended_runtime_thread_and_a_deleted_conversation_take_their_snapshots_with_
     // Only the other conversation's snapshot is left.
     assert_eq!(branch_snapshots(&f, "codex-snap"), [kept]);
     assert!(!legacy.exists());
+
+    // A conversation deleted with its space takes its snapshot too.
+    let space = f.ok("space.create", json!({"name": "Space"}))["id"].clone();
+    f.ok(
+        "space.add_conversation",
+        json!({"space_id": space, "session_id": second}),
+    );
+    let fingerprint = f.ok("space.get", json!({"id": space}))["delete_fingerprint"].clone();
+    f.ok(
+        "space.delete",
+        json!({"id": space, "conversations": "delete", "fingerprint": fingerprint}),
+    );
+    assert_eq!(branch_snapshots(&f, "codex-snap"), [] as [String; 0]);
 }
 
 #[test]

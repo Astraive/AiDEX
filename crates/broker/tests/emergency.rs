@@ -11,14 +11,20 @@ use std::{
 };
 
 use aidex_broker::{
-    ApprovalRefusal, BrokerError, BrokerOutcome, Principal,
+    ApprovalRefusal, Broker, BrokerConfig, BrokerError, BrokerOutcome, Principal,
     approvals::{ApprovalResolution, ApprovalStatus},
 };
 use aidex_events::NullEventSink;
-use aidex_tools::{ExecutionPermit, PermitIssuer, ToolContext, ToolError, ToolId, ToolRegistry};
+use aidex_policy::Action;
+use aidex_tools::{
+    ExecutionPermit, PermitIssuer, PlanParts, RiskProfile, Tool, ToolContext, ToolDescriptor,
+    ToolError, ToolId, ToolOutput, ToolPlan, ToolRegistry,
+};
 use aidex_workspace::ConfinedRoot;
-use common::{ALLOW_WAITING, Fixture, Options, SESSION, WORKSPACE, id, long_running, pending};
-use serde_json::json;
+use common::{
+    ALLOW_WAITING, Fixture, Options, SESSION, WORKSPACE, agent_call, id, long_running, pending,
+};
+use serde_json::{Value, json};
 
 const ASK_DELETES: &str = r#"
 schema_version = 1
@@ -193,4 +199,62 @@ fn the_launcher_refuses_plans_the_broker_did_not_permit() {
     let error = registry.execute(&ctx, &plan, permit).unwrap_err();
     assert!(matches!(error, ToolError::Launch(_)), "{error:?}");
     assert!(fixture.broker.sandbox().registry().is_empty());
+}
+
+/// A tool with a mistake in it.
+struct Crashing(ToolDescriptor);
+
+impl Tool for Crashing {
+    fn descriptor(&self) -> &ToolDescriptor {
+        &self.0
+    }
+
+    fn plan(&self, ctx: &ToolContext, input: Value) -> Result<ToolPlan, ToolError> {
+        ToolPlan::new(ctx, &self.0, PlanParts::new(input, "crash"))
+    }
+
+    fn execute(
+        &self,
+        _ctx: &ToolContext,
+        _plan: &ToolPlan,
+        _permit: &ExecutionPermit,
+    ) -> Result<ToolOutput, ToolError> {
+        panic!("a mistake in the tool")
+    }
+}
+
+#[test]
+fn a_tool_that_crashes_ends_its_call() {
+    let fixture = Fixture::new(Options::default());
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(Box::new(Crashing(ToolDescriptor {
+            id: ToolId::new("test.crash").unwrap(),
+            version: 1,
+            description: "test".into(),
+            input_schema: json!({"type": "object"}),
+            output_schema: json!({"type": "object"}),
+            risk: RiskProfile::read_only(Action::GitRead),
+            capabilities: vec!["test".into()],
+        })))
+        .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let broker = Broker::builder(
+        BrokerConfig::in_dir(state.path()),
+        fixture.workspaces.clone(),
+        fixture.events.clone(),
+    )
+    .registry(registry)
+    .open()
+    .unwrap();
+    let outcome = broker.submit(agent_call("test.crash", json!({}))).unwrap();
+    assert!(
+        matches!(&outcome, BrokerOutcome::Failed { failure, .. } if failure.reason == "crashed"),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.names().last(), Some(&"tool.failed"));
+    let report = broker
+        .emergency_stop("nothing runs any more", &Principal::LocalUser)
+        .unwrap();
+    assert_eq!(report.cancelled_calls, 0);
 }

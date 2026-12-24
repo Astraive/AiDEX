@@ -7,7 +7,7 @@ It depends on `aidex-core`, `aidex-drive`, `aidex-events`, `aidex-policy`, `aide
 ## Flow
 
 ```text
-ToolInvocation {session, workspace, agent?, tool, input, origin, call_id?}
+ToolInvocation {session, workspace, agent?, tool, input, origin, call_id?, cancel?}
   │  emergency stop in effect? ──────────────────────────────► Err(Stopped) + tool.denied
   ▼
 ToolRegistry::plan  (closed schema, ConfinedRoot paths, facts, diff preview; no side effects)
@@ -16,7 +16,7 @@ ToolRegistry::plan  (closed schema, ConfinedRoot paths, facts, diff preview; no 
 intents = plan.intents() + broker facts
   │  protected paths (vault, identity, sessions, config, memory, index, runtime) → `protected`
   │  writes beneath policies/ → `policy.change`; remote origin → `remote.action`
-  │  git.push: .git/config remote → classified destination; stored HTTPS credential → `secret.use`
+  │  pushes and fetches: .git/config remote → classified destination; stored HTTPS credential → `secret.use`
   ▼
 aidex_policy::evaluate (profile, privacy, host trust, network mode, policy documents, project rules)
   │  agent-side origin + policy.change/broker.disable/vault.modify/credential.export/secret.dump → Deny
@@ -68,7 +68,7 @@ ModelEgress::new(Arc<Broker>)?.with_offline_switch(offline) // impl aidex_provid
 
 | Type | Purpose |
 | --- | --- |
-| `ToolInvocation` | `session_id`, `workspace_id`, `agent_id?`, `tool_id`, `input` (untrusted), `origin`, `call_id?` (harness tool-call id; generated when absent). `Debug` never prints the input. |
+| `ToolInvocation` | `session_id`, `workspace_id`, `agent_id?`, `tool_id`, `input` (untrusted), `origin`, `call_id?` (harness tool-call id; generated when absent), `cancel?` (a `CancelToken` that ends the call at any time, also while it is planned or waits for an approval). `Debug` never prints the input. |
 | `Origin` | `Agent`, `User`, `Remote { device_id }`, `Skill { skill_id }`, `Adapter { adapter_id }`. Only `User` may change policy. |
 | `BrokerOutcome` | `Completed { call_id, output: ToolOutput, permit: PermitInfo { issuer, sandbox } }`, `PendingApproval { call_id, approval_id, card }`, `Denied { call_id, reason, rule }`, `Failed { call_id, failure: ToolFailure { reason, code, message } }`. Serializes with `outcome` = `completed`/`pending_approval`/`denied`/`failed`. |
 | `ApprovalCard` | `approval_id`, `requester { origin, agent_id }`, `tool_id`, `action`, `summary`, `effect` (e.g. "Writes 3 files in workspace demo: +12 −4", "Uploads local commits on branch main to remote origin (https://github.com/acme/app.git)"), `workspace_id`, `workspace_name`, `session_id`, `risk`, `scope_options` (`once`, and `session` when policy allows), `created_at`, `expires_at`, `rule`, `reason`, `sandbox`, `targets`, `command` (redacted), `secrets` (name + consumer only), `diff_preview` (redacted, 32 KiB per file), `session_grant` (what approve-for-session covers), `warnings`. |

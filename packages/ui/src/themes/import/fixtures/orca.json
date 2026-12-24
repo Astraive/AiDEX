@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "base": "dark",
+  "tokens": {
+    "--background": "#14181c",
+    "--foreground": "oklch(0.93 0.01 230)",
+    "--card": "#191e23",
+    "--card-foreground": "#e6ebef",
+    "--popover": "rgb(30, 36, 42)",
+    "--primary": "hsl(172 60% 55%)",
+    "--primary-foreground": "#06201c",
+    "--secondary": "#2a323a",
+    "--muted-foreground": "#a7b3be",
+    "--accent": "#232a31",
+    "--border": "#ffffff1f",
+    "--input": "#46525d",
+    "--ring": "#5fd6c6",
+    "--text-link": "#7cc7ff",
+    "--diff-added": "#7fd69a",
+    "--diff-removed": "#ff9d9d",
+    "--git-decoration-modified": "#e6c46a",
+    "--chart-1": "#5fd6c6",
+    "--chat-user-message": "#ffffff14"
+  },
+  "tokenColors": [
+    { "name": "Comments", "scope": "comment, punctuation.definition.comment", "settings": { "foreground": "#9aa7b3", "fontStyle": "italic" } },
+    { "scope": ["keyword", "storage"], "settings": { "foreground": "#c9b1ff" } },
+    { "scope": "string", "settings": { "foreground": "#a6dba0" } }
+  ],
+  "background": { "path": "images/dusk.webp", "opacity": 0.35 }
+}

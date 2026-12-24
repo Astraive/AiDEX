@@ -17,7 +17,7 @@ mod mcp;
 mod models;
 mod remote;
 mod runtime;
-mod scm;
+pub(crate) mod scm;
 mod spaces;
 mod terminal;
 mod usage;
@@ -458,6 +458,10 @@ fn open_broker(
     let sink: Arc<dyn EventSink> = Arc::new(events.clone());
     let broker = Broker::builder(config, Arc::clone(workspaces) as _, sink)
         .vault(Arc::clone(vault))
+        .registry(
+            scm::broker_tools()
+                .map_err(|error| ServicesError::new("broker", error.code(), error.to_string()))?,
+        )
         .open()
         .map_err(broker_error)?;
     Ok(Arc::new(broker))

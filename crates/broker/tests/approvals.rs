@@ -14,7 +14,7 @@ use aidex_broker::{
     approvals::{ApprovalFilter, ApprovalResolution, ApprovalState, ApprovalStatus},
 };
 use aidex_policy::{ApprovalScope, Profile};
-use aidex_tools::PermitIssuer;
+use aidex_tools::{CancelToken, PermitIssuer};
 use common::{Fixture, Options, agent_call, assert_completed, id, pending};
 use serde_json::json;
 
@@ -423,4 +423,34 @@ fn pending_approvals_do_not_survive_a_restart() {
         ApprovalRefusal::InvocationLost
     );
     assert!(!restarted.path("b.txt").exists());
+}
+
+/// The caller's own token ends a call before it runs as well as while it does.
+#[test]
+fn a_call_cancelled_while_it_waits_never_runs() {
+    let fixture = ask_writes();
+    let cancelled = |outcome: &BrokerOutcome| match outcome {
+        BrokerOutcome::Failed { failure, .. } => failure.reason == "cancelled",
+        _ => false,
+    };
+    let call = |path: &str, cancel: &CancelToken| {
+        agent_call("fs.write", json!({"path": path, "content": "x"})).with_cancel(cancel.clone())
+    };
+    let cancel = CancelToken::new();
+    let waiting = fixture.broker.submit(call("a.txt", &cancel)).unwrap();
+    let approval = pending(&waiting);
+    fixture
+        .broker
+        .resolve_approval(
+            &approval,
+            ApprovalResolution::ApproveOnce,
+            &Principal::LocalUser,
+        )
+        .unwrap();
+    cancel.cancel();
+    let outcome = fixture.broker.continue_after_approval(&approval).unwrap();
+    assert!(cancelled(&outcome), "{outcome:?}");
+    let outcome = fixture.broker.submit(call("b.txt", &cancel)).unwrap();
+    assert!(cancelled(&outcome), "{outcome:?}");
+    assert!(!fixture.path("a.txt").exists() && !fixture.path("b.txt").exists());
 }

@@ -1574,10 +1574,15 @@ fn every_native_tool_publishes_the_stored_call_id() {
     let f = fixture(turns, Mode::Agent, true, fake);
     let remote = tempfile::tempdir().unwrap();
     repository(f._ws.path(), remote.path());
+    let contained = aidex_tools::sandbox_can_contain(&aidex_sandbox::Sandbox::locate());
     f.engine
         .store()
         .update(&f.session, |s| {
             s.configuration.max_steps = 64;
+            if !contained {
+                // The only mode that runs a command on a host that cannot confine it.
+                s.configuration.permission_mode = PermissionMode::FullAccess;
+            }
             Ok(())
         })
         .unwrap();
@@ -1674,6 +1679,7 @@ fn every_native_tool_publishes_the_stored_call_id() {
         stored.iter().map(|(id, _)| id.clone()).collect(),
         "{stored:?}"
     );
+    assert!(decided > 0);
     assert_eq!(approvals.len(), decided * 2);
     assert!(approvals.iter().all(|id| named.contains(id)));
     // And the whole output of every call can be read by that id.

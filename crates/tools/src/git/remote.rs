@@ -144,8 +144,53 @@ impl PushDestination {
     }
 }
 
+/// Which of a remote's URLs a call uses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Direction {
+    Fetch,
+    Push,
+}
+
 /// The push destination of `remote` as the workspace repository configures it now.
 pub(crate) fn push_destination(root: &ConfinedRoot, remote: &str) -> PushDestination {
+    destination(root, remote, Direction::Push)
+}
+
+/// The remotes `.git/config` names, in its order.
+pub(crate) fn remote_names(root: &ConfinedRoot) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for variable in own_config(root).variables {
+        if let ("remote", Some(name)) = (variable.section.as_str(), variable.subsection)
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The hooks directory `.git/config` sets.
+pub(crate) fn hooks_path(root: &ConfinedRoot) -> Option<String> {
+    own_config(root)
+        .variables
+        .into_iter()
+        .rfind(|variable| variable.section == "core" && variable.key == "hookspath")
+        .map(|variable| variable.value)
+}
+
+fn own_config(root: &ConfinedRoot) -> Config {
+    read_config(root).map_or_else(Config::default, |bytes| {
+        parse_config(&String::from_utf8_lossy(&bytes))
+    })
+}
+
+/// Where a push to or a fetch from `remote` goes, as the workspace repository configures
+/// it now.
+pub(crate) fn destination(
+    root: &ConfinedRoot,
+    remote: &str,
+    direction: Direction,
+) -> PushDestination {
     let bytes = read_config(root);
     let config = bytes
         .as_deref()
@@ -160,7 +205,7 @@ pub(crate) fn push_destination(root: &ConfinedRoot, remote: &str) -> PushDestina
         });
     let resolved = config
         .filter(|_| !redirected)
-        .and_then(|config| resolve(&config, remote));
+        .and_then(|config| resolve(&config, remote, direction));
     let exact = resolved.as_ref().is_some_and(|remote| remote.exact);
     PushDestination {
         remote: remote.to_owned(),
@@ -419,11 +464,14 @@ pub(crate) fn reroutes(key: &str) -> bool {
 
 /// See [`GitRemote::from_config`].
 fn from_config(text: &str, remote: &str) -> Option<GitRemote> {
-    resolve(&parse_config(text), remote)
+    resolve(&parse_config(text), remote, Direction::Push)
 }
 
-fn resolve(config: &Config, remote: &str) -> Option<GitRemote> {
-    let mut chosen = config.values(remote, "pushurl");
+fn resolve(config: &Config, remote: &str, direction: Direction) -> Option<GitRemote> {
+    let mut chosen = match direction {
+        Direction::Push => config.values(remote, "pushurl"),
+        Direction::Fetch => Vec::new(),
+    };
     if chosen.is_empty() {
         chosen = config.values(remote, "url");
     }

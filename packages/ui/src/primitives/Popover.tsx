@@ -1,9 +1,10 @@
 "use client";
 
 import { cn } from "cn";
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useContext, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Popover as BasePopover, PopoverContent } from "#components/ui/popover";
 import { inNotifications, LAYER_ATTRIBUTE } from "./openLayers";
+import { PopupColors } from "./popupColors";
 import { useReturnFocus } from "./returnFocus";
 import { tabbableAfter, tabbablesIn } from "./tabbable";
 
@@ -111,6 +112,7 @@ export function Popover({
   children,
 }: PopoverProps) {
   // The anchor may come later in the page than the popover, so its ref is read once both are there.
+  const colors = useContext(PopupColors);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const anchorHidden = useAnchorHidden(open && mounted, anchorRef);
@@ -156,6 +158,7 @@ export function Popover({
       }}
     >
       <PopoverContent
+        {...colors}
         // The part is a dialog named after its trigger; here the caller says what it is and names it.
         render={({ "aria-labelledby": _trigger, ...part }) => (
           <div {...part} role={role} aria-label={label} aria-labelledby={labelledBy} />
