@@ -56,11 +56,11 @@ External runtimes report live details to the daemon as `RuntimeEvent`s
 `agent.notice` so far, and no other adapter reports any.
 
 `run.interrupted` is sent when a run stops while the daemon runs: its runtime
-cannot go on with the saved conversation, or the runtime's process ended while the
-run waited for an approval. When nothing of a turn happened, what was saved for it
-is taken back before the event is sent. Runs that were active when the vault
-locked or the daemon ended are `interrupted` from the next unlock on, without an
-event: read the conversation again after an unlock.
+cannot go on with the saved conversation, the runtime's process ended while the run
+waited for an approval, or the vault locked, in which case the next unlock sends
+it. When nothing of a turn happened, what was saved for it is taken back before the
+event is sent. Runs that were active when the daemon ended are `interrupted` once
+it starts again, without an event: read conversations again after a new handshake.
 
 ## Filters
 
