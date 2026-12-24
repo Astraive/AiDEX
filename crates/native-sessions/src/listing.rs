@@ -76,11 +76,13 @@ struct Row {
     rowid: i64,
     listing: Option<Vec<u8>>,
     meta: Option<Vec<u8>>,
+    space_id: Option<String>,
 }
 
-const ROWS: &str = "SELECT s.id,s.status,s.rowid,l.payload,m.payload FROM sessions s
+const ROWS: &str = "SELECT s.id,s.status,s.rowid,l.payload,m.payload,p.space_id FROM sessions s
     LEFT JOIN session_listing l ON l.session_id=s.id
-    LEFT JOIN session_meta m ON m.session_id=s.id";
+    LEFT JOIN session_meta m ON m.session_id=s.id
+    LEFT JOIN space_members p ON p.session_id=s.id";
 
 fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -89,6 +91,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         rowid: row.get(2)?,
         listing: row.get(3)?,
         meta: row.get(4)?,
+        space_id: row.get(5)?,
     })
 }
 
@@ -152,6 +155,7 @@ impl SessionStore {
                     snoozed_until: None,
                     settled_at: None,
                     unread: None,
+                    space_id: None,
                 }),
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
@@ -240,6 +244,7 @@ impl SessionStore {
             snoozed_until: meta.snoozed_until,
             settled_at: meta.settled_at,
             unread: Some(meta.unread.unwrap_or(false)),
+            space_id: row.space_id,
         })
     }
 

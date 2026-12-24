@@ -27,6 +27,7 @@ pub(crate) enum Domain {
     Attachment,
     SessionMeta,
     SessionListing,
+    Space,
 }
 
 impl Domain {
@@ -36,6 +37,7 @@ impl Domain {
             Self::Attachment => "attachment",
             Self::SessionMeta => "session-meta",
             Self::SessionListing => "session-listing",
+            Self::Space => "space",
         }
     }
 
