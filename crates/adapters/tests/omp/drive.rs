@@ -23,16 +23,21 @@ pub fn files(folder: &Path) -> Vec<PathBuf> {
     }
     found
 }
-/// The files below `folder` that hold `text`. The lock of a conversation has
-/// none, and Windows lets nobody read it while it is held.
+/// The files below `folder` that hold `text`, as it is or as JSON writes it: the
+/// separators of a Windows path are doubled there. The lock of a conversation
+/// has no text, and Windows lets nobody read it while it is held.
 pub fn holding(folder: &Path, text: &str) -> Vec<PathBuf> {
+    let json = serde_json::to_string(text).unwrap();
+    let forms = [text, json.trim_matches('"')];
     let mut found = files(folder);
     found.retain(|file| !file.ends_with("in-use.lock"));
     found.retain(|file| {
         let bytes = fs::read(file).unwrap();
-        bytes
-            .windows(text.len())
-            .any(|part| part == text.as_bytes())
+        forms.iter().any(|form| {
+            bytes
+                .windows(form.len())
+                .any(|part| part == form.as_bytes())
+        })
     });
     found
 }
