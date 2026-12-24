@@ -1035,7 +1035,8 @@ mod tests {
         if sandbox_can_contain(&f.broker.sandbox) {
             run(in_line).map(succeeded).unwrap();
         } else {
-            run(in_line).unwrap_err();
+            let refused = run(in_line).unwrap_err();
+            assert!(refused.contains("cannot be enforced"), "{refused}");
         }
         assert!(leftovers(&f).is_empty());
 
