@@ -32,9 +32,17 @@ pub struct StoredToolOutput {
     pub complete: bool,
 }
 
+/// Whether `record` holds the whole output of the result message `stored`.
+fn records(record: &ToolOutputRecord, stored: &ChatMessage) -> bool {
+    Some(&record.call_id) == stored.tool_call_id.as_ref()
+        && crate::tool_view::model_tool_result(&record.output).as_deref()
+            == Some(stored.content.as_str())
+}
+
 /// The record `run` made of the result at `index` of `history`, where its own
-/// messages start at `start`. Results with one id and one model view are
-/// matched to their records in the order they ran.
+/// messages start at `start`, for records that do not name their message.
+/// Results with one id and one model view are matched to their records in the
+/// order they ran.
 fn recorded_by(run: &Run, history: &[ChatMessage], start: usize, index: usize) -> Option<String> {
     let stored = history.get(index)?;
     let before = history
@@ -44,11 +52,7 @@ fn recorded_by(run: &Run, history: &[ChatMessage], start: usize, index: usize) -
         .count();
     run.tool_outputs
         .iter()
-        .filter(|record| {
-            Some(&record.call_id) == stored.tool_call_id.as_ref()
-                && crate::tool_view::model_tool_result(&record.output).as_deref()
-                    == Some(stored.content.as_str())
-        })
+        .filter(|record| record.message_index.is_none() && records(record, stored))
         .nth(before)
         .map(|record| record.output.clone())
 }
@@ -81,6 +85,7 @@ impl NativeEngine {
                 r.tool_outputs.push(ToolOutputRecord {
                     call_id: call.into(),
                     output,
+                    message_index: r.parent_run_id.is_none().then_some(s.messages.len()),
                 });
             }
             let message = ChatMessage::tool_result(call, result);
@@ -99,8 +104,9 @@ impl NativeEngine {
     /// reads.
     ///
     /// The history of a root run is the conversation up to the next root
-    /// run's message, so it starts with the runs before it; that of a child
-    /// run is its own transcript. Providers may repeat call ids, so
+    /// run's message, so it starts with the runs before it; results the run
+    /// got after that message (it was resumed later) belong to it too. The
+    /// history of a child run is its own transcript. Providers may repeat call ids, so
     /// `message_index` (the result message's index in that history) says
     /// which result is meant; without it, an id with several results is
     /// refused.
@@ -112,7 +118,7 @@ impl NativeEngine {
     ) -> Result<StoredToolOutput, String> {
         let run = self.store.run(run_id)?;
         let session = self.store.get(&run.session_id)?;
-        let history = if run.parent_run_id.is_none() {
+        let (history, end) = if run.parent_run_id.is_none() {
             let end = session
                 .runs
                 .iter()
@@ -121,16 +127,30 @@ impl NativeEngine {
                 .filter(|r| r.parent_run_id.is_none())
                 .find_map(|r| r.message_index)
                 .unwrap_or(session.messages.len());
-            &session.messages[..end.min(session.messages.len())]
+            (&session.messages[..], end)
         } else {
-            &run.transcript[..]
+            (&run.transcript[..], run.transcript.len())
         };
-        let answers =
-            |m: &ChatMessage| m.role == Role::Tool && m.tool_call_id.as_deref() == Some(call_id);
+        let answers = |index: usize, m: &ChatMessage| {
+            let own = || {
+                run.tool_outputs
+                    .iter()
+                    .any(|record| record.message_index == Some(index))
+            };
+            m.role == Role::Tool
+                && m.tool_call_id.as_deref() == Some(call_id)
+                && (index < end || own())
+        };
         let index = match message_index {
-            Some(index) => history.get(index).filter(|m| answers(m)).map(|_| index),
+            Some(index) => history
+                .get(index)
+                .filter(|m| answers(index, m))
+                .map(|_| index),
             None => {
-                let mut found = history.iter().enumerate().filter(|(_, m)| answers(m));
+                let mut found = history
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, m)| answers(*index, m));
                 let first = found.next().map(|(index, _)| index);
                 if found.next().is_some() {
                     return Err(
@@ -168,6 +188,23 @@ impl NativeEngine {
         session: &SessionDetail,
         index: usize,
     ) -> Result<Option<String>, String> {
+        // The run that got a result is not always the one whose message came
+        // last before it: an older run can be resumed after a newer one.
+        let named = session
+            .runs
+            .iter()
+            .filter(|r| r.parent_run_id.is_none())
+            .flat_map(|r| &r.tool_outputs)
+            .find(|record| {
+                record.message_index == Some(index)
+                    && session
+                        .messages
+                        .get(index)
+                        .is_some_and(|stored| records(record, stored))
+            });
+        if let Some(record) = named {
+            return Ok(Some(record.output.clone()));
+        }
         let owner = session
             .runs
             .iter()

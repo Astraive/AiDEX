@@ -1823,3 +1823,72 @@ fn stored_output_of_a_repeated_call_id_is_chosen_by_message_index() {
     assert!(!view.complete);
     assert_eq!(view.content, written[0].1);
 }
+
+/// Approve the calls of `run` until it ends or `stop` calls were approved.
+fn approve(f: &Fixture, run: &Run, stop: usize) -> Run {
+    for _ in 0..stop {
+        assert_eq!(wait(&f.engine, &run.id).status, RunStatus::WaitingApproval);
+        let approval = f
+            .engine
+            .approvals(Some(&run.id))
+            .unwrap()
+            .into_iter()
+            .find(|a| a.status == "pending")
+            .unwrap();
+        f.engine
+            .respond(&approval.id, &approval.fingerprint, true, &approval.id)
+            .unwrap();
+    }
+    wait(&f.engine, &run.id)
+}
+
+#[test]
+fn an_older_run_resumed_after_a_newer_one_keeps_its_whole_outputs() {
+    let turns = vec![
+        write_call("a.txt", "first\n"),
+        write_call("a.txt", "never\n"),
+        write_call("a.txt", "again\n"),
+        write_call("a.txt", "newer\n"),
+        FakeTurn::text("the newer run is done"),
+        // The same view as the newer run's first write, of a different diff.
+        write_call("a.txt", "again\n"),
+        FakeTurn::text("the older run is done"),
+    ];
+    let f = fixture(turns, Mode::Agent, true, Fake::default());
+    let older = f.engine.start(&f.session, "write", "one", None).unwrap();
+    assert_eq!(approve(&f, &older, 1).status, RunStatus::WaitingApproval);
+    // The daemon stopped while the run waited.
+    f.engine
+        .store()
+        .update(&f.session, |s| {
+            s.runs[0].status = RunStatus::Interrupted;
+            Ok(())
+        })
+        .unwrap();
+    let newer = f.engine.start(&f.session, "again", "two", None).unwrap();
+    assert_eq!(approve(&f, &newer, 2).status, RunStatus::Completed);
+    f.engine.resume(&older.id).unwrap();
+    assert_eq!(approve(&f, &older, 1).status, RunStatus::Completed);
+
+    let messages = f.engine.store().get(&f.session).unwrap().messages;
+    let written: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role == Role::Tool && m.content.contains("diff_stats"))
+        .map(|(index, _)| index)
+        .collect();
+    let [first, second, _, resumed] = written[..] else {
+        panic!("four writes ran: {messages:?}");
+    };
+    assert_eq!(messages[second].content, messages[resumed].content);
+    let read = |run: &Run, index| f.engine.tool_output(&run.id, "call_0", Some(index));
+    for run in [&older, &newer] {
+        assert!(read(run, first).unwrap().content.contains("+first"));
+        let output = read(run, resumed).unwrap();
+        assert!(output.complete);
+        assert!(output.content.contains("-newer"), "{}", output.content);
+    }
+    assert!(read(&newer, second).unwrap().content.contains("-first"));
+    // The newer run's own results stay out of the older run's history.
+    assert!(read(&older, second).unwrap_err().contains("not found"));
+}

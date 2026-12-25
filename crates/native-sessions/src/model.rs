@@ -160,6 +160,10 @@ fn is_zero(value: &u32) -> bool {
 pub struct ToolOutputRecord {
     pub call_id: String,
     pub output: String,
+    /// Where the conversation holds the result message this output belongs to. `None`
+    /// for a child run, and in records of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_index: Option<usize>,
 }
 /// Per-request options of a new run. Nothing here is persisted in the
 /// session configuration.
