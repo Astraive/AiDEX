@@ -4,7 +4,7 @@ Each folder owns one area of the desktop UI: its pages, what it adds to the shel
 
 Live today: `launch` (drive, AiDEX Core, vault create and unlock, host and sandbox detection), threads with the model picker, approvals, Resume, and per-conversation settings, Agents (AiDEX Native defaults and the configured runtimes), Models (providers, agent runtimes with their managed accounts, local models, model details), Plugins (skills, MCP servers, plugins, web search), projects (registry, files, Git, environment, sessions, memory), the list of all threads, the Changes tab (checkpoints), the Plan and tasks tab with live run and process output, Security (vault, sandbox, audit, approvals), and Settings (Updates, Diagnostics, Drive).
 
-- `system`: shared live-status pieces: `CoreStatusNotice` (no drive, AiDEX Core stopped with Start, incompatible, outside the app), `RecentEvents` (`events.latest` + `events.replay`), and labels for host, sandbox, drive, and event data.
+- `system`: shared live-status pieces: `CoreStatusNotice` (no drive, AiDEX Core stopped with Start, incompatible, outside the app), `LockedNotice` (the drive is locked, with the way to unlock it), `RecentEvents` (`events.latest` + `events.replay`), and labels for host, sandbox, drive, and event data.
 - `launch`: drive selection, drive and vault check, and host/runtime detection, shown before the workspace.
 - `home`: nothing of its own; the empty thread is the start screen.
 - `workspace`: workspace list, add or import, overview (files, git, environment, sessions), and context and memory.

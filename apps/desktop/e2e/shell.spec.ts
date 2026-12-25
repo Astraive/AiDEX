@@ -23,6 +23,11 @@ const elsewhere = (page: Page, method: string, params: Record<string, unknown>) 
       (window as HostWindow).__AIDEX_MOCK_HOST__!.invoke("rpc_call", { method: name, params: value }) as Promise<unknown>,
     [method, params] as const,
   );
+/** Has the running task of a thread ask the user something, as an external runtime does. */
+const askQuestion = (page: Page, runId: string) =>
+  page.evaluate((id) => (window as HostWindow).__AIDEX_MOCK_HOST__!.chat.question(id, "Which branch?"), runId);
+const lockFromOutside = (page: Page) =>
+  page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
 const calls = (page: Page) => page.evaluate(() => [...(window as HostWindow).__AIDEX_MOCK_HOST__!.calls]);
 
 const AGENT = "Fix token refresh race in the auth middleware";
@@ -58,7 +63,7 @@ const oldRoutes: { route: Route; title: string; tab?: string; entry?: string }[]
   { route: { page: "agent-config", id: "native" }, title: "AiDEX Native", entry: "Agents" },
   { route: { page: "models" }, title: "Providers", entry: "Providers" },
   { route: { page: "models", tab: "local" }, title: "Local models", entry: "Local models" },
-  { route: { page: "model", id: "anthropic/claude-sonnet" }, title: "Claude Sonnet", entry: "Local models" },
+  { route: { page: "model", id: "anthropic/claude-sonnet" }, title: "Claude Sonnet", entry: "Providers" },
   { route: { page: "security" }, title: "Security overview", entry: "Overview" },
   { route: { page: "security", tab: "vault" }, title: "Vault and secrets", entry: "Vault and secrets" },
   { route: { page: "security", tab: "sandbox" }, title: "Sandbox and policies", entry: "Sandbox and policies" },
@@ -106,7 +111,7 @@ test("the keyboard alone starts a thread, switches project, opens a panel tab an
 
   // Back into the sidebar, and on to the first thread of another project.
   const nav = mainNavigation(page);
-  const project = nav.getByRole("button", { name: "lattice-graph", exact: true });
+  const project = nav.getByRole("button", { name: /^lattice-graph/ });
   const tabTo = async (target: ReturnType<Page["locator"]>, key: "Tab" | "Shift+Tab") => {
     for (let step = 0; step < 80; step++) {
       if (await target.evaluate((element) => element === document.activeElement)) return;
@@ -221,6 +226,129 @@ for (const { item, toast, method } of [
     await expect(row).toHaveCount(0);
   });
 
+for (const { size, thread: title, card } of [
+  { size: { width: 1440, height: 900 }, thread: AGENT, card: false },
+  { size: { width: 1024, height: 700 }, thread: AGENT, card: false },
+  { size: { width: 1024, height: 700 }, thread: "Run the tests before I open", card: true },
+])
+  test(`the offer to undo covers no ${card ? "decision" : "Stop"} at ${size.width}x${size.height}`, async ({ page, open }) => {
+    await page.setViewportSize(size);
+    await open({ scenario: "live" });
+    await enterWorkspace(page);
+    await thread(page, title).click();
+    await settled(page);
+    const aside = "Summarize sprint notes";
+    await thread(page, aside).hover();
+    await page.getByRole("button", { name: `Options for ${aside}` }).click();
+    await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
+    const undo = page.getByRole("button", { name: "Undo" });
+    await expect(undo).toBeInViewport();
+    // Playwright presses what is shown at the middle of a button, and gives up when that is something else.
+    for (const name of card ? [/^Approve/, /^Deny/] : [/^Stop generation$/])
+      await page.getByRole("main").getByRole("button", { name }).last().click({ trial: true, timeout: 2000 });
+    await expect(undo).toBeVisible();
+  });
+
+test("a thread that works or waits is not put aside, and its menu says why", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  for (const { title, reason } of [
+    { title: AGENT, reason: "Possible once it has stopped working." },
+    { title: "Run the tests before I open", reason: "Possible once you have answered its request." },
+    { title: "Summarize sprint notes", reason: undefined },
+  ]) {
+    await thread(page, title).first().hover();
+    await page.getByRole("button", { name: new RegExp(`^Options for ${title}`) }).click();
+    for (const name of ["Mark as done", "Archive", "Delete"]) {
+      const item = page.getByRole("menuitem", { name, exact: true });
+      if (reason) {
+        await expect(item).toBeDisabled();
+        await expect(item).toHaveAccessibleDescription(reason);
+      } else await expect(item).toBeEnabled();
+    }
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  }
+});
+
+test("a thread put aside comes back once its run needs the user", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  const row = thread(page, AGENT);
+  const putAside = async (method: string, more: Record<string, unknown> = {}) => {
+    await expect(row).toBeVisible();
+    await elsewhere(page, method, { id: "session_AGENT", command_id: method, ...more });
+    await expect(row).toHaveCount(0);
+  };
+  await putAside("conversation.snooze", { until: Date.now() + 3_600_000 });
+  await askQuestion(page, "run_AGENT");
+  await expect(row).toHaveAccessibleName(/Working.* Unread$/);
+
+  await putAside("conversation.archive");
+  await page.evaluate(() =>
+    (window as HostWindow).__AIDEX_MOCK_HOST__!.chat.ask("run_AGENT", {
+      tool_name: "shell",
+      arguments: { command: "bun test" },
+      preview: null,
+    }),
+  );
+  await expect(row).toHaveAccessibleName(/Needs approval.* Unread$/);
+});
+
+test("a folded project says that a thread in it needs approval or has news", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  const nav = mainNavigation(page);
+  const project = nav.getByRole("button", { name: /^finapp-web/ });
+  await expect(project).toHaveAccessibleName("finapp-web");
+  await expect(thread(page, "Run the tests before I open")).toContainText("Needs approval");
+  await project.click();
+  await expect(project).toHaveAttribute("aria-expanded", "false");
+  await expect(project).toHaveAccessibleName("finapp-web Needs approval");
+
+  const space = (await elsewhere(page, "space.create", { name: "Client work" })) as { id: string };
+  await elsewhere(page, "space.add_conversation", { space_id: space.id, session_id: "session_CHAT" });
+  await elsewhere(page, "conversation.mark_read", { id: "session_CHAT", unread: true, command_id: "news" });
+  const folded = nav.getByRole("button", { name: /^Client work/ });
+  await folded.click();
+  await expect(folded).toHaveAccessibleName("Client work Unread");
+});
+
+test("the settings say how many requests wait for approval", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await openRoute(page, { page: "settings" });
+  const { total_approvals } = (await elsewhere(page, "approval.list", { status: "pending", limit: 1 })) as {
+    total_approvals: number;
+  };
+  expect(total_approvals).toBeGreaterThan(0);
+  const row = mainNavigation(page).getByRole("button", { name: /^Approvals/ });
+  await expect(row).toHaveAccessibleName(`Approvals ${total_approvals} waiting`);
+  await page.evaluate(() =>
+    (window as HostWindow).__AIDEX_MOCK_HOST__!.chat.ask("run_AGENT", {
+      tool_name: "shell",
+      arguments: { command: "bun test" },
+      preview: null,
+    }),
+  );
+  await expect(row).toHaveAccessibleName(`Approvals ${total_approvals + 1} waiting`);
+});
+
+test("the details of a model open from its provider and lead back there", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await openRoute(page, { page: "models", tab: "providers", id: "provider:anthropic" });
+  await settled(page);
+  await page.getByRole("button", { name: "Details of Claude Sonnet", exact: true }).click();
+  await expect(heading(page)).toHaveText("Claude Sonnet");
+  await expect(page.getByText("Context window")).toBeVisible();
+  const current = mainNavigation(page).locator("[aria-current=page]");
+  await expect(current).toHaveText("Providers");
+  await page.getByRole("main").getByRole("button", { name: "Providers" }).click();
+  await expect(heading(page)).toHaveText("Providers");
+  await expect(page.getByRole("button", { name: "Details of Claude Sonnet", exact: true })).toBeVisible();
+});
+
 test("a thread put aside is found and brought back in All threads", async ({ page, open }) => {
   await open({ scenario: "live" });
   await enterWorkspace(page);
@@ -285,12 +413,35 @@ test("what has no feature yet is absent, and spaces show once there is one", asy
   await expect(nav.getByRole("list", { name: "Client work" })).toContainText("Explain exFAT journaling trade-offs");
 });
 
-test("the drive is locked from the sidebar", async ({ page, open }) => {
+test("the drive is locked from the sidebar at once while nothing runs", async ({ page, open }) => {
+  await open({ scenario: "empty" });
+  await enterWorkspace(page);
+  await settled(page);
+  await mainNavigation(page).getByRole("button", { name: "Lock drive" }).click();
+  await expect(mainNavigation(page)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /continue/i })).toBeVisible();
+});
+
+test("locking the drive asks before it stops threads", async ({ page, open }) => {
   await open({ scenario: "live" });
   await enterWorkspace(page);
   await settled(page);
   await expect(mainNavigation(page).getByRole("button", { name: /AIDEX Connected/ })).toBeVisible();
-  await mainNavigation(page).getByRole("button", { name: "Lock drive" }).click();
+  const lock = mainNavigation(page).getByRole("button", { name: "Lock drive" });
+  const question = page.getByRole("alertdialog", { name: "Lock the drive?" });
+  await lock.click();
+  await expect(question).toHaveAccessibleDescription(/^\d+ threads are working or wait for approval\. Locking the drive stops them\./);
+  await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(question).toHaveCount(0);
+  await expect(lock).toBeFocused();
+  expect(await calls(page)).not.toContain("vault.lock");
+
+  await lock.click();
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.fail("vault.lock"));
+  await question.getByRole("button", { name: "Lock drive" }).click();
+  await expect(question.getByRole("alert")).toContainText("The drive could not be locked: ");
+  await question.getByRole("button", { name: "Lock drive" }).click();
   // The app starts over, so nothing it had read stays.
   await expect(mainNavigation(page)).toHaveCount(0);
   await expect(page.getByRole("button", { name: /continue/i })).toBeVisible();
@@ -302,6 +453,27 @@ test("a locked drive says so in the sidebar, and is unlocked from there", async 
   await settled(page);
   await expect(mainNavigation(page).getByText("Locked until the drive is unlocked")).toBeVisible();
   await mainNavigation(page).getByRole("button", { name: "Unlock drive" }).click();
+  await expect(mainNavigation(page)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /continue/i })).toBeVisible();
+});
+
+test("on a locked drive the page says so, and leads to the screen that unlocks it", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await thread(page, "Explain exFAT journaling trade-offs").click();
+  await settled(page);
+  const main = page.getByRole("main");
+  await lockFromOutside(page);
+  await expect(heading(page)).toHaveText("Locked thread");
+  await expect(main.getByText("The drive is locked. Unlock it to read this thread.")).toBeVisible();
+  await expect(main.getByRole("alert")).toHaveCount(0);
+
+  await page.keyboard.press("Control+K");
+  await expect(heading(page)).toHaveText("New thread");
+  await expect(main.getByText("The drive is locked. Unlock it to start a thread.")).toBeVisible();
+  await messageField(page).fill("Hello");
+  await expect(main.getByText("Unlock the drive to send a message.")).toBeVisible();
+  await main.getByRole("button", { name: "Go to unlock" }).click();
   await expect(mainNavigation(page)).toHaveCount(0);
   await expect(page.getByRole("button", { name: /continue/i })).toBeVisible();
 });
