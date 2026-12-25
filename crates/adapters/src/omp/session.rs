@@ -561,6 +561,11 @@ impl Turn {
     /// Whether `state` says that nothing runs or waits in OMP, and nobody has
     /// anything more for this turn. It then takes nothing more.
     fn over(&self, state: &Value) -> bool {
+        // OMP got this after it was asked how things are, and a message among
+        // it is about to start more work.
+        if !self.sent.is_empty() {
+            return false;
+        }
         let waits = !Waiting::of(&state["queuedMessages"]).all().is_empty();
         if state["isSettled"] == false || state["isStreaming"] == true || waits {
             return false;

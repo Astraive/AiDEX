@@ -1,7 +1,9 @@
 """An OMP that takes commands while it works. The user's message says what the
 agent does: `write PATH`, `twice PATH PATH` (two calls at once), `work` (a
 command that runs until `go.txt` exists), or anything else, which it answers.
-Asked to go on with an interrupted run, it does what the user wanted then."""
+Asked to go on with an interrupted run, it does what the user wanted then.
+In the scenario `live-late` a message that comes while OMP says that nothing
+runs is taken up a moment later."""
 import json, os, queue, re, subprocess, sys, threading, time
 
 EFFORTS={'fixture':['off','low','high'],'small':['off']}
@@ -11,12 +13,13 @@ class Aborted(Exception): pass
 def serve(peer):
     send, flag, workspace, save = peer['send'], peer['flag'], peer['workspace'], peer['save']
     stubborn=peer['scenario']=='live-stubborn'
+    late=peer['scenario']=='live-late'
     lines=queue.Queue()
     def reader():
         for line in sys.stdin: lines.put(line)
         os._exit(0)
     threading.Thread(target=reader,daemon=True).start()
-    now={'steering':[],'followUp':[],'effort':'low','model':'fixture','busy':False,'aborts':[]}
+    now={'steering':[],'followUp':[],'effort':'low','model':'fixture','busy':False,'aborts':[],'turns':0}
     decisions={}
     calls,messages=iter(range(1,10**6)),iter(range(1,10**6))
     def respond(r,**fields): send({'type':'response','id':r['id'],'command':r['type'],'success':True,**fields})
@@ -95,9 +98,12 @@ def serve(peer):
         save('assistant','did '+words[0])
     def turn(r):
         now['busy']=True
-        respond(r)
-        # A conversation that starts names who said what.
-        message=r['message'].split('user: ')[-1]; status='completed'
+        if r:
+            respond(r)
+            # A conversation that starts names who said what.
+            message=r['message'].split('user: ')[-1]
+        else: message=(now['steering'] or now['followUp']).pop(0); waiting()
+        status='completed'
         try:
             while message is not None:
                 save('user',message)
@@ -107,15 +113,22 @@ def serve(peer):
                 message=taken.pop(0) if taken else None
                 if message is not None: waiting()
         except Aborted: status='aborted'
+        now['turns']+=1
         left={name:[{'text':t} for t in now[name]] for name in('steering','followUp')}
         if status=='aborted':
             now['steering'],now['followUp']=[],[]
             if any(left.values()): waiting()
         now['busy']=False
-        send({'type':'prompt_result','id':r['id'],'agentInvoked':True,'status':status,'sessionSettled':True})
+        if r: send({'type':'prompt_result','id':r['id'],'agentInvoked':True,'status':status,'sessionSettled':True})
         send({'type':'session_settled'})
         for abort in now['aborts']: respond(abort,data=left)
         now['aborts']=[]
     while True:
-        r=handle(lines.get())
-        if r is not None: turn(r)
+        line=lines.get()
+        if late and now['turns']==1 and json.loads(line)['type']=='get_state':
+            message=lines.get()
+            handle(line)
+            time.sleep(.3)
+            line=message
+        r=handle(line)
+        if r is not None or now['steering'] or now['followUp']: turn(r)

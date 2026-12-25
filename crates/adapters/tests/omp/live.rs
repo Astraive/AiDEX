@@ -376,6 +376,24 @@ fn messages_reach_a_running_turn_in_their_order() {
         "no_running_turn"
     );
 }
+/// OMP can take a message after it was asked whether the turn is over, and say
+/// so after it answered that.
+#[test]
+fn a_message_given_as_the_turn_ends_still_belongs_to_it() {
+    let omp = peer("live-late");
+    let request = omp.request("hello");
+    let session = omp.session(&request);
+    let mut turn = Turn::start(&session, &request);
+    turn.until("the reply", |event| {
+        matches!(event, RuntimeEvent::TextDelta { .. })
+    });
+    session.steer("write late.txt").unwrap();
+    let (done, events) = turn.end();
+    assert_eq!(done.unwrap().message.unwrap().content, "did write");
+    assert_eq!(talk(&events), ["did hello", "[write late.txt]did write"]);
+    assert_eq!(omp.written("late.txt"), 1);
+    assert_eq!(omp.manager.resting_sessions(), 1);
+}
 #[test]
 fn an_interrupted_turn_ends_at_once_and_its_process_goes_on() {
     let omp = peer("live");

@@ -1050,6 +1050,65 @@ fn real_omp_takes_messages_up_in_their_order() {
     assert!(queues.contains(&(2, 2)), "{queues:?}");
     assert_eq!(omp.manager.resting_sessions(), 1);
 }
+/// The text of the user's last message, as the model sees it.
+fn asked_for(body: &Value) -> String {
+    let messages = body["messages"].as_array().unwrap().iter();
+    let last = messages
+        .filter(|m| m["role"] == "user")
+        .next_back()
+        .unwrap();
+    match &last["content"] {
+        Value::String(text) => text.clone(),
+        parts => {
+            let parts = parts.as_array().into_iter().flatten();
+            parts.filter_map(|part| part["text"].as_str()).collect()
+        }
+    }
+}
+/// A message given as the turn ends is taken up in it, or refused and never seen
+/// by the model.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_takes_up_a_late_message_or_never_gets_it() {
+    let server = serve_calls(|body, called| {
+        let message = asked_for(body);
+        let name = message.split("late ").nth(1)?.trim().to_owned();
+        (called == 0).then(|| ("write", json!({"path":name,"content":"x"})))
+    });
+    let omp = real(&server);
+    let mut taken = 0;
+    for delay in 0..16 {
+        let mut request = with_model(omp.request("begin"));
+        request.session_id = format!("session-{delay}");
+        request.run_id = format!("run-{delay}");
+        let session = omp.session(&request);
+        let mut turn = Turn::start(&session, &request);
+        turn.until("the reply", |event| {
+            matches!(event, RuntimeEvent::TextDelta { .. })
+        });
+        std::thread::sleep(Duration::from_millis(2 * delay));
+        let name = format!("{delay}.txt");
+        let steered = session.steer(&format!("late {name}"));
+        let (done, events) = turn.end();
+        done.unwrap();
+        if let Err(e) = &steered {
+            assert_eq!(e.code, "no_running_turn");
+            // Work nobody reads would show within this time.
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        println!("after {} ms: {steered:?}", 2 * delay);
+        let seen = server.requests.lock().unwrap().iter().any(|(_, body)| {
+            let body = body.to_string();
+            body.contains(&format!("late {name}"))
+        });
+        assert_eq!(seen, steered.is_ok(), "{delay}");
+        assert_eq!(omp.workspace.join(&name).exists(), seen, "{delay}");
+        let shown = talk(&events).iter().any(|text| text.contains(&name));
+        assert_eq!(shown, seen, "{delay}");
+        taken += usize::from(seen);
+    }
+    println!("{taken} of 16 taken up");
+}
 #[cfg(unix)]
 #[test]
 #[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
