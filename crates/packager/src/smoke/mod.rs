@@ -1,21 +1,26 @@
 //! `aidex-packager smoke`: install an archive into a fresh developer drive and prove
 //! that the launcher, CLI, and daemon run from it without leaving host residue.
 //!
-//! Steps: check the archive against `SHA256SUMS` (when present) → initialize
-//! `<work>/drive` (removable check skipped) → snapshot host directories → install
-//! (signature checked against the built-in keys plus `--trust-key`) →
-//! run the drive-root entry with `--launcher-verify`, `--version`, `doctor --json`,
-//! `update verify`, `daemon start`, `daemon status --json`, `daemon stop` → compare
-//! snapshots → check
-//! that the drive root holds only AiDEX-owned names.
+//! Steps: check the archive against `SHA256SUMS` (when present) → initialize a drive in
+//! `<work>`, in a folder with a space and a letter outside ASCII (removable check
+//! skipped) → snapshot host directories → install (signature checked against the
+//! built-in keys plus `--trust-key`) → run the drive-root entry with
+//! `--launcher-verify`, `--version`, `doctor --json`, `update verify`, `daemon start`,
+//! `daemon status --json`, `daemon stop` → start the bundled OMP, if there is one
+//! ([`agent`]) → move the drive to another such folder and run all of that again →
+//! change the bundled OMP and expect a refusal → compare snapshots → check that the
+//! drive root holds only AiDEX-owned names.
 
+mod agent;
 mod process;
 mod residue;
 
 use std::{
     collections::BTreeSet,
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -30,7 +35,15 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{cli::SmokeArgs, error::PackagerError, signing::policy};
+use agent::AgentSummary;
 use process::Ran;
+
+/// The folders the drive is in, one after the other. A person names a drive like this,
+/// and the next computer mounts it somewhere else.
+const PLACES: [&str; 2] = ["AiDEX drive ü", "Another place é"];
+
+/// How long a moved drive may stay in use, for example by a virus scanner.
+const MOVE_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +61,8 @@ pub struct DoctorSummary {
     pub drive_ok: Option<bool>,
     pub drive_error: Option<String>,
     pub oh_my_pi_available: Option<bool>,
+    /// `bundle` for the one that came with AiDEX.
+    pub oh_my_pi_source: Option<String>,
     /// The bundled CLI's own integrity report (`doctor --json` → `integrity`).
     pub integrity_verified: Option<bool>,
     pub signer_key_id: Option<String>,
@@ -60,12 +75,17 @@ pub struct SmokeReport {
     pub archive: PathBuf,
     pub archive_sha256: String,
     pub checksum: Checksum,
+    /// Where the drive is after its move.
     pub drive: PathBuf,
+    /// Every folder it was in; the commands ran in each.
+    pub places: Vec<PathBuf>,
     pub install_ms: u128,
     pub install: InstallReport,
     pub entry: PathBuf,
     pub commands: Vec<Ran>,
     pub doctor: DoctorSummary,
+    /// The bundled OMP; `None` when the bundle has none.
+    pub agent: Option<AgentSummary>,
     pub residue_watched: Vec<PathBuf>,
     pub residue_found: Vec<PathBuf>,
     pub drive_root_entries: Vec<String>,
@@ -94,18 +114,19 @@ pub fn run(args: &SmokeArgs) -> Result<SmokeReport, PackagerError> {
             error,
         )
     })?;
-    let drive = work.join("drive");
-    if fs::read_dir(&drive).is_ok_and(|mut entries| entries.next().is_some()) {
+    if fs::read_dir(&work).is_ok_and(|mut entries| entries.next().is_some()) {
         return Err(PackagerError::new(format!(
             "`{}` is not empty; use a fresh --work directory",
-            drive.display()
+            work.display()
         )));
     }
-    fs::create_dir_all(&drive).map_err(|error| {
+    let places = PLACES.map(|name| work.join(name));
+    let drive = &places[0];
+    fs::create_dir_all(drive).map_err(|error| {
         PackagerError::io(format_args!("cannot create `{}`", drive.display()), error)
     })?;
     init_with(
-        &drive,
+        drive,
         InitOptions {
             require_removable: false,
         },
@@ -116,7 +137,7 @@ pub fn run(args: &SmokeArgs) -> Result<SmokeReport, PackagerError> {
     let started = Instant::now();
     let report = install_signed(
         &InstallSource::from_path(&args.archive)?,
-        &drive,
+        drive,
         &policy,
         &mut |_| Ok(()),
     )?;
@@ -134,21 +155,119 @@ pub fn run(args: &SmokeArgs) -> Result<SmokeReport, PackagerError> {
             report.target
         )));
     }
-    let entry = drive.join(if host.is_windows() {
+    let first = Place {
+        drive: &places[0],
+        work: &work,
+        host,
+        timeout,
+        allow_unsigned: args.trust.allow_unsigned,
+    };
+    let mut commands = Vec::new();
+    check_place(&first, &report, &mut commands)?;
+    agent::check(&first, &report, &mut commands)?;
+    move_drive(&places[0], &places[1])?;
+    let place = Place {
+        drive: &places[1],
+        ..first
+    };
+    let doctor = check_place(&place, &report, &mut commands)?;
+    let mut agent = agent::check(&place, &report, &mut commands)?;
+    if let Some(agent) = &mut agent {
+        agent::check_refusal(&place, &report, &mut commands)?;
+        agent.refused_when_changed = true;
+    }
+
+    let after = residue::Snapshot::take(&watched);
+    let residue_found = before.new_entries(&after);
+    if !residue_found.is_empty() {
+        return Err(PackagerError::new(format!(
+            "host residue outside the drive: {}",
+            residue_found
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    let drive_root_entries = check_drive_root(place.drive)?;
+    Ok(SmokeReport {
+        ok: true,
+        archive: args.archive.clone(),
+        archive_sha256,
+        checksum,
+        entry: entry(place.drive, host),
+        drive: places[1].clone(),
+        places: places.into(),
+        install_ms,
+        install: report,
+        commands,
+        doctor,
+        agent,
+        residue_watched: before.dirs(),
+        residue_found,
+        drive_root_entries,
+    })
+}
+
+/// A drive in one of its folders, and how its commands are run.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    drive: &'a Path,
+    work: &'a Path,
+    host: Target,
+    timeout: Duration,
+    allow_unsigned: bool,
+}
+
+impl Place<'_> {
+    /// Unsigned bundles run only with the launcher's explicit host-side opt-in.
+    fn env(&self) -> Vec<(&'static str, OsString)> {
+        if self.allow_unsigned {
+            vec![("AIDEX_ALLOW_UNSIGNED", "1".into())]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// What a person starts at the drive root.
+fn entry(drive: &Path, host: Target) -> PathBuf {
+    drive.join(if host.is_windows() {
         WINDOWS_ROOT_LAUNCHER
     } else {
         UNIX_ROOT_LAUNCHER
-    });
+    })
+}
 
-    let mut commands = Vec::new();
-    // Unsigned bundles run only with the launcher's explicit host-side opt-in.
-    let env: Vec<(&str, &str)> = if args.trust.allow_unsigned {
-        vec![("AIDEX_ALLOW_UNSIGNED", "1")]
-    } else {
-        Vec::new()
-    };
-    let mut step =
-        |arguments: &[&str]| step(&entry, arguments, &work, &env, timeout, &mut commands);
+/// The next computer mounts the drive somewhere else.
+fn move_drive(from: &Path, to: &Path) -> Result<(), PackagerError> {
+    let started = Instant::now();
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => break,
+            Err(_) if started.elapsed() < MOVE_LIMIT => thread::sleep(Duration::from_millis(200)),
+            Err(error) => {
+                return Err(PackagerError::io(
+                    format_args!("cannot move `{}` to `{}`", from.display(), to.display()),
+                    error,
+                ));
+            }
+        }
+    }
+    progress(&format!("moved the drive to {}", to.display()));
+    Ok(())
+}
+
+/// Run the launcher, the CLI, and the daemon from where the drive is now.
+fn check_place(
+    place: &Place,
+    report: &InstallReport,
+    commands: &mut Vec<Ran>,
+) -> Result<DoctorSummary, PackagerError> {
+    let entry = entry(place.drive, place.host);
+    let env = place.env();
+    let (work, timeout) = (place.work, place.timeout);
+    let mut step = |arguments: &[&str]| step(&entry, arguments, work, &env, timeout, commands);
     let verify = step(&["--launcher-verify"])?;
     let version = step(&["--version"])?;
     let doctor = step(&["doctor", "--json"])?;
@@ -160,17 +279,7 @@ pub fn run(args: &SmokeArgs) -> Result<SmokeReport, PackagerError> {
     let (start, daemon_status, stop) = (start?, daemon_status?, stop?);
 
     let expect = |index: usize, codes: &[i32]| -> Result<&Ran, PackagerError> {
-        let ran = &commands[index];
-        if ran.exit_code.is_some_and(|code| codes.contains(&code)) {
-            Ok(ran)
-        } else {
-            Err(PackagerError::new(format!(
-                "`{}` exited with {:?}{}",
-                ran.args.join(" "),
-                ran.exit_code,
-                ran.stderr_suffix()
-            )))
-        }
+        commands[index].expect(codes)
     };
     let verified = expect(verify, &[0])?.json()?;
     if verified["bundle"]["version"] != report.version.as_str()
@@ -201,6 +310,9 @@ pub fn run(args: &SmokeArgs) -> Result<SmokeReport, PackagerError> {
         drive_ok: doctor_json["drive"]["ok"].as_bool(),
         drive_error: doctor_json["drive"]["error"].as_str().map(str::to_owned),
         oh_my_pi_available: doctor_json["oh_my_pi"]["available"].as_bool(),
+        oh_my_pi_source: doctor_json["oh_my_pi"]["source"]
+            .as_str()
+            .map(str::to_owned),
         integrity_verified: doctor_json["integrity"]["verified"].as_bool(),
         signer_key_id: doctor_json["integrity"]["signer_key_id"]
             .as_str()
@@ -233,37 +345,9 @@ pub fn run(args: &SmokeArgs) -> Result<SmokeReport, PackagerError> {
     }
     expect(start, &[0])?;
     let status_json = expect(daemon_status, &[0])?.json()?;
-    check_daemon(&status_json, &drive, &report.version)?;
+    check_daemon(&status_json, place.drive, &report.version)?;
     expect(stop, &[0])?;
-
-    let after = residue::Snapshot::take(&watched);
-    let residue_found = before.new_entries(&after);
-    if !residue_found.is_empty() {
-        return Err(PackagerError::new(format!(
-            "host residue outside the drive: {}",
-            residue_found
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
-    }
-    let drive_root_entries = check_drive_root(&drive)?;
-    Ok(SmokeReport {
-        ok: true,
-        archive: args.archive.clone(),
-        archive_sha256,
-        checksum,
-        drive,
-        install_ms,
-        install: report,
-        entry,
-        commands,
-        doctor,
-        residue_watched: before.dirs(),
-        residue_found,
-        drive_root_entries,
-    })
+    Ok(doctor)
 }
 
 fn progress(line: &str) {
@@ -275,7 +359,7 @@ fn step(
     entry: &Path,
     arguments: &[&str],
     cwd: &Path,
-    env: &[(&str, &str)],
+    env: &[(&str, OsString)],
     timeout: Duration,
     commands: &mut Vec<Ran>,
 ) -> Result<usize, PackagerError> {

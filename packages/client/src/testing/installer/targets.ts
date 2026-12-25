@@ -1,106 +1,151 @@
-// What the installer can prepare: this computer's per-user location, and its removable drives.
+// Where the mock computer can hold AiDEX: its removable drives, and the user's own folder.
 import type { DriveHealth, VolumeInfo } from "../../dto/drive";
-import type { DriveInspection, InitReport } from "../../dto/installer";
+import type { Installation, InstallTarget, TargetInspection } from "../../dto/installer";
 import { reject } from "../handlers";
-import type { InstallerScenario } from "./options";
+import { jobError, setupError } from "./errors";
+import type { InstallerOptions } from "./options";
 
 const GB = 1024 ** 3;
 const SCHEMA = 2;
+/** The package that the drives with AiDEX have, and that the file dialog gives. */
+export const SIGNED_PACKAGE = "aidex-portable-0.2.0-windows-x64.zip";
+const STANDARD_ROOT = "C:\\Users\\you\\AppData\\Local\\AiDEX";
 
-/** The directories a manifest declares (crates/drive/src/layout.rs). */
-const directories = [
-  "runtime",
-  "models",
-  "private/vault",
-  "private/identity",
-  "private/sessions",
-  "private/config",
-  "agents",
-  "skills",
-  "mcp",
-  "plugins",
-  "policies",
-  "workspaces",
-  "cache",
-  "tmp",
-  "logs",
-  "app",
-  "manifests",
-  "private/memory",
-  "private/index",
-];
+export type Place = {
+  root: string;
+  volume: VolumeInfo;
+  installation: Installation | null;
+  /** The file name of the package that is installed. */
+  build: string | null;
+  /** What an interrupted install left there. */
+  leftoverBytes: number;
+  /** It was unplugged, and is back after the next inspection. */
+  unplugged: boolean;
+};
 
-export const volume = (
+function place(
   root: string,
   label: string,
   totalGb: number,
   freeGb: number,
-  extra: Partial<VolumeInfo> = {},
-): VolumeInfo => ({
-  root,
-  label,
-  filesystem: "exFAT",
-  total_bytes: totalGb * GB,
-  free_bytes: freeGb * GB,
-  removable: "removable",
-  system: false,
-  has_aidex_manifest: false,
-  schema_version: null,
-  ...extra,
-});
+  volume: Partial<VolumeInfo> = {},
+): Place {
+  return {
+    root,
+    volume: {
+      root,
+      label,
+      filesystem: "exFAT",
+      total_bytes: totalGb * GB,
+      free_bytes: Math.round(freeGb * GB),
+      removable: "removable",
+      system: false,
+      has_aidex_manifest: false,
+      schema_version: null,
+      ...volume,
+    },
+    installation: null,
+    build: null,
+    leftoverBytes: 0,
+    unplugged: false,
+  };
+}
+
+/** What `place` holds once `version` is installed there from the package `build`. */
+export function installed(
+  place: Place,
+  build: string,
+  version: string,
+  previous: string | null = null,
+): Installation {
+  place.build = build;
+  place.volume.free_bytes = (place.volume.free_bytes ?? 0) + place.leftoverBytes;
+  place.leftoverBytes = 0;
+  place.volume.has_aidex_manifest = true;
+  place.volume.schema_version = SCHEMA;
+  place.installation = {
+    version,
+    previous,
+    desktop: true,
+    launcher: `${place.root.replace(/\\$/, "")}\\AiDEX.exe`,
+    unfinished: false,
+    running: false,
+  };
+  return place.installation;
+}
 
 /** Refuses the way the setup commands do when the operating system does not answer. */
-export const osFailure = (): never =>
-  reject({ code: "internal", kind: "io", message: "Access is denied. (os error 5)" });
+const osFailure = (): never =>
+  reject(setupError("internal", "drive_io", "Access is denied. (os error 5)"));
 
-/**
- * One place AiDEX can be installed: inspecting reads `location()`, and preparing it writes the
- * manifest that the next inspection finds.
- */
-export function target(
-  scenario: InstallerScenario,
-  root: string,
-  location: () => VolumeInfo,
-  refusal: (volume: VolumeInfo) => string | null,
-) {
-  let prepared = location().has_aidex_manifest;
-  const health = (): DriveHealth => ({
-    writable: true,
-    free_bytes: location().free_bytes,
+const refusal = ({ system, removable }: VolumeInfo): string | null =>
+  system
+    ? "This is the system drive that holds the operating system."
+    : removable === "fixed"
+      ? "This is an internal disk or the disk this computer runs from. AiDEX installs only on other removable or USB drives."
+      : null;
+
+export function createTargets({
+  scenario = "live",
+  installed: version = "0.1.0",
+  full = false,
+}: InstallerOptions) {
+  const system = { filesystem: "NTFS", removable: "fixed", system: true } as const;
+  const standard = place("C:\\", "Windows", 953, 412, system);
+  standard.root = STANDARD_ROOT;
+  const drives = [
+    place("C:\\", "Windows", 953, 412, system),
+    place("E:\\", "AIDEX", 256, full ? 0.2 : 171),
+    place("F:\\", "Portable SSD", 512, 498, { removable: "usb_fixed" }),
+    place("G:\\", "Old stick", 8, 0.3),
+    place("H:\\", "Travel", 64, 0.5),
+  ];
+  installed(drives[1], SIGNED_PACKAGE, version);
+  Object.assign(installed(drives[4], SIGNED_PACKAGE, version), { unfinished: true });
+  drives[4].leftoverBytes = 0.4 * GB;
+  const found = scenario === "empty" ? [] : drives;
+
+  const find = (target: InstallTarget): Place => {
+    if (scenario === "errors") osFailure();
+    if (target.mode === "standard") return standard;
+    return (
+      found.find((drive) => drive.root === target.root) ??
+      reject(jobError("drive_removed", { detail: `drive root not found: ${target.root}` }))
+    );
+  };
+
+  const health = (place: Place): DriveHealth => ({
+    writable: scenario !== "read-only",
+    free_bytes: place.volume.free_bytes,
     schema_version: SCHEMA,
     current_schema_version: SCHEMA,
     migration_required: false,
     migration_advice: null,
   });
-  const inspect = (): DriveInspection => {
-    if (scenario === "errors") osFailure();
-    const reason = refusal(location());
+
+  const inspect = (target: InstallTarget): TargetInspection => {
+    const place = find(target);
+    if (place.unplugged) {
+      place.unplugged = false;
+      reject(jobError("drive_removed", { detail: `drive root not found: ${place.root}` }));
+    }
+    const reason = target.mode === "standard" ? null : refusal(place.volume);
     return {
-      root,
-      volume: {
-        ...location(),
-        has_aidex_manifest: prepared,
-        schema_version: prepared ? SCHEMA : null,
-      },
+      root: place.root,
+      volume: place.volume,
       eligible: reason === null,
       ineligible_reason: reason,
-      health: prepared ? health() : null,
+      health: place.volume.has_aidex_manifest ? health(place) : null,
       health_error: null,
+      installation: place.installation,
     };
   };
-  const prepare = (): InitReport => {
-    const { ineligible_reason } = inspect();
-    if (ineligible_reason)
-      reject({ code: "invalid_argument", kind: "not_eligible", message: ineligible_reason });
-    if (scenario === "read-only")
-      reject({
-        code: "permission_denied",
-        kind: "read_only",
-        message: `drive is not writable: ${root}`,
-      });
-    const previous_schema_version = prepared ? SCHEMA : null;
-    prepared = true;
-    return { root, previous_schema_version, health: health(), directories };
+
+  return {
+    find,
+    inspect,
+    volumes: () => (scenario === "errors" ? osFailure() : found.map((drive) => drive.volume)),
   };
-  return { inspect, prepare };
 }
+
+export type Targets = ReturnType<typeof createTargets>;

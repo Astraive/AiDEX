@@ -34,7 +34,7 @@ pub use catalog::{BundleCatalog, desktop_catalog};
 pub use digest::{is_sha256_hex, sha256_file, sha256_file_metered, sha256_hex};
 pub use entry::{LAUNCHER_MARKER, is_aidex_launcher, unix_entry_script};
 pub use error::{BundleError, BundleErrorKind, DocumentError, IntegrityProblem, SignatureError};
-pub use fsutil::{stale_temporaries, sync_dir, write_atomic, write_atomic_with};
+pub use fsutil::{FileLock, stale_temporaries, sync_dir, write_atomic, write_atomic_with};
 pub use install::{
     DAEMON_LOCK_FILE_NAME, InstallLock, InstallReport, InstallSource, InstallStep,
     LOCK_RECORD_FILE_NAME, LauncherPlacement, PlacementAction, daemon_is_running, install_signed,
@@ -61,7 +61,7 @@ pub use signature::{
     KeySource, PublicKeyFile, REVOCATIONS_FILE_NAME, Revocation, RevocationList, SIGNATURE_CONTEXT,
     SIGNATURE_FILE_NAME, SIGNATURE_SCHEMA_VERSION, SignaturePolicy, SignatureState, SigningKeyFile,
     TrustStore, TrustedKey, key_id_for, read_signature, revocations_path, sign_manifest,
-    signed_message, verify_signature, write_signature,
+    signed_message, verify_signature, verify_signature_bytes, write_signature,
 };
 pub use sums::{SHA256SUMS_FILE_NAME, Sha256Sums};
 pub use target::{Target, UnknownTarget};

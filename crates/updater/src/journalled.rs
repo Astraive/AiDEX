@@ -9,7 +9,7 @@ use std::{
 
 use aidex_bundle::{
     BundleError, CurrentPointer, InstallStep, JournalState, UPDATE_ID_PREFIX, UpdateJournal,
-    layout::STAGING_DIR,
+    layout::STAGING_DIR, pointer_dir,
 };
 
 use crate::{Checkpoint, Hook, UpdateError, Updater};
@@ -87,24 +87,28 @@ impl Updater {
         Ok(self.paths.ensure_dir(&app.join(STAGING_DIR))?)
     }
 
-    /// Remove every AiDEX-owned entry of `app/staging/`: the updater's (`upd_*`)
-    /// and the packager's (`stage_*`). They were left behind by operations that were
-    /// killed, because the caller holds the drive's lock. Returns their names;
-    /// anything else stays.
-    pub(crate) fn clean_staging(&self, warnings: &mut Vec<String>) -> Vec<String> {
-        let root = self.paths.app().join(STAGING_DIR);
+    /// The AiDEX-owned entries of `app/staging/`: the updater's (`upd_*`) and the
+    /// packager's (`stage_*`). While nothing runs on the drive, operations that were
+    /// killed left them behind.
+    pub(crate) fn staging_leftovers(&self) -> Vec<String> {
         let prefix = format!("{UPDATE_ID_PREFIX}_");
-        let mut removed = Vec::new();
-        let Ok(entries) = fs::read_dir(&root) else {
-            return removed;
-        };
-        let mut names: Vec<String> = entries
+        let mut names: Vec<String> = fs::read_dir(self.paths.app().join(STAGING_DIR))
+            .into_iter()
+            .flatten()
             .flatten()
             .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
             .filter(|name| name.starts_with(&prefix) || is_install_staging(name))
             .collect();
         names.sort();
-        for name in names {
+        names
+    }
+
+    /// Remove every one of the [`staging_leftovers`](Self::staging_leftovers); the caller
+    /// holds the drive's lock. Returns their names; anything else stays.
+    pub(crate) fn clean_staging(&self, warnings: &mut Vec<String>) -> Vec<String> {
+        let root = self.paths.app().join(STAGING_DIR);
+        let mut removed = Vec::new();
+        for name in self.staging_leftovers() {
             match remove_any(&root.join(&name)) {
                 Ok(()) => removed.push(format!("{STAGING_DIR}/{name}")),
                 Err(error) => {
@@ -137,6 +141,19 @@ impl Updater {
             UpdateError::io(format!("cannot remove `{}`", parked.display()), error)
         })
     }
+}
+
+/// Whether `pointer` keeps `app/versions/<name>`, for any target, as its current version or
+/// as the way back.
+pub(crate) fn is_referenced(pointer: &CurrentPointer, name: &str) -> bool {
+    let dir = pointer_dir(name);
+    pointer.targets.values().any(|entry| {
+        entry.dir == dir
+            || entry
+                .previous
+                .as_ref()
+                .is_some_and(|previous| previous.dir == dir)
+    })
 }
 
 /// Whether `name` is a generated `stage_<ULID>` id, which is what

@@ -114,7 +114,7 @@ pub(crate) fn probe(helper: HelperStatus) -> BackendCapabilities {
             Enforcement::enforced("SIGKILL to the process group led by the target and, on a stop, to its descendants outside the group; the target dies with its parent thread (PR_SET_PDEATHSIG)"),
         )
         .limited("a descendant outside the group outlives a target that ends by itself")
-        .limited("a descendant outside the group that cleared its environment is not found once the process that started it has ended"),
+        .limited("a descendant outside the group that cleared or overwrote its environment is not found once the target has ended"),
         if report.process_limit {
             Capability::new(
                 Requirement::ProcessCountLimit,

@@ -70,13 +70,13 @@ fn unknown_fields_are_rejected_at_every_level() {
 fn newer_or_missing_schema_versions_are_reported_as_unsupported() {
     let (_temp, manifest) = sample();
     let mut newer = as_value(&manifest);
-    newer["schema_version"] = 2.into();
+    newer["schema_version"] = 3.into();
     newer["future_field"] = true.into();
     assert_eq!(
         parse(&newer).unwrap_err(),
         DocumentError::UnsupportedSchema {
-            found: Some(2),
-            supported: 1
+            found: Some(3),
+            supported: 2
         }
     );
     let mut missing = as_value(&manifest);
@@ -89,6 +89,26 @@ fn newer_or_missing_schema_versions_are_reported_as_unsupported() {
         BundleManifest::from_json(b"[1, 2]"),
         Err(DocumentError::Malformed(_))
     ));
+}
+
+/// An AiDEX from before the role `agent` reads only schema 1. It must call a bundle
+/// with such a file unsupported, and still install the ones without.
+#[test]
+fn a_bundle_uses_a_new_schema_only_for_what_an_old_aidex_does_not_know() {
+    let (temp, dir) = common::bundle(common::host(), "0.1.0", "a");
+    let read = || aidex_bundle::read_manifest(&dir).unwrap().0;
+    assert_eq!(read().schema_version, 1);
+    common::add_file(&dir, "runtime/omp/omp", FileRole::Agent, b"omp");
+    let manifest = read();
+    assert_eq!(manifest.schema_version, 2);
+    let mut older = as_value(&manifest);
+    older["schema_version"] = 1.into();
+    let error = parse(&older).unwrap_err();
+    assert!(
+        matches!(&error, DocumentError::Invalid(reason) if reason.contains("schema version 2")),
+        "{error}"
+    );
+    drop(temp);
 }
 
 #[test]

@@ -17,6 +17,7 @@
 //! Running processes never swap their own binaries: a switch takes effect on the
 //! next launch.
 //!
+//! [`UpdaterConfig::inspect`] says what a package is and who signed it, and writes nothing.
 //! [`Updater::apply_monitored`] reports the bytes of an update and can be cancelled until
 //! the new version is activated. [`jobs::InstallJobs`] runs it in the background for setup
 //! programs.
@@ -29,6 +30,7 @@ mod finalize;
 pub mod jobs;
 mod journalled;
 mod monitor;
+mod package;
 mod recover;
 mod rollback;
 pub mod sbom;
@@ -47,6 +49,7 @@ pub use checkpoint::{Checkpoint, Hook, Interrupted};
 pub use error::UpdateError;
 pub use finalize::KEEP_VERSIONS;
 pub use monitor::{CancelToken, Monitor, Phase, Progress};
+pub use package::PackageInfo;
 pub use recover::{RecoveryOutcome, RecoveryReport};
 pub use rollback::{RollbackOptions, RollbackReport};
 pub use selftest::{ProcessSelfTest, SelfTest, SelfTestCommand, SelfTestFn, SelfTestReport};

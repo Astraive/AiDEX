@@ -4,7 +4,7 @@ import { DownloadIcon, RefreshIcon, TerminalIcon } from "@aidex/ui/icons";
 import { Button, Stack, Text, TextArea, TextField } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import { useProviderCatalog } from "../catalog/ProviderCatalog";
-import { parseArgv } from "../catalog/runtimes";
+import { parseArgv, runtimeInstalledText } from "../catalog/runtimes";
 import type { RuntimeItem } from "./providerItems";
 import { useProviderActions } from "./useProviderActions";
 
@@ -35,7 +35,8 @@ export function RuntimeConnectionSection({ item, accountBusy = false }: { item: 
     const result = await actions.run("install", () => call("runtime.install", { driver: runtime.driver }));
     if (!result) return;
     setExecutable(result.executable);
-    setInstalled(`Installed and verified ${result.executable}. Save to use it.`);
+    const done = runtimeInstalledText(item.title, result.executable);
+    setInstalled(result.executable === runtime.executable ? done : `${done} Save to use it.`);
   };
 
   const report = health?.state === "ready" ? health.health : null;

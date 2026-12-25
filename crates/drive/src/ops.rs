@@ -57,9 +57,10 @@ impl DriveStatus {
 pub struct InitOptions {
     /// Require the root to be a recognized removable volume (default `true`).
     ///
-    /// `false` is intended only for tests and explicitly chosen developer folders;
-    /// AiDEX never disables the check implicitly. Manifest validation, migration,
-    /// directory creation, and the free-space check still apply.
+    /// `false` is intended only for tests, explicitly chosen developer folders, and
+    /// the installer's per-user folder; AiDEX never disables the check implicitly.
+    /// Manifest validation, migration, directory creation, and the free-space check
+    /// still apply.
     pub require_removable: bool,
 }
 
@@ -77,8 +78,8 @@ pub struct StatusOptions {
     /// Require the root to be a recognized removable volume (default `true`).
     ///
     /// `false` lets frontends report the health of an explicitly chosen developer
-    /// folder (for example `AIDEX_DRIVE_ROOT` pointing at a temporary directory);
-    /// [`status`] never skips the check.
+    /// folder (for example `AIDEX_DRIVE_ROOT` pointing at a temporary directory) or of
+    /// a per-user install; [`status`] never skips the check.
     pub require_removable: bool,
 }
 
@@ -135,7 +136,10 @@ pub fn init_with(root: impl AsRef<Path>, options: InitOptions) -> Result<DriveSt
         require_removable(&root)?;
     }
     let free = available_bytes(&root)?;
-    if free < MIN_FREE_BYTES {
+    // The manifest comes last, so where one is, the folders were created.
+    let stored = read_stored_manifest(&root.join(MANIFEST_FILE_NAME));
+    let initialized = matches!(stored, Ok((StoredManifest::V2(_), _)));
+    if free < MIN_FREE_BYTES && !initialized {
         return Err(DriveError::LowSpace {
             available: free,
             required: MIN_FREE_BYTES,
@@ -272,7 +276,9 @@ pub(crate) fn read_stored_manifest(path: &Path) -> Result<(StoredManifest, Vec<u
     Ok((manifest, bytes))
 }
 
-fn writable_probe(root: &Path) -> Result<(), DriveError> {
+/// Whether files can be created in the existing folder `root`: it creates one and deletes
+/// it. A full volume is [`DriveError::LowSpace`], any other refusal [`DriveError::ReadOnly`].
+pub fn writable_probe(root: &Path) -> Result<(), DriveError> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

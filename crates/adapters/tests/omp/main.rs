@@ -1,5 +1,6 @@
 //! OMP through its own RPC protocol, against `peer.py` replaying the start of
 //! a recorded session, and (ignored by default) against a real OMP.
+mod bundled;
 mod drive;
 mod real;
 mod trust;
@@ -203,7 +204,15 @@ impl Fixture {
             match how {
                 "cancel" => assert_eq!(e.code, "cancelled"),
                 "idle limit" => assert_eq!(e.code, "idle_timeout"),
-                _ => {}
+                // What the end of the process looks like would say nothing.
+                "closed gate" => {
+                    assert_eq!(e.code, "offline_refused");
+                    assert!(e.message.contains("paused"), "{e}");
+                }
+                _ => {
+                    assert_eq!(e.code, "offline_refused");
+                    assert!(e.message.contains("emergency stop"), "{e}");
+                }
             }
             self.command_ended(how);
             assert!(self.manager.process_registry().is_empty(), "{how}");

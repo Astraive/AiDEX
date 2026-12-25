@@ -8,7 +8,10 @@ use aidex_auth::AuthService;
 use aidex_native_sessions::{
     Mode, PermissionMode, RuntimeExecutor, RuntimeOperation, RuntimeRequest, RuntimeWorkspace,
 };
-use aidex_sandbox::{ProcessRegistry, Sandbox};
+use aidex_sandbox::{
+    CommandSpec, NetworkMode, ProcessRegistry, ResourceLimits, Sandbox, SandboxLevel,
+    SandboxRequest,
+};
 use aidex_vault::VaultService;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,7 +22,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use zeroize::Zeroizing;
 pub struct RuntimeManager {
@@ -42,7 +45,16 @@ pub struct RuntimeManager {
     /// Stale temporary roots the startup sweep removed.
     swept: usize,
     accounts: Accounts,
+    /// The OMP that came with AiDEX, if the embedder knows of one.
+    bundle: Option<Arc<dyn BundledOmp>>,
+    /// The version each program said it is, until the program changes.
+    versions: Mutex<BTreeMap<String, (Stamp, String)>>,
 }
+/// The program and arguments a version was asked from, with the length and
+/// modification time the program had then.
+type Stamp = (PathBuf, Vec<String>, u64, Option<SystemTime>);
+/// How long OMP may take to say its version: it is read from the drive first.
+const VERSION_LIMIT: Duration = Duration::from_secs(45);
 const CONFIG_RECORD: &str = "runtime-config.sealed";
 /// The sealed runtime configuration list. Account logins switch a runtime to
 /// its profile through it once they connect, outside any manager call.
@@ -176,7 +188,15 @@ impl RuntimeManager {
             probes: Mutex::new(BTreeMap::new()),
             swept,
             accounts,
+            bundle: None,
+            versions: Mutex::new(BTreeMap::new()),
         })
+    }
+    /// Start the OMP that came with AiDEX, which `bundle` knows, wherever a
+    /// runtime does not name another one.
+    pub fn with_bundled_omp(mut self, bundle: Arc<dyn BundledOmp>) -> Self {
+        self.bundle = Some(bundle);
+        self
     }
     /// Stop a launch that stays silent for `limit` instead of ten minutes.
     pub fn with_idle_limit(mut self, limit: Duration) -> Self {
@@ -272,12 +292,21 @@ impl RuntimeManager {
                 "Stop active external runtimes before changing configuration",
             ));
         }
+        if config.driver == Driver::Omp && config.executable.trim().is_empty() {
+            config.executable = BUNDLED_OMP.into();
+        }
         validate_config(&config)?;
         let executable = PathBuf::from(&config.executable);
         if executable.is_absolute()
             && let Ok(relative) = executable.strip_prefix(&self.root)
         {
             config.executable = portable(relative)?;
+        }
+        if config.driver == Driver::Omp
+            && let Some(bundle) = &self.bundle
+            && omp::came_with_aidex(&self.root.join(&config.executable), bundle.as_ref())
+        {
+            config.executable = BUNDLED_OMP.into();
         }
         let mut configs = self.list()?;
         if let Some(stored) = configs.iter().find(|c| c.id == config.id)
@@ -386,7 +415,7 @@ impl RuntimeManager {
         Ok(out)
     }
     fn make(&self, config: RuntimeConfig) -> Arc<ExternalRuntime> {
-        let executor = Arc::new(ExternalRuntime::new(
+        let mut executor = ExternalRuntime::new(
             config,
             self.state.clone(),
             self.configs.clone(),
@@ -394,7 +423,9 @@ impl RuntimeManager {
             self.sandbox.clone(),
             self.network.clone(),
             self.idle_limit,
-        ));
+        );
+        executor.bundle = self.bundle.clone();
+        let executor = Arc::new(executor);
         let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
         made.retain(|executor| executor.strong_count() > 0);
         made.push(Arc::downgrade(&executor));
@@ -461,21 +492,37 @@ impl RuntimeManager {
     }
     pub fn health(&self, id: &str) -> Result<RuntimeHealth, RuntimeError> {
         let config = self.get(id)?;
-        let executable = crate::runtime::executable(&config, &self.root);
+        let bundle = self.bundle.as_deref();
+        let executable = crate::runtime::executable(&config, &self.root, bundle);
+        // The first check of the OMP that came with AiDEX reads all of it.
+        let damage = match (&executable, bundle) {
+            (Some((_, ExecutableSource::Bundle)), Some(bundle)) => bundle.check().err(),
+            _ => None,
+        };
         let installed = executable.as_ref().is_some_and(|(path, _)| path.is_file());
-        let mut status = if installed {
+        let mut status = if damage.is_some() {
+            "integrity_failed"
+        } else if installed {
             "installed_auth_unverified"
         } else {
             "binary_missing"
         }
         .to_owned();
+        let problem = match &damage {
+            Some(damage) => Some(damage.message.clone()),
+            None if !installed && config.driver == Driver::Omp => {
+                Some(crate::runtime::missing_omp(&config.executable).to_owned())
+            }
+            None => None,
+        };
+        let usable = installed && damage.is_none();
         let mut authenticated = false;
         // A managed account's evidence is the official CLI's cached status,
         // reported in health's own codes (`RuntimeAccountStatus::
         // health_status`). A missing binary has none to give, and an account
         // whose status cannot be read stays unverified rather than failing
         // the health check.
-        if installed
+        if usable
             && config.driver == Driver::Codex
             && config.profile.is_some()
             && matches!(config.auth, RuntimeAuth::None)
@@ -501,7 +548,7 @@ impl RuntimeManager {
         // Never start a model turn as a health check. Only supported model-list
         // protocols prove protocol readiness, with explicit auth still required.
         let mut protocol_ready = false;
-        if installed
+        if usable
             && config.enabled
             && !self.state.login_pending(id)?
             && matches!(
@@ -518,6 +565,11 @@ impl RuntimeManager {
             }
             .into();
         }
+        let omp = config.driver == Driver::Omp;
+        let version = executable
+            .as_ref()
+            .filter(|_| omp && usable && config.enabled)
+            .and_then(|(program, _)| self.omp_version(&config, program));
         Ok(RuntimeHealth {
             id: id.into(),
             installed,
@@ -525,8 +577,56 @@ impl RuntimeManager {
             authenticated,
             status,
             executable_source: executable.map(|(_, source)| source),
+            compatibility: version.as_deref().map(OmpCompatibility::of),
+            version,
+            tested_version: omp.then(|| TESTED_OMP.to_owned()),
+            problem,
             limitations: config.driver.info().limitations,
         })
+    }
+    /// The version the OMP of `config` says it is. It is asked once, and again
+    /// when the program changed; never while the gate is closed.
+    fn omp_version(&self, config: &RuntimeConfig, program: &Path) -> Option<String> {
+        let file = std::fs::metadata(program).ok()?;
+        let stamp = (
+            program.to_owned(),
+            config.argv.clone(),
+            file.len(),
+            file.modified().ok(),
+        );
+        let known = || self.versions.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, version)) = known().get(&config.id).filter(|known| known.0 == stamp) {
+            return Some(version.clone());
+        }
+        if !(self.network)() {
+            return None;
+        }
+        let version = self.ask_version(config, program)?;
+        known().insert(config.id.clone(), (stamp, version.clone()));
+        Some(version)
+    }
+    fn ask_version(&self, config: &RuntimeConfig, program: &Path) -> Option<String> {
+        let scratch = self.state.temp_home("omp-").ok()?;
+        let home = scratch.path().join("home");
+        std::fs::create_dir(&home).ok()?;
+        let mut request =
+            SandboxRequest::new(SandboxLevel::Brokered, scratch.path(), scratch.path())
+                .with_network(NetworkMode::Normal)
+                .with_limits(ResourceLimits {
+                    wall_timeout: Some(VERSION_LIMIT),
+                    max_output_bytes: 64 * 1024,
+                    ..Default::default()
+                });
+        request.home_dir = Some(home);
+        let plan = self.sandbox.negotiate(&request).ok()?;
+        let mut args = config.argv.clone();
+        args.push("--version".into());
+        let command = CommandSpec::new(program).args(args);
+        let process = self.sandbox.spawn(&plan, command).ok()?;
+        let ended = process.wait_timeout(VERSION_LIMIT).ok()??;
+        let output = process.take_output();
+        let printed = String::from_utf8_lossy(&output.stdout.bytes).into_owned();
+        omp::printed_version(&printed).filter(|_| ended.success())
     }
     pub fn models(&self, id: &str) -> Result<Vec<RuntimeModel>, RuntimeError> {
         let r = RuntimeRequest {
@@ -590,11 +690,25 @@ impl RuntimeManager {
             Ok(self.root.join(p))
         }
     }
+    /// Put a component of the drive in its place. The OMP that came with AiDEX
+    /// stays where it is: it is only checked, and the answer is the name to
+    /// configure.
     pub fn install(
         &self,
         driver: Driver,
         source: Option<&str>,
     ) -> Result<InstallResult, RuntimeError> {
+        if driver == Driver::Omp
+            && source.is_none()
+            && let Some(bundle) = &self.bundle
+            && bundle.find().is_some()
+        {
+            return Ok(InstallResult {
+                driver,
+                executable: BUNDLED_OMP.into(),
+                verified_sha256: bundle.check()?.sha256,
+            });
+        }
         let manifest_path = self.root.join("runtime-components.json");
         let manifest: ComponentManifest =
             serde_json::from_slice(&std::fs::read(manifest_path).map_err(|_| {
@@ -629,6 +743,10 @@ impl RuntimeManager {
     /// A configuration with its executable resolved, for account commands.
     fn resolved(&self, id: &str) -> Result<RuntimeConfig, RuntimeError> {
         let mut config = self.get(id)?;
+        if config.driver == Driver::Omp {
+            // It has no account commands, and its program may only be a name.
+            return Ok(config);
+        }
         config.executable = self
             .executable(&config.executable)?
             .to_string_lossy()
@@ -795,7 +913,14 @@ fn validate_config(config: &RuntimeConfig) -> Result<(), RuntimeError> {
         ));
     }
     let p = Path::new(&config.executable);
-    if !p.is_absolute() {
+    if config.executable == BUNDLED_OMP {
+        if config.driver != Driver::Omp {
+            return Err(error(
+                "invalid_config",
+                "Only OMP comes with AiDEX; enter the program of this runtime",
+            ));
+        }
+    } else if !p.is_absolute() {
         portable(p)?;
     }
     if config.profile.as_ref().is_some_and(|p| {

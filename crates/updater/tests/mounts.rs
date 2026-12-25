@@ -17,7 +17,7 @@ use std::{
 };
 
 use aidex_updater::{
-    Checkpoint, UpdateSource,
+    Checkpoint, Phase, UpdateAction, UpdateSource,
     jobs::{InstallJob, JobErrorCode, JobState},
 };
 use common::{
@@ -194,6 +194,39 @@ fn a_drive_that_fills_up_at_any_step_keeps_a_whole_version_and_no_part_of_one() 
         assert!(fixture.staging_entries().is_empty(), "{context}");
         fs::remove_file(filler).unwrap();
         assert_completes(&fixture, &v2, context);
+    }
+}
+
+#[test]
+fn the_version_that_is_there_needs_no_room_unless_it_is_damaged() {
+    let Some(mounted) = Mounted::new(110) else {
+        return;
+    };
+    let (fixture, v2) = drive_in(mounted.path());
+    assert_completes(&fixture, &v2, "first");
+    let other = Spec::new("0.2.0").payload(PAYLOAD).tag("other");
+    let other = UpdateSource::LocalFile(fixture.package("other", &other));
+    fill(mounted.path(), 1 << 20);
+    let before = (fixture.pointer_bytes(), fixture.version_dirs());
+
+    let same = run(&jobs(&fixture), &v2, fixture.root());
+    assert_eq!(same.state, JobState::Completed, "{same:?}");
+    assert!(!same.damaged);
+    assert_eq!(same.report.unwrap().action, UpdateAction::UpToDate);
+    assert_eq!(same.phase, Phase::Activate);
+    let job = run(&jobs(&fixture), &other, fixture.root());
+    assert_failed(&job, JobErrorCode::NotNewer, "not_newer", "other build");
+    assert!(!job.damaged);
+    assert_eq!((fixture.pointer_bytes(), fixture.version_dirs()), before);
+
+    let versions = fixture.root().join("app/versions");
+    let active = before.1.iter().find(|name| name.starts_with("0.2.0"));
+    fs::write(versions.join(active.unwrap()).join("bundle.sig"), "damaged").unwrap();
+    for source in [&v2, &other] {
+        let job = run(&jobs(&fixture), source, fixture.root());
+        assert_failed(&job, JobErrorCode::LowSpace, "low_space", "damaged");
+        assert!(job.damaged);
+        assert_eq!((fixture.pointer_bytes(), fixture.version_dirs()), before);
     }
 }
 

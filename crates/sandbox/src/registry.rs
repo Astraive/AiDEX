@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::{
     SandboxError,
-    process::{KillReason, ProcessShared, StopReason},
+    process::{ExitStatusInfo, KillReason, ProcessShared, StopReason},
 };
 
 /// Default time `terminate_all` waits for each tree to be confirmed dead.
@@ -29,7 +29,7 @@ pub struct TerminationFailure {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct TerminationReport {
     pub reason: StopReason,
-    /// Killed by this call and confirmed exited.
+    /// Killed by this call, or by another stop while it ran, and confirmed exited.
     pub terminated: Vec<EntityId>,
     /// Already finished (or finishing on its own) before this call.
     pub already_exited: Vec<EntityId>,
@@ -38,6 +38,28 @@ pub struct TerminationReport {
 }
 
 impl TerminationReport {
+    /// File how a process ended that ran when it was told to stop.
+    fn add(
+        &mut self,
+        id: &EntityId,
+        ended: Option<Result<ExitStatusInfo, SandboxError>>,
+        grace: Duration,
+    ) {
+        let message = match ended {
+            // The first reason is kept: a cancelled call may have been a moment earlier.
+            Some(Ok(status)) if status.killed_by.is_some() => {
+                return self.terminated.push(id.clone());
+            }
+            Some(Ok(_)) => return self.already_exited.push(id.clone()),
+            Some(Err(error)) => error.to_string(),
+            None => format!("did not exit within {} ms", grace.as_millis()),
+        };
+        self.failed.push(TerminationFailure {
+            id: id.clone(),
+            message,
+        });
+    }
+
     /// True when nothing is left running.
     pub fn is_clean(&self) -> bool {
         self.failed.is_empty()
@@ -134,8 +156,10 @@ impl ProcessRegistry {
         };
         let mut killed = Vec::new();
         for process in self.live() {
-            if process.is_finished() {
-                report.already_exited.push(process.id.clone());
+            // Another stop may have ended it while the ones before it were killed.
+            let ended = process.wait_finished(Some(Duration::ZERO));
+            if ended.is_some() {
+                report.add(&process.id, ended, grace);
                 continue;
             }
             match process.kill(KillReason::Stopped(reason)) {
@@ -149,20 +173,7 @@ impl ProcessRegistry {
         let deadline = Instant::now() + grace;
         for process in killed {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            match process.wait_finished(Some(remaining)) {
-                Some(Ok(status)) if status.killed_by == Some(KillReason::Stopped(reason)) => {
-                    report.terminated.push(process.id.clone());
-                }
-                Some(Ok(_)) => report.already_exited.push(process.id.clone()),
-                Some(Err(error)) => report.failed.push(TerminationFailure {
-                    id: process.id.clone(),
-                    message: error.to_string(),
-                }),
-                None => report.failed.push(TerminationFailure {
-                    id: process.id.clone(),
-                    message: format!("did not exit within {} ms", grace.as_millis()),
-                }),
-            }
+            report.add(&process.id, process.wait_finished(Some(remaining)), grace);
         }
         report
     }
@@ -182,5 +193,39 @@ impl std::fmt::Debug for ProcessRegistry {
             .field("closed", &state.closed)
             .field("tracked", &state.processes.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_another_stop_ended_first_counts_as_stopped() {
+        let ended = |killed_by| {
+            Some(Ok(ExitStatusInfo {
+                code: None,
+                signal: Some(9),
+                killed_by,
+                elapsed: Duration::ZERO,
+                output_complete: true,
+            }))
+        };
+        let mut report = TerminationReport {
+            reason: StopReason::EmergencyStop,
+            terminated: vec![],
+            already_exited: vec![],
+            failed: vec![],
+        };
+        let ids = ["stopped", "cancelled", "alone", "stuck"].map(|id| EntityId::new(id).unwrap());
+        let stopped = KillReason::Stopped(StopReason::EmergencyStop);
+        report.add(&ids[0], ended(Some(stopped)), Duration::ZERO);
+        report.add(&ids[1], ended(Some(KillReason::Requested)), Duration::ZERO);
+        report.add(&ids[2], ended(None), Duration::ZERO);
+        report.add(&ids[3], None, Duration::ZERO);
+        assert_eq!(report.terminated, ids[..2]);
+        assert_eq!(report.already_exited, ids[2..3]);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].id, ids[3]);
     }
 }
