@@ -8,6 +8,9 @@
 //! On a file system without locks the record decides, because it is created exclusively.
 //! There a crash leaves the drive locked until someone who knows that nothing else is
 //! running takes it over ([`InstallLock::take_over`]).
+//!
+//! `install.lock` is a file of the drive: a link in its place, which would lock (or create) a
+//! file somewhere else, is refused, and so is anything that is not a file.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -16,9 +19,9 @@ use std::{
 };
 
 use aidex_core::Timestamp;
-use aidex_drive::DrivePaths;
+use aidex_drive::{DriveError, DrivePaths};
 
-use crate::BundleError;
+use crate::{BundleError, folder::ensure_drive_dir};
 
 /// The lock, in the drive's `.aidex/runtime/`. The file is never removed.
 const LOCK_FILE_NAME: &str = "install.lock";
@@ -75,17 +78,34 @@ impl Drop for InstallLock {
 }
 
 /// Whether a daemon runs on the drive; also `true` if it is this process. A file system
-/// without locks never says so.
+/// without locks never says so. No daemon runs where its lock is not a file, because it
+/// refuses to.
 pub fn daemon_is_running(paths: &DrivePaths) -> bool {
-    File::open(paths.runtime_state().join(DAEMON_LOCK_FILE_NAME)).is_ok_and(|file| {
-        match fs2::FileExt::try_lock_shared(&file) {
-            Ok(()) => {
-                let _ = fs2::FileExt::unlock(&file);
-                false
-            }
-            Err(error) => error.raw_os_error() == fs2::lock_contended_error().raw_os_error(),
+    let path = paths.runtime_state().join(DAEMON_LOCK_FILE_NAME);
+    if !matches!(is_file(&path), Ok(true)) {
+        return false;
+    }
+    File::open(path).is_ok_and(|file| match fs2::FileExt::try_lock_shared(&file) {
+        Ok(()) => {
+            let _ = fs2::FileExt::unlock(&file);
+            false
         }
+        Err(error) => error.raw_os_error() == fs2::lock_contended_error().raw_os_error(),
     })
+}
+
+/// Whether there is a file at `path`. Fails for a link, or anything else that is there:
+/// opening it could reach another file, or wait forever.
+fn is_file(path: &Path) -> Result<bool, BundleError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(true),
+        Ok(_) => Err(DriveError::UnsafeComponent(path.to_path_buf()).into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(BundleError::io(
+            format!("cannot inspect `{}`", path.display()),
+            error,
+        )),
+    }
 }
 
 fn take(
@@ -93,11 +113,10 @@ fn take(
     work: &str,
     alone: bool,
 ) -> Result<(InstallLock, Option<String>), BundleError> {
-    let app = paths.ensure_dir(&paths.app())?;
+    let app = ensure_drive_dir(paths, &paths.app())?;
     let record = app.join(LOCK_RECORD_FILE_NAME);
-    let path = paths
-        .ensure_dir(&paths.runtime_state())?
-        .join(LOCK_FILE_NAME);
+    let path = ensure_drive_dir(paths, &paths.runtime_state())?.join(LOCK_FILE_NAME);
+    is_file(&path)?;
     let file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -249,6 +268,49 @@ mod tests {
         drop(lock);
         let (_lock, left) = InstallLock::take_over(&paths, "recovery", false).unwrap();
         assert_eq!(left, None);
+    }
+
+    /// Whatever is there is left as it is, and nothing is locked or created elsewhere.
+    #[test]
+    fn a_lock_that_is_not_a_file_of_the_drive_is_refused() {
+        type Put = fn(&Path, &Path);
+        let kinds: &[(&str, Put)] = &[
+            ("a folder", |at, _| fs::create_dir(at).unwrap()),
+            #[cfg(unix)]
+            ("a link", |at, elsewhere| {
+                fs::write(elsewhere, "mine").unwrap();
+                std::os::unix::fs::symlink(elsewhere, at).unwrap();
+            }),
+            #[cfg(unix)]
+            ("a link to nothing", |at, elsewhere| {
+                std::os::unix::fs::symlink(elsewhere, at).unwrap();
+            }),
+            #[cfg(unix)]
+            ("a pipe", |at, _| {
+                let made = std::process::Command::new("mkfifo").arg(at).status();
+                assert!(made.unwrap().success());
+            }),
+        ];
+        for (kind, put) in kinds {
+            let (_root, paths) = drive();
+            let outside = tempfile::tempdir().unwrap();
+            let elsewhere = outside.path().join("file");
+            let runtime = paths.ensure_dir(&paths.runtime_state()).unwrap();
+            put(&runtime.join(LOCK_FILE_NAME), &elsewhere);
+            put(&runtime.join(DAEMON_LOCK_FILE_NAME), &elsewhere);
+            let there = fs::read(&elsewhere).ok();
+            for alone in [false, true] {
+                let refused = InstallLock::take_over(&paths, "install", alone).unwrap_err();
+                assert!(
+                    matches!(&refused, BundleError::Drive(DriveError::UnsafeComponent(at))
+                        if at.ends_with(LOCK_FILE_NAME)),
+                    "{kind}: {refused}"
+                );
+            }
+            assert!(!daemon_is_running(&paths), "{kind}");
+            assert_eq!(fs::read(&elsewhere).ok(), there, "{kind}");
+            assert!(!paths.app().join(LOCK_RECORD_FILE_NAME).exists(), "{kind}");
+        }
     }
 
     #[test]
