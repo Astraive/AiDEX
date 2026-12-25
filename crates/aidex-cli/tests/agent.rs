@@ -6,6 +6,7 @@
 
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -40,17 +41,21 @@ impl Drive {
     fn new() -> Self {
         let host = tempfile::tempdir().unwrap();
         let root = host.path().join("My drive ü");
-        fs::create_dir(&root).unwrap();
-        let options = aidex_drive::InitOptions {
-            require_removable: false,
-        };
-        aidex_drive::init_with(&root, options).unwrap();
+        Self::init(&root);
         let key = KeyPair::generate("cli-tests").unwrap();
         Self { host, root, key }
     }
 
-    /// Install an AiDEX that comes with `omp`.
-    fn install(&self, version: &str, omp: &[u8]) {
+    fn init(root: &Path) {
+        fs::create_dir(root).unwrap();
+        let options = aidex_drive::InitOptions {
+            require_removable: false,
+        };
+        aidex_drive::init_with(root, options).unwrap();
+    }
+
+    /// Install an AiDEX that comes with `omp`, or without one.
+    fn install<'a>(&self, version: &str, omp: impl Into<Option<&'a [u8]>>) {
         let target = Target::host().unwrap();
         let source = tempfile::tempdir().unwrap();
         let dir = source.path().join("bundle");
@@ -70,7 +75,9 @@ impl Drive {
             let content = format!("{stem} {version}\n{LAUNCHER_MARKER}\n");
             add(layout::bin_path(stem, target), role, content.as_bytes());
         }
-        add(layout::agent_path("omp", target), FileRole::Agent, omp);
+        if let Some(omp) = omp.into() {
+            add(layout::agent_path("omp", target), FileRole::Agent, omp);
+        }
         let mut manifest = BundleManifest {
             schema_version: MANIFEST_SCHEMA_VERSION,
             product: PRODUCT_NAME.into(),
@@ -103,6 +110,11 @@ impl Drive {
     /// Run `aidex --json <args>` the way the launcher does, with a `PATH` and a
     /// home that hold nothing.
     fn aidex(&self, args: &[&str]) -> Output {
+        self.aidex_with(args, &[])
+    }
+
+    /// The same with some variables of its own.
+    fn aidex_with(&self, args: &[&str], variables: &[(&str, &Path)]) -> Output {
         let home = self.host.path().join("home");
         fs::create_dir_all(&home).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_aidex"))
@@ -117,6 +129,8 @@ impl Drive {
                 "AIDEX_DEV_TRUSTED_KEYS",
                 format!("cli-tests={}", self.key.public_key_hex()),
             )
+            .envs(variables.iter().copied())
+            .current_dir(self.host.path())
             .output()
             .unwrap();
         // It leaves nothing on the computer.
@@ -124,10 +138,24 @@ impl Drive {
         output
     }
 
-    fn omp(&self) -> PathBuf {
+    /// The only version of AiDEX on it.
+    fn bundle(&self) -> PathBuf {
         let versions = self.root.join("app/versions");
         let version = fs::read_dir(versions).unwrap().next().unwrap().unwrap();
-        version.path().join("runtime/omp/omp")
+        version.path()
+    }
+
+    fn omp(&self) -> PathBuf {
+        self.bundle().join("runtime/omp/omp")
+    }
+
+    /// Put an executable `script` in the folder with the drive.
+    fn program(&self, path: &str, script: &str) -> PathBuf {
+        let program = self.host.path().join(path);
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        program
     }
 }
 
@@ -198,6 +226,65 @@ fn the_omp_that_came_with_aidex_is_used_and_reported() {
     let failed = drive.aidex(&["agent", "test"]);
     assert_eq!(failed.status.code(), Some(1), "{failed:?}");
     assert!(String::from_utf8_lossy(&failed.stderr).contains("no library"));
+
+    another_omp_is_used_only_when_aidex_came_without();
+}
+
+/// The one on `PATH` is used when the signed list says that AiDEX came without
+/// one, and not when the list was changed or cannot be found.
+fn another_omp_is_used_only_when_aidex_came_without() {
+    let drive = Drive::new();
+    let other = "#!/bin/sh\necho ran >> \"${0%/*}/ran\"\necho omp/18.8.7\n";
+    let on_path = drive.program("computer/omp", other);
+    let folder = on_path.parent().unwrap();
+    let ran = || fs::remove_file(folder.join("ran")).is_ok();
+    let path = [("PATH", folder)];
+
+    drive.install("0.1.0", None);
+    let list = report(&drive.aidex_with(&["agent", "list"], &path));
+    assert_eq!(list["agents"][0]["source"], "path");
+    assert!(ran());
+    // What someone put among the programs of AiDEX is not the one of this
+    // computer, although the launcher has them first in `PATH`.
+    let bundle = drive.bundle();
+    let planted = bundle.join("bin/omp");
+    fs::copy(&on_path, &planted).unwrap();
+    let started = [
+        ("PATH", planted.parent().unwrap()),
+        ("AIDEX_BUNDLE_DIR", &bundle),
+    ];
+    let list = report(&drive.aidex_with(&["agent", "list"], &started));
+    assert_eq!(list["agents"][0]["available"], false);
+    assert_eq!(list["agents"][0]["source"], Value::Null);
+    assert!(!planted.with_file_name("ran").exists());
+
+    let drive = Drive {
+        host: drive.host,
+        root: drive.root.with_file_name("Second drive"),
+        key: drive.key,
+    };
+    Drive::init(&drive.root);
+    drive.install("0.1.0", SCRIPT.replace("VERSION", "18.8.7").as_bytes());
+    let bundle = drive.bundle();
+    for damaged in [
+        bundle.join(MANIFEST_FILE_NAME),
+        drive.root.join("app/current.json"),
+    ] {
+        let kept = fs::read(&damaged).unwrap();
+        fs::write(&damaged, "{}").unwrap();
+        for command in [["agent", "test"].as_slice(), &["chat", "hello"]] {
+            let refused = drive.aidex_with(command, &path);
+            assert_eq!(refused.status.code(), Some(11), "{refused:?}");
+            let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+            assert!(said.contains("nstall AiDEX on this drive again"), "{said}");
+        }
+        let list = report(&drive.aidex_with(&["agent", "list"], &path));
+        assert_eq!(list["agents"][0]["source"], "bundle");
+        assert_eq!(list["agents"][0]["damaged"], true);
+        assert!(!ran(), "the OMP of this computer was started");
+        fs::write(&damaged, kept).unwrap();
+        report(&drive.aidex(&["agent", "test"]));
+    }
 }
 
 /// Run by hand with the executable of a release:

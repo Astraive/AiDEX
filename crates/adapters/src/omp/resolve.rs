@@ -35,8 +35,9 @@ pub struct CheckedOmp {
 }
 /// The OMP that came with AiDEX, as the embedder knows it.
 pub trait BundledOmp: Send + Sync {
-    /// Where it belongs, whether it is there and intact or not. `None` when
-    /// AiDEX came without one.
+    /// Where it belongs, whether it is there and intact or not. `None` only
+    /// when AiDEX came without one, because then the one on `PATH` is used.
+    /// When that cannot be told any more it says a place, and `check` refuses.
     fn find(&self) -> Option<PathBuf>;
     /// The program, if it is still what AiDEX came with (`integrity_failed`
     /// when it is not). Every start asks, so an answer that holds is kept.
@@ -67,9 +68,14 @@ pub fn default_omp(
     variable: impl Fn(&str) -> Option<OsString>,
     bundle: Option<&dyn BundledOmp>,
 ) -> Option<(PathBuf, ExecutableSource)> {
+    // The launcher puts the folder with the programs of AiDEX first in `PATH`.
+    // OMP is not one of them, so a file of that name there is not the one of
+    // this computer.
+    let own = variable("AIDEX_BUNDLE_DIR").filter(|own| !own.is_empty());
     let on_path = |name: &Path| {
         std::env::split_paths(&variable("PATH")?)
             .filter(|folder| folder.is_absolute())
+            .filter(|folder| own.as_ref().is_none_or(|own| !folder.starts_with(own)))
             .map(|folder| folder.join(name))
             .find(|program| program.is_file())
     };
@@ -131,15 +137,26 @@ mod tests {
             fs::create_dir(place(folder)).unwrap();
         }
         let mut bundle = Bundle(None);
+        // As the launcher starts AiDEX: its own programs are first in `PATH`.
+        let path = [
+            PathBuf::from("."),
+            place("aidex/bin"),
+            place("aidex/bin/more"),
+            place("bin"),
+        ];
         let find = |executable: &str, given: Option<PathBuf>, bundle: &Bundle| {
             let given = given.map(PathBuf::into_os_string);
             let variable = |name: &str| match name {
                 "AIDEX_OMP" => given.clone(),
-                "PATH" => Some(std::env::join_paths([PathBuf::from("."), place("bin")]).unwrap()),
+                "AIDEX_BUNDLE_DIR" => Some(place("aidex").into()),
+                "PATH" => Some(std::env::join_paths(&path).unwrap()),
                 _ => None,
             };
             find_omp(executable, &place("drive"), variable, Some(bundle))
         };
+        // OMP is none of the programs of AiDEX.
+        put("aidex/bin", &program);
+        put("aidex/bin/more", &program);
         assert_eq!(find("omp", None, &bundle), None);
         let installed = put("bin", &program);
         assert_eq!(

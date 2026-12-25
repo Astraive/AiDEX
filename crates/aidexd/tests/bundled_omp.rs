@@ -12,8 +12,8 @@ use aidex_adapters::BundledOmp;
 use aidex_bundle::{
     BundleFile, BundleManifest, FileRole, InstallSource, KeyPair, KeySource, LAUNCHER_MARKER,
     MANIFEST_FILE_NAME, MANIFEST_SCHEMA_VERSION, PRODUCT_NAME, SIGNATURE_FILE_NAME,
-    SignaturePolicy, StatePaths, Target, TrustStore, install_signed, layout, read_manifest_bytes,
-    sign_manifest, write_signature,
+    SignaturePolicy, StatePaths, Target, TrustStore, install_signed, layout, read_manifest,
+    read_manifest_bytes, sign_manifest, write_signature,
 };
 use aidex_drive::DrivePaths;
 use aidex_updater::UpdaterConfig;
@@ -188,17 +188,73 @@ fn it_is_checked_once_until_it_changes_or_aidex_is_updated() {
     let aidex = Installed::new(Some(b"the program"));
     let omp = aidex.open();
     let program = omp.check().unwrap().program;
-    let list = program.ancestors().nth(3).unwrap().join(MANIFEST_FILE_NAME);
-    let kept = fs::read(&list).unwrap();
-    // Every check reads the list, so without it only what is known counts.
-    fs::write(&list, "{}").unwrap();
+    // Only who reads the program sees a change that leaves its time as it was.
+    let time = fs::metadata(&program).unwrap().modified().unwrap();
+    let touch = || {
+        let file = fs::File::options().write(true).open(&program).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    flip(&program);
+    touch();
     assert_eq!(omp.check().unwrap().program, program);
     assert_eq!(aidex.open().check().unwrap_err().code, "integrity_failed");
-    fs::write(&list, kept).unwrap();
     aidex.install("0.2.0", Some(b"the next program"), Some(&aidex.key));
     let next = omp.check().unwrap().program;
     assert_ne!(next, program);
     assert_eq!(fs::read(next).unwrap(), b"the next program");
+}
+
+/// A list without OMP, as one changed by hand.
+fn without_omp(bundle: &Path) -> Vec<u8> {
+    let (mut manifest, _) = read_manifest(bundle).unwrap();
+    manifest.files.retain(|file| file.role != FileRole::Agent);
+    manifest.to_json().unwrap()
+}
+
+/// Only the signed list says what AiDEX came with. With another one, or none
+/// that can be found, it is not known, and that is no reason to look for an
+/// OMP elsewhere.
+#[test]
+fn a_changed_list_does_not_say_that_aidex_came_without() {
+    let aidex = Installed::new(Some(b"the program"));
+    for damage in ["entry", "list", "pointer", "pin"] {
+        let known = aidex.open();
+        let program = known.check().unwrap().program;
+        let bundle = program.ancestors().nth(3).unwrap();
+        let list = bundle.join(MANIFEST_FILE_NAME);
+        let pointer = aidex.drive.join("app/current.json");
+        match damage {
+            "entry" => fs::write(&list, without_omp(bundle)).unwrap(),
+            "list" => fs::write(&list, "{}").unwrap(),
+            "pointer" => fs::write(&pointer, "{}").unwrap(),
+            // The pointer agrees with the changed list, and only the
+            // signature does not.
+            _ => {
+                let changed = without_omp(bundle);
+                let (_, pin) = read_manifest(bundle).unwrap();
+                let text = fs::read_to_string(&pointer).unwrap();
+                let text = text.replace(&pin, &aidex_bundle::sha256_hex(&changed));
+                fs::write(&pointer, text).unwrap();
+                fs::write(&list, changed).unwrap();
+            }
+        }
+        for omp in [&known, &aidex.open()] {
+            let place = omp.find().expect("it is not known that there is none");
+            assert_eq!(place == program, damage != "pointer", "{damage}");
+            let e = omp.check().unwrap_err();
+            assert_eq!(e.code, "integrity_failed", "{damage}: {e}");
+            assert!(
+                e.message.contains("nstall AiDEX on this drive again"),
+                "{damage}: {e}"
+            );
+        }
+        // What the message says to do helps.
+        if damage == "pointer" {
+            fs::remove_file(&pointer).unwrap();
+        }
+        aidex.install("0.1.0", Some(b"the program"), Some(&aidex.key));
+        known.check().unwrap();
+    }
 }
 
 #[test]
@@ -303,5 +359,28 @@ fn uses_and_reports(omp: &[u8]) {
         };
         assert_eq!(data.unwrap()["reason"], "integrity_failed");
         assert_eq!(message, problem);
+    }
+    // A list that says there is no OMP counts as little as the program did,
+    // also for a runtime that would take one of this computer.
+    flip(&program);
+    let bundle = program.ancestors().nth(3).unwrap();
+    fs::write(bundle.join(MANIFEST_FILE_NAME), without_omp(bundle)).unwrap();
+    client
+        .call(
+            "runtime.add",
+            json!({"id": "any", "driver": "omp", "executable": "omp"}),
+        )
+        .unwrap();
+    for id in ["omp", "any"] {
+        let health = client.call("runtime.health", json!({"id": id})).unwrap();
+        assert_eq!(health["status"], "integrity_failed");
+        assert_eq!(health["executable_source"], "bundle");
+        let problem = health["problem"].as_str().unwrap();
+        assert!(problem.contains("bundle.json is not the one that came with AiDEX"));
+        let Err(ClientError::Rpc { data, .. }) = client.call("runtime.models", json!({"id": id}))
+        else {
+            panic!("runtime.models was not refused");
+        };
+        assert_eq!(data.unwrap()["reason"], "integrity_failed");
     }
 }

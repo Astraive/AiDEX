@@ -22,6 +22,9 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerifyScope {
+    /// No file. Only the list itself is checked, which is enough to know what a bundle
+    /// has and not that it still has it.
+    Manifest,
     /// Critical roles (launcher, cli, daemon, helper, runtime), and `bin/` must hold
     /// nothing unlisted (an unlisted library there could be loaded by the binaries).
     /// Other roles are checked on use with [`verify_role`].
@@ -182,6 +185,7 @@ pub(crate) fn verify_files(
 ) -> Result<usize, BundleError> {
     let listed = listed_paths(manifest);
     match scope {
+        VerifyScope::Manifest => return Ok(0),
         VerifyScope::Critical => {
             reject_unlisted(bundle_dir, BIN_DIR, &listed, Subdirectories::None)?;
         }

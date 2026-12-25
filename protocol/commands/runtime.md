@@ -44,7 +44,7 @@ Work that waits for a person does not count: a run waiting for an approval (`wai
 
 The `executable` of an OMP runtime is `bundle:omp` for the OMP that came with AiDEX (`bundle`). That is a name and not a path, so it holds on a drive with another letter or mount and after an update. A new OMP runtime may leave `executable` out and then gets it, and a path to the OMP of any version of AiDEX on the drive is stored as it. An `executable` that is only `omp` gets the one that came with AiDEX too, or the one on the daemon's `PATH` (`path`) when AiDEX came without one. The program the environment variable `AIDEX_OMP` names replaces both (`override`). Any other `executable`, and that of every other driver, is used as it is (`configured`).
 
-Before the daemon starts the OMP that came with AiDEX for the first time, and again after its file changed, it compares every file of it with the signed list of the bundle. One that differs, is missing or does not belong there refuses the launch, `runtime.models` and `runtime.install` with `data.reason = "integrity_failed"`, and no other OMP is started for it. Without an OMP to start the reason is `runtime_missing`.
+Before the daemon starts the OMP that came with AiDEX for the first time, and again after its file changed, it compares every file of it with the signed list of the bundle. One that differs, is missing or does not belong there refuses the launch, `runtime.models` and `runtime.install` with `data.reason = "integrity_failed"`, and no other OMP is started for it. So does a list that is not the signed one, and a drive that no longer says which version is installed: neither can say that AiDEX came without an OMP. Without an OMP to start the reason is `runtime_missing`.
 
 ## Workspace trust
 
