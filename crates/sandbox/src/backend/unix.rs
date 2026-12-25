@@ -103,6 +103,9 @@ impl TreeHandle {
     fn kill_group(&self) -> Result<(), SandboxError> {
         match killpg(Pid::from_raw(self.pgid), Signal::SIGKILL) {
             Ok(()) | Err(Errno::ESRCH) => Ok(()),
+            // macOS also answers this for a group whose processes have all ended and
+            // only wait to be reaped, as after another stop at the same moment.
+            Err(Errno::EPERM) if self.members().is_ok_and(|live| live.is_empty()) => Ok(()),
             Err(error) => Err(SandboxError::Io(format!(
                 "killing process group {}: {error}",
                 self.pgid
@@ -178,6 +181,8 @@ impl Watchdog {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[test]
@@ -195,6 +200,26 @@ mod tests {
         let tree = descendants(&listed, |process| process.group == 5);
         assert_eq!(tree, BTreeSet::from([5, 6, 8, 9]));
         assert!(descendants(&listed, |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_group_that_only_waits_to_be_reaped_is_stopped() {
+        let id = EntityId::new("proc").unwrap();
+        let mut command = Command::new("/bin/sleep");
+        command.arg("60");
+        configure(&mut command, &id);
+        let mut child = command.spawn().unwrap();
+        let tree = contain(&child, &id).unwrap();
+        tree.kill(Reach::Tree).unwrap();
+        let started = Instant::now();
+        while !tree.members().unwrap().is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(30), "still running");
+        }
+        // Nobody has waited for it yet, so its group still exists.
+        for reach in [Reach::Group, Reach::Tree, Reach::Strays] {
+            tree.kill(reach).unwrap();
+        }
+        assert!(!child.wait().unwrap().success());
     }
 
     #[test]
