@@ -9,22 +9,36 @@ use std::{
 
 use aidex_bundle::{
     BundleError, CurrentPointer, InstallStep, JournalState, UPDATE_ID_PREFIX, UpdateJournal,
-    layout::STAGING_DIR, pointer_dir,
+    create_dirs_below,
+    layout::{STAGING_DIR, VERSIONS_DIR},
+    pointer_dir,
 };
 
-use crate::{Checkpoint, Hook, UpdateError, Updater};
+use crate::{
+    Checkpoint, Hook, UpdateError, Updater,
+    drive::{Presence, first_write},
+};
 
-/// The journal of a running operation and its checkpoint hook.
+/// The journal of a running operation and its checkpoint hook. The drive must be there for
+/// every write, and still be there after every checkpoint; if it is not, the operation ends
+/// with [`UpdateError::DriveRemoved`].
 pub(crate) struct Journalled<'h> {
     pub journal: UpdateJournal,
+    pub presence: &'h Presence,
     path: PathBuf,
     hook: Hook<'h>,
 }
 
 impl<'h> Journalled<'h> {
-    pub fn new(journal: UpdateJournal, path: PathBuf, hook: Hook<'h>) -> Self {
+    pub fn new(
+        journal: UpdateJournal,
+        path: PathBuf,
+        presence: &'h Presence,
+        hook: Hook<'h>,
+    ) -> Self {
         Self {
             journal,
+            presence,
             path,
             hook,
         }
@@ -36,6 +50,7 @@ impl<'h> Journalled<'h> {
         state: JournalState,
         checkpoint: Checkpoint,
     ) -> Result<(), UpdateError> {
+        self.presence.require()?;
         self.journal.advance(state);
         self.journal.store(&self.path)?;
         self.checkpoint(checkpoint)
@@ -43,7 +58,8 @@ impl<'h> Journalled<'h> {
 
     /// Give the hook a chance to simulate a crash here.
     pub fn checkpoint(&mut self, checkpoint: Checkpoint) -> Result<(), UpdateError> {
-        (self.hook)(checkpoint).map_err(|_| UpdateError::Interrupted(checkpoint))
+        (self.hook)(checkpoint).map_err(|_| UpdateError::Interrupted(checkpoint))?;
+        self.presence.require()
     }
 
     /// Finish in a terminal state.
@@ -52,6 +68,7 @@ impl<'h> Journalled<'h> {
         state: JournalState,
         outcome: impl Into<String>,
     ) -> Result<(), UpdateError> {
+        self.presence.require()?;
         self.journal.finish(state, outcome);
         self.journal.store(&self.path)?;
         Ok(())
@@ -65,26 +82,61 @@ impl<'h> Journalled<'h> {
         pointer: &CurrentPointer,
         pointer_file: &Path,
     ) -> Result<(), UpdateError> {
-        let mut interrupted = false;
-        let hook = &mut self.hook;
+        self.presence.require()?;
+        let mut stopped = Ok(());
         let result = pointer.store_with(pointer_file, &mut |_temporary| {
-            hook(Checkpoint::PointerWritten).map_err(|_| {
-                interrupted = true;
-                BundleError::Aborted(InstallStep::SwitchPointer)
-            })
+            stopped = self.checkpoint(Checkpoint::PointerWritten);
+            match stopped {
+                Ok(()) => Ok(()),
+                Err(_) => Err(BundleError::Aborted(InstallStep::SwitchPointer)),
+            }
         });
-        if interrupted {
-            return Err(UpdateError::Interrupted(Checkpoint::PointerWritten));
-        }
+        stopped?;
         result?;
         self.checkpoint(Checkpoint::PointerSwitched)
     }
 }
 
 impl Updater {
-    pub(crate) fn staging_root(&self) -> Result<PathBuf, UpdateError> {
-        let app = self.app()?;
-        Ok(self.paths.ensure_dir(&app.join(STAGING_DIR))?)
+    /// `app/staging/`, created if it is missing.
+    fn staging_root(&self) -> Result<PathBuf, UpdateError> {
+        self.app_dir(STAGING_DIR)
+    }
+
+    /// `app/versions/`, created if it is missing.
+    pub(crate) fn versions_root(&self) -> Result<PathBuf, UpdateError> {
+        self.app_dir(VERSIONS_DIR)
+    }
+
+    /// A folder in `app/`, which is there since the drive's lock was taken, or the drive is
+    /// gone.
+    fn app_dir(&self, name: &str) -> Result<PathBuf, UpdateError> {
+        create_dirs_below(&self.paths.app(), Path::new(name))
+            .map_err(|error| first_write(error.into()))
+    }
+
+    /// The folder that the operation `id` stages in, whether it is there or not.
+    pub(crate) fn staging_dir(&self, id: &str) -> PathBuf {
+        self.paths.app().join(STAGING_DIR).join(id)
+    }
+
+    /// Create the staging folder of the operation `id`. What is staged is created in it, and
+    /// only the drive has a folder of this name, so nothing is staged anywhere else.
+    pub(crate) fn create_staging(
+        &self,
+        id: &str,
+        presence: &Presence,
+    ) -> Result<PathBuf, UpdateError> {
+        presence.require()?;
+        let staging = self.staging_root()?.join(id);
+        fs::create_dir(&staging).map_err(|error| {
+            UpdateError::io(format!("cannot create `{}`", staging.display()), error)
+        })?;
+        if !presence.holds(&staging) {
+            let _ = fs::remove_dir(&staging);
+            return Err(UpdateError::DriveRemoved);
+        }
+        Ok(staging)
     }
 
     /// The AiDEX-owned entries of `app/staging/`: the updater's (`upd_*`) and the

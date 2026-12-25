@@ -213,10 +213,6 @@ impl Updater {
         })
     }
 
-    pub(crate) fn app(&self) -> Result<PathBuf, UpdateError> {
-        Ok(self.paths.ensure_dir(&self.paths.app())?)
-    }
-
     pub(crate) fn pointer_file(&self) -> PathBuf {
         layout::pointer_path(&self.paths)
     }

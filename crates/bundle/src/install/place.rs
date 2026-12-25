@@ -14,10 +14,11 @@ use crate::{
     BundleError, BundleManifest, FileRole, Target, UPDATE_ID_PREFIX,
     digest::{sha256_file, sha256_hex},
     entry::{is_aidex_launcher, unix_entry_script},
+    folder::create_dirs_below,
     fsutil::{copy_synced, set_executable, sync_dir},
     layout::{
-        LAUNCHER_BINARY, PREVIOUS_SUFFIX, STAGING_DIR, UNIX_ROOT_LAUNCHER, WINDOWS_ROOT_LAUNCHER,
-        unix_launcher_dir, with_suffix,
+        LAUNCHER_BINARY, LAUNCHER_DIR, PREVIOUS_SUFFIX, STAGING_DIR, UNIX_ROOT_LAUNCHER,
+        WINDOWS_ROOT_LAUNCHER, unix_launcher_dir, with_suffix,
     },
     path::join_relative as join,
 };
@@ -75,7 +76,7 @@ pub(super) fn preflight(
     Ok(())
 }
 
-/// Write the launchers of an installed bundle.
+/// Write the launchers of an installed bundle, which is in the drive's `app/`.
 pub(super) fn place_launchers(
     paths: &DrivePaths,
     bundle_dir: &Path,
@@ -83,7 +84,8 @@ pub(super) fn place_launchers(
 ) -> Result<Vec<LauncherPlacement>, BundleError> {
     let binary = Contents::File(launcher_source(bundle_dir, manifest)?);
     let target = manifest.target;
-    let staging = paths.ensure_dir(&paths.app().join(STAGING_DIR))?;
+    let app = paths.app();
+    let staging = create_dirs_below(&app, Path::new(STAGING_DIR))?;
     if target.is_windows() {
         return Ok(vec![place(
             &staging,
@@ -91,7 +93,7 @@ pub(super) fn place_launchers(
             &binary,
         )?]);
     }
-    let dir = paths.ensure_dir(&unix_launcher_dir(paths, target))?;
+    let dir = create_dirs_below(&app, &Path::new(LAUNCHER_DIR).join(target.as_str()))?;
     let script = unix_entry_script(paths.layout().app.as_str())?;
     Ok(vec![
         place(&staging, &dir.join(LAUNCHER_BINARY), &binary)?,

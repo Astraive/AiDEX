@@ -24,8 +24,8 @@ use std::{
 };
 
 use aidex_bundle::{
-    BundleError, SignatureError, VerifyScope, required_free_bytes, resolve_active, steps,
-    write_atomic,
+    BundleError, SignatureError, VerifyScope, ensure_drive_dir, required_free_bytes,
+    resolve_active, steps, write_atomic,
 };
 use aidex_core::{EntityId, Timestamp};
 use aidex_drive::{DriveError, DrivePaths};
@@ -519,8 +519,7 @@ impl InstallJobs {
             seen: Mutex::new(seen.clone()),
             ended: Condvar::new(),
             cancel: CancelToken::new(),
-            receipt: paths
-                .ensure_dir(&receipts)
+            receipt: ensure_drive_dir(&paths, &receipts)
                 .ok()
                 .map(|dir| (presence, dir.join(format!("{}.json", seen.id)))),
         });
@@ -617,7 +616,7 @@ fn install(
     // First of all: a program that can install nothing has no business on the drive.
     updater.require_trust(&options)?;
     // Another program may be using the drive, so this must not take over its lock.
-    updater.recover_as(false)?;
+    updater.recover_until(false, &CancelToken::new())?;
     let report = updater.apply_monitored(
         source,
         &options,

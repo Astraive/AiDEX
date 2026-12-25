@@ -3,7 +3,7 @@
 use std::{
     fs::{self, Metadata},
     io::ErrorKind,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use aidex_bundle::{BundleError, InstallLock, required_free_bytes};
@@ -41,6 +41,19 @@ impl Presence {
             return Err(UpdateError::DriveRemoved);
         }
         Ok(())
+    }
+
+    /// Whether `path` is on the drive, and not on what is there without it.
+    pub fn holds(&self, path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|metadata| device(&metadata) == self.device)
+    }
+
+    /// End an operation that had the drive. If it is gone, the record of who has it stays on
+    /// it for recovery, and one that is in its place is not touched.
+    pub fn release(&self, lock: InstallLock) {
+        if self.require().is_err() {
+            lock.abandon();
+        }
     }
 
     /// What `error` means for whoever started the operation: a drive that is gone, full,
