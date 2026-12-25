@@ -110,20 +110,20 @@ impl Edit {
             Value::Null => Some(None),
             value => value.as_str().map(|text| Some(text.to_owned())),
         };
-        let mut made = false;
+        let mut changes = false;
         for entry in entries {
             only(entry.as_object()?, &["op", "rename", "diff"])?;
             given(entry, "diff")?;
             let rename = given(entry, "rename")?;
             match given(entry, "op")?.as_deref() {
-                None | Some("update") => {}
-                Some("create") => made = true,
+                None | Some("update") => changes = true,
+                Some("create") => {}
                 _ => return None,
             }
             edit.moves
                 .extend(rename.map(|to| (path.to_owned(), to.clone())));
         }
-        edit.file(path, !made);
+        edit.file(path, changes);
         (!entries.is_empty()).then_some(edit)
     }
     /// Edit mode `hashline`: `[PATH#TAG]` begins the part of a file that is
@@ -511,6 +511,7 @@ mod tests {
             for arguments in [
                 replace(path),
                 json!({"path":path,"edits":[{"diff":"@@\n-text\n+new"}]}),
+                json!({"path":path,"edits":[{"diff":"@@\n-text\n+new"},{"op":"create","diff":"x"}]}),
                 input(&format!("[{path}#1A2B]\nCUT 1.=1")),
                 input(&format!("*** Update File: {path}\n@@\n-text\n+new")),
             ] {
