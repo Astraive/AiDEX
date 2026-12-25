@@ -35,6 +35,22 @@ describe("the mock host's conversation metadata", () => {
     });
   });
 
+  it("tells open windows which conversation changed, and nothing about it", async () => {
+    const { host, call } = open();
+    const [{ id, workspace_id }] = (await call("conversation.list")).sessions;
+    const { latest_cursor } = await call("events.latest");
+    await call("conversation.rename", { id, title: "Private title", command_id: "r" });
+    await call("conversation.pin", { id, pinned: true });
+    const filter = { kinds: ["conversation"] };
+    const { events } = await call("events.replay", { after: latest_cursor, filter });
+    const changed = { type: "conversation.changed", data: {} };
+    assert.deepEqual(
+      events.map(({ scope, event }) => ({ scope, event })),
+      Array(2).fill({ scope: { workspace_id, session_id: id }, event: changed }),
+    );
+    assert.ok(host.calls.includes("conversation.rename"));
+  });
+
   it("asks which result is meant when a call id repeats", async () => {
     const { call, refusal } = open();
     const { sessions } = await call("conversation.list");

@@ -6,13 +6,13 @@ AiDEX is a portable AI development environment: its agent workflows, tools, mode
 
 - `apps/cli` — first-class `aidex` CLI, implemented in `crates/aidex-cli`; Oh My Pi supplies the initial agent runtime.
 - `apps/desktop` — Tauri desktop client. Its Rust bridge talks to `aidexd` (drive resolution, daemon start/stop, a generic RPC proxy, and event subscriptions); launch, vault unlock, Home status, diagnostics, drive, and sandbox screens are live, and the remaining screens are labelled sample data.
-- `apps/installer` — Tauri drive setup: lists real volumes (removable drives and USB SSDs only; never the system drive) and initializes the AiDEX drive layout. Copying the app bundle, models, and agents is not available yet.
+- `apps/installer` — Tauri setup: installs, upgrades, and repairs AiDEX from a signed package, on a removable drive (portable, the default; never the system drive) or in the current user's folder. It shows progress, can be cancelled, and leaves the working version alone when an install fails. It never formats a drive. There is no release key yet, so a normal build refuses every package.
 - `apps/mobile` — reserved future client; not implemented yet.
 - `crates/` — active Rust workspace for the CLI, host, portable paths, sessions, storage, events, workspaces, vault, policy, tools, sandbox, the execution broker and approvals, model providers, repository context (index, search, rules, memory), and daemon foundations.
 - `packages/` — shared frontend packages; `packages/ui` (`@aidex/ui`) provides the design tokens and components the app screens are built from, and `packages/client` (`@aidex/client`) the typed client for the Tauri bridges and daemon RPC.
 - `protocol/` — reserved versioned API-contract boundary; no generated client exists yet.
 - `integrations/` — reserved metadata and definitions for adapters, MCP, skills, plugins, and providers.
-- `portable/` — drive layout and portable bundle packaging (`portable/packaging`), plus reserved bootstrap, manifest, model-pack, and toolchain areas.
+- `portable/` — drive layout and portable bundle packaging (`portable/packaging`), the locked third-party programs a bundle can carry (`portable/toolchains`), plus reserved bootstrap, manifest, and model-pack areas.
 - `scripts/` — reserved development, build, packaging, signing, and release automation.
 - `docs/` — product requirements, architecture, security constraints, and development workflow.
 

@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { DesktopScenario } from "@aidex/client/testing";
-import { pageTabs, pageTitles, type PageId, type Route } from "../src/lib/routes";
+import { pageIds, pageTabs, type Route } from "../src/lib/routes";
 import {
   enterWorkspace,
   expect,
@@ -33,7 +33,7 @@ const records: Partial<Record<string, string[]>> = {
 };
 
 /** Every page the app declares, on its own, with each record, and on each tab. */
-const routes: Route[] = (Object.keys(pageTitles) as PageId[]).flatMap((page): Route[] => {
+const routes: Route[] = pageIds.flatMap((page): Route[] => {
   const ids = [undefined, ...(records[page] ?? [])];
   const tabs: readonly (string | undefined)[] =
     page in pageTabs ? pageTabs[page as keyof typeof pageTabs] : [undefined];

@@ -1,6 +1,6 @@
 // Mirrors `aidex_drive::{VolumeInfo, RemovableStatus}` (crates/drive/src/volume/mod.rs) and the drive
 // health report built by the desktop (apps/desktop/src-tauri/src/commands/reports.rs) and the
-// installer (apps/installer/src-tauri/src/reports.rs). Hand-written until schema generation exists.
+// installer (apps/installer/src-tauri/src/target.rs). Hand-written until schema generation exists.
 
 /** How a volume is attached. `removable` and `usb_fixed` (portable SSDs) are portable media. */
 export type RemovableStatus = "removable" | "usb_fixed" | "fixed" | "unknown";

@@ -241,6 +241,34 @@ fn a_stop_reaches_programs_outside_the_process_group() {
     }
 }
 
+/// Its environment does not name the tree any more, as with a service that writes its
+/// title over it. The program AiDEX started is then still known to have it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_reaches_a_detached_program_without_the_environment_of_the_tree() {
+    let workspace = workspace();
+    let sandbox = sandbox();
+    let plan = sandbox
+        .negotiate(&request(SandboxLevel::Brokered, &workspace))
+        .expect("plan");
+    let (detached, own) = (marker(14), marker(15));
+    let script = format!("(env -i sleep {detached} > /dev/null 2>&1 &); sleep {own}; :");
+    let process = sandbox
+        .spawn(&plan, with_own_groups(&script))
+        .expect("spawn");
+    // Bash and the two programs are left, so what started the first one has ended.
+    assert!(eventually(Duration::from_secs(20), || {
+        [&detached, &own].map(|marker| processes_with_marker(marker).len()) == [2, 2]
+    }));
+    process.kill_tree().expect("kill");
+    assert!(marker_gone(&own));
+    assert!(
+        marker_gone(&detached),
+        "survivors {:?}",
+        processes_with_marker(&detached)
+    );
+}
+
 /// A program that detached itself is left alone when its starter ends by itself, and a
 /// stop still finds it then.
 #[cfg(target_os = "linux")]
@@ -280,7 +308,10 @@ fn member_pids_lists_the_running_tree() {
     }
     process.kill_tree().expect("kill");
     finish(&process);
-    assert!(process.member_pids().expect("members").is_empty());
+    // A killed program is listed until the system has collected it.
+    assert!(eventually(Duration::from_secs(20), || {
+        process.member_pids().expect("members").is_empty()
+    }));
 }
 
 #[test]

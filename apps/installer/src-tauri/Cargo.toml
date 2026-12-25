@@ -5,7 +5,7 @@ license = "MIT"
 description = "AiDEX portable workspace setup guide"
 authors = ["AiDEX"]
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.90"
 
 [lib]
 name = "aidex_installer_lib"
@@ -16,12 +16,15 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+aidex-bundle = { path = "../../../crates/bundle" }
 aidex-core = { path = "../../../crates/core" }
 aidex-drive = { path = "../../../crates/drive" }
 aidex-host = { path = "../../../crates/host" }
+aidex-updater = { path = "../../../crates/updater" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 
 [dev-dependencies]
 tempfile = "3"

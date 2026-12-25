@@ -3,8 +3,10 @@
 import type { Run, SendParams, SessionDetail, ToolCall } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, refuse, type Handlers } from "../handlers";
+import { waitForUser } from "./meta";
 import { approval, bytesOf, call, message, run, wholeText } from "./nativeView";
 import {
+  announce,
   answerCall,
   append,
   dropCalls,
@@ -48,6 +50,11 @@ export type ChatScript = {
   proceed: (runId: string) => void;
   /** A running run makes this call next, and asks for approval. Returns the approval's id. */
   ask: (runId: string, request: ApprovalRequest) => string;
+  /**
+   * An external runtime asks the user `text` in a running run. Only events say so: the run stays
+   * `running`, and no saved record holds the question.
+   */
+  question: (runId: string, text: string) => void;
   /** End a run, saving `reply` as its last message. Only one with no call left can complete. */
   finish: (runId: string, end?: { status?: EndStatus; reply?: string; error?: string }) => void;
 };
@@ -209,6 +216,19 @@ export function createChat(state: DesktopState): {
         record.run.pending_call_count = calls.length;
         requestApproval(state, record);
         return id;
+      },
+      question(runId, text) {
+        const { session } = only(isRunning, runId);
+        waitForUser(session);
+        announce(state, session);
+        const questions = [{ id: "question_1", text, options: [], multiple: false }];
+        state.events.emit(
+          {
+            type: "agent.question",
+            data: { agent_id: runId, request_id: `question_${runId}`, status: "asked", questions },
+          },
+          scopeOf(session),
+        );
       },
       finish(runId, { status = "completed", reply, error } = {}) {
         const done = (run: Run) => isRunning(run) && run.pending_call_count === 0;

@@ -121,7 +121,11 @@ export function runtimeHandlers(state: DesktopState): Handlers<RuntimeMethods> {
         protocol_ready: installed,
         authenticated: false,
         status: installed ? "protocol_ready_auth_unverified" : "binary_missing",
-        executable_source: "configured",
+        executable_source: byId(id).executable === "bundle:omp" ? "bundle" : "configured",
+        version: installed ? "18.8.7" : null,
+        compatibility: installed ? "tested" : null,
+        tested_version: installed ? "18.8.7" : null,
+        problem: null,
         limitations: [],
       };
     },

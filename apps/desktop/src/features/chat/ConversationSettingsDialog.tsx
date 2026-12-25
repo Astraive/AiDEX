@@ -31,7 +31,7 @@ export type ConversationSettingsDialogProps = {
 /**
  * Instructions, fallback model, and step and token limits of one conversation, checked against the
  * daemon's bounds. They apply from the next run on; new conversations keep using the defaults in
- * Agents → AiDEX Native.
+ * Settings → Agents → AiDEX Native.
  */
 export function ConversationSettingsDialog({
   open,

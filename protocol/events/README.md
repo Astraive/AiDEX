@@ -125,6 +125,7 @@ dollar, and the two `context_*` values describe the model's context now.
 | `session.failed` | `reason: text` |
 | `session.interrupted` | `reason: text`, `recoverable: bool` |
 | `session.checkpointed` | `checkpoint_id: id`, `label: text?` |
+| `conversation.changed` | — ; what lists show of the conversation in the scope changed (created, renamed, pinned, archived, snoozed, settled, read, its configuration or space) or it was deleted: read it again |
 | `task.created` | `task_id: id`, `parent_task_id: id?`, `role: text` |
 | `task.started` / `completed` / `cancelled` | `task_id: id` |
 | `task.failed` | `task_id: id`, `reason: text` |

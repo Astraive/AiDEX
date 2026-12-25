@@ -15,6 +15,7 @@ fn main() {
         "bundle_version": env("AIDEX_BUNDLE_VERSION"),
         "bundle_target": env("AIDEX_BUNDLE_TARGET"),
         "launcher_version": env("AIDEX_LAUNCHER_VERSION"),
+        "path": env("PATH"),
         "path_first": first_path_entry,
         "current_dir": std::env::current_dir().ok().map(|dir| dir.display().to_string()),
     });

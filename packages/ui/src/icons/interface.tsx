@@ -178,3 +178,17 @@ export const ArrowRightLeftIcon = createIcon(
   "ArrowRightLeftIcon",
   <path d="M4.5 8h15M15.5 4l4 4-4 4M19.5 16h-15M8.5 12l-4 4 4 4" />,
 );
+
+/** Four corners pointing out, e.g. to give a panel the whole window. */
+export const MaximizeIcon = createIcon("MaximizeIcon", <path d="M14.5 4.5h5v5M9.5 19.5h-5v-5M19.5 4.5l-6 6M4.5 19.5l6-6" />);
+
+/** Four corners pointing in: the way back from `MaximizeIcon`. */
+export const MinimizeIcon = createIcon("MinimizeIcon", <path d="M18.5 10.5h-5v-5M5.5 13.5h5v5M13.5 10.5l6-6M10.5 13.5l-6 6" />);
+
+export const ArchiveIcon = createIcon(
+  "ArchiveIcon",
+  <>
+    <rect x="3.5" y="4.5" width="17" height="4.5" rx="1.25" />
+    <path d="M5 9v8.5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4" />
+  </>,
+);

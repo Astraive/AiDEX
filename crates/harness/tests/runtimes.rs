@@ -2643,10 +2643,10 @@ fn one_runtime_is_replaced_while_another_runtimes_run_is_active() {
         .unwrap();
 }
 
-/// Snoozes its own conversation while the turn runs, then asks.
+/// Archives and snoozes its own conversation while the turn runs, then asks.
 struct Asker {
     store: Arc<SessionStore>,
-    snoozed: Mutex<Vec<bool>>,
+    put_aside: Mutex<Vec<(bool, bool)>>,
 }
 impl RuntimeExecutor for Asker {
     fn descriptor(&self) -> RuntimeDescriptor {
@@ -2662,9 +2662,14 @@ impl RuntimeExecutor for Asker {
         _: &CancelToken,
     ) -> Result<RuntimeResponse, RuntimeError> {
         let until = aidex_native_sessions::now() + 60_000;
-        self.store
-            .change_conversation(&r.session_id, "snooze", &MetaChange::Snooze(Some(until)))
-            .unwrap();
+        for (command, change) in [
+            ("archive", MetaChange::Archive),
+            ("snooze", MetaChange::Snooze(Some(until))),
+        ] {
+            self.store
+                .change_conversation(&r.session_id, command, &change)
+                .unwrap();
+        }
         for status in [QuestionStatus::Cancelled, QuestionStatus::Asked] {
             on(&RuntimeEvent::Question {
                 request_id: "ask".into(),
@@ -2677,10 +2682,10 @@ impl RuntimeExecutor for Asker {
                 }],
             });
             let summary = self.store.summary(&r.session_id).unwrap();
-            self.snoozed
-                .lock()
-                .unwrap()
-                .push(summary.snoozed_until.is_some());
+            self.put_aside.lock().unwrap().push((
+                summary.archived_at.is_some(),
+                summary.snoozed_until.is_some(),
+            ));
         }
         Ok(RuntimeResponse {
             status: RuntimeStatus::Completed,
@@ -2691,16 +2696,26 @@ impl RuntimeExecutor for Asker {
 }
 
 #[test]
-fn a_question_ends_a_snooze() {
-    let (_d, _ws, e, s) = fixture();
+fn a_question_brings_its_conversation_back() {
+    let events = Arc::new(MemoryEventSink::new());
+    let (_d, _ws, e, s) = fixture_with_events("runtime-model", events.clone());
     let runtime = Arc::new(Asker {
         store: e.store().clone(),
-        snoozed: Default::default(),
+        put_aside: Default::default(),
     });
     e.register_runtime("fixture-runtime", runtime.clone())
         .unwrap();
     let run = e.start(&s, "ask me", "once", None).unwrap();
     assert_eq!(wait(&e, &run.id).status, RunStatus::Completed);
-    // A withdrawn question leaves the snooze; an asked one ends it.
-    assert_eq!(*runtime.snoozed.lock().unwrap(), [true, false]);
+    // A withdrawn question leaves it where it was put; an asked one ends that.
+    assert_eq!(
+        *runtime.put_aside.lock().unwrap(),
+        [(true, true), (false, false)]
+    );
+    // The lists of open windows are told once.
+    let told = |envelope: &aidex_events::EventEnvelope| {
+        envelope.event == EventKind::ConversationChanged {}
+            && envelope.scope.session_id.as_ref().map(|id| id.as_str()) == Some(s.as_str())
+    };
+    assert_eq!(events.take().iter().filter(|e| told(e)).count(), 1);
 }

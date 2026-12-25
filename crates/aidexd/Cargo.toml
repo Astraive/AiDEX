@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+aidex-bundle = { path = "../bundle" }
 aidex-broker = { path = "../broker" }
 aidex-context = { path = "../context" }
 aidex-native-sessions = { path = "../native-sessions" }

@@ -69,13 +69,15 @@ Windows note: Level 1 on Windows contains runaway and accidental behaviour, not 
 
 ## Stopping a tree
 
-On Windows no process can leave the Job Object, so every end is the end of the whole tree. On Unix a program leaves the process group when it gets a session or group of its own, as some agent CLIs give every command they run. A stop (`kill_tree()`, dropping the handle, a limit, `terminate_all()`) therefore pauses the group, looks for its descendants outside it, pauses those too until it finds no more, and kills them all. Descendants are told by the process that started them and, on Linux, by the variable `AIDEX_PROCESS` that each tree has in its environment. What a stop does not find or end:
+On Windows no process can leave the Job Object, so every end is the end of the whole tree. On Unix a program leaves the process group when it gets a session or group of its own, as some agent CLIs give every command they run. A stop (`kill_tree()`, dropping the handle, a limit, `terminate_all()`) therefore pauses the group, looks for its descendants outside it, pauses those too until it finds no more, and kills them all. Descendants are told by the process that started them and, on Linux, by the variable `AIDEX_PROCESS` that each tree has in its environment. On Linux a program whose starter ended goes to the target (`PR_SET_CHILD_SUBREAPER`), so the first way finds it for as long as the target runs. What a stop does not find or end:
 
-- Linux: a program outside the group that cleared its environment and whose starter has ended.
+- Linux: once the target has ended, a program outside the group that has the variable no more. That is one that cleared its environment, and also a service that detaches itself and then writes its own title over it, as some databases and web servers do. Such a service goes on after a stop.
 - macOS: every program outside the group whose starter has ended. The system hides the environment of its own programs, so the variable does not help there.
 - Both: it cannot end a program that runs as another user, for example through `sudo`, and returns an error then.
 
-When the target ends by itself, only its group is killed: a program that detached itself on purpose goes on, unlike on Windows. `kill_tree()` stops that one as well on Linux.
+When the target ends by itself, only its group is killed: a program that detached itself on purpose goes on, unlike on Windows. `kill_tree()` stops that one as well on Linux, unless it is one of those above.
+
+The agent runtimes AiDEX starts are stopped while they still run, at the end of every turn too, so what their commands left is found.
 
 ## Environment
 
@@ -88,7 +90,7 @@ The child starts from an empty environment. The default allowlist copies only `P
 ## Limitations and follow-ups
 
 - Windows: no filesystem or network confinement; limits are watchdog-enforced (overshoot up to one 25 ms interval). AppContainer/restricted-token support needs a vetted safe binding.
-- Linux: a program that means to can still leave the tree (see "Stopping a tree"); a PID namespace or delegated cgroup would close that. `RLIMIT_AS` bounds address space, not RSS. Network denial and the process-count limit need unprivileged user namespaces (often restricted by AppArmor on Ubuntu 24.04 hosts, where they fail closed). Signal and abstract-socket scoping require Landlock ABI 6.
+- Linux: a service that detached itself can still outlive a stop (see "Stopping a tree"); a PID namespace or delegated cgroup would close that. `RLIMIT_AS` bounds address space, not RSS. Network denial and the process-count limit need unprivileged user namespaces (often restricted by AppArmor on Ubuntu 24.04 hosts, where they fail closed). Signal and abstract-socket scoping require Landlock ABI 6.
 - macOS: `sandbox-exec` is deprecated by Apple but still shipped; reads are not confined; no process-count or memory limit.
 - No network allowlist proxy and no ephemeral (container/VM/overlay) backend yet; copy-on-write workspaces live in `aidex-workspace`.
 - Programs, arguments, and mount paths must be valid UTF-8 (they travel in the JSON helper plan).

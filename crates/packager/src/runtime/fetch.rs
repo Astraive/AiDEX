@@ -4,22 +4,29 @@
 //! and SHA-256 matched the lock, so whatever the cache holds under a locked name was
 //! accepted once. Every reader checks it again ([`check`]): the cache is an ordinary
 //! directory that anything on the machine can change.
+//!
+//! One run at a time fills a cache. So a temporary file it finds there is of a run that
+//! was interrupted, and goes.
 
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio},
 };
 
-use aidex_bundle::sha256_file;
+use aidex_bundle::{FileLock, sha256_file};
 use serde::Serialize;
 
 use super::lock::{Pinned, RuntimeLock};
 use crate::{cli::FetchRuntimeArgs, error::PackagerError};
 
-/// Tries per file when the connection fails. Wrong content is never retried.
+/// Tries per file when the connection fails. What another try cannot mend is tried
+/// once: wrong content, an address the server does not know, a missing `curl`, and a
+/// full disk.
 const ATTEMPTS: u32 = 3;
+const LOCK_FILE_NAME: &str = "fetch.lock";
+const PARTIAL: &str = ".partial";
 const BUFFER_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Serialize)]
@@ -43,7 +50,8 @@ pub struct FetchedFile {
 /// Where downloads come from (`curl`, or fixtures in tests).
 pub trait Source {
     /// The body of `url`. A failed transfer must surface as a read error, not as an
-    /// early end of file.
+    /// early end of file, and as [`io::ErrorKind::NotFound`] when the server does not
+    /// have or give it.
     fn open(&mut self, url: &str) -> io::Result<Box<dyn Read>>;
 }
 
@@ -72,6 +80,7 @@ pub fn fetch(
     fs::create_dir_all(&dir).map_err(|error| {
         PackagerError::io(format_args!("cannot create `{}`", dir.display()), error)
     })?;
+    let _alone = claim(cache, &dir);
     let mut files = Vec::new();
     for pinned in wanted {
         let downloaded = check(&dir, &pinned).is_err();
@@ -91,6 +100,27 @@ pub fn fetch(
         dir,
         files,
     })
+}
+
+/// Wait until no other run fills `cache`, and remove what interrupted ones left in
+/// `dir`. A file system without locks cannot tell the two apart; there it all stays.
+fn claim(cache: &Path, dir: &Path) -> Option<FileLock> {
+    let path = cache.join(LOCK_FILE_NAME);
+    let lock = match FileLock::try_new(&path) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            eprintln!("aidex-packager: waiting for another run that fills this cache");
+            FileLock::wait(&path).ok()?
+        }
+        Err(_) => return None,
+    };
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') && name.to_string_lossy().ends_with(PARTIAL) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Some(lock)
 }
 
 /// `<cache>/<component>/<version>/`.
@@ -136,7 +166,8 @@ fn wrong_size(pinned: &Pinned<'_>, size: u64) -> PackagerError {
 }
 
 fn download(dir: &Path, pinned: &Pinned<'_>, source: &mut dyn Source) -> Result<(), PackagerError> {
-    let partial = dir.join(format!(".{}.{}.partial", pinned.file, std::process::id()));
+    let partial = format!(".{}.{}{PARTIAL}", pinned.file, std::process::id());
+    let partial = dir.join(partial);
     let mut attempt = 1;
     let result = loop {
         eprintln!(
@@ -145,11 +176,11 @@ fn download(dir: &Path, pinned: &Pinned<'_>, source: &mut dyn Source) -> Result<
         );
         match transfer(&partial, pinned, source) {
             Ok(()) => break verify_and_place(&partial, dir, pinned),
-            Err(error) if attempt < ATTEMPTS => {
+            Err(Failure::Connection(error)) if attempt < ATTEMPTS => {
                 eprintln!("aidex-packager: download failed ({error}); trying again");
                 attempt += 1;
             }
-            Err(error) => {
+            Err(Failure::Connection(error) | Failure::Final(error)) => {
                 break Err(PackagerError::io(
                     format_args!("cannot download `{}`", pinned.url),
                     error,
@@ -163,20 +194,31 @@ fn download(dir: &Path, pinned: &Pinned<'_>, source: &mut dyn Source) -> Result<
     result
 }
 
+enum Failure {
+    /// The connection broke off; the next one may hold.
+    Connection(io::Error),
+    /// Another try would end the same way.
+    Final(io::Error),
+}
+
 /// Copy the body into `partial`, stopping one byte past the locked size.
-fn transfer(partial: &Path, pinned: &Pinned<'_>, source: &mut dyn Source) -> io::Result<()> {
-    let mut body = source.open(pinned.url)?.take(pinned.size + 1);
-    let mut file = File::create(partial)?;
+fn transfer(partial: &Path, pinned: &Pinned<'_>, source: &mut dyn Source) -> Result<(), Failure> {
+    let body = source.open(pinned.url).map_err(Failure::Final)?;
+    let mut body = body.take(pinned.size + 1);
+    let mut file = File::create(partial).map_err(Failure::Final)?;
     let mut buffer = vec![0_u8; BUFFER_BYTES];
     loop {
         match body.read(&mut buffer) {
             Ok(0) => break,
-            Ok(read) => file.write_all(&buffer[..read])?,
+            Ok(read) => file.write_all(&buffer[..read]).map_err(Failure::Final)?,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(Failure::Final(error));
+            }
+            Err(error) => return Err(Failure::Connection(error)),
         }
     }
-    file.sync_all()
+    file.sync_all().map_err(Failure::Final)
 }
 
 /// The digest is computed from the file that is about to take the locked name, so a
@@ -213,20 +255,45 @@ impl Source for Curl {
             .args(["--url", url])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| io::Error::new(error.kind(), format!("cannot run curl: {error}")))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("curl has no output"))?;
-        Ok(Box::new(CurlBody { child, stdout }))
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            return Err(io::Error::other("curl has no output"));
+        };
+        Ok(Box::new(CurlBody {
+            child,
+            stdout,
+            stderr,
+        }))
     }
 }
 
 struct CurlBody {
     child: Child,
     stdout: ChildStdout,
+    /// At most the line that says what went wrong.
+    stderr: ChildStderr,
 }
+
+/// What `curl` said before it stopped with `status`, and whether another try can help.
+fn curl_error(status: ExitStatus, said: &str) -> io::Error {
+    // Any answer from 400 on ends curl with the same status. 408 and 429 ask the
+    // caller to come back, and the ones from 500 on are the server's own trouble.
+    let answer = said.trim().rsplit("returned error: ").next();
+    let answer = answer.and_then(|code| code.get(..3)?.parse::<u16>().ok());
+    let refused = status.code() == Some(HTTP_ERROR)
+        && answer.is_some_and(|code| matches!(code, 400..=499) && !matches!(code, 408 | 429));
+    let kind = if refused {
+        io::ErrorKind::NotFound
+    } else {
+        io::ErrorKind::Other
+    };
+    io::Error::new(kind, format!("curl stopped with {status}: {}", said.trim()))
+}
+
+/// How `curl --fail` ends when the server answers with an error.
+const HTTP_ERROR: i32 = 22;
 
 impl Read for CurlBody {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -234,7 +301,9 @@ impl Read for CurlBody {
         if read == 0 && !buffer.is_empty() {
             let status = self.child.wait()?;
             if !status.success() {
-                return Err(io::Error::other(format!("curl stopped with {status}")));
+                let mut said = String::new();
+                let _ = self.stderr.read_to_string(&mut said);
+                return Err(curl_error(status, &said));
             }
         }
         Ok(read)
@@ -260,14 +329,17 @@ mod tests {
         bodies: BTreeMap<String, Vec<u8>>,
         /// Transfers that break off before one succeeds.
         failures: u32,
+        /// Why no transfer starts, and why one that started ends, for good.
+        unavailable: Option<&'static str>,
+        refused: bool,
         opened: Vec<String>,
     }
 
-    struct Broken;
+    struct Broken(io::ErrorKind, &'static str);
 
     impl Read for Broken {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::other("connection reset"))
+            Err(io::Error::new(self.0, self.1))
         }
     }
 
@@ -275,12 +347,20 @@ mod tests {
         fn open(&mut self, url: &str) -> io::Result<Box<dyn Read>> {
             let name = url.rsplit('/').next().unwrap().to_owned();
             self.opened.push(name.clone());
+            if let Some(reason) = self.unavailable {
+                return Err(io::Error::other(reason));
+            }
+            if self.refused {
+                let answer = Broken(io::ErrorKind::NotFound, "the server answered 404");
+                return Ok(Box::new(answer));
+            }
             let body = self.bodies[&name].clone();
             if self.failures > 0 {
                 self.failures -= 1;
                 let half = body.len() / 2;
+                let reset = Broken(io::ErrorKind::Other, "connection reset");
                 return Ok(Box::new(
-                    io::Cursor::new(body[..half].to_vec()).chain(Broken),
+                    io::Cursor::new(body[..half].to_vec()).chain(reset),
                 ));
             }
             Ok(Box::new(io::Cursor::new(body)))
@@ -403,5 +483,98 @@ mod tests {
         let error = fetch(&lock, &["linux-x64"], cache.path(), &mut source).unwrap_err();
         assert!(error.to_string().contains("connection reset"), "{error}");
         assert!(names(&cache_dir(cache.path(), &lock)).is_empty());
+    }
+
+    #[test]
+    fn what_another_try_cannot_mend_is_tried_once() {
+        let missing = Fixture {
+            unavailable: Some("cannot run curl"),
+            ..fixture()
+        };
+        let refused = Fixture {
+            refused: true,
+            ..fixture()
+        };
+        for (mut source, why) in [(missing, "cannot run curl"), (refused, "answered 404")] {
+            let cache = tempfile::tempdir().unwrap();
+            let error = fetch(&sample_lock(), &[], cache.path(), &mut source).unwrap_err();
+            assert!(error.to_string().contains(why), "{error}");
+            assert_eq!(source.opened.len(), 1, "{why}");
+        }
+
+        // Nothing can be written: a folder has the name.
+        let cache = tempfile::tempdir().unwrap();
+        let (lock, mut source) = (sample_lock(), fixture());
+        let first = lock.texts().next().unwrap();
+        let name = format!(".{}.{}{PARTIAL}", first.file, std::process::id());
+        fs::create_dir_all(cache_dir(cache.path(), &lock).join(name)).unwrap();
+        fetch(&lock, &[], cache.path(), &mut source).unwrap_err();
+        assert_eq!(source.opened.len(), 1);
+    }
+
+    #[test]
+    fn a_curl_error_says_whether_the_server_refused() {
+        let status = |code: i32| {
+            #[cfg(unix)]
+            let status = std::os::unix::process::ExitStatusExt::from_raw(code << 8);
+            #[cfg(windows)]
+            let status = std::os::windows::process::ExitStatusExt::from_raw(code as u32);
+            status
+        };
+        let answered =
+            |code: u16| format!("curl: (22) The requested URL returned error: {code}\r\n");
+        for (code, said, refused) in [
+            (22, answered(404), true),
+            (22, answered(403), true),
+            (22, answered(429), false),
+            (22, answered(503), false),
+            (22, "curl: (22)".into(), false),
+            (
+                56,
+                "curl: (56) Recv failure: Connection reset".into(),
+                false,
+            ),
+        ] {
+            let error = curl_error(status(code), &said);
+            let kind = error.kind() == io::ErrorKind::NotFound;
+            assert_eq!(kind, refused, "{said}");
+            assert!(error.to_string().contains(said.trim()));
+        }
+    }
+
+    #[test]
+    fn what_an_interrupted_run_left_goes_with_the_next_one() {
+        let cache = tempfile::tempdir().unwrap();
+        let lock = sample_lock();
+        let dir = cache_dir(cache.path(), &lock);
+        fs::create_dir_all(&dir).unwrap();
+        // Of another platform, by a process that ended.
+        fs::write(dir.join(".omp-windows-x64.1.partial"), "omp win").unwrap();
+        fetch(&lock, &["linux-x64"], cache.path(), &mut fixture()).unwrap();
+        assert!(names(&dir).iter().all(|name| !name.starts_with('.')));
+    }
+
+    /// The other run may still write what this one would remove.
+    #[test]
+    fn a_run_waits_for_the_one_before_it() {
+        let cache = tempfile::tempdir().unwrap();
+        let lock = sample_lock();
+        let other = FileLock::try_new(&cache.path().join(LOCK_FILE_NAME));
+        let other = other.unwrap().expect("nobody else has it");
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| {
+                let mut source = Fixture::default();
+                fetch(&lock, &["linux-x64"], cache.path(), &mut source).unwrap()
+            });
+            // It would find nothing to download from, if it did not wait.
+            let dir = cache_dir(cache.path(), &lock);
+            fs::create_dir_all(&dir).unwrap();
+            for (name, body) in fixture().bodies {
+                fs::write(dir.join(name), body).unwrap();
+            }
+            drop(other);
+            let report = run.join().unwrap();
+            assert!(report.files.iter().all(|file| !file.downloaded));
+        });
     }
 }

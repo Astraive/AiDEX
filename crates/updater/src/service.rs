@@ -84,6 +84,24 @@ pub struct CandidateInfo {
     pub sbom: bool,
 }
 
+impl CandidateInfo {
+    pub(crate) fn new(
+        manifest: &BundleManifest,
+        manifest_sha256: String,
+        signature: SignatureState,
+    ) -> Self {
+        Self {
+            version: manifest.version.clone(),
+            target: manifest.target,
+            manifest_sha256,
+            created_at: manifest.created_at.clone(),
+            git_commit: manifest.git_commit.clone(),
+            signature,
+            sbom: manifest.find(crate::sbom::SBOM_BUNDLE_PATH).is_some(),
+        }
+    }
+}
+
 /// A bundle directory that passed every check.
 pub(crate) struct Candidate {
     pub bundle: VerifiedBundle,
@@ -96,16 +114,11 @@ impl Candidate {
     }
 
     pub fn info(&self) -> CandidateInfo {
-        let manifest = self.manifest();
-        CandidateInfo {
-            version: manifest.version.clone(),
-            target: manifest.target,
-            manifest_sha256: self.bundle.manifest_sha256.clone(),
-            created_at: manifest.created_at.clone(),
-            git_commit: manifest.git_commit.clone(),
-            signature: self.signature.clone(),
-            sbom: manifest.find(crate::sbom::SBOM_BUNDLE_PATH).is_some(),
-        }
+        CandidateInfo::new(
+            self.manifest(),
+            self.bundle.manifest_sha256.clone(),
+            self.signature.clone(),
+        )
     }
 }
 
@@ -238,7 +251,8 @@ impl Updater {
         pinned: Option<&str>,
         meter: Meter<'_>,
     ) -> Result<Candidate, UpdateError> {
-        let (manifest, manifest_sha256, signature) = self.verify_manifest(dir, policy, pinned)?;
+        let (manifest, manifest_sha256, signature) =
+            verify_manifest(dir, self.target, policy, pinned)?;
         let critical: Vec<String> = manifest
             .critical_files()
             .map(|file| file.path.clone())
@@ -257,54 +271,6 @@ impl Updater {
         Ok(Candidate { bundle, signature })
     }
 
-    /// The part of [`verify_dir`](Self::verify_dir) that needs no file but `bundle.json`
-    /// and `bundle.sig`: may this bundle be used here, if its files are intact? Returns
-    /// the manifest, its digest, and how the signature was accepted.
-    pub(crate) fn verify_manifest(
-        &self,
-        dir: &Path,
-        policy: &SignaturePolicy,
-        pinned: Option<&str>,
-    ) -> Result<(BundleManifest, String, SignatureState), UpdateError> {
-        let bytes =
-            read_manifest_bytes(dir).map_err(|error| UpdateError::from_package(error, &[]))?;
-        let manifest_sha256 = sha256_hex(&bytes);
-        if let Some(pinned) = pinned
-            && pinned != manifest_sha256
-        {
-            return Err(UpdateError::Tampered {
-                path: aidex_bundle::MANIFEST_FILE_NAME.into(),
-                problem: aidex_bundle::IntegrityProblem::ManifestPin {
-                    expected: pinned.to_owned(),
-                    actual: manifest_sha256,
-                },
-            });
-        }
-        let manifest =
-            BundleManifest::from_json(&bytes).map_err(|error| BundleError::Manifest {
-                path: dir.join(aidex_bundle::MANIFEST_FILE_NAME),
-                error,
-            })?;
-        if manifest.target != self.target {
-            return Err(UpdateError::WrongTarget {
-                expected: self.target,
-                found: manifest.target,
-            });
-        }
-        if manifest.min_drive_schema > CURRENT_SCHEMA_VERSION {
-            return Err(UpdateError::IncompatibleDriveSchema {
-                required: manifest.min_drive_schema,
-                found: CURRENT_SCHEMA_VERSION,
-            });
-        }
-        if manifest.state.host_extraction {
-            return Err(UpdateError::HostExtraction);
-        }
-        let signature = verify_signature(dir, &bytes, &manifest.created_at, policy)
-            .map_err(|error| UpdateError::from_package(error, &[]))?;
-        Ok((manifest, manifest_sha256, signature))
-    }
-
     /// `app/versions/<dir name>` of a pointer `dir` value.
     pub(crate) fn version_path(&self, dir: &str) -> Result<PathBuf, UpdateError> {
         let name = aidex_bundle::parse_pointer_dir(dir).map_err(|reason| BundleError::Pointer {
@@ -313,6 +279,63 @@ impl Updater {
         })?;
         Ok(layout::versions_dir(&self.paths).join(name))
     }
+}
+
+/// The part of [`Updater::verify_dir`] that needs no file but `bundle.json` and
+/// `bundle.sig`: may this bundle be used here, if its files are intact? Returns the
+/// manifest, its digest, and how the signature was accepted.
+pub(crate) fn verify_manifest(
+    dir: &Path,
+    target: Target,
+    policy: &SignaturePolicy,
+    pinned: Option<&str>,
+) -> Result<(BundleManifest, String, SignatureState), UpdateError> {
+    let bytes = read_manifest_bytes(dir).map_err(|error| UpdateError::from_package(error, &[]))?;
+    let manifest_sha256 = sha256_hex(&bytes);
+    if let Some(pinned) = pinned
+        && pinned != manifest_sha256
+    {
+        return Err(UpdateError::Tampered {
+            path: aidex_bundle::MANIFEST_FILE_NAME.into(),
+            problem: aidex_bundle::IntegrityProblem::ManifestPin {
+                expected: pinned.to_owned(),
+                actual: manifest_sha256,
+            },
+        });
+    }
+    let manifest = usable_manifest(dir, &bytes, target)?;
+    let signature = verify_signature(dir, &bytes, &manifest.created_at, policy)
+        .map_err(|error| UpdateError::from_package(error, &[]))?;
+    Ok((manifest, manifest_sha256, signature))
+}
+
+/// Parse the `bundle.json` of the package `bundle`, and refuse one that is for another kind
+/// of computer or drive.
+pub(crate) fn usable_manifest(
+    bundle: &Path,
+    bytes: &[u8],
+    target: Target,
+) -> Result<BundleManifest, UpdateError> {
+    let manifest = BundleManifest::from_json(bytes).map_err(|error| BundleError::Manifest {
+        path: bundle.join(aidex_bundle::MANIFEST_FILE_NAME),
+        error,
+    })?;
+    if manifest.target != target {
+        return Err(UpdateError::WrongTarget {
+            expected: target,
+            found: manifest.target,
+        });
+    }
+    if manifest.min_drive_schema > CURRENT_SCHEMA_VERSION {
+        return Err(UpdateError::IncompatibleDriveSchema {
+            required: manifest.min_drive_schema,
+            found: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    if manifest.state.host_extraction {
+        return Err(UpdateError::HostExtraction);
+    }
+    Ok(manifest)
 }
 
 /// Where the running executable's bundle lives, as a pointer `dir` value, if it runs

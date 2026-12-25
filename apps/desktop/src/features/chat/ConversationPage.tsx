@@ -15,7 +15,6 @@ import {
 import {
   ArrowRightLeftIcon,
   BotIcon,
-  BoxIcon,
   ChatIcon,
   FolderIcon,
   GitBranchIcon,
@@ -31,7 +30,7 @@ import {
   Text,
 } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
-import { toAidexError } from "@aidex/client/errors";
+import { ErrorKind, toAidexError } from "@aidex/client/errors";
 import type {
   ConversationMode,
   PermissionMode,
@@ -39,7 +38,9 @@ import type {
 } from "@aidex/client/dto/sessions";
 import { useNavigation } from "../../app/providers/navigation";
 import { usePreferences } from "../../app/providers/preferences";
+import { useThreads } from "../../app/providers/threads";
 import { useToast } from "../../app/providers/toast";
+import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { usePoll } from "../../hooks/usePoll";
 import { useRpc } from "../../hooks/useRpc";
 import { useShell } from "../../layouts/shell";
@@ -56,6 +57,8 @@ import { ApprovalRequestCard } from "../approvals/ApprovalRequestCard";
 import { approvalDecision } from "../approvals/approvalDecision";
 import { useDecisionFocus } from "../approvals/useDecisionFocus";
 import { HistoryMessages } from "../sessions/HistoryMessages";
+import { CoreStatusNotice } from "../system/CoreStatusNotice";
+import { LockedNotice } from "../system/LockedNotice";
 import { ArtifactsDialog } from "./artifacts/ArtifactsDialog";
 import { useArtifactDownload } from "./artifacts/useArtifactDownload";
 import { attachmentSendBlock, reasonOf } from "./attachments/attachmentFiles";
@@ -131,6 +134,10 @@ export function ConversationPage({
   initialMode: ConversationMode;
 }) {
   const { route, replace, navigate } = useNavigation();
+  const { daemonRunning } = useAidexStatus();
+  // The sidebar knows the title before the conversation is read.
+  const { threads } = useThreads();
+  const listed = threads.items?.find(({ id }) => id === route.id);
   const preferences = usePreferences();
   const catalog = useProviderCatalog();
   const notify = useToast();
@@ -141,6 +148,8 @@ export function ConversationPage({
     { id: route.id ?? "" },
     { enabled: !!route.id },
   );
+  const locked = [threads.error, session.error].some((failure) => failure?.is(ErrorKind.vaultLocked));
+  const unreadable = locked ? null : session.error;
   const [draft, setDraft] = useState(() => preferences.pendingPrompt ?? "");
   const [mode, setMode] = useState(initialMode);
   const [workspaceId, setWorkspaceId] = useState(
@@ -188,17 +197,11 @@ export function ConversationPage({
     target?.focus({ preventScroll: true });
   };
   const [arrivalPrompt] = useState(() => preferences.pendingPrompt);
-  const [arrivalAttachments] = useState(
-    () => (preferences.pendingAttachments?.length ?? 0) > 0,
-  );
   const shell = useShell();
   const composerRef = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const webSearch = useWebSearchToggle(route.id);
-  const attachments = useConversationAttachments(
-    route.id,
-    preferences.pendingAttachments,
-  );
+  const attachments = useConversationAttachments(route.id);
   const [artifactDialog, setArtifactDialog] = useState<{ artifact: ArtifactRef | null } | null>(null);
   const openLink = useOpenLink();
   const downloadArtifact = useArtifactDownload();
@@ -367,7 +370,6 @@ export function ConversationPage({
   useEffect(() => {
     preferences.setPendingPrompt(null);
     preferences.setPendingWorkspaceId(null);
-    preferences.setPendingAttachments(null);
   }, []);
   useEffect(() => {
     mounted.current = true;
@@ -394,7 +396,7 @@ export function ConversationPage({
     }
   }, [route.id, preferences.loaded, preferences.settings.permission_mode]);
   // External runtimes run only as agents, and a new chat on one gets full access, whether its model
-  // came from the picker, the saved default, or a Home handoff. Declared after the permission sync so
+  // came from the picker, the saved default, or another page. Declared after the permission sync so
   // it wins.
   useEffect(() => {
     if (route.id || target?.kind !== "runtime") return;
@@ -652,12 +654,11 @@ export function ConversationPage({
       setBusy(false);
     }
   };
-  // A prompt (and attachments) handed over from Home sends itself once an explicit or default model
-  // is ready; it never falls through to an arbitrary listed model. Attachments the model cannot take
-  // stay in the composer, which says why.
+  // A prompt handed over from another page sends itself once an explicit or default model is ready; it
+  // never falls through to an arbitrary listed model.
   useEffect(() => {
     if (
-      (!arrivalPrompt && !arrivalAttachments) ||
+      !arrivalPrompt ||
       autoSent.current ||
       route.id ||
       !preferences.loaded ||
@@ -668,12 +669,9 @@ export function ConversationPage({
     )
       return;
     autoSent.current = true;
-    if (arrivalAttachments && attachmentBlock) return;
-    void submit(arrivalPrompt ?? "");
+    void submit(arrivalPrompt);
   }, [
     arrivalPrompt,
-    arrivalAttachments,
-    attachmentBlock,
     route.id,
     preferences.loaded,
     resolved.key,
@@ -1066,7 +1064,7 @@ export function ConversationPage({
       ]}
       attachDisabledReason={external ? EXTERNAL_ATTACH_REASON : undefined}
       canSubmitEmpty={attachments.items.length > 0}
-      submitBlockedReason={attachmentBlock}
+      submitBlockedReason={locked ? "Unlock the drive to send a message." : attachmentBlock}
       placeholder={mode === "chat" ? "Message AiDEX…" : "Describe the task…"}
       attachments={
         attachments.items.length > 0 ? (
@@ -1146,7 +1144,11 @@ export function ConversationPage({
     >
       <DockLayout width="prose" dock={dock}>
         <ConversationLayout
-          title={session.data?.title || "New chat"}
+          title={
+            session.data?.title ||
+            listed?.title ||
+            (!route.id ? "New thread" : locked ? "Locked thread" : "Untitled thread")
+          }
           titleRef={headingRef}
           actions={
             route.id && (
@@ -1176,23 +1178,23 @@ export function ConversationPage({
                   aria-haspopup="dialog"
                   onClick={() => setArtifactDialog({ artifact: null })}
                 />
-                <IconButton
-                  size="sm"
-                  label="Execution details"
-                  icon={<BoxIcon />}
-                  onClick={() => navigate({ page: "execution", id: route.id })}
-                />
               </>
             )
           }
         >
+          <CoreStatusNotice requires="daemon" />
+          {locked && (
+            <LockedNotice>
+              The drive is locked. Unlock it to {route.id ? "read this thread" : "start a thread"}.
+            </LockedNotice>
+          )}
           {(error ||
-            session.error ||
+            unreadable ||
             catalog.error ||
             workspaces.error) && (
             <Notice tone="danger" role="alert">
               {error ??
-                session.error?.message ??
+                unreadable?.message ??
                 catalog.error ??
                 `Projects could not be read: ${workspaces.error?.message}`}
             </Notice>
@@ -1201,7 +1203,7 @@ export function ConversationPage({
             status={inference}
             onRefresh={catalog.refreshInference}
           />
-          {(!route.id || session.data) && (
+          {daemonRunning && !locked && (!route.id || session.data) && (
             <ModelStateNotice
               state={resolved.state}
               name={modelName}

@@ -8,7 +8,7 @@ use std::{
 
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::{Extractor, Member, unsafe_entry};
+use super::{ExtractLimits, Extractor, Member, Visitor, too_many_entries, unsafe_entry};
 use crate::BundleError;
 
 const SECONDS_PER_DAY: u64 = 86_400;
@@ -67,6 +67,35 @@ pub(super) fn unpacked_bytes(archive: &Path) -> Option<u64> {
         let entry = zip.by_index_raw(index).ok()?;
         Some(total.saturating_add(entry.size()))
     })
+}
+
+/// Read the files in the order of the archive's index.
+pub(super) fn visit_files(
+    archive: &Path,
+    limits: &ExtractLimits,
+    visit: Visitor<'_>,
+) -> Result<(), BundleError> {
+    let file = File::open(archive)
+        .map_err(|e| BundleError::io(format!("cannot open `{}`", archive.display()), e))?;
+    let mut zip = ZipArchive::new(BufReader::new(file))
+        .map_err(|e| BundleError::Archive(format!("`{}`: {e}", archive.display())))?;
+    if zip.len() > limits.max_entries {
+        return Err(too_many_entries(limits));
+    }
+    for index in 0..zip.len() {
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|e| BundleError::Archive(format!("entry {index}: {e}")))?;
+        if !entry.is_file() {
+            continue;
+        }
+        let name = entry.name().to_owned();
+        let size = entry.size();
+        if !visit(&name, size, &mut entry)? {
+            break;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn extract(archive: &Path, sink: &mut Extractor<'_>) -> Result<(), BundleError> {

@@ -1,4 +1,4 @@
-//! `check` and `apply`: stage → verify → self-test → switch → commit.
+//! `check` and `apply`: decide → stage → verify → self-test → switch → commit.
 
 use std::{
     fs,
@@ -6,7 +6,7 @@ use std::{
 };
 
 use aidex_bundle::{
-    CurrentPointer, InstallSource, IntegrityProblem, JournalOperation, JournalState,
+    BundleManifest, CurrentPointer, InstallSource, JournalOperation, JournalState,
     LauncherPlacement, SignatureState, TargetPointer, UPDATE_ID_PREFIX, UpdateJournal, VersionRef,
     archive, layout, pointer_dir, required_free_bytes, steps,
 };
@@ -18,7 +18,7 @@ use crate::{
     ApplyOptions, CancelToken, CandidateInfo, Checkpoint, ChecksumStatus, Hook, Monitor, Phase,
     SelfTestReport, UpdateAction, UpdateError, UpdateSource, Updater,
     drive::{Presence, first_write},
-    journalled::{Journalled, remove_any},
+    journalled::{Journalled, is_referenced, remove_any},
     monitor::Watch,
     service::Candidate,
     source::{self, Package},
@@ -59,9 +59,26 @@ pub struct ApplyReport {
     pub restart_required: bool,
 }
 
+/// A package that may be used here if its files are intact. They were not looked at yet.
+struct Signed {
+    checksum: ChecksumStatus,
+    manifest: BundleManifest,
+    manifest_sha256: String,
+    signature: SignatureState,
+}
+
+impl Signed {
+    fn info(&self) -> CandidateInfo {
+        CandidateInfo::new(
+            &self.manifest,
+            self.manifest_sha256.clone(),
+            self.signature.clone(),
+        )
+    }
+}
+
 /// A package staged and verified in `app/staging/<id>/`.
 struct Staged {
-    checksum: ChecksumStatus,
     dir: PathBuf,
     candidate: Candidate,
 }
@@ -122,15 +139,16 @@ impl Updater {
         let cancel = CancelToken::new();
         let mut unwatched = |_| {};
         let mut watch = Watch::new(&cancel, &mut unwatched);
-        let staged = self.stage_and_verify(package, options, staging, &mut watch)?;
+        let signed = self.check_package(package, options, &mut watch)?;
+        self.stage_and_verify(package, &signed, options, staging, &mut watch)?;
         let pointer = self.load_pointer()?;
         let current = pointer.as_ref().and_then(|p| p.get(self.target)).cloned();
-        let action = self.decide(current.as_ref(), &staged.candidate, options, &mut watch)?;
+        let action = self.decide(current.as_ref(), &signed, options, &mut watch)?;
         Ok(CheckReport {
             source: source.clone(),
             package: package.path.display().to_string(),
-            checksum: staged.checksum,
-            candidate: staged.candidate.info(),
+            checksum: signed.checksum,
+            candidate: signed.info(),
             current: current.as_ref().map(TargetPointer::current),
             previous: current.and_then(|entry| entry.previous),
             action,
@@ -139,10 +157,10 @@ impl Updater {
 
     /// Refuse to look at any package if this build could not trust it anyway.
     pub(crate) fn require_trust(&self, options: &ApplyOptions) -> Result<(), UpdateError> {
-        if !options.allow_unsigned && self.config.trust.keys().next().is_none() {
-            return Err(UpdateError::NoTrustedKey);
+        if options.allow_unsigned {
+            return Ok(());
         }
-        Ok(())
+        self.config.require_key()
     }
 
     /// Apply `source`: stage, verify, self-test, switch `app/current.json`, commit,
@@ -252,31 +270,38 @@ impl Updater {
         }
     }
 
+    /// Who signed the package, for what it is, and whether it arrived whole.
+    fn check_package(
+        &self,
+        package: &Package,
+        options: &ApplyOptions,
+        watch: &mut Watch<'_>,
+    ) -> Result<Signed, UpdateError> {
+        let copied = package.unpacked_bytes.saturating_mul(2);
+        watch.expect(copied.saturating_add(package.hashed_bytes));
+        watch.begin(Phase::Check, package.hashed_bytes)?;
+        let policy = self.policy(options.allow_unsigned)?;
+        let (manifest, manifest_sha256, signature) =
+            package.signed_manifest(self.target, &policy, &self.config.limits)?;
+        let checksum = package.check_sums(&mut |bytes| watch.advance(bytes))?;
+        Ok(Signed {
+            checksum,
+            manifest,
+            manifest_sha256,
+            signature,
+        })
+    }
+
+    /// Copy the package to `staging` and check the copy, which must be what was `signed`.
     fn stage_and_verify(
         &self,
         package: &Package,
+        signed: &Signed,
         options: &ApplyOptions,
         staging: &Path,
         watch: &mut Watch<'_>,
     ) -> Result<Staged, UpdateError> {
         let bytes = package.unpacked_bytes;
-        watch.expect(bytes.saturating_mul(2).saturating_add(package.hashed_bytes));
-        watch.begin(Phase::Check, package.hashed_bytes)?;
-        let policy = self.policy(options.allow_unsigned)?;
-        if let InstallSource::Directory(dir) = &package.install {
-            // Refuse it now rather than after copying it; what is copied is checked again.
-            self.verify_manifest(dir, &policy, None)
-                .map_err(|error| match error {
-                    // The folder, or its manifest, was there when it was located.
-                    UpdateError::Tampered {
-                        problem: IntegrityProblem::Missing,
-                        ..
-                    } => UpdateError::SourceNotFound { path: dir.clone() },
-                    other => other,
-                })?;
-        }
-        let checksum = package.check_sums(&mut |bytes| watch.advance(bytes))?;
-
         watch.begin(Phase::Copy, bytes)?;
         fs::create_dir(staging).map_err(|error| {
             UpdateError::io(format!("cannot create `{}`", staging.display()), error)
@@ -291,35 +316,40 @@ impl Updater {
             ),
             directory => steps::stage(directory, staging, meter),
         }
-        .map_err(|error| UpdateError::from_package(error, &[]))?;
+        .map_err(|error| match UpdateError::from_package(error, &[]) {
+            UpdateError::Cancelled => UpdateError::Cancelled,
+            _ if !package.path.exists() => UpdateError::SourceNotFound {
+                path: package.path.clone(),
+            },
+            error => error,
+        })?;
 
         watch.begin(Phase::Verify, bytes)?;
-        let candidate = self.verify_dir(&dir, &policy, None, &mut |bytes| watch.advance(bytes))?;
+        let policy = self.policy(options.allow_unsigned)?;
+        let pinned = Some(signed.manifest_sha256.as_str());
+        let candidate =
+            self.verify_dir(&dir, &policy, pinned, &mut |bytes| watch.advance(bytes))?;
         steps::apply_modes(&dir, candidate.manifest())?;
-        Ok(Staged {
-            checksum,
-            dir,
-            candidate,
-        })
+        Ok(Staged { dir, candidate })
     }
 
     fn decide(
         &self,
         current: Option<&TargetPointer>,
-        candidate: &Candidate,
+        signed: &Signed,
         options: &ApplyOptions,
         watch: &mut Watch<'_>,
     ) -> Result<UpdateAction, UpdateError> {
-        let manifest = candidate.manifest();
+        let manifest = &signed.manifest;
         let action = decide(
             current,
             &manifest.version,
-            &candidate.bundle.manifest_sha256,
+            &signed.manifest_sha256,
             options,
             &mut || {
                 current.is_some_and(|entry| {
-                    let allow = candidate.signature == SignatureState::UnsignedAllowed;
-                    let _ = watch.begin(Phase::Verify, manifest.total_bytes());
+                    let allow = signed.signature == SignatureState::UnsignedAllowed;
+                    let _ = watch.begin(Phase::Check, manifest.total_bytes());
                     self.policy(allow).is_ok_and(|policy| {
                         self.version_path(&entry.dir).is_ok_and(|dir| {
                             let pinned = Some(entry.manifest_sha256.as_str());
@@ -349,40 +379,34 @@ impl Updater {
         let id = op.journal.id.clone();
         let package = source::locate(source, self.target, &self.config.limits)?;
         attempt.required = required_free_bytes(package.unpacked_bytes);
-        self.require_space(package.unpacked_bytes)?;
-        op.enter(JournalState::Staging, Checkpoint::JournalStaging)
-            .map_err(first_write)?;
-        let staging = self.staging_root()?.join(id.as_str());
-        let staged = self.stage_and_verify(&package, options, &staging, watch)?;
-        let manifest = staged.candidate.manifest().clone();
-        self.emit(EventKind::UpdateStaged {
-            update_id: id.clone(),
-            version: manifest.version.clone(),
-            target: manifest.target.to_string(),
-        });
-        op.checkpoint(Checkpoint::Staged)?;
-
+        let signed = self.check_package(&package, options, watch)?;
+        let manifest = signed.manifest.clone();
         let current = before.as_ref().and_then(|p| p.get(self.target)).cloned();
         let from = current.as_ref().map(TargetPointer::current);
-        let action = self.decide(current.as_ref(), &staged.candidate, options, watch)?;
-        let candidate = staged.candidate.info();
+        // Before anything is copied: a version that is there and whole needs no other copy,
+        // and so no room for one.
+        let action = self.decide(current.as_ref(), &signed, options, watch)?;
+        // Reading a whole version takes a while, and a drive that went away meanwhile looks
+        // like a damaged one.
+        attempt.presence.require()?;
+        watch.damaged(action == UpdateAction::Repair);
         if let (UpdateAction::UpToDate, Some(entry)) = (action, &current) {
             watch.cancel.close()?;
-            attempt.presence.require()?;
-            let _ = remove_any(&staging);
             // Reinstalling is how a launcher that was lost comes back.
             let mut warnings = Vec::new();
             let active = self.version_path(&entry.dir)?;
             let launchers = self.place_launchers(&active, &manifest, &mut warnings);
-            op.finish(
+            // Nothing was begun, so a drive too full for this record has nothing to recover.
+            let _ = op.finish(
                 JournalState::Aborted,
                 format!("{} is already active and intact", manifest.version),
-            )?;
+            );
+            attempt.presence.require()?;
             return Ok(ApplyReport {
                 update_id: id,
                 action,
-                checksum: staged.checksum,
-                candidate,
+                checksum: signed.checksum,
+                candidate: signed.info(),
                 from,
                 to: entry.current(),
                 self_test: None,
@@ -392,6 +416,19 @@ impl Updater {
                 restart_required: false,
             });
         }
+        self.require_space(package.unpacked_bytes)?;
+        op.enter(JournalState::Staging, Checkpoint::JournalStaging)
+            .map_err(first_write)?;
+        let staging = self.staging_root()?.join(id.as_str());
+        let staged = self.stage_and_verify(&package, &signed, options, &staging, watch)?;
+        let candidate = staged.candidate.info();
+        self.emit(EventKind::UpdateStaged {
+            update_id: id.clone(),
+            version: manifest.version.clone(),
+            target: manifest.target.to_string(),
+        });
+        op.checkpoint(Checkpoint::Staged)?;
+        watch.require()?;
         steps::preflight_launchers(&self.paths, &staged.dir, &manifest)?;
         op.journal.candidate_version = Some(manifest.version.clone());
         op.journal.signer_key_id = candidate.signature.key_id().map(str::to_owned);
@@ -453,6 +490,7 @@ impl Updater {
         }
         op.write_pointer(&pointer, &self.pointer_file())?;
         attempt.switched = true;
+        watch.damaged(false);
         attempt.presence.require()?;
         self.emit(EventKind::UpdateSwitched {
             update_id: id.clone(),
@@ -489,7 +527,7 @@ impl Updater {
         Ok(ApplyReport {
             update_id: id,
             action,
-            checksum: staged.checksum,
+            checksum: signed.checksum,
             candidate,
             from,
             to,
@@ -521,15 +559,8 @@ impl Updater {
                 .as_ref()
                 .and_then(|to| to.dir_name().ok().map(str::to_owned))
         {
-            let referenced = self.load_pointer().ok().flatten().is_some_and(|pointer| {
-                pointer.targets.values().any(|entry| {
-                    entry.dir == pointer_dir(&name)
-                        || entry
-                            .previous
-                            .as_ref()
-                            .is_some_and(|p| p.dir == pointer_dir(&name))
-                })
-            });
+            let pointer = self.load_pointer().ok().flatten();
+            let referenced = pointer.is_some_and(|pointer| is_referenced(&pointer, &name));
             if !referenced
                 && let Err(error) = self.remove_version_dir(&name, op.journal.id.as_str())
             {

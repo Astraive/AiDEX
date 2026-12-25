@@ -1,5 +1,5 @@
 //! Read verified distribution metadata for setup before writing to a drive.
-use crate::{BundleError, FileRole, Target, VerifyScope, required_free_bytes, verify_bundle};
+use crate::{BundleError, Target, VerifyScope, required_free_bytes, verify_bundle};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -18,14 +18,7 @@ pub struct BundleCatalog {
 pub fn desktop_catalog(source: &Path) -> Result<BundleCatalog, BundleError> {
     let verified = verify_bundle(source, VerifyScope::All)?;
     let manifest = &verified.manifest;
-    let desktop_name = manifest.target.executable_name("aidex-desktop");
-    if !manifest.files.iter().any(|entry| {
-        entry.role == FileRole::Desktop
-            && entry.executable
-            && Path::new(&entry.path)
-                .file_name()
-                .is_some_and(|name| name == desktop_name.as_str())
-    }) {
+    if manifest.desktop().is_none() {
         return Err(BundleError::InvalidSource(
             "the distribution has no executable AiDEX desktop".into(),
         ));

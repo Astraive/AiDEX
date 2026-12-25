@@ -123,6 +123,7 @@ pub(super) fn error(e: RuntimeError) -> RpcError {
             // `auth_unsupported`, `auth_required`, `offline_refused`,
             // `login_failed`, `logout_failed`, `auth_probe_failed`,
             // `process_shutdown_failed`, `resume_unavailable`, `state_limit`,
+            // `integrity_failed` and `runtime_missing` (the bundled OMP),
             // `protocol_parameters`, `state_unavailable`, ...
             _ => ErrorCode::Unavailable,
         },
@@ -581,6 +582,11 @@ fn paused_health(
         authenticated,
         status,
         executable_source: Some(ExecutableSource::Configured),
+        // Only OMP has these, and it has no managed account.
+        version: None,
+        compatibility: None,
+        tested_version: None,
+        problem: None,
         limitations: aidex_adapters::catalog()
             .into_iter()
             .find(|info| info.driver == config.driver)

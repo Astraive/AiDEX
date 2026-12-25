@@ -16,6 +16,14 @@ export const PanelLeftIcon = createIcon(
   </>,
 );
 
+export const PanelRightIcon = createIcon(
+  "PanelRightIcon",
+  <>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+    <path d="M14.5 4.5v15" />
+  </>,
+);
+
 export const PlusCircleIcon = createIcon(
   "PlusCircleIcon",
   <>

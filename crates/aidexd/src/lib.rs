@@ -7,6 +7,7 @@
 //! OS-random capability (DPAPI-protected on Windows, 0600 on Unix).
 //! See `protocol/commands/README.md` for the wire contract and error codes.
 
+pub mod bundled_omp;
 pub mod client;
 pub mod endpoint;
 pub mod errors;

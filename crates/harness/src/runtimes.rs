@@ -1024,8 +1024,14 @@ impl NativeEngine {
                         // A question is only ever live, so no saved state ends
                         // the snooze for it. Best effort: the event is what asks
                         // the user.
-                        if *status == aidex_events::QuestionStatus::Asked {
-                            let _ = self.store.wake(session);
+                        // Nothing else tells the lists.
+                        if *status == aidex_events::QuestionStatus::Asked
+                            && self.store.wake(session).is_ok()
+                            && let Some(scope) = &turn.scope
+                        {
+                            let _ = self
+                                .events
+                                .emit(scope.clone(), EventKind::ConversationChanged {});
                         }
                     }
                     RuntimeEvent::Queue { steering, queued } => {
