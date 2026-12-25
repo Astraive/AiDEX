@@ -24,11 +24,10 @@ for (const scenario of ["live", "empty"] as const)
     }
 
     await openRoute(page, { page: "settings" });
-    const sections = nav.getByRole("button").filter({ hasNotText: "Back to AiDEX" });
-    const labels = (await sections.allTextContents()).filter(Boolean);
-    expect(labels.length).toBeGreaterThan(8);
-    for (const label of labels) {
-      const section = nav.getByRole("button", { name: label, exact: true });
+    // Buttons with words, so not the one that hides the sidebar.
+    const sections = nav.getByRole("button").filter({ hasText: /\S/, hasNotText: "Back to AiDEX" });
+    await expect.poll(() => sections.count()).toBeGreaterThan(8);
+    for (const section of await sections.all()) {
       await section.click();
       await settled(page);
       await expect(section).toHaveAttribute("aria-current", "page");
