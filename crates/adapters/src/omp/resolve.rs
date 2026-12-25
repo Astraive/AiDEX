@@ -81,12 +81,13 @@ pub fn default_omp(
     };
     let given = variable("AIDEX_OMP").filter(|given| !given.is_empty());
     if let Some(given) = given.map(PathBuf::from) {
-        let found = if given.components().count() == 1 {
-            on_path(&given)
+        let program = if given.components().count() == 1 {
+            on_path(&given).unwrap_or(given)
         } else {
-            None
+            // OMP is not started in the folder this is relative to.
+            std::path::absolute(&given).unwrap_or(given)
         };
-        return Some((found.unwrap_or(given), ExecutableSource::Override));
+        return Some((program, ExecutableSource::Override));
     }
     if let Some(bundled) = bundle.and_then(BundledOmp::find) {
         return Some((bundled, ExecutableSource::Bundle));
@@ -181,6 +182,11 @@ mod tests {
             // A name alone is looked up, and a missing program stays the choice.
             (PathBuf::from(&program), installed),
             (place("missing/omp"), place("missing/omp")),
+            // Not relative to the folder OMP is started in later.
+            (
+                PathBuf::from("./tools/omp"),
+                std::env::current_dir().unwrap().join("tools/omp"),
+            ),
         ] {
             let expected = Some((expected, ExecutableSource::Override));
             for executable in ["omp", BUNDLED_OMP] {

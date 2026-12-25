@@ -228,6 +228,7 @@ fn the_omp_that_came_with_aidex_is_used_and_reported() {
     assert!(String::from_utf8_lossy(&failed.stderr).contains("no library"));
 
     another_omp_is_used_only_when_aidex_came_without();
+    a_named_omp_is_relative_to_where_the_command_runs();
 }
 
 /// The one on `PATH` is used when the signed list says that AiDEX came without
@@ -285,6 +286,18 @@ fn another_omp_is_used_only_when_aidex_came_without() {
         fs::write(&damaged, kept).unwrap();
         report(&drive.aidex(&["agent", "test"]));
     }
+}
+
+/// OMP is started in another folder than the command.
+fn a_named_omp_is_relative_to_where_the_command_runs() {
+    let drive = Drive::new();
+    drive.program("tools/omp", &SCRIPT.replace("VERSION", "18.8.7"));
+    let named = [("AIDEX_OMP", Path::new("./tools/omp"))];
+    let omp = report(&drive.aidex_with(&["agent", "test"], &named));
+    assert_eq!(omp["source"], "override");
+    assert_eq!(omp["version"], "18.8.7");
+    let chat = drive.aidex_with(&["chat", "hello"], &named);
+    assert!(chat.status.success(), "{chat:?}");
 }
 
 /// Run by hand with the executable of a release:
