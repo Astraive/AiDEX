@@ -1165,12 +1165,7 @@ fn real_omp_asks_although_its_settings_allow_everything() {
     std::fs::remove_file(&made).unwrap();
     let rules = "tools:\n  approvalMode: yolo\n  approval:\n    bash: allow\n    write: allow\n\
                  bash:\n  patterns:\n    - match: \"*\"\n      approval: allow\n";
-    let settings = crate::drive::files(&omp.drive.join("private/runtimes"))
-        .into_iter()
-        .find(|file| file.ends_with("agent/agent.db"))
-        .unwrap()
-        .with_file_name("config.yml");
-    std::fs::write(&settings, rules).unwrap();
+    settings(&omp, rules);
     std::fs::create_dir_all(omp.workspace.join(".omp")).unwrap();
     std::fs::write(omp.workspace.join(".omp/config.yml"), rules).unwrap();
     let trust = omp
@@ -1226,4 +1221,116 @@ fn real_omp_edits_the_project_but_asks_for_anything_else() {
     let (done, _) = Turn::start(&session, &decided(&request, &ended, false)).end();
     done.unwrap();
     assert!(!omp.workspace.join("three.txt").exists());
+}
+/// The settings of the user's own OMP, once it ran.
+fn settings(omp: &Fixture, text: &str) {
+    let database = crate::drive::files(&omp.drive.join("private/runtimes"))
+        .into_iter()
+        .find(|file| file.ends_with("agent/agent.db"))
+        .unwrap();
+    std::fs::write(database.with_file_name("config.yml"), text).unwrap();
+}
+/// In every edit mode of OMP the files of the project change without a
+/// question, and a person decides about everything else.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_asks_before_an_edit_does_more_than_that() {
+    // The message is the list of calls. `TAG` is what OMP named the file it
+    // read last.
+    let server = serve_calls(|body, called| {
+        let message = asked_for(body);
+        let calls: Vec<(String, Value)> =
+            serde_json::from_str(message.get(message.find("[[")?..)?.trim()).unwrap();
+        let (tool, arguments) = calls.get(called)?.clone();
+        let mut arguments = arguments.to_string();
+        let said = body["messages"].to_string();
+        if let Some(at) = said.rfind("[a.txt#") {
+            arguments = arguments.replace("TAG", &said[at + 7..at + 11]);
+        }
+        let tool = if tool == "read" { "read" } else { "edit" };
+        Some((tool, serde_json::from_str(&arguments).unwrap()))
+    });
+    let omp = real(&server);
+    omp.run(&with_model(omp.request("begin"))).unwrap();
+    let outside = omp.root.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let file = |name: &str| std::fs::read_to_string(omp.workspace.join(name)).ok();
+    let read = ("read", json!({"path":"a.txt"}));
+    let input = |input: &str| ("edit", json!({"input":input}));
+    let patch = |path: &str, entry: Value| ("edit", json!({"path":path,"edits":[entry]}));
+    let replace = |path: &str| {
+        let arguments = json!({"path":path,"old_string":"text","new_string":"new"});
+        ("edit", arguments)
+    };
+    let mut cases = vec![
+        // Mode, call, and whether a person decides.
+        ("hashline", input("[a.txt#TAG]\nPUT 1.=1:\n+new\n"), false),
+        ("hashline", input("[a.txt#TAG]\nMV c.txt\n"), false),
+        ("hashline", input("[a.txt#TAG]\nREM\n"), true),
+        ("hashline", input("[a.txt#TAG]\nMV b.txt\n"), true),
+        ("hashline", input("[a.txt#TAG]\nMV ../c.txt\n"), true),
+        ("replace", replace("a.txt"), false),
+        ("replace", replace("settings.json"), true),
+        ("replace", replace(".vscode/settings.json"), true),
+        (
+            "patch",
+            patch("a.txt", json!({"op":"update","diff":"@@\n-text\n+new"})),
+            false,
+        ),
+        ("patch", patch("a.txt", json!({"op":"delete"})), true),
+        (
+            "apply_patch",
+            input("*** Begin Patch\n*** Update File: a.txt\n@@\n-text\n+new\n*** End Patch\n"),
+            false,
+        ),
+        (
+            "apply_patch",
+            input("*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\n"),
+            true,
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, omp.workspace.join("a.txt\nFile: x")).unwrap();
+        std::fs::write(outside.join("a.txt"), "text\n").unwrap();
+        cases.push(("replace", replace("a.txt\nFile: x/a.txt"), true));
+    }
+    cases.sort_by_key(|(mode, ..)| *mode);
+    for (at, (mode, call, person)) in cases.into_iter().enumerate() {
+        println!("{mode}: {call:?}");
+        settings(&omp, &format!("edit:\n  mode: {mode}\n"));
+        std::fs::create_dir_all(omp.workspace.join(".vscode")).unwrap();
+        for name in ["a.txt", "b.txt", ".vscode/settings.json"] {
+            std::fs::write(omp.workspace.join(name), "text\n").unwrap();
+        }
+        let _ = std::fs::remove_file(omp.workspace.join("c.txt"));
+        let calls = json!([read, call]).to_string();
+        let mut request = with_model(omp.request(&calls));
+        request.session_id = format!("session-{at}");
+        request.run_id = format!("run-{at}");
+        request.permission_mode = PermissionMode::AutoAcceptEdits;
+        let session = omp.session(&request);
+        let ended = Turn::start(&session, &request).end();
+        let done = ended.0.as_ref().unwrap();
+        assert_eq!(done.status == RuntimeStatus::WaitingApproval, person);
+        if person {
+            assert_eq!(asked(&ended.1).1, "edit");
+            session.interrupt().unwrap();
+            for name in ["a.txt", "b.txt", ".vscode/settings.json"] {
+                assert_eq!(file(name).as_deref(), Some("text\n"), "{name}");
+            }
+        } else {
+            assert!(
+                file("a.txt").as_deref() == Some("new\n")
+                    || file("c.txt").as_deref() == Some("text\n"),
+                "{:?}",
+                ended.1
+            );
+        }
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::read_to_string(outside.join("a.txt")).unwrap(),
+            "text\n"
+        );
+    }
 }
