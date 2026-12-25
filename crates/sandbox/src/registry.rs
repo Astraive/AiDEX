@@ -156,8 +156,10 @@ impl ProcessRegistry {
         };
         let mut killed = Vec::new();
         for process in self.live() {
-            if process.is_finished() {
-                report.already_exited.push(process.id.clone());
+            // Another stop may have ended it while the ones before it were killed.
+            let ended = process.wait_finished(Some(Duration::ZERO));
+            if ended.is_some() {
+                report.add(&process.id, ended, grace);
                 continue;
             }
             match process.kill(KillReason::Stopped(reason)) {
