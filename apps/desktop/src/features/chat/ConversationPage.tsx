@@ -104,6 +104,7 @@ import {
 import {
   buildSessionConfig,
   configurationChanged,
+  runtimePermission,
   sessionTargetOf,
   settingsConfiguration,
 } from "./sessionConfig";
@@ -392,8 +393,9 @@ export function ConversationPage({
       setPermission(preferences.settings.permission_mode ?? "supervised");
     }
   }, [route.id, preferences.loaded, preferences.settings.permission_mode]);
-  // External runtimes run only as agents with full access, whether a new chat's model came from the
-  // picker, the saved default, or a Home handoff. Declared after the permission sync so it wins.
+  // External runtimes run only as agents, and a new chat on one gets full access, whether its model
+  // came from the picker, the saved default, or a Home handoff. Declared after the permission sync so
+  // it wins.
   useEffect(() => {
     if (route.id || target?.kind !== "runtime") return;
     setMode("agent");
@@ -452,6 +454,8 @@ export function ConversationPage({
       preferences.setWorkspaceId("");
   }, [preferences.loaded, preferences.workspaceId, workspaces.data]);
 
+  const permissionOn = (runtimeId: string | null) =>
+    runtimePermission(runtimeId, session.data, catalog.runtimes, catalog.runtimeDrivers);
   /** The model a configuration write uses: the conversation's own, else the new chat's choice. */
   const currentTarget = (): ModelTarget => {
     if (session.data) return sessionTargetOf(session.data);
@@ -483,8 +487,8 @@ export function ConversationPage({
           : "Projects are still loading. Try again in a moment.",
       );
     const nextTarget = changes.target ?? currentTarget();
-    // Every external runtime accepts only agent mode with full access, so no write can carry
-    // another combination (the engine would refuse it on the next run).
+    // An external runtime accepts only agent mode and the permission modes it offers, so no write can
+    // carry another combination (the engine would refuse it on the next run).
     const external = isExternalRuntime(nextTarget.runtime_id);
     return buildSessionConfig({
       session: session.data,
@@ -498,7 +502,9 @@ export function ConversationPage({
       isRegisteredWorkspace: (id) =>
         !!workspaces.data?.workspaces.some((w) => w.id === id),
       target: nextTarget,
-      permission: external ? "full_access" : (changes.permission ?? permission),
+      permission: external
+        ? permissionOn(nextTarget.runtime_id)
+        : (changes.permission ?? permission),
       overrides: changes.settings,
     });
   };
@@ -683,7 +689,7 @@ export function ConversationPage({
       key === resolved.key &&
       !(
         parsed.kind === "runtime" &&
-        (mode !== "agent" || permission !== "full_access")
+        (mode !== "agent" || permission !== permissionOn(parsed.runtimeId))
       )
     )
       return;
@@ -697,13 +703,13 @@ export function ConversationPage({
     let nextPermission = permission;
     let switchedToChat = false;
     if (parsed.kind === "runtime") {
-      // External runtimes run as agents with full access inside a project.
+      // External runtimes run as agents inside a project.
       if (!workspaceId) {
         setError("Choose a project before starting Plan or Agent mode.");
         return;
       }
       nextMode = "agent";
-      nextPermission = "full_access";
+      nextPermission = permissionOn(parsed.runtimeId);
     } else {
       if (target?.kind === "runtime")
         nextPermission = preferences.settings.permission_mode ?? "supervised";
@@ -1286,9 +1292,11 @@ export function ConversationPage({
               label="Permissions"
               disabled={busy || running || target?.kind === "runtime"}
               hint={
-                target?.kind === "runtime"
-                  ? "External runtimes run with full access."
-                  : permissionDescription(permission, { shellNeedsFullAccess })
+                target?.kind === "runtime" && permission === "full_access"
+                  ? "This runtime runs with full access."
+                  : permissionDescription(permission, {
+                      shellNeedsFullAccess: shellNeedsFullAccess && target?.kind !== "runtime",
+                    })
               }
               value={permission}
               options={permissionOptions}

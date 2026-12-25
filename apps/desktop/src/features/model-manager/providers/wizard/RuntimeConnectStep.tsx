@@ -149,8 +149,8 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
     <form onSubmit={(event) => void save(event)} noValidate aria-label={`Add ${name}`}>
       <Stack gap={4}>
         <Text tone="muted">
-          {name} runs as an agent with full access inside a chosen project. AiDEX launches it with{" "}
-          {driver.protocol}.
+          {name} runs as an agent inside a chosen project, and new chats give it full access. AiDEX
+          launches it with {driver.protocol}.
         </Text>
         <TextField
           label="Runtime ID"

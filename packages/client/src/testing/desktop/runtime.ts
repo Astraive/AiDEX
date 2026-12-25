@@ -22,7 +22,8 @@ const driver = (
   command,
   package: npm,
   modes: ["agent"],
-  permission_modes: ["full_access"],
+  permission_modes:
+    id === "omp" ? ["supervised", "auto_accept_edits", "full_access"] : ["full_access"],
   limitations: [
     "External runtime owns its tools; AiDEX does not intercept every tool.",
   ],

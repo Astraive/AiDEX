@@ -6,6 +6,7 @@ import type {
   PermissionMode,
   SessionConfig,
 } from "@aidex/client/dto/sessions";
+import type { RuntimeConfig, RuntimeDriverInfo } from "@aidex/client/dto/runtime";
 import type { ModelTarget } from "../model-manager/catalog/modelKeys";
 import { draftOf, settingsOf, type SessionSettings } from "./sessionSettings";
 
@@ -18,6 +19,24 @@ export function sessionTargetOf(
     model_id: session.model_id,
     runtime_id: session.runtime_id ?? null,
   };
+}
+
+/**
+ * The permission mode of a conversation on the external runtime `runtimeId`. One that is on it already
+ * keeps its own mode, unless the runtime does not offer that mode; any other gets full access.
+ */
+export function runtimePermission(
+  runtimeId: string | null,
+  session: SessionConfig | undefined,
+  runtimes: readonly RuntimeConfig[],
+  drivers: readonly RuntimeDriverInfo[],
+): PermissionMode {
+  if (!session || session.runtime_id !== runtimeId) return "full_access";
+  const kept = session.permission_mode;
+  const driver = runtimes.find((runtime) => runtime.id === runtimeId)?.driver;
+  const offered = drivers.find((info) => info.driver === driver)?.permission_modes;
+  // A runtime gets Auto as Supervised (crates/harness/src/runtimes.rs).
+  return !offered || offered.includes(kept === "auto" ? "supervised" : kept) ? kept : "full_access";
 }
 
 export type SessionConfigInput = {
