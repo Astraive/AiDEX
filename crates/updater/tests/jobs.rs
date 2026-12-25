@@ -20,7 +20,7 @@ use aidex_bundle::{
 use aidex_updater::{
     CancelToken, Checkpoint, Interrupted, Monitor, Phase, Progress, UpdateAction, UpdateError,
     UpdateSource, Updater,
-    jobs::{InstallJob, InstallJobs, JobErrorCode, JobState},
+    jobs::{InstallJob, InstallJobs, JobErrorCode, JobState, KEEP_RECEIPTS},
 };
 use common::{
     Fixture, Spec, host,
@@ -118,12 +118,8 @@ fn a_new_program_reads_the_history_and_receipts_name_no_folder_of_the_computer()
     let v1 = UpdateSource::Directory(fixture.bundle_dir("v1", &Spec::new("0.1.0"), true));
     run(&jobs(&fixture), &v1, fixture.root());
 
-    for name in ["damaged.json", "large.json"] {
-        let size = if name.starts_with("large") {
-            1 << 20
-        } else {
-            3
-        };
+    for name in ["install_damaged.json", "install_large.json"] {
+        let size = if name.contains("large") { 1 << 20 } else { 3 };
         fs::write(folder.join(name), vec![b'{'; size]).unwrap();
     }
     let history = jobs(&fixture).history(fixture.root()).unwrap();
@@ -141,6 +137,34 @@ fn a_new_program_reads_the_history_and_receipts_name_no_folder_of_the_computer()
             "{receipt}"
         );
     }
+}
+
+#[test]
+fn a_drive_keeps_the_newest_receipts_only() {
+    let fixture = Fixture::new();
+    let missing = UpdateSource::LocalFile(fixture.out.path().join("missing.zip"));
+    let first = run(&jobs(&fixture), &missing, fixture.root());
+    let folder = fixture.root().join(".aidex/runtime/install-jobs");
+    let receipt = fs::read_to_string(folder.join(format!("{}.json", first.id))).unwrap();
+    let year = |year: usize| format!("{year}-01-01T00:00:00.000Z");
+    assert!(receipt.contains(first.started_at.as_str()), "{receipt}");
+    for index in 0..KEEP_RECEIPTS {
+        let old = receipt
+            .replace(&first.id, &format!("install_old{index}"))
+            .replace(first.started_at.as_str(), &year(2000 + index));
+        fs::write(folder.join(format!("install_old{index}.json")), old).unwrap();
+    }
+    fs::write(folder.join("install_damaged.json"), "{").unwrap();
+    fs::write(folder.join("notes.txt"), "not a receipt").unwrap();
+
+    let last = run(&jobs(&fixture), &missing, fixture.root());
+    let history = jobs(&fixture).history(fixture.root()).unwrap();
+    assert_eq!(history.len(), KEEP_RECEIPTS);
+    let ids: Vec<&str> = history.iter().map(|job| &*job.id).collect();
+    assert_eq!(ids[KEEP_RECEIPTS - 2..], [&*first.id, &*last.id]);
+    assert_eq!(ids[0], "install_old2", "the oldest two are gone");
+    assert!(!folder.join("install_damaged.json").exists());
+    assert!(folder.join("notes.txt").exists());
 }
 
 /// A package the job must refuse, by name.
@@ -449,7 +473,55 @@ fn the_version_that_is_there_decides_what_a_job_does() {
         (report.action, report.previous),
         (UpdateAction::Repair, None)
     );
+    assert!(!job.damaged);
     assert_eq!(fixture.active_version().as_deref(), Some("0.2.0"));
+}
+
+#[test]
+fn a_damaged_version_is_known_as_such_until_it_is_replaced() {
+    let fixture = Fixture::new();
+    let package = UpdateSource::LocalFile(fixture.package("v1", &Spec::new("0.1.0")));
+    assert!(!run(&jobs(&fixture), &package, fixture.root()).damaged);
+    let version = fixture.version_dirs().remove(0);
+    let version = fixture.root().join("app/versions").join(version);
+    fs::write(version.join(SIGNATURE_FILE_NAME), "damaged").unwrap();
+    let before = installed(&fixture);
+
+    // The next program knows what a cancelled repair left, from the receipt.
+    let stepped = Stepped::new(&fixture);
+    let id = stepped
+        .jobs
+        .start(package.clone(), fixture.root())
+        .unwrap()
+        .id;
+    stepped.until(Checkpoint::Staged);
+    assert!(stepped.jobs.cancel(&id));
+    let cancelled = stepped.finish(&id);
+    assert_eq!(cancelled.state, JobState::Cancelled, "{cancelled:?}");
+    assert!(cancelled.damaged);
+    assert_eq!(installed(&fixture), before);
+    let history = jobs(&fixture).history(fixture.root()).unwrap();
+    let damaged: Vec<bool> = history.iter().map(|job| job.damaged).collect();
+    assert_eq!(damaged, [false, true]);
+
+    let mut seen: Vec<(Phase, bool)> = Vec::new();
+    follow(&fixture.updater(), &package, &mut |_, progress, _| {
+        seen.push((progress.phase, progress.damaged));
+    })
+    .unwrap();
+    seen.dedup();
+    assert_eq!(
+        seen,
+        [
+            (Phase::Check, false),
+            (Phase::Check, true),
+            (Phase::Copy, true),
+            (Phase::Verify, true),
+            (Phase::Test, true),
+            (Phase::Activate, true),
+            (Phase::Activate, false),
+        ]
+    );
 }
 
 #[test]
@@ -603,6 +675,74 @@ fn every_block_is_reported_and_a_cancel_stops_at_the_next_one() {
             assert_eq!(installed(&fixture), before, "{stop}");
         }
     }
+    assert_eq!(fixture.active_version().as_deref(), Some("0.1.0"));
+}
+
+/// Nothing is copied while the version that is there is compared with the package.
+#[test]
+fn comparing_the_installed_version_can_be_stopped_and_writes_nothing() {
+    let fixture = Fixture::new();
+    let spec = Spec::new("0.1.0").payload(700 * 1024);
+    let package = UpdateSource::LocalFile(fixture.package("v1", &spec));
+    follow(&fixture.updater(), &package, &mut |_, _, _| {}).unwrap();
+    let before = (fixture.pointer_bytes(), fixture.version_dirs());
+
+    let mut reports = 0;
+    follow(&fixture.updater(), &package, &mut |_, progress, _| {
+        assert_eq!(progress.phase, Phase::Check);
+        reports += 1;
+    })
+    .unwrap();
+    assert!(reports > 4, "{reports}");
+    for stop in 0..reports {
+        let error = follow(&fixture.updater(), &package, &mut |report, _, cancel| {
+            assert!(report <= stop, "nothing is done after the cancel");
+            if report == stop {
+                assert!(cancel.cancel());
+            }
+        })
+        .unwrap_err();
+        assert!(matches!(error, UpdateError::Cancelled), "{stop}: {error}");
+    }
+
+    // Without its manifest, the folder is what an unplugged drive leaves.
+    let manifest = fixture.root().join(aidex_drive::MANIFEST_FILE_NAME);
+    let content = fs::read(&manifest).unwrap();
+    let mut unplugged = Default::default();
+    let error = follow(&fixture.updater(), &package, &mut |report, _, _| {
+        if report == 3 {
+            fs::remove_file(&manifest).unwrap();
+            unplugged = fixture.tree();
+        }
+    })
+    .unwrap_err();
+    assert!(matches!(error, UpdateError::DriveRemoved), "{error}");
+    assert_eq!(fixture.tree(), unplugged);
+    fs::write(&manifest, content).unwrap();
+    assert_eq!((fixture.pointer_bytes(), fixture.version_dirs()), before);
+}
+
+#[test]
+fn a_package_that_is_exchanged_after_it_was_accepted_is_refused() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let before = installed(&fixture);
+    let accepted = fixture.bundle_dir("accepted", &Spec::new("0.2.0"), true);
+    let other = fixture.bundle_dir("other", &Spec::new("0.3.0"), true);
+    let faulty = {
+        let accepted = accepted.clone();
+        jobs(&fixture).with_faults(move |reached| {
+            if reached == Checkpoint::JournalStaging {
+                fs::remove_dir_all(&accepted).unwrap();
+                fs::rename(&other, &accepted).unwrap();
+            }
+            Ok(())
+        })
+    };
+    let source = UpdateSource::Directory(accepted);
+    let job = run(&faulty, &source, fixture.root());
+    assert_eq!(failure(&job), (JobErrorCode::Damaged, "tampered"));
+    assert_eq!(installed(&fixture), before);
     assert_eq!(fixture.active_version().as_deref(), Some("0.1.0"));
 }
 

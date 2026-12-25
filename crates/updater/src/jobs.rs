@@ -10,7 +10,8 @@
 //!
 //! Every job leaves a receipt in the drive's `.aidex/runtime/install-jobs/`, without any
 //! path of the computer. Receipts are a history, not a journal: a drive that is full or
-//! gone does not get one, and nothing is ever recovered from them.
+//! gone does not get one, nothing is ever recovered from them, and only the newest
+//! [`KEEP_RECEIPTS`] stay.
 
 use std::{
     collections::HashMap,
@@ -36,6 +37,8 @@ use crate::{
 };
 
 const RECEIPTS_DIR: &str = "install-jobs";
+/// Receipts a drive keeps; the end of a job removes the oldest ones beyond that.
+pub const KEEP_RECEIPTS: usize = 20;
 const RECEIPT_SCHEMA_VERSION: u32 = 1;
 /// Largest receipt that is read back.
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
@@ -145,6 +148,9 @@ impl From<&UpdateError> for JobError {
             }
             UpdateError::RecoveryUntrusted { .. } => {
                 "An earlier installation on this drive did not finish, and this version of AiDEX does not know its signer. Run the setup that started it again."
+            }
+            UpdateError::NotNewer { .. } => {
+                "Another build of this version is installed already. It is not damaged, so nothing was replaced."
             }
             UpdateError::LauncherMissing => {
                 "The new version is installed, but its launcher could not be written. Try again."
@@ -266,6 +272,8 @@ pub struct InstallJob {
     pub bytes_done: u64,
     /// All bytes it will read and write; 0 while that is not known.
     pub bytes_total: u64,
+    /// The version that is installed was found damaged, and the job has not replaced it.
+    pub damaged: bool,
     pub report: Option<Installed>,
     pub error: Option<JobError>,
 }
@@ -278,6 +286,8 @@ struct Receipt {
     started_at: Timestamp,
     state: JobState,
     phase: Phase,
+    #[serde(default)]
+    damaged: bool,
     report: Option<Installed>,
     error: Option<JobError>,
 }
@@ -298,6 +308,7 @@ impl Receipt {
             started_at: job.started_at.clone(),
             state: job.state,
             phase: job.phase,
+            damaged: job.damaged,
             report,
             error,
         }
@@ -325,6 +336,7 @@ impl Receipt {
             phase: self.phase,
             bytes_done: 0,
             bytes_total: 0,
+            damaged: self.damaged,
             report: self.report,
             error: self.error,
         }
@@ -351,6 +363,7 @@ impl Job {
         job.phase = progress.phase;
         job.bytes_done = progress.bytes_done;
         job.bytes_total = progress.bytes_total;
+        job.damaged = progress.damaged;
         let snapshot = new_phase.then(|| job.clone());
         drop(job);
         if let Some(job) = snapshot {
@@ -379,6 +392,7 @@ impl Job {
         // First the receipt, so that whoever sees the end also finds it in the history.
         if !silent {
             self.keep_receipt(&job);
+            self.prune_receipts();
         }
         *self.seen() = job;
         self.ended.notify_all();
@@ -394,6 +408,40 @@ impl Job {
             let _ = write_atomic(path, &bytes);
         }
     }
+
+    /// Best effort, and only where the drive still is.
+    fn prune_receipts(&self) {
+        let Some((presence, own)) = &self.receipt else {
+            return;
+        };
+        let Some(dir) = own.parent().filter(|_| presence.require().is_ok()) else {
+            return;
+        };
+        let mut others: Vec<(Option<Timestamp>, PathBuf)> = receipt_files(dir)
+            .filter(|path| path != own)
+            .map(|path| (Receipt::read(&path).map(|receipt| receipt.started_at), path))
+            .collect();
+        // One that cannot be read counts as the oldest.
+        others.sort();
+        let extra = (others.len() + 1).saturating_sub(KEEP_RECEIPTS);
+        for (_, path) in others.drain(..extra) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// The files in `dir` that have the name of a receipt.
+fn receipt_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let id = path.file_name().and_then(|name| name.to_str());
+            id.is_some_and(|name| name.starts_with("install_") && name.ends_with(".json"))
+        })
 }
 
 /// Decides at every checkpoint of a job whether it ends there as if the power had failed.
@@ -452,6 +500,7 @@ impl InstallJobs {
             phase: Phase::default(),
             bytes_done: 0,
             bytes_total: 0,
+            damaged: false,
             report: None,
             error: None,
         };
@@ -529,15 +578,7 @@ impl InstallJobs {
     /// interrupted, or that another program is still running.
     pub fn history(&self, root: &Path) -> Result<Vec<InstallJob>, JobError> {
         let paths = open(root).map_err(|error| JobError::from(&error))?;
-        let mut history: Vec<InstallJob> = fs::read_dir(paths.runtime_state().join(RECEIPTS_DIR))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "json")
-            })
+        let mut history: Vec<InstallJob> = receipt_files(&paths.runtime_state().join(RECEIPTS_DIR))
             .filter_map(|path| Receipt::read(&path))
             .map(|receipt| {
                 self.status(&receipt.id)

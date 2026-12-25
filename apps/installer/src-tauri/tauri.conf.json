@@ -18,7 +18,7 @@
       "minHeight": 620,
       "resizable": true
     }],
-    "security": { "csp": "default-src 'self'; connect-src ws://localhost:3312; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }
+    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost ws://localhost:3312; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }
   },
   "bundle": {
     "active": true,

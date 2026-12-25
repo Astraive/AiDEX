@@ -161,8 +161,8 @@ Every component accepts its root element's props (including `ref` and `className
 
 | Component | Key props |
 | --- | --- |
-| `SetupWindow` | `title`, `subtitle`, `badge`, `steps` (a `StepTrack`), `footer` (a `SetupFooter`), `contentRef`; centered window with title bar, step track, scrolling content column, pinned footer |
-| `SetupFooter` | `note` (polite live text), `noteId`, action buttons as children |
+| `SetupWindow` | `title`, `subtitle`, `badge`, `steps` (a `StepTrack`), `footer` (a `SetupFooter`), `contentRef`; a window with title bar, step track, scrolling content column, and pinned footer; it is centered on a large page and fills any other |
+| `SetupFooter` | `note` (polite live text), `noteId`, `noteTone`: neutral · danger, action buttons as children |
 | `StepTrack` | `label`, `steps: { id, title, status: complete · current · upcoming, reachable? }[]`, `onSelect` |
 
 ### Icons

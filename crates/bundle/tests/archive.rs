@@ -8,7 +8,7 @@ use aidex_bundle::{
     BundleError, BundleErrorKind, InstallSource, Target, VerifyScope,
     archive::{
         ArchiveFormat, ExtractLimits, archive_file_name, bundle_root_name, extract_archive,
-        extract_archive_metered, unpacked_bytes, write_archive,
+        extract_archive_metered, read_head, unpacked_bytes, write_archive,
     },
     resolve_active, verify_bundle,
 };
@@ -299,4 +299,62 @@ fn the_unpacked_size_is_known_before_extracting_and_extraction_counts_up_to_it()
     fs::write(&broken, "not a zip").unwrap();
     assert_eq!(unpacked_bytes(&broken), None);
     assert_eq!(unpacked_bytes(&out.path().join("missing.tar.gz")), None);
+}
+
+#[test]
+fn the_head_of_an_archive_is_what_it_holds_and_nothing_is_written() {
+    let key = aidex_bundle::KeyPair::generate("head").unwrap();
+    for target in [Target::WindowsX64, Target::LinuxX64] {
+        let (_source, dir) = common::bundle(target, "0.1.0", "a");
+        let bundle = verify_bundle(&dir, VerifyScope::All).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let archive = out.path().join(archive_file_name("0.1.0", target));
+        let limits = ExtractLimits::default();
+        let manifest = fs::read(dir.join("bundle.json")).unwrap();
+
+        write_archive(&bundle, &archive, ArchiveFormat::for_target(target)).unwrap();
+        let head = read_head(&archive, &limits).unwrap();
+        assert_eq!((head.manifest, head.signature), (manifest.clone(), None));
+
+        let signature = aidex_bundle::sign_manifest(&manifest, &key);
+        aidex_bundle::write_signature(&dir, &signature).unwrap();
+        write_archive(&bundle, &archive, ArchiveFormat::for_target(target)).unwrap();
+        let head = read_head(&archive, &limits).unwrap();
+        assert_eq!(head.manifest, manifest);
+        assert_eq!(head.signature, Some(signature.to_json().unwrap()));
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1);
+
+        let few = ExtractLimits {
+            max_entries: 2,
+            ..limits
+        };
+        assert!(read_head(&archive, &few).is_err(), "{target}");
+        // What a `.tar.gz` holds is only known by unpacking it.
+        if !target.is_windows() {
+            let small = ExtractLimits {
+                max_total_bytes: 64,
+                ..limits
+            };
+            let error = read_head(&archive, &small).unwrap_err();
+            assert!(matches!(error, BundleError::ArchiveLimit(_)), "{error}");
+        }
+    }
+}
+
+#[test]
+fn an_archive_without_a_usable_head_is_refused() {
+    let out = tempfile::tempdir().unwrap();
+    let refused = |name: &str, entries: &[(&str, &[u8])]| {
+        let archive = out.path().join(name);
+        zip_with(&archive, entries);
+        let error = read_head(&archive, &ExtractLimits::default()).unwrap_err();
+        assert_eq!(error.kind(), BundleErrorKind::InvalidInput, "{error}");
+        error.to_string()
+    };
+    assert!(refused("none.zip", &[("root/bin/aidex", b"x")]).contains("bundle.json"));
+    assert!(refused("deep.zip", &[("root/docs/bundle.json", b"{}")]).contains("bundle.json"));
+    let long = vec![b' '; 5000];
+    let entries: [(&str, &[u8]); 2] = [("root/bundle.json", b"{}"), ("root/bundle.sig", &long)];
+    assert!(refused("long.zip", &entries).contains("larger than"));
+    assert!(refused("name.rar", &[]).contains("not a .zip"));
 }

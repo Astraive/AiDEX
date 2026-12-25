@@ -19,10 +19,12 @@ use std::{
 };
 
 use crate::{
-    BundleError, MANIFEST_FILE_NAME, Meter, Target, VerifiedBundle, VerifyScope,
+    BundleError, MANIFEST_FILE_NAME, MAX_MANIFEST_BYTES, Meter, SIGNATURE_FILE_NAME, Target,
+    VerifiedBundle, VerifyScope,
     digest::sha256_file,
     fsutil::{copy_metered, temp_sibling},
     path::{fold, join_relative, validate_bundle_path},
+    signature::MAX_SIGNATURE_BYTES,
 };
 
 /// Archive container format.
@@ -190,12 +192,7 @@ pub fn extract_archive_metered(
     limits: &ExtractLimits,
     meter: Meter<'_>,
 ) -> Result<PathBuf, BundleError> {
-    let format = ArchiveFormat::detect(archive).ok_or_else(|| {
-        BundleError::Archive(format!(
-            "`{}` is not a .zip or .tar.gz file",
-            archive.display()
-        ))
-    })?;
+    let format = ArchiveFormat::detect(archive).ok_or_else(|| unknown_format(archive))?;
     let mut sink = Extractor {
         destination: destination.to_path_buf(),
         limits: *limits,
@@ -219,6 +216,64 @@ pub fn extract_archive_metered(
         )));
     }
     Ok(bundle_dir)
+}
+
+/// `bundle.json` and `bundle.sig` as an archive holds them. Nothing about them was checked.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchiveHead {
+    pub manifest: Vec<u8>,
+    pub signature: Option<Vec<u8>>,
+}
+
+/// Read what `archive` says about itself without writing anything. It is for showing a
+/// package before it is installed; extraction and verification look at everything again.
+pub fn read_head(archive: &Path, limits: &ExtractLimits) -> Result<ArchiveHead, BundleError> {
+    let mut manifest = None;
+    let mut signature = None;
+    let mut visit = |name: &str, size: u64, reader: &mut dyn Read| {
+        let (slot, limit) = match name.split_once('/') {
+            Some((_, MANIFEST_FILE_NAME)) => (&mut manifest, MAX_MANIFEST_BYTES),
+            Some((_, SIGNATURE_FILE_NAME)) => (&mut signature, MAX_SIGNATURE_BYTES),
+            _ => return Ok(true),
+        };
+        if size > limit {
+            return Err(BundleError::ArchiveLimit(format!(
+                "`{name}` is larger than {limit} bytes"
+            )));
+        }
+        let mut bytes = Vec::new();
+        reader
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(|error| BundleError::Archive(format!("cannot read `{name}`: {error}")))?;
+        *slot = Some(bytes);
+        Ok(manifest.is_none() || signature.is_none())
+    };
+    match ArchiveFormat::detect(archive) {
+        Some(ArchiveFormat::Zip) => zip_format::visit_files(archive, limits, &mut visit)?,
+        Some(ArchiveFormat::TarGz) => tar_format::visit_files(archive, limits, &mut visit)?,
+        None => return Err(unknown_format(archive)),
+    }
+    Ok(ArchiveHead {
+        manifest: manifest.ok_or_else(|| {
+            BundleError::Archive(format!("there is no `{MANIFEST_FILE_NAME}` in the archive"))
+        })?,
+        signature,
+    })
+}
+
+/// Called with the name, size, and content of every regular file until it says `false`.
+type Visitor<'a> = &'a mut dyn FnMut(&str, u64, &mut dyn Read) -> Result<bool, BundleError>;
+
+fn unknown_format(archive: &Path) -> BundleError {
+    BundleError::Archive(format!(
+        "`{}` is not a .zip or .tar.gz file",
+        archive.display()
+    ))
+}
+
+fn too_many_entries(limits: &ExtractLimits) -> BundleError {
+    BundleError::ArchiveLimit(format!("more than {} entries", limits.max_entries))
 }
 
 /// How many bytes `archive` holds when it is unpacked, for progress and a check of the
@@ -254,10 +309,7 @@ impl Extractor<'_> {
     fn admit(&mut self, raw: &str) -> Result<PathBuf, BundleError> {
         self.entries += 1;
         if self.entries > self.limits.max_entries {
-            return Err(BundleError::ArchiveLimit(format!(
-                "more than {} entries",
-                self.limits.max_entries
-            )));
+            return Err(too_many_entries(&self.limits));
         }
         validate_bundle_path(raw).map_err(|reason| unsafe_entry(raw, reason))?;
         let (root, _) = raw.split_once('/').unwrap_or((raw, ""));

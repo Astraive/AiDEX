@@ -29,7 +29,7 @@ const STATUS_TEXT: Record<StepTrackStatus, string> = {
 export function StepTrack({ label, steps, onSelect }: StepTrackProps) {
   return (
     <nav aria-label={label}>
-      <ol className={styles.track} style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
+      <ol className={styles.track}>
         {steps.map((step, index) => {
           const content = (
             <>

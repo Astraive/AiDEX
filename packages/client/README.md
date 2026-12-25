@@ -9,7 +9,7 @@ Typed TypeScript access to AiDEX Core for the Tauri apps: wrappers for the deskt
 | `@aidex/client/bridge` | `isTauri()`, `command(name, args)` (rejects with `AidexError`; outside Tauri with kind `bridge_unavailable`), `listenTo(event, handler)` |
 | `@aidex/client/errors` | `AidexError { code, kind, rpcCode?, data? }`, `toAidexError`, `ErrorKind` constants, `BridgeErrorPayload`, `ServiceErrorCode` |
 | `@aidex/client/desktop` | `aidexStatus`, `driveStatus`, `sandboxCapabilities`, `startDaemon`, `stopDaemon`, `selectDrive(path)`, `setUiScale(percent)` |
-| `@aidex/client/installer` | `listDrives`, `inspectDrive(root)`, `initDrive(root)` |
+| `@aidex/client/installer` | `listDrives`, `inspectTarget(target)`, `findPackage`, `choosePackage`, `checkInstall(target, path)`, `startInstall(target, path)`, `installStatus(id)`, `currentInstall`, `cancelInstall(id)`, `launchInstalled(id)` |
 | `@aidex/client/host` | `hostProfile()` (both apps) |
 | `@aidex/client/rpc` | `call(method, params)` typed by `RpcMethods` (methods in `LONG_RPC_METHODS`, which can run for minutes, go through `rpc_call_long` on a connection of their own), `callUntyped`, `subscribe(method, params, { onData, onEnd })` |
 | `@aidex/client/chat` | Conversations as AI SDK chats: `createChatRegistry`, `ChatSession`, `AidexChatTransport`, `toMessages` and the message types (see [Chats](#chats)) |

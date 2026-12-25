@@ -18,18 +18,19 @@
 //! In every other case `app/current.json` ends up selecting either the version that was
 //! active before the operation or the new, fully verified one.
 
-use std::fs;
+use std::{fs, path::PathBuf};
 
 use aidex_bundle::{
     BundleError, CurrentPointer, JOURNAL_FILE_NAME, JournalOperation, JournalState,
-    LOCK_RECORD_FILE_NAME, POINTER_FILE_NAME, SignatureError, UpdateJournal, VersionRef,
-    pointer_dir, required_free_bytes, stale_temporaries,
+    LOCK_RECORD_FILE_NAME, POINTER_FILE_NAME, SignatureError, UpdateJournal, VersionRef, layout,
+    required_free_bytes, stale_temporaries,
 };
 use aidex_core::{EntityId, Timestamp};
+use aidex_drive::occupied_bytes;
 use aidex_events::EventKind;
 use serde::{Deserialize, Serialize};
 
-use crate::{UpdateError, Updater, drive::Presence, service::Candidate};
+use crate::{UpdateError, Updater, drive::Presence, journalled::is_referenced, service::Candidate};
 
 /// What recovery did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -98,6 +99,35 @@ impl Updater {
             self.emit_failed(None, "recover", error);
         }
         result
+    }
+
+    /// The room that recovery gives back on the drive: what a killed operation staged, and
+    /// the version it created without making it the active one. Changes nothing.
+    pub fn leftover_bytes(&self) -> u64 {
+        let staging = self.paths.app().join(layout::STAGING_DIR);
+        let staged = self
+            .staging_leftovers()
+            .into_iter()
+            .map(|name| staging.join(name));
+        staged
+            .chain(self.abandoned_version())
+            .map(|path| occupied_bytes(&path))
+            .fold(0, u64::saturating_add)
+    }
+
+    /// The version directory that [`roll_back`](Self::roll_back) would remove. One that the
+    /// pointer selects is not counted, although it is removed too if it is damaged: only
+    /// recovery itself reads it.
+    fn abandoned_version(&self) -> Option<PathBuf> {
+        let journal = UpdateJournal::load(&self.journal_file()).ok()??;
+        if journal.state.is_terminal() || !journal.created_version_dir {
+            return None;
+        }
+        let to = journal.to?;
+        let name = to.dir_name().ok()?;
+        let pointer = self.load_pointer().ok().flatten().or(journal.before);
+        let referenced = pointer.is_some_and(|pointer| is_referenced(&pointer, name));
+        (!referenced).then(|| layout::versions_dir(&self.paths).join(name))
     }
 
     fn run_recover(
@@ -333,16 +363,9 @@ impl Updater {
                 .as_ref()
                 .and_then(|to| to.dir_name().ok().map(str::to_owned))
         {
-            let dir = pointer_dir(&name);
-            let referenced = restored.as_ref().is_some_and(|pointer| {
-                pointer.targets.values().any(|entry| {
-                    entry.dir == dir
-                        || entry
-                            .previous
-                            .as_ref()
-                            .is_some_and(|previous| previous.dir == dir)
-                })
-            });
+            let referenced = restored
+                .as_ref()
+                .is_some_and(|pointer| is_referenced(pointer, &name));
             if !referenced {
                 match self.remove_version_dir(&name, journal.id.as_str()) {
                     Ok(()) => report.removed.push(format!("versions/{name}")),
@@ -386,7 +409,7 @@ fn file_name(path: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use aidex_bundle::{Target, TrustStore, sha256_hex};
+    use aidex_bundle::{Target, TrustStore, pointer_dir, sha256_hex};
     use aidex_drive::{DrivePaths, InitOptions, init_with};
 
     use super::*;
