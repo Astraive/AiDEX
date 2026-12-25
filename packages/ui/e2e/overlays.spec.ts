@@ -949,6 +949,21 @@ test.describe("notifications", () => {
     }
   });
 
+  test("stack down from the top right, clear of what is pressed at the bottom", async ({ gallery }) => {
+    await button(gallery, "Notify an update").click();
+    await button(gallery, "Notify a problem").click();
+    await expect(notices(gallery)).toHaveCount(2);
+    const boxOf = async (text: string | RegExp) => (await notices(gallery).filter({ hasText: text }).boundingBox())!;
+    const { width, height } = gallery.viewportSize()!;
+    // The newest is the first one, under where an app has its header bar.
+    await expect.poll(async () => Math.round((await boxOf(/^The drive is full/)).y)).toBe(60);
+    const newest = await boxOf(/^The drive is full/);
+    await expect.poll(async () => Math.round((await boxOf("An update is ready.")).y)).toBe(Math.round(newest.y + newest.height + 12));
+    expect(Math.round(newest.x + newest.width)).toBe(width - 16);
+    const older = await boxOf("An update is ready.");
+    expect(older.y + older.height).toBeLessThan(height / 2);
+  });
+
   test("a message its owner keeps goes only when it is closed", async ({ gallery }) => {
     await button(gallery, "Keep a message").click();
     await expect(notices(gallery)).toHaveText("Kept by its owner.");

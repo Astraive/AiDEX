@@ -64,14 +64,27 @@ const toneOf = (type: string | undefined) =>
 
 type Manager = ReturnType<typeof createToaster<string>>;
 
+/**
+ * Under the header bar at the end of the window, and growing down from there: what is pressed under time
+ * pressure (Stop, Send, Approve, an installer's Continue) is at the bottom, and no toast may cover it.
+ */
+const REGION = "top-[calc(var(--aidex-topbar-height)+var(--aidex-space-3))] bottom-auto";
+/** The vendored toast hangs from the bottom edge: this turns its stacking and its ways in and out around. */
+const FROM_THE_TOP = [
+  "top-0 bottom-auto origin-top rounded-xl",
+  "[--offset-y:calc(var(--toast-offset,0px)+var(--toast-index)*var(--gap)+var(--toast-swipe-y,0px))]",
+  "data-starting-style:[transform:translateX(calc(100%+2rem))_translateY(var(--offset-y))]",
+  "[&[data-ending-style]:not([data-swipe-direction])]:[transform:translateX(calc(100%+2rem))_translateY(var(--offset-y))]",
+].join(" ");
+
 /** The rendered stack, newest nearest the corner and every message in full. F6 moves focus to it. */
 function ToastList({ manager, limit, dismissLabel }: { manager: Manager; limit: number; dismissLabel: string }) {
   return (
-    <BaseToastRegion toaster={manager} maxVisible={limit} expanded>
+    <BaseToastRegion toaster={manager} side="top" maxVisible={limit} expanded className={REGION}>
       {({ type }) => {
         const { icon: Icon, color } = toneOf(type);
         return (
-          <Toast className="rounded-xl">
+          <Toast className={FROM_THE_TOP}>
             <ToastContent className="py-(--aidex-space-2) pr-(--aidex-space-2) pl-(--aidex-space-4)">
               <Icon className={`size-4 shrink-0 ${color}`} aria-hidden="true" />
               <ToastTitle className="min-w-0 flex-1 font-normal wrap-anywhere" />
@@ -92,7 +105,7 @@ const ToastManagerContext = createContext<ToastManager | null>(null);
 /**
  * App-wide notifications: each stays `timeout` ms, pausing while hovered, focused or while the window is
  * in the background; `danger` ones are announced assertively; F6 jumps to them; Escape or a swipe right
- * or down dismisses one. Toasts sit above dialogs. Read `useToastManager()`.
+ * or up dismisses one. Toasts sit above dialogs. Read `useToastManager()`.
  */
 export function ToastProvider({
   children,
