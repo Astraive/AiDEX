@@ -70,8 +70,11 @@ Before a tool runs, the runtime asks as the conversation's permission mode says
 `waiting_approval` and is decided with `approval.respond`. For OMP the
 `arguments` of the approval are `{request, tool_call_id?, arguments?}`: `request`
 is OMP's own text, and the other two are there only when it is certain which tool
-call it is about. A client shows them as they are. The agents OMP starts itself
-(subagents) run their tools without asking.
+call it is about. A client shows them as they are. With `auto_accept_edits` AiDEX
+answers for edits of ordinary files in the workspace. A person still decides about
+deletions, files that decide what runs later (such as `.git` or `.vscode`), and
+every edit AiDEX is not certain about. The agents OMP starts itself (subagents)
+run their tools without asking.
 
 A question is closed once it is answered, once the runtime withdraws it, and at
 the latest when its run ends, which sends `agent.question` with `cancelled`.
