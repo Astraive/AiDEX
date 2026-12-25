@@ -72,6 +72,23 @@ describe("a run that asks for approval", () => {
     assert.equal((await refusal("approval.preview", { id: approval_id })).kind, "vault_locked");
   });
 
+  it("brings its conversation back from wherever it was put", async () => {
+    const { chat, call, session } = openRun("session_AGENT");
+    const { id: run_id } = (await session()).runs[0];
+    const shown = async () => {
+      const { sessions } = await call("conversation.list", { archived: false, settled: false });
+      return sessions.find(({ id }) => id === "session_AGENT")?.unread;
+    };
+    await call("conversation.archive", { id: "session_AGENT", command_id: "a" });
+    assert.equal(await shown(), undefined);
+    chat.question(run_id, "Which branch?");
+    assert.equal(await shown(), true);
+    await call("conversation.settle", { id: "session_AGENT", command_id: "s" });
+    assert.equal(await shown(), undefined);
+    chat.ask(run_id, { tool_name: "shell", arguments: { command: "ls" }, preview: null });
+    assert.equal(await shown(), true);
+  });
+
   it("runs after each answer, then asks for the next", async () => {
     const { chat, call, session, pending, run, follow, types } = openRun("session_APPROVAL");
     await follow("session_APPROVAL");

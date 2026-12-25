@@ -2,7 +2,8 @@ import type { SessionDetail } from "../../dto/sessions";
 import type { Space, SpaceSettings, SpaceSummary } from "../../dto/spaces";
 import type { SpaceMember, SpacesMethods } from "../../methods/spaces";
 import { find, refuse, type Handlers } from "../handlers";
-import { metaOf, summaryOf } from "./conversationMeta";
+import { summaryOf } from "./conversationMeta";
+import { metaOf } from "./meta";
 import { announce, isActive } from "./runs";
 import { whileUnlocked, type DesktopState } from "./state";
 

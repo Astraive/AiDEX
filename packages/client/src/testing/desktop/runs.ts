@@ -3,6 +3,7 @@
 import type { EventKind } from "../../dto/daemon";
 import type { Message, Run, RunStatus, SessionDetail } from "../../dto/sessions";
 import { find, refuse } from "../handlers";
+import { waitForUser } from "./meta";
 import { message } from "./nativeView";
 import type { DesktopState } from "./state";
 
@@ -59,6 +60,7 @@ export function requestApproval(state: DesktopState, { session, run }: RunRecord
   run.status = "waiting_approval";
   session.approvals = [...session.approvals, approval];
   session.total_approvals = session.approvals.length;
+  waitForUser(session);
   state.events.emit(
     {
       type: "approval.created",

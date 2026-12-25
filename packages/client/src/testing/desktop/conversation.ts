@@ -8,7 +8,8 @@ import type {
 } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, pageOf, refuse, type Handlers } from "../handlers";
-import { metaOf, passes, summaryOf } from "./conversationMeta";
+import { passes, summaryOf } from "./conversationMeta";
+import { metaOf } from "./meta";
 import { bytesOf, chunk, conversation, sessionView, wholeText } from "./nativeView";
 import { sandbox } from "./drive";
 import { announce, requireIdle } from "./runs";
