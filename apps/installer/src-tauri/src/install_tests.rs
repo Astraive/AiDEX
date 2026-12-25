@@ -379,6 +379,7 @@ mod mounted {
             assert_eq!(fs::read_dir(drive.0.path()).unwrap().count(), 0, "{kind}");
         }
     }
+
     /// The bytes of the large file in the packages below.
     const LARGE: usize = 30 << 20;
 
