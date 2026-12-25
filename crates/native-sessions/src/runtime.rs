@@ -237,7 +237,7 @@ pub trait RuntimeExecutor: Send + Sync {
     /// Whether the launch of `run_id` paused for an approval still waits for
     /// its decision: its process is live and can take one. The harness asks
     /// before it records a decision, so a decision that could no longer reach
-    /// the runtime (the paused process ended: its wall timeout, a crash) is
+    /// the runtime (the paused process ended: its time limit, a crash) is
     /// never recorded as made. Its approval expires instead, and the run
     /// returns to `interrupted`. The default assumes it does; `execute` then
     /// refuses the continuation with `approval_expired`, which the harness

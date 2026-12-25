@@ -1612,7 +1612,7 @@ impl Scripted {
     fn parked(&self) -> Vec<String> {
         self.parked.lock().unwrap().clone()
     }
-    /// End the process paused for `run`'s approval, as its wall timeout or
+    /// End the process paused for `run`'s approval, as its time limit or
     /// a crash does: adapters' watcher drops the parked launch without the
     /// harness releasing it. `noticed`: `awaits_decision` already reports it
     /// (otherwise it ends after `respond` looked, and only the continuation
@@ -2230,7 +2230,7 @@ fn text_streamed_right_before_an_approval_is_saved() {
 
 #[test]
 fn a_decision_the_ended_paused_process_cannot_take_expires_and_the_run_resumes() {
-    // `noticed`: the paused process ended (its wall timeout, a crash) before
+    // `noticed`: the paused process ended (its time limit, a crash) before
     // `respond` looked; otherwise after, so only its continuation finds it
     // gone. Approving and denying end the same way: the decision never
     // reached the runtime.

@@ -241,7 +241,7 @@ impl NativeEngine {
         if self.stopping(&run) {
             return Err(RUN_STOPPING.into());
         }
-        // The paused process ended since it asked (its wall timeout, a
+        // The paused process ended since it asked (its time limit, a
         // crash): the decision cannot reach it, so it is not recorded. The
         // approval expires with the run's interruption, and an explicit
         // resume continues the run from its saved reference.
