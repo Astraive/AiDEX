@@ -482,6 +482,15 @@ fn a_model_and_an_effort_apply_now_and_to_later_turns() {
         Some("small")
     );
     c.end(&run, "done");
+    // The runtime chooses again.
+    c.engine
+        .set_runtime_model(&c.id, RUNTIME_DEFAULT_MODEL)
+        .unwrap();
+    assert_eq!(c.session.asked(), ["model default"]);
+    let run = c.begin("last");
+    assert_eq!(c.session.asked(), ["model default", "effort low"]);
+    assert_eq!(c.session.requests.lock().unwrap()[2].model, None);
+    c.end(&run, "done");
 }
 #[test]
 fn only_a_conversation_with_an_open_session_can_be_steered() {

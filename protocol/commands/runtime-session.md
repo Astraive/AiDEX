@@ -16,7 +16,7 @@ Transport, error codes and the other domains are in [README.md](README.md).
 | `runtime.session.queue` | `{session_id, content, command_id}` | `Run`; the message follows once the running turn has nothing more to do |
 | `runtime.session.interrupt` | `{session_id, run_id?}` | `{run, messages: [text]}`; ends the running turn and gives back the messages it did not take up |
 | `runtime.session.answer` | `{session_id, request_id, reply}` | `Run`; answers or dismisses an open question |
-| `runtime.session.set_model` | `{session_id, model_id}` | `RuntimeSession`; from the next model call on, also in the running turn |
+| `runtime.session.set_model` | `{session_id, model_id}` | `RuntimeSession`; from the next model call on, also in the running turn. `default` is the runtime's own choice, which OMP takes only while no turn runs (`model_invalid`) |
 | `runtime.session.set_effort` | `{session_id, effort}` | `RuntimeSession`; as `set_model` |
 
 ## Types

@@ -14,8 +14,8 @@ use crate::{
 };
 use aidex_core::CancelToken;
 use aidex_native_sessions::{
-    LiveRuntimeSession, RuntimeCapabilities, RuntimeControl, RuntimeError, RuntimeEvent,
-    RuntimeRequest, RuntimeResponse,
+    LiveRuntimeSession, RUNTIME_DEFAULT_MODEL, RuntimeCapabilities, RuntimeControl, RuntimeError,
+    RuntimeEvent, RuntimeRequest, RuntimeResponse,
 };
 use serde_json::{Value, json};
 use std::{
@@ -718,17 +718,24 @@ impl LiveRuntimeSession for OpenSession {
     /// Between two turns the next request names its model, and what is known
     /// of another one's efforts does not count for it.
     fn set_model(&self, model: &str) -> Result<(), RuntimeError> {
-        model_choice(model)?;
+        let chosen = (model != RUNTIME_DEFAULT_MODEL).then_some(model);
+        chosen.map(model_choice).transpose()?;
         {
             let mut state = self.conversation.state();
             if matches!(state.phase, Phase::Idle | Phase::Ending) {
-                if state.model.as_deref() != Some(model) {
-                    state.model = Some(model.to_owned());
+                if state.model.as_deref() != chosen {
+                    state.model = chosen.map(str::to_owned);
                     state.efforts.clear();
                     state.effort = None;
                 }
                 return Ok(());
             }
+        }
+        if chosen.is_none() {
+            return Err(error(
+                "model_invalid",
+                "OMP can go back to its own model only between two turns",
+            ));
         }
         self.conversation
             .pass(Command::Model(model.to_owned()))

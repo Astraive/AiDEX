@@ -355,6 +355,9 @@ fn a_model_and_an_effort_are_kept_with_the_conversation() {
     f.wait(&run, "completed");
     let config = f.ok("agent.configuration.get", json!({"session_id": session}));
     assert_eq!(config["model_id"], small);
+    let state = f.ok("runtime.session.set_model", model(RUNTIME_DEFAULT_MODEL));
+    assert_eq!(state["model_id"], RUNTIME_DEFAULT_MODEL);
+    assert_eq!(state["capabilities"]["efforts"], json!([]));
 }
 
 #[test]

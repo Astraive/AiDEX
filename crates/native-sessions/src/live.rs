@@ -112,7 +112,8 @@ pub trait LiveRuntimeSession: Send + Sync {
         Err(RuntimeError::unsupported("interrupting"))
     }
     /// Use `model` from the next model call on; it is named as in
-    /// [`RuntimeRequest::model`].
+    /// [`RuntimeRequest::model`]. [`crate::RUNTIME_DEFAULT_MODEL`] is the
+    /// runtime's own choice, which it can refuse while a turn runs.
     fn set_model(&self, _model: &str) -> Result<(), RuntimeError> {
         Err(RuntimeError::unsupported("changing the model"))
     }

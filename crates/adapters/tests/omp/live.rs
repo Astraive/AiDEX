@@ -483,6 +483,28 @@ fn a_model_and_an_effort_are_used_from_then_on() {
     assert_eq!(session.effort().as_deref(), Some("high"));
 }
 #[test]
+fn a_conversation_goes_back_to_the_model_omp_chooses() {
+    let omp = peer("live");
+    let mut request = omp.request("hello");
+    request.model = Some("fixture-provider/small".into());
+    let session = omp.session(&request);
+    let first = Turn::start(&session, &request).end();
+    assert_eq!(session.capabilities().efforts, ["off"]);
+    session.set_model(RUNTIME_DEFAULT_MODEL).unwrap();
+    assert!(session.capabilities().efforts.is_empty());
+    std::fs::remove_file(omp.workspace.join("omp-received.jsonl")).unwrap();
+    let mut turn = Turn::start(&session, &omp.next("run-2", "work", &reference(&first)));
+    turn.until("the command", started);
+    assert_eq!(session.capabilities().efforts, ["off", "low", "high"]);
+    // The running turn has a model, and OMP has no command to undo that.
+    let refused = session.set_model(RUNTIME_DEFAULT_MODEL).unwrap_err();
+    assert_eq!(refused.code, "model_invalid");
+    std::fs::write(omp.workspace.join("go.txt"), "").unwrap();
+    turn.end().0.unwrap();
+    let received = omp.received();
+    assert!(received.iter().all(|line| line["type"] != "set_model"));
+}
+#[test]
 fn a_tool_runs_only_after_it_was_allowed() {
     let omp = peer("live");
     let request = omp.supervised("write note.txt");

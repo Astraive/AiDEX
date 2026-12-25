@@ -206,10 +206,9 @@ impl NativeEngine {
             return None;
         }
         let effort = self.store.session_meta(&request.session_id).ok()?.effort?;
-        if let Some(model) = &request.model {
-            // The efforts are those of a model, so the session learns it first.
-            let _ = session.set_model(model);
-        }
+        // The efforts are those of a model, so the session learns it first.
+        let model = request.model.as_deref().unwrap_or(RUNTIME_DEFAULT_MODEL);
+        let _ = session.set_model(model);
         session.set_effort(&effort).is_err().then_some(effort)
     }
     /// Forget the open sessions of runtime `id` (`None`: of all), whose
