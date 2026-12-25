@@ -473,7 +473,55 @@ fn the_version_that_is_there_decides_what_a_job_does() {
         (report.action, report.previous),
         (UpdateAction::Repair, None)
     );
+    assert!(!job.damaged);
     assert_eq!(fixture.active_version().as_deref(), Some("0.2.0"));
+}
+
+#[test]
+fn a_damaged_version_is_known_as_such_until_it_is_replaced() {
+    let fixture = Fixture::new();
+    let package = UpdateSource::LocalFile(fixture.package("v1", &Spec::new("0.1.0")));
+    assert!(!run(&jobs(&fixture), &package, fixture.root()).damaged);
+    let version = fixture.version_dirs().remove(0);
+    let version = fixture.root().join("app/versions").join(version);
+    fs::write(version.join(SIGNATURE_FILE_NAME), "damaged").unwrap();
+    let before = installed(&fixture);
+
+    // The next program knows what a cancelled repair left, from the receipt.
+    let stepped = Stepped::new(&fixture);
+    let id = stepped
+        .jobs
+        .start(package.clone(), fixture.root())
+        .unwrap()
+        .id;
+    stepped.until(Checkpoint::Staged);
+    assert!(stepped.jobs.cancel(&id));
+    let cancelled = stepped.finish(&id);
+    assert_eq!(cancelled.state, JobState::Cancelled, "{cancelled:?}");
+    assert!(cancelled.damaged);
+    assert_eq!(installed(&fixture), before);
+    let history = jobs(&fixture).history(fixture.root()).unwrap();
+    let damaged: Vec<bool> = history.iter().map(|job| job.damaged).collect();
+    assert_eq!(damaged, [false, true]);
+
+    let mut seen: Vec<(Phase, bool)> = Vec::new();
+    follow(&fixture.updater(), &package, &mut |_, progress, _| {
+        seen.push((progress.phase, progress.damaged));
+    })
+    .unwrap();
+    seen.dedup();
+    assert_eq!(
+        seen,
+        [
+            (Phase::Check, false),
+            (Phase::Check, true),
+            (Phase::Copy, true),
+            (Phase::Verify, true),
+            (Phase::Test, true),
+            (Phase::Activate, true),
+            (Phase::Activate, false),
+        ]
+    );
 }
 
 #[test]

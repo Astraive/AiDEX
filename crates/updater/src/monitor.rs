@@ -75,6 +75,8 @@ pub struct Progress {
     /// Bytes read or written, over all phases.
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// The installed version is damaged, and the package has not taken its place yet.
+    pub damaged: bool,
 }
 
 /// Who follows [`Updater::apply_monitored`](crate::Updater::apply_monitored).
@@ -129,6 +131,14 @@ impl<'a> Watch<'a> {
             (self.report)(self.now);
         }
         !self.cancel.is_cancelled()
+    }
+
+    /// Tell whether the installed version is known to be damaged.
+    pub fn damaged(&mut self, damaged: bool) {
+        if self.now.damaged != damaged {
+            self.now.damaged = damaged;
+            (self.report)(self.now);
+        }
     }
 
     /// Fail if the install was cancelled.

@@ -272,6 +272,8 @@ pub struct InstallJob {
     pub bytes_done: u64,
     /// All bytes it will read and write; 0 while that is not known.
     pub bytes_total: u64,
+    /// The version that is installed was found damaged, and the job has not replaced it.
+    pub damaged: bool,
     pub report: Option<Installed>,
     pub error: Option<JobError>,
 }
@@ -284,6 +286,8 @@ struct Receipt {
     started_at: Timestamp,
     state: JobState,
     phase: Phase,
+    #[serde(default)]
+    damaged: bool,
     report: Option<Installed>,
     error: Option<JobError>,
 }
@@ -304,6 +308,7 @@ impl Receipt {
             started_at: job.started_at.clone(),
             state: job.state,
             phase: job.phase,
+            damaged: job.damaged,
             report,
             error,
         }
@@ -331,6 +336,7 @@ impl Receipt {
             phase: self.phase,
             bytes_done: 0,
             bytes_total: 0,
+            damaged: self.damaged,
             report: self.report,
             error: self.error,
         }
@@ -357,6 +363,7 @@ impl Job {
         job.phase = progress.phase;
         job.bytes_done = progress.bytes_done;
         job.bytes_total = progress.bytes_total;
+        job.damaged = progress.damaged;
         let snapshot = new_phase.then(|| job.clone());
         drop(job);
         if let Some(job) = snapshot {
@@ -493,6 +500,7 @@ impl InstallJobs {
             phase: Phase::default(),
             bytes_done: 0,
             bytes_total: 0,
+            damaged: false,
             report: None,
             error: None,
         };

@@ -389,6 +389,7 @@ impl Updater {
         // Reading a whole version takes a while, and a drive that went away meanwhile looks
         // like a damaged one.
         attempt.presence.require()?;
+        watch.damaged(action == UpdateAction::Repair);
         if let (UpdateAction::UpToDate, Some(entry)) = (action, &current) {
             watch.cancel.close()?;
             // Reinstalling is how a launcher that was lost comes back.
@@ -489,6 +490,7 @@ impl Updater {
         }
         op.write_pointer(&pointer, &self.pointer_file())?;
         attempt.switched = true;
+        watch.damaged(false);
         attempt.presence.require()?;
         self.emit(EventKind::UpdateSwitched {
             update_id: id.clone(),

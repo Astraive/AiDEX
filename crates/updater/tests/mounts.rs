@@ -211,10 +211,12 @@ fn the_version_that_is_there_needs_no_room_unless_it_is_damaged() {
 
     let same = run(&jobs(&fixture), &v2, fixture.root());
     assert_eq!(same.state, JobState::Completed, "{same:?}");
+    assert!(!same.damaged);
     assert_eq!(same.report.unwrap().action, UpdateAction::UpToDate);
     assert_eq!(same.phase, Phase::Activate);
     let job = run(&jobs(&fixture), &other, fixture.root());
     assert_failed(&job, JobErrorCode::NotNewer, "not_newer", "other build");
+    assert!(!job.damaged);
     assert_eq!((fixture.pointer_bytes(), fixture.version_dirs()), before);
 
     let versions = fixture.root().join("app/versions");
@@ -223,6 +225,7 @@ fn the_version_that_is_there_needs_no_room_unless_it_is_damaged() {
     for source in [&v2, &other] {
         let job = run(&jobs(&fixture), source, fixture.root());
         assert_failed(&job, JobErrorCode::LowSpace, "low_space", "damaged");
+        assert!(job.damaged);
         assert_eq!((fixture.pointer_bytes(), fixture.version_dirs()), before);
     }
 }
