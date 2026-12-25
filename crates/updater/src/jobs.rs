@@ -2,16 +2,20 @@
 //!
 //! A job is [`Updater::apply_monitored`] with the strictest options: the package must be
 //! signed by a key this build trusts, and neither an unsigned nor an older one is ever
-//! accepted. A build that trusts no key does not touch the drive. Before the install, the
-//! job finishes or undoes what an interrupted one left, so starting again is the way to
-//! continue; only a program that does not know the signer of the interrupted version leaves
-//! it as it is and says so. Afterwards the job checks that the launcher would start the
-//! version it installed.
+//! accepted. A build that trusts no key installs nothing: its jobs fail, and all that they
+//! change on the drive are the receipts. Before the install, the job finishes or undoes
+//! what an interrupted one left, so starting again is the way to continue; only a program
+//! that does not know the signer of the interrupted version leaves it as it is and says so.
+//! Afterwards the job checks that the launcher would start the version it installed.
+//!
+//! A job that was cancelled in time ends as cancelled, whatever else ended it: also if
+//! another program has the drive, if the drive is gone, or if it was still at what an
+//! interrupted install left. That is then left for the next job.
 //!
 //! Every job leaves a receipt in the drive's `.aidex/runtime/install-jobs/`, without any
-//! path of the computer. Receipts are a history, not a journal: a drive that is full or
-//! gone does not get one, nothing is ever recovered from them, and only the newest
-//! [`KEEP_RECEIPTS`] stay.
+//! path of the computer, also one that fails before it has changed anything else. Receipts
+//! are a history, not a journal: a drive that is full or gone does not get one, nothing is
+//! ever recovered from them, and only the newest [`KEEP_RECEIPTS`] stay.
 
 use std::{
     collections::HashMap,
@@ -376,6 +380,9 @@ impl Job {
         // A crash writes nothing.
         let silent = matches!(result, Err(UpdateError::Interrupted(_)));
         match result {
+            // Whoever cancelled was told that the new version does not become the active one,
+            // so this is no failure. From here on it is too late to cancel.
+            Err(_) if !silent && self.cancel.close().is_err() => job.state = JobState::Cancelled,
             Ok(report) => {
                 job.state = JobState::Completed;
                 job.phase = Phase::Activate;
@@ -554,9 +561,9 @@ impl InstallJobs {
         self.job(id).map(|job| job.seen().clone())
     }
 
-    /// Stop a job. It ends soon as [`JobState::Cancelled`] and leaves the active version
-    /// as it was. `false` if it is too late for that, because the new version is being
-    /// activated or the job is over, or if there is no such job.
+    /// Stop a job. If this returns `true`, it ends soon as [`JobState::Cancelled`] and does
+    /// not activate the new version. `false` if it is too late for that, because the new
+    /// version is being activated or the job is over, or if there is no such job.
     pub fn cancel(&self, id: &str) -> bool {
         self.job(id)
             .is_some_and(|job| job.seen().state == JobState::Running && job.cancel.cancel())
@@ -613,10 +620,11 @@ fn install(
     fault: Option<&Fault>,
 ) -> Result<Installed, UpdateError> {
     let options = ApplyOptions::default();
-    // First of all: a program that can install nothing has no business on the drive.
+    // First of all: a program that can install nothing leaves the drive as it is, but for
+    // the receipt.
     updater.require_trust(&options)?;
     // Another program may be using the drive, so this must not take over its lock.
-    updater.recover_until(false, &CancelToken::new())?;
+    updater.recover_until(false, &job.cancel)?;
     let report = updater.apply_monitored(
         source,
         &options,
@@ -641,5 +649,91 @@ impl Updater {
             return Err(UpdateError::LauncherMissing);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aidex_bundle::{InstallLock, KeyPair, KeySource, TrustStore};
+    use aidex_drive::{InitOptions, init_with};
+
+    use super::*;
+
+    fn job(root: &Path) -> Job {
+        let seen = InstallJob {
+            id: "install_test".into(),
+            drive_root: root.to_path_buf(),
+            started_at: Timestamp::now(),
+            state: JobState::Running,
+            phase: Phase::default(),
+            bytes_done: 0,
+            bytes_total: 0,
+            damaged: false,
+            report: None,
+            error: None,
+        };
+        Job {
+            seen: Mutex::new(seen),
+            ended: Condvar::new(),
+            cancel: CancelToken::new(),
+            receipt: None,
+        }
+    }
+
+    #[test]
+    fn a_job_that_was_cancelled_in_time_ends_as_cancelled_whatever_else_stopped_it() {
+        let errors: [fn() -> UpdateError; 4] = [
+            || UpdateError::Cancelled,
+            || UpdateError::DriveRemoved,
+            || UpdateError::Busy {
+                holder: "another program".into(),
+            },
+            || UpdateError::NoTrustedKey,
+        ];
+        for error in errors {
+            let cancelled = job(Path::new("drive"));
+            assert!(cancelled.cancel.cancel());
+            cancelled.end(Err(error()));
+            let seen = cancelled.seen().clone();
+            assert_eq!((seen.state, seen.error), (JobState::Cancelled, None));
+        }
+        for error in &errors[1..] {
+            let failed = job(Path::new("drive"));
+            failed.end(Err(error()));
+            let expected = JobError::from(&error());
+            let seen = failed.seen().clone();
+            assert_eq!((seen.state, seen.error), (JobState::Failed, Some(expected)));
+            assert!(!failed.cancel.cancel(), "it is over");
+        }
+    }
+
+    #[test]
+    fn a_job_that_is_cancelled_before_it_finds_the_drive_busy_ends_as_cancelled() {
+        let root = tempfile::tempdir().unwrap();
+        let options = InitOptions {
+            require_removable: false,
+        };
+        init_with(root.path(), options).unwrap();
+        let paths = DrivePaths::open(root.path()).unwrap();
+        let key = KeyPair::generate("test").unwrap();
+        let trust = TrustStore::empty().with_key(key.trusted_key(KeySource::Explicit));
+        let updater = Updater::for_host(paths.clone(), UpdaterConfig::new(trust)).unwrap();
+        let source = UpdateSource::LocalFile(root.path().join("package.zip"));
+        let other = InstallLock::acquire(&paths, "another program").unwrap();
+        for cancel in [true, false] {
+            let job = job(root.path());
+            assert!(!cancel || job.cancel.cancel());
+            let result = install(&updater, &source, &job, None);
+            assert!(matches!(result, Err(UpdateError::Busy { .. })));
+            job.end(result);
+            let state = job.seen().state;
+            let expected = if cancel {
+                JobState::Cancelled
+            } else {
+                JobState::Failed
+            };
+            assert_eq!(state, expected);
+        }
+        drop(other);
     }
 }

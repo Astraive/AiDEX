@@ -15,7 +15,8 @@ use std::{
 
 use aidex_bundle::{
     BundleFile, DEV_TRUSTED_KEYS_ENV, FileRole, KeyPair, MANIFEST_FILE_NAME, Revocation,
-    RevocationList, SIGNATURE_FILE_NAME, TrustStore, layout, read_manifest, revocations_path,
+    RevocationList, SIGNATURE_FILE_NAME, TrustStore, UpdateJournal, journal_path, layout,
+    read_manifest, revocations_path,
 };
 use aidex_updater::{
     CancelToken, Checkpoint, Interrupted, Monitor, Phase, Progress, UpdateAction, UpdateError,
@@ -594,6 +595,69 @@ fn a_job_can_be_cancelled_until_its_version_is_being_activated() {
     }
 }
 
+/// Start a job and cancel it at once. The job if that was in time.
+fn cancel_at_once(jobs: &InstallJobs, source: &UpdateSource, root: &Path) -> Option<InstallJob> {
+    let id = jobs.start(source.clone(), root).unwrap().id;
+    let in_time = jobs.cancel(&id);
+    let ended = jobs.wait(&id, PATIENCE).unwrap();
+    assert_eq!(ended.state == JobState::Cancelled, in_time, "{ended:?}");
+    in_time.then_some(ended)
+}
+
+#[test]
+fn a_job_cancelled_while_another_program_has_the_drive_ends_as_cancelled() {
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let v2 = UpdateSource::LocalFile(fixture.package("v2", &Spec::new("0.2.0")));
+    let other = Stepped::new(&fixture);
+    let id = other.jobs.start(v2.clone(), fixture.root()).unwrap().id;
+    other.until(Checkpoint::Staged);
+    let jobs = jobs(&fixture);
+    // A job finds a busy drive quickly, so the cancel may be too late a few times.
+    let ended = (0..1000)
+        .find_map(|_| cancel_at_once(&jobs, &v2, fixture.root()))
+        .unwrap();
+    assert_eq!((&ended.report, &ended.error), (&None, &None));
+    let history = self::jobs(&fixture).history(fixture.root()).unwrap();
+    assert_eq!(history.last().unwrap().state, JobState::Cancelled);
+    assert_eq!(other.finish(&id).state, JobState::Completed);
+    assert_eq!(fixture.active_version().as_deref(), Some("0.2.0"));
+}
+
+#[test]
+fn a_job_cancelled_while_it_finishes_an_interrupted_install_ends_as_cancelled() {
+    let fixture = Fixture::new();
+    // Reading it takes a while.
+    let spec = Spec::new("0.2.0").payload(8 << 20);
+    let v2 = UpdateSource::Directory(fixture.bundle_dir("v2", &spec, true));
+    let v3 = UpdateSource::LocalFile(fixture.package("v3", &Spec::new("0.3.0")));
+    let unfinished = || {
+        let journal = UpdateJournal::load(&journal_path(&fixture.paths())).unwrap();
+        !journal.unwrap().state.is_terminal()
+    };
+    let stopped_in_recovery = (0..20).any(|_| {
+        for path in ["app/current.json", "app/update-journal.json"] {
+            let _ = fs::remove_file(fixture.root().join(path));
+        }
+        let _ = fs::remove_dir_all(fixture.root().join("app/versions"));
+        interrupt_at(&fixture, &v2, Checkpoint::PointerSwitched);
+        assert!(unfinished());
+        let Some(ended) = cancel_at_once(&jobs(&fixture), &v3, fixture.root()) else {
+            return false;
+        };
+        assert_eq!((&ended.report, &ended.error), (&None, &None));
+        // Whether recovery got to its end or not, the version that it found is whole.
+        assert_eq!(fixture.active_version().as_deref(), Some("0.2.0"));
+        unfinished()
+    });
+    assert!(stopped_in_recovery, "reading a version did not stop");
+
+    let job = run(&jobs(&fixture), &v3, fixture.root());
+    assert_eq!(job.state, JobState::Completed, "{job:?}");
+    assert_eq!(fixture.active_version().as_deref(), Some("0.3.0"));
+    assert_eq!(fixture.version_dirs().len(), 2);
+}
+
 /// Follow an apply with `follow`, which gets the number of the report, and may cancel.
 fn follow(
     updater: &Updater,
@@ -975,20 +1039,16 @@ fn unplug_at(
     assert_eq!(gone.unwrap_err().code, JobErrorCode::DriveRemoved);
     plug_in();
 
-    // Between writing the new pointer and moving it into place nobody asks for the drive,
-    // and the stand-in for one lets the move through.
-    if checkpoint != Checkpoint::PointerWritten {
-        let expected = if checkpoint.after_switch() {
-            "0.2.0"
-        } else {
-            "0.1.0"
-        };
-        assert_eq!(
-            fixture.active_version().as_deref(),
-            Some(expected),
-            "{context}"
-        );
-    }
+    let expected = if checkpoint.after_switch() {
+        "0.2.0"
+    } else {
+        "0.1.0"
+    };
+    assert_eq!(
+        fixture.active_version().as_deref(),
+        Some(expected),
+        "{context}"
+    );
     let again = run(&jobs(fixture), source, fixture.root());
     assert_eq!(again.state, JobState::Completed, "{context}: {again:?}");
     assert_eq!(fixture.active_version().as_deref(), Some("0.2.0"));

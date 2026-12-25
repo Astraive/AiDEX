@@ -48,7 +48,7 @@ An update applies these rules before it copies anything. A version that is there
 
 ## Install jobs
 
-A job recovers what an interrupted install left, applies the package, and checks that the launcher would start the result. It never accepts an unsigned package or an older version, and a build without a release key installs nothing and leaves the drive as it is, also after an interrupted install. `error` is `JobError { code, reason, message, detail, required_bytes, available_bytes }`:
+A job recovers what an interrupted install left, applies the package, and checks that the launcher would start the result. It never accepts an unsigned package or an older version, and a build without a release key installs nothing and leaves the drive as it is, also after an interrupted install, but for the receipt of its job. `cancel` returns `true` until the new version starts to be activated; the job then ends as `cancelled` without an error, whatever else stopped it: also if another program has the drive, or while it still finishes an interrupted install, which is then left for the next job. `error` is `JobError { code, reason, message, detail, required_bytes, available_bytes }`:
 
 | Code | When |
 | --- | --- |
@@ -58,7 +58,7 @@ A job recovers what an interrupted install left, applies the package, and checks
 | `busy` | Another install, update, or rollback has the drive. |
 | `not_signed` | No `bundle.sig`. |
 | `untrusted_key` | Signed by a key that is unknown, revoked, or was not valid when the package was made, or this build has no key at all. Also if such a key signed the version of an interrupted install (`recovery_untrusted`). |
-| `damaged` | The signature, manifest, archive, or a file is not what was published. |
+| `damaged` | The signature, manifest, archive, or a file is not what was published. A listed file of a package folder that has another size, is a link, or is no regular file is refused before anything is copied. |
 | `incompatible`, `not_newer`, `no_package`, `self_test_failed`, `occupied`, `failed` | As their names say; `reason` is the finer one. |
 
 Receipts of jobs are in `.aidex/runtime/install-jobs/<id>.json`, without paths of the computer. They are only a history: recovery uses the journal. The end of a job removes all but the newest 20 (`KEEP_RECEIPTS`).
