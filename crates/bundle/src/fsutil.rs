@@ -105,25 +105,39 @@ pub(crate) fn copy_synced(
     executable: bool,
     meter: Meter<'_>,
 ) -> Result<(), BundleError> {
-    let failed = |error| {
-        BundleError::io(
-            format!(
-                "cannot copy `{}` to `{}`",
-                source.display(),
-                destination.display()
-            ),
-            error,
-        )
-    };
-    let mut input = File::open(source).map_err(failed)?;
+    let mut input = File::open(source).map_err(|error| cannot_copy(source, destination, error))?;
+    copy_new(&mut input, source, destination, executable, meter).map(drop)
+}
+
+/// [`copy_synced`] of what `input`, opened at `source`, yields. Returns the number of bytes.
+pub(crate) fn copy_new(
+    input: &mut dyn Read,
+    source: &Path,
+    destination: &Path,
+    executable: bool,
+    meter: Meter<'_>,
+) -> Result<u64, BundleError> {
+    let failed = |error| cannot_copy(source, destination, error);
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(destination)
         .map_err(failed)?;
-    copy_metered(&mut input, &mut output, meter, &failed, &failed)?;
+    let copied = copy_metered(input, &mut output, meter, &failed, &failed)?;
     drop(output);
-    set_executable(destination, executable).map_err(failed)
+    set_executable(destination, executable).map_err(failed)?;
+    Ok(copied)
+}
+
+pub(crate) fn cannot_copy(source: &Path, destination: &Path, error: io::Error) -> BundleError {
+    BundleError::io(
+        format!(
+            "cannot copy `{}` to `{}`",
+            source.display(),
+            destination.display()
+        ),
+        error,
+    )
 }
 
 /// Copy everything `input` yields to `output` and fsync it. A failure to read and one to

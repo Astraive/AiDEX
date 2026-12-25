@@ -197,7 +197,9 @@ pub(crate) fn verify_files(
     Ok(count)
 }
 
-fn verify_file(bundle_dir: &Path, file: &BundleFile, meter: Meter<'_>) -> Result<(), BundleError> {
+/// Where a listed file is, if it is a regular file of the listed size and no part of its
+/// path is a link. Reads nothing of it.
+pub(crate) fn locate_file(bundle_dir: &Path, file: &BundleFile) -> Result<PathBuf, BundleError> {
     let fail = |problem| BundleError::integrity(bundle_dir, file.path.as_str(), problem);
     let segments: Vec<&str> = file.path.split('/').collect();
     let mut current = bundle_dir.to_path_buf();
@@ -222,25 +224,44 @@ fn verify_file(bundle_dir: &Path, file: &BundleFile, meter: Meter<'_>) -> Result
         if (last && !metadata.is_file()) || (!last && !metadata.is_dir()) {
             return Err(fail(IntegrityProblem::NotRegularFile));
         }
-        if last && metadata.len() != file.size {
-            return Err(fail(IntegrityProblem::SizeMismatch {
-                expected: file.size,
-                actual: metadata.len(),
-            }));
+        if last {
+            require_size(bundle_dir, file, metadata.len())?;
         }
     }
-    let (digest, size) = sha256_file_metered(&current, meter)?;
-    if size != file.size {
-        return Err(fail(IntegrityProblem::SizeMismatch {
-            expected: file.size,
-            actual: size,
-        }));
+    Ok(current)
+}
+
+/// Fail unless `file` has `actual` bytes.
+pub(crate) fn require_size(
+    bundle_dir: &Path,
+    file: &BundleFile,
+    actual: u64,
+) -> Result<(), BundleError> {
+    if actual == file.size {
+        return Ok(());
     }
+    let expected = file.size;
+    let problem = IntegrityProblem::SizeMismatch { expected, actual };
+    Err(BundleError::integrity(
+        bundle_dir,
+        file.path.as_str(),
+        problem,
+    ))
+}
+
+fn verify_file(bundle_dir: &Path, file: &BundleFile, meter: Meter<'_>) -> Result<(), BundleError> {
+    let path = locate_file(bundle_dir, file)?;
+    let (digest, size) = sha256_file_metered(&path, meter)?;
+    require_size(bundle_dir, file, size)?;
     if digest != file.sha256 {
-        return Err(fail(IntegrityProblem::DigestMismatch {
-            expected: file.sha256.clone(),
-            actual: digest,
-        }));
+        return Err(BundleError::integrity(
+            bundle_dir,
+            file.path.as_str(),
+            IntegrityProblem::DigestMismatch {
+                expected: file.sha256.clone(),
+                actual: digest,
+            },
+        ));
     }
     Ok(())
 }
