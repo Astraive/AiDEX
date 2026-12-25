@@ -136,7 +136,7 @@ if driver=='omp':
                 beats=os.path.join(workspace,'beats.txt')
                 program='import sys,time\nfor _ in range(600):\n open(sys.argv[1],"a").write("x"); time.sleep(.1)'
                 subprocess.Popen([sys.executable,'-c',program,beats],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-                while not os.path.exists(beats): time.sleep(.01)
+                while not (os.path.exists(beats) and os.path.getsize(beats)): time.sleep(.01)
             if scenario=='memory':
                 os.makedirs(os.path.dirname(memory),exist_ok=True)
                 with open(memory,'a') as f: f.write(r['message']+'\n')
