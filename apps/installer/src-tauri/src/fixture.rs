@@ -68,6 +68,7 @@ impl Bundle {
     }
 
     /// Add a file of this size.
+    #[cfg(target_os = "linux")]
     pub fn large(mut self, bytes: usize) -> Self {
         self.large_bytes = bytes;
         self
