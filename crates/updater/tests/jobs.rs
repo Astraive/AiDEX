@@ -325,6 +325,48 @@ fn a_revoked_key_and_a_build_without_a_release_key_install_nothing() {
     assert_eq!(installed(&fixture), (None, vec![], vec![]));
 }
 
+/// What a listed file is in the package folder instead, given its place and its content.
+type Odd = (&'static str, fn(&Path, &[u8]));
+
+#[test]
+fn a_package_folder_with_a_listed_file_that_is_too_large_or_no_file_is_damaged() {
+    let odd: &[Odd] = &[
+        ("too large", |at, content| {
+            fs::write(at, content).unwrap();
+            let file = fs::File::options().write(true).open(at).unwrap();
+            file.set_len(64 << 20).unwrap();
+        }),
+        ("a folder", |at, _| fs::create_dir(at).unwrap()),
+        #[cfg(unix)]
+        ("a pipe", |at, _| {
+            let made = Command::new("mkfifo").arg(at).status().unwrap();
+            assert!(made.success());
+        }),
+        #[cfg(unix)]
+        ("a link", |at, content| {
+            let elsewhere = at.with_extension("elsewhere");
+            fs::write(&elsewhere, content).unwrap();
+            std::os::unix::fs::symlink(elsewhere, at).unwrap();
+        }),
+    ];
+    let fixture = Fixture::new();
+    fixture.install("0.1.0");
+    let before = installed(&fixture);
+    let jobs = jobs(&fixture);
+    for (name, put) in odd {
+        let dir = fixture.bundle_dir(&name.replace(' ', "-"), &Spec::new("0.2.0"), true);
+        let last = dir.join(&read_manifest(&dir).unwrap().0.files.last().unwrap().path);
+        let content = fs::read(&last).unwrap();
+        fs::remove_file(&last).unwrap();
+        put(&last, &content);
+        let job = run(&jobs, &UpdateSource::Directory(dir), fixture.root());
+        assert_eq!(failure(&job), (JobErrorCode::Damaged, "tampered"), "{name}");
+        assert_eq!((job.phase, job.bytes_done), (Phase::Copy, 0), "{name}");
+        assert_eq!(installed(&fixture), before, "{name}");
+    }
+    assert_eq!(fixture.active_version().as_deref(), Some("0.1.0"));
+}
+
 /// All that is on the drive but receipts, the lock and the record of who has it.
 fn contents(fixture: &Fixture) -> BTreeMap<String, Option<Vec<u8>>> {
     let mut tree = fixture.tree();
