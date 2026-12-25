@@ -193,6 +193,17 @@ impl Command {
             _ => None,
         }
     }
+    /// What the user reads when OMP refuses it later than it was accepted.
+    fn refusal(&self) -> Option<String> {
+        match self {
+            Self::Steer(text) | Self::Queue(text) => {
+                Some(format!("OMP did not take this message: {text}"))
+            }
+            Self::Model(model) => Some(format!("OMP cannot use the model {model}.")),
+            Self::Effort(effort) => Some(format!("OMP cannot use the thinking level {effort}.")),
+            Self::Interrupt => None,
+        }
+    }
 }
 /// The messages an interrupted turn did not take up; empty for the others.
 type Reply = Result<Vec<String>, RuntimeError>;
@@ -247,6 +258,7 @@ impl Conversation {
             sent: vec![],
             next_look: None,
             stop: None,
+            refused: VecDeque::new(),
             message: String::new(),
         })
     }
@@ -307,6 +319,9 @@ struct Stop {
 }
 pub(crate) enum Step {
     Frame(Value),
+    /// OMP refused something that was accepted before OMP saw it. The user
+    /// reads this about it.
+    Refused(String),
     /// The turn is over and takes nothing any more.
     Settled,
 }
@@ -321,6 +336,8 @@ pub(crate) struct Turn {
     /// asking is only for the case that it reported it already.
     next_look: Option<(Instant, Duration)>,
     stop: Option<Stop>,
+    /// What OMP refused after it was accepted, for the user.
+    refused: VecDeque<String>,
     /// The message the turn began with.
     pub message: String,
 }
@@ -416,6 +433,9 @@ impl Turn {
     ) -> Result<Step, RuntimeError> {
         loop {
             self.forward(rpc, t)?;
+            if let Some(refused) = self.refused.pop_front() {
+                return Ok(Step::Refused(refused));
+            }
             if let Some(stop) = &self.stop
                 && Instant::now() >= stop.deadline
             {
@@ -483,7 +503,7 @@ impl Turn {
                 Command::Model(model) => match model_choice(model) {
                     Ok(params) => ("set_model", params),
                     Err(e) => {
-                        answer(reply, Err(e));
+                        self.refuse(&command, reply, e);
                         continue;
                     }
                 },
@@ -524,29 +544,38 @@ impl Turn {
                 }
             },
             Sending::Command(command, reply) => {
-                let result = result.map(|_| vec![]);
-                if result.is_ok() {
-                    match command {
-                        Command::Model(model) => {
-                            self.conversation.state().model = Some(model.clone());
-                            rpc.model = Some(model);
-                            let efforts = "get_available_thinking_levels";
-                            self.send(rpc, t, efforts, json!({}), Sending::Efforts(reply))?;
-                            return Ok(false);
-                        }
-                        Command::Effort(effort) => {
-                            rpc.effort = Some(effort.clone());
-                            let mut state = self.conversation.state();
-                            state.effort = Some(effort.clone());
-                            state.wanted = Some(effort);
-                        }
-                        _ => {}
-                    }
+                if let Err(e) = result {
+                    self.refuse(&command, reply, e);
+                    return Ok(false);
                 }
-                answer(reply, result);
+                match command {
+                    Command::Model(model) => {
+                        self.conversation.state().model = Some(model.clone());
+                        rpc.model = Some(model);
+                        let efforts = "get_available_thinking_levels";
+                        self.send(rpc, t, efforts, json!({}), Sending::Efforts(reply))?;
+                        return Ok(false);
+                    }
+                    Command::Effort(effort) => {
+                        rpc.effort = Some(effort.clone());
+                        let mut state = self.conversation.state();
+                        state.effort = Some(effort.clone());
+                        state.wanted = Some(effort);
+                    }
+                    _ => {}
+                }
+                answer(reply, Ok(vec![]));
             }
         }
         Ok(false)
+    }
+    /// Tell whoever gave `command` that OMP does not take it: the thread that
+    /// waits for the answer, or else the user.
+    fn refuse(&mut self, command: &Command, reply: Option<mpsc::Sender<Reply>>, e: RuntimeError) {
+        match reply {
+            Some(reply) => answer(Some(reply), Err(e)),
+            None => self.refused.extend(command.refusal()),
+        }
     }
     fn look(&mut self, rpc: &mut Rpc, t: &Transport) -> Result<(), RuntimeError> {
         if self.sent.is_empty()

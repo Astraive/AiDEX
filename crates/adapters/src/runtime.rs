@@ -1506,6 +1506,27 @@ impl ExternalRuntime {
                 }
                 Ok(omp::Step::Settled) if interrupted => return Ok(End::Interrupted),
                 Ok(omp::Step::Settled) => return Ok(End::Completed),
+                Ok(omp::Step::Refused(message)) => {
+                    // Clients may list it among the messages that wait.
+                    let waiting = live.protocol.omp.waiting.clone();
+                    for event in [
+                        RuntimeEvent::Notice {
+                            level: aidex_events::NoticeLevel::Warning,
+                            message,
+                            source: None,
+                        },
+                        RuntimeEvent::Queue {
+                            steering: waiting.steering,
+                            queued: waiting.queued,
+                        },
+                    ] {
+                        if on_event(&event) == RuntimeControl::Pause {
+                            live.transport.stop();
+                            return Err(error("interrupted", "Runtime stopped by event consumer"));
+                        }
+                    }
+                    continue;
+                }
                 Ok(omp::Step::Frame(frame)) => frame,
                 Err(e) => return Err(e),
             };

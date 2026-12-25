@@ -43,10 +43,18 @@ the reply.
 `command_id` is a new id for every message (1-128 characters). The same call
 again gives the message once, as long as the run is active. A message has text,
 at most 256 KiB. At most 50 messages, 640 KiB together, wait for one turn
-(`runtime_busy`). Messages also wait while the run waits for an approval.
+(`runtime_busy`).
+
+A message is also accepted while the run starts or waits for an approval, before
+the runtime has seen it. If the runtime refuses it later, an `agent.notice` says
+so with its text (at most 16 KiB of it), and it no longer waits.
 
 What waits is announced as `agent.queue`, and is never saved. A client that was
-not connected reads it, and the open questions, with `runtime.session.get`.
+not connected reads it, and the open questions, with `runtime.session.get`. Only
+`runtime.session.interrupt` gives waiting messages back. When a run fails, or ends
+in any other way before the agent took them up, they are dropped and are no part
+of the conversation. A client that offers to send them again keeps them from the
+last `agent.queue`.
 
 `runtime.session.interrupt` answers within about two seconds. The agent's
 commands have ended by then, the run is `cancelled`, and the process stays open

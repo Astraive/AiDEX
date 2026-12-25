@@ -542,6 +542,37 @@ fn messages_wait_while_a_turn_waits_for_a_decision() {
         ["did write", "[now]did now", "[later]did later"]
     );
 
+    // OMP says no to one of them only once it can.
+    let mut request = omp.supervised("write other.txt");
+    request.session_id = "session-1".into();
+    request.run_id = "run-2".into();
+    let session = omp.session(&request);
+    let ended = Turn::start(&session, &request).end();
+    session.queue("/command").unwrap();
+    session.queue("later").unwrap();
+    session.set_model("fixture-provider/unknown").unwrap();
+    let (done, events) = Turn::start(&session, &decided(&request, &ended, true)).end();
+    done.unwrap();
+    assert_eq!(talk(&events), ["did write", "[later]did later"]);
+    let told: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(at, event)| match event {
+            RuntimeEvent::Notice { message, .. } => Some((message.as_str(), &events[at + 1])),
+            _ => None,
+        })
+        .collect();
+    let [(command, now), (model, _)] = told[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(command, "OMP did not take this message: /command");
+    // Nobody lists it any more.
+    assert!(
+        matches!(now, RuntimeEvent::Queue { steering, queued } if steering.is_empty() && queued.is_empty()),
+        "{now:?}"
+    );
+    assert_eq!(model, "OMP cannot use the model fixture-provider/unknown.");
+
     let mut request = omp.supervised("write note.txt");
     request.session_id = "session-2".into();
     request.run_id = "run-3".into();
