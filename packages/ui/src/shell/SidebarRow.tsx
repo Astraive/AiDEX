@@ -77,7 +77,7 @@ export type SidebarBranchProps = {
   active?: boolean;
   /** A short state in words, e.g. "Unavailable". */
   note?: string;
-  /** What something in it needs, e.g. "Needs approval", in place of `note`. Pass it while folded: unfolded, that row says so. */
+  /** What something in it needs, e.g. "Needs approval", under the name. Pass it while folded: unfolded, that row says so. */
   attention?: string;
   /** At most two small icon buttons, one of them a menu; see `RowActions`. */
   actions?: ReactNode;
@@ -107,22 +107,25 @@ export function SidebarBranch({
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
           className={cn(
-            "cursor-pointer data-active:font-normal [&>svg]:text-muted-foreground",
+            "cursor-pointer data-active:font-normal",
+            attention && "h-auto min-h-(--aidex-row-md) flex-col items-stretch justify-center gap-0 py-1.5",
             actions != null && ROOM_FOR_TWO,
           )}
           onClick={() => onOpenChange(!open)}
         >
-          {icon}
-          <span className="min-w-0 truncate">{label}</span>
+          <span className="flex min-w-0 items-center gap-(--aidex-space-2) [&>svg]:text-muted-foreground">
+            {icon}
+            <span className="min-w-0 truncate">{label}</span>
+            {note ? <span className="shrink-0 text-(length:--aidex-text-xs) text-muted-foreground">{note}</span> : null}
+            <Disclosure open={open} />
+          </span>
           {attention ? (
-            <span className="flex shrink-0 items-center gap-(--aidex-space-1) text-(length:--aidex-text-xs) text-(--aidex-color-warning)">
+            // Under the name, as in a `ThreadRow`: beside it, a name of ten letters would be cut.
+            <span className="flex min-w-0 items-center gap-(--aidex-space-1-5) pl-(--aidex-space-6) text-xs text-(--aidex-color-warning)">
               <AlertTriangleIcon className="size-3!" aria-hidden="true" />
-              <span className={cn(actions != null && ONLY_READ_OUT_BESIDE_ACTIONS)}>{attention}</span>
+              <span className="truncate">{attention}</span>
             </span>
-          ) : note ? (
-            <span className="shrink-0 text-(length:--aidex-text-xs) text-muted-foreground">{note}</span>
           ) : null}
-          <Disclosure open={open} />
         </SidebarMenuButton>
         {actions != null ? <RowActions>{actions}</RowActions> : null}
       </div>
@@ -138,7 +141,3 @@ export function SidebarBranch({
 /** While the row's two actions show, the name keeps clear of them. */
 const ROOM_FOR_TWO =
   "group-focus-within/menu-item:pr-[calc(2*var(--aidex-control-sm)+0.375rem)] group-hover/menu-item:pr-[calc(2*var(--aidex-control-sm)+0.375rem)] [@media(hover:none)]:pr-[calc(2*var(--aidex-control-sm)+0.375rem)]";
-
-/** Beside the actions there is room for the name or for these words: the icon stays, and so do the words for screen readers. */
-const ONLY_READ_OUT_BESIDE_ACTIONS =
-  "group-focus-within/menu-item:sr-only group-hover/menu-item:sr-only [@media(hover:none)]:sr-only";
