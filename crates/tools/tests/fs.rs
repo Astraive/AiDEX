@@ -601,6 +601,31 @@ fn delete_is_explicit_about_directories() {
     );
     assert!(fixture.path().join("tree/new.txt").exists());
 }
+
+/// A name with a colon is a file on Unix, but no workspace path.
+#[cfg(unix)]
+#[test]
+fn a_recursive_delete_counts_the_files_it_cannot_list() {
+    let fixture = Fixture::new();
+    fixture.write("dir/a.txt", "a");
+    fixture.write("dir/b:c.txt", "b");
+    fixture.write("dir/d.txt", "d");
+    let (ctx, plan) = fixture
+        .plan("fs.delete", json!({"path": "dir", "recursive": true}))
+        .unwrap();
+    let preview = plan.preview().unwrap();
+    let listed: Vec<_> = preview
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(listed, ["dir/a.txt", "dir/d.txt"]);
+    assert_eq!(preview.files_omitted, 1);
+    assert!(plan.summary().contains("(3 files)"), "{}", plan.summary());
+    let output = fixture.execute(&ctx, &plan).unwrap();
+    assert_eq!(output.content["files_deleted"], 3);
+}
+
 #[test]
 fn delete_requires_expected_content_when_digest_is_supplied() {
     let fixture = Fixture::new();

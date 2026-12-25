@@ -246,22 +246,25 @@ impl Tool for FsDelete {
                     .iter()
                     .filter(|entry| entry.kind != EntryKind::Directory)
                     .collect();
-                for entry in files.iter().take(MAX_PREVIEW_FILES) {
-                    if let Ok(file_path) = WorkspacePath::new(entry.relative.clone()) {
-                        preview.files.push(FileDiff {
-                            path: file_path,
-                            kind: DiffKind::Deleted,
-                            additions: 0,
-                            deletions: 0,
-                            unified: None,
-                            binary: false,
-                            truncated: false,
-                            before_sha256: None,
-                            after_sha256: None,
-                        });
-                    }
-                }
-                preview.files_omitted = files.len().saturating_sub(MAX_PREVIEW_FILES) as u64;
+                // A name that is no workspace path (a colon, a control character)
+                // cannot be listed, so it counts as omitted.
+                preview.files = files
+                    .iter()
+                    .filter_map(|entry| WorkspacePath::new(entry.relative.clone()).ok())
+                    .take(MAX_PREVIEW_FILES)
+                    .map(|path| FileDiff {
+                        path,
+                        kind: DiffKind::Deleted,
+                        additions: 0,
+                        deletions: 0,
+                        unified: None,
+                        binary: false,
+                        truncated: false,
+                        before_sha256: None,
+                        after_sha256: None,
+                    })
+                    .collect();
+                preview.files_omitted = files.len().saturating_sub(preview.files.len()) as u64;
                 state["tree_digest"] = Value::String(tree_digest(&entries));
                 state["entries"] = Value::from(entries.len() as u64);
             }
