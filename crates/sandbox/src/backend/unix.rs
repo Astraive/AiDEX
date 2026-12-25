@@ -5,6 +5,8 @@ use std::{
     collections::BTreeSet,
     os::unix::process::CommandExt,
     process::{Child, Command},
+    thread,
+    time::{Duration, Instant},
 };
 
 use aidex_core::EntityId;
@@ -23,6 +25,10 @@ const MARK: &str = "AIDEX_PROCESS";
 
 /// How often one stop looks for processes that started while it was looking.
 const MAX_LOOKS: usize = 16;
+
+/// How long a stop waits for processes that are already ending, and how often it looks.
+const ENDING_TIMEOUT: Duration = Duration::from_secs(1);
+const ENDING_INTERVAL: Duration = Duration::from_millis(10);
 
 /// The helper (and, after `exec`, the target) leads a new process group.
 pub(crate) fn configure(command: &mut Command, id: &EntityId) {
@@ -77,6 +83,30 @@ fn descendants(listed: &[Listed], root: impl Fn(&Listed) -> bool) -> BTreeSet<i3
     }
 }
 
+/// Kill a group with `signal`; `members` lists what runs in it.
+///
+/// `ended_refuses` is set on macOS: a group whose processes are all ending, or only wait
+/// to be reaped, answers EPERM there, as after another stop at the same moment. Elsewhere
+/// EPERM always means a program that this user may not stop, and `members` may not show it.
+fn end_group(
+    signal: impl Fn() -> nix::Result<()>,
+    members: impl Fn() -> Result<Vec<u32>, SandboxError>,
+    ended_refuses: bool,
+) -> nix::Result<()> {
+    let started = Instant::now();
+    loop {
+        match signal() {
+            Ok(()) | Err(Errno::ESRCH) => return Ok(()),
+            Err(Errno::EPERM) if ended_refuses => match members() {
+                Ok(members) if members.is_empty() => return Ok(()),
+                Ok(_) if started.elapsed() < ENDING_TIMEOUT => thread::sleep(ENDING_INTERVAL),
+                _ => return Err(Errno::EPERM),
+            },
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// The process group holding the tree.
 pub(crate) struct TreeHandle {
     pgid: i32,
@@ -101,16 +131,12 @@ impl TreeHandle {
     }
 
     fn kill_group(&self) -> Result<(), SandboxError> {
-        match killpg(Pid::from_raw(self.pgid), Signal::SIGKILL) {
-            Ok(()) | Err(Errno::ESRCH) => Ok(()),
-            // macOS also answers this for a group whose processes have all ended and
-            // only wait to be reaped, as after another stop at the same moment.
-            Err(Errno::EPERM) if self.members().is_ok_and(|live| live.is_empty()) => Ok(()),
-            Err(error) => Err(SandboxError::Io(format!(
-                "killing process group {}: {error}",
-                self.pgid
-            ))),
-        }
+        end_group(
+            || killpg(Pid::from_raw(self.pgid), Signal::SIGKILL),
+            || self.members(),
+            cfg!(target_os = "macos"),
+        )
+        .map_err(|error| SandboxError::Io(format!("killing process group {}: {error}", self.pgid)))
     }
 
     /// SIGKILL the tree's processes outside `group`: the ones that carry its mark or
@@ -181,7 +207,7 @@ impl Watchdog {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::cell::Cell;
 
     use super::*;
 
@@ -220,6 +246,27 @@ mod tests {
             tree.kill(reach).unwrap();
         }
         assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_refused_stop_counts_only_when_nothing_runs() {
+        let refused = || Err(Errno::EPERM);
+        let nothing = || Ok(vec![]);
+        assert_eq!(end_group(refused, nothing, true), Ok(()));
+        // On Linux a program of another user can run without being listed.
+        assert_eq!(end_group(refused, nothing, false), Err(Errno::EPERM));
+        let unknown = || Err(SandboxError::Io("listing processes".into()));
+        assert_eq!(end_group(refused, unknown, true), Err(Errno::EPERM));
+        // One that goes on running is never counted as stopped.
+        assert_eq!(end_group(refused, || Ok(vec![7]), true), Err(Errno::EPERM));
+        // One that is still ending is waited for.
+        let looks = Cell::new(0);
+        let ending = || {
+            looks.set(looks.get() + 1);
+            Ok(if looks.get() < 3 { vec![7] } else { vec![] })
+        };
+        assert_eq!(end_group(refused, ending, true), Ok(()));
+        assert_eq!(looks.get(), 3);
     }
 
     #[test]
