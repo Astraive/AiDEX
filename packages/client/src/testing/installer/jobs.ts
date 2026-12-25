@@ -83,6 +83,8 @@ export function createJobs(
     if (course === "activates" && last) return;
     if (run.frame === run.middle && fails(course)) {
       run.place.unplugged = course === "drive_removed";
+      // The version that is there needs room for another copy only then.
+      job.damaged = frames === comparing && course === "low_space";
       return fail(job, course, {
         detail: "app/staging/upd_01/runtime/omp/omp.exe: the device is not ready (os error 21)",
         ...(course === "low_space" ? run.space : {}),
@@ -125,6 +127,7 @@ export function createJobs(
           bytes_done: 0,
           // Copying, reading the copy back, and checking it.
           bytes_total: plan.details.installed_bytes * 2,
+          damaged: false,
           report: null,
           error: null,
         },

@@ -11,17 +11,19 @@ export type InstallRun =
   /** `stopping` after a cancel; `late` if it came when the new version was being activated already. */
   | { phase: "running"; job: InstallJob; stop: "none" | "stopping" | "late" }
   | { phase: "finished"; job: InstallJob }
-  | { phase: "cancelled" }
-  | { phase: "failed"; error: AidexError };
+  /** `damaged` if the version that is still installed is. */
+  | { phase: "cancelled"; damaged: boolean }
+  | { phase: "failed"; error: AidexError; damaged: boolean };
 
 function ended(job: InstallJob): InstallRun {
   if (job.state === "completed") return { phase: "finished", job };
-  if (job.state === "cancelled") return { phase: "cancelled" };
+  const { damaged } = job;
+  if (job.state === "cancelled") return { phase: "cancelled", damaged };
   const { code, message, ...data } = job.error ?? {
     code: "failed",
     message: "The installation was interrupted.",
   };
-  return { phase: "failed", error: new AidexError({ code: "internal", kind: code, message, data }) };
+  return { phase: "failed", error: new AidexError({ code: "internal", kind: code, message, data }), damaged };
 }
 
 /** Runs an install in Setup's own process and follows it to its end. */
@@ -53,7 +55,7 @@ export function useInstall() {
         const job = await load();
         if (job && turn.current === mine) await follow(job, mine);
       } catch (caught) {
-        if (turn.current === mine) setRun({ phase: "failed", error: toAidexError(caught) });
+        if (turn.current === mine) setRun({ phase: "failed", error: toAidexError(caught), damaged: false });
       }
     },
     [follow],

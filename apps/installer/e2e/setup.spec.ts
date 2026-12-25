@@ -201,7 +201,8 @@ for (const { width, height, theme } of looks)
       await button(page, "Check and repair").click();
       await expect(title(page)).toHaveText("The installation did not finish");
       await expect(alert(page)).toContainText("It needs 676 MB, but 205 MB is free.");
-      await expect(page.getByText("AiDEX 0.2.0 is installed on E:\\.")).toBeVisible();
+      await expect(page.getByText("AiDEX 0.2.0 is installed on E:\\, but it is damaged.")).toBeVisible();
+      await look(page, "4-failed-damaged");
       await expect(button(page, "Check again")).toHaveCount(0);
     });
 

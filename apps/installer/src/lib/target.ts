@@ -9,10 +9,10 @@ export const DEFAULT_INSTALL_MODE: InstallMode = "portable";
 export const placeName = (mode: InstallMode, { root }: TargetInspection): string =>
   `${mode === "portable" ? "on" : "in"} ${root}`;
 
-/** What is at a target now, in one sentence. */
-export function targetState(mode: InstallMode, target: TargetInspection): string {
+/** What is at a target now, in one sentence. Only an install finds out whether that is damaged. */
+export function targetState(mode: InstallMode, target: TargetInspection, damaged = false): string {
   const version = target.installation?.version;
   return version
-    ? `AiDEX ${version} is installed ${placeName(mode, target)}.`
+    ? `AiDEX ${version} is installed ${placeName(mode, target)}${damaged ? ", but it is damaged" : ""}.`
     : `AiDEX is not installed ${placeName(mode, target)} yet.`;
 }

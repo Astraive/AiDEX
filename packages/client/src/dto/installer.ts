@@ -111,6 +111,8 @@ export type InstallJob = {
   bytes_done: number;
   /** All bytes the job will read and write; 0 while that is not known. */
   bytes_total: number;
+  /** The version that is installed was found damaged, and the job has not replaced it. */
+  damaged: boolean;
   report: {
     action: InstallAction;
     version: string;

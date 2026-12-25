@@ -449,7 +449,9 @@ mod mounted {
         // A damaged one stays as it is and says what it needs.
         damage(setup.check(&HERE, &package).unwrap().target.root);
         let job = setup.start(&HERE, &package).unwrap();
-        let error = wait(&setup, &job.id).error.unwrap();
+        let job = wait(&setup, &job.id);
+        assert!(job.damaged);
+        let error = job.error.unwrap();
         assert_eq!(error.code, JobErrorCode::LowSpace);
         assert!(error.required_bytes > error.available_bytes);
         assert_eq!(installed(&setup), (version("0.1.0"), None));

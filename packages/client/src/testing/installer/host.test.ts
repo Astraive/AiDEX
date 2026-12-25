@@ -94,11 +94,13 @@ describe("the mock installer host", () => {
     assert.deepEqual(problems, []);
     const job = await follow(await start(drive("E")));
     assert.deepEqual([job.state, job.phase, job.report?.action], ["completed", "check", "up_to_date"]);
+    assert.equal(job.damaged, false);
 
     const damaged = open({ ...full, job: "low_space" });
     const failed = await damaged.follow(await damaged.start(drive("E")));
     assert.equal(failed.error?.required_bytes, details?.required_bytes);
     assert.equal(failed.error?.available_bytes, free_bytes);
+    assert.equal(failed.damaged, true);
     const [problem] = (await open({ full: true }).plan(drive("E"))).problems;
     assert.equal(problem.error.kind, "low_space");
   });

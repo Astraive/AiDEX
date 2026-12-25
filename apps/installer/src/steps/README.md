@@ -15,7 +15,7 @@ Setup never formats a drive and never deletes files that are not its own. Models
 | --- | --- |
 | Installed, upgraded, or repaired | "AiDEX x is installed", "was upgraded to x", or "x was repaired", what starts it, the version that stays as the way back, and Open AiDEX (`launch_installed`) if the package has the desktop app |
 | The same version is there and intact | "AiDEX x is complete". Its files are only read, so a full drive is no obstacle |
-| The same version is there, and there is no room for another copy | "Setup can check AiDEX here, but there is not enough free space to replace damaged files." on Review. If it is damaged, "The installation did not finish" with what a repair needs |
+| The same version is there, and there is no room for another copy | "Setup can check AiDEX here, but there is not enough free space to replace damaged files." on Review. If it is damaged, "The installation did not finish" with what a repair needs, and "AiDEX x is installed …, but it is damaged" |
 | Another build of the same version is there | "This package is another build of the version that is installed." on Review, and "Nothing had to be installed" if that one is intact, with Choose another package. A damaged one is repaired |
 | The package is not signed, damaged, for another computer, or signed by a key that Setup does not trust | The reason on Package; Continue stays there |
 | No key is built in, so no package can be trusted | "This build of AiDEX has no release key, so it cannot install anything." on Package |

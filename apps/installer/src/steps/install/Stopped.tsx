@@ -13,7 +13,11 @@ export const isNotNeeded = (run: InstallRun): boolean =>
   run.phase === "failed" && run.error.kind === "not_newer";
 
 /** What the interrupted install left, as the place says it now. Without an answer it is not known. */
-function leftBehind(mode: InstallMode, { data, error, loading }: Query<TargetInspection>): string | null {
+function leftBehind(
+  mode: InstallMode,
+  { data, error, loading }: Query<TargetInspection>,
+  damaged: boolean,
+): string | null {
   if (!data) {
     if (!error) return null;
     return mode === "portable"
@@ -21,9 +25,10 @@ function leftBehind(mode: InstallMode, { data, error, loading }: Query<TargetIns
       : "Setup cannot look at the folder now. Check again to see what is installed.";
   }
   if (loading) return null;
+  const state = targetState(mode, data, damaged);
   return data.installation?.unfinished
-    ? `${targetState(mode, data)} Try again to put it in order.`
-    : `${targetState(mode, data)} Your files were not changed.`;
+    ? `${state} Try again to put it in order.`
+    : `${state} Your files were not changed.`;
 }
 
 type Props = {
@@ -34,7 +39,7 @@ type Props = {
 };
 
 export function Stopped({ mode, run, inspection, titleRef }: Props) {
-  const state = leftBehind(mode, inspection);
+  const state = leftBehind(mode, inspection, run.damaged);
   const notNeeded = isNotNeeded(run);
   return (
     <>
