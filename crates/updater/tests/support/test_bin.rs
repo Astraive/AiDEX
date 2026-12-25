@@ -1,8 +1,9 @@
 //! Test stand-in for the bundled `aidex` and `aidexd` binaries, used to exercise the
 //! real process self-test. It reads the `bundle.json` one directory above its own
 //! `bin/` and answers `--version` and `doctor --json` with that version. A version
-//! containing `selftest-fail` makes `--version` exit 3; `selftest-hang` makes it
-//! sleep far past any self-test deadline.
+//! containing `selftest-fail` makes `--version` exit 3; `selftest-hang` makes it write
+//! its process id to `selftest-hang.pid` on the drive and sleep far past any self-test
+//! deadline.
 
 use std::{path::PathBuf, process::ExitCode, thread, time::Duration};
 
@@ -27,6 +28,10 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("--version") => {
             if version.contains("selftest-hang") {
+                if let Some(drive) = std::env::var_os("AIDEX_DRIVE_ROOT") {
+                    let marker = PathBuf::from(drive).join("selftest-hang.pid");
+                    let _ = std::fs::write(marker, format!("{}\n", std::process::id()));
+                }
                 thread::sleep(Duration::from_secs(600));
             }
             if version.contains("selftest-fail") {
