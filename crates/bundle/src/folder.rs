@@ -21,11 +21,7 @@ use crate::BundleError;
 /// the drive is there. Fails with [`DriveError::MissingManifest`] where the drive was. For
 /// folders inside one that must be there already, [`create_dirs_below`] is the safer one.
 pub fn ensure_drive_dir(paths: &DrivePaths, dir: &Path) -> Result<PathBuf, BundleError> {
-    let mut folders = dir
-        .ancestors()
-        .take_while(|folder| *folder != paths.root() && folder.starts_with(paths.root()))
-        .peekable();
-    if folders.peek().is_some() && folders.all(|folder| matches!(is_folder(folder), Ok(true))) {
+    if is_there(paths.root(), dir) {
         return Ok(dir.to_path_buf());
     }
     let manifest = paths.root().join(MANIFEST_FILE_NAME);
@@ -35,6 +31,18 @@ pub fn ensure_drive_dir(paths: &DrivePaths, dir: &Path) -> Result<PathBuf, Bundl
         }
         _ => Ok(paths.ensure_dir(dir)?),
     }
+}
+
+/// Whether `dir` is a folder below `root` that no link is on the way to.
+fn is_there(root: &Path, dir: &Path) -> bool {
+    let Ok(relative) = dir.strip_prefix(root) else {
+        return false;
+    };
+    let mut folder = root.to_path_buf();
+    relative.components().all(|part| {
+        folder.push(part);
+        matches!(part, Component::Normal(_)) && matches!(is_folder(&folder), Ok(true))
+    }) && folder != root
 }
 
 /// Create the folders of `relative` below `base`, as far as they are missing, and return
@@ -164,8 +172,9 @@ mod tests {
         for path in [Path::new("../outside"), &outside] {
             assert!(create_dirs_below(&paths.app(), path).is_err());
         }
-        for path in [&outside, root.path()] {
-            assert!(ensure_drive_dir(&paths, path).is_err());
+        let above = paths.app().join("..").join("..");
+        for path in [&outside, root.path(), &above] {
+            assert!(ensure_drive_dir(&paths, path).is_err(), "{path:?}");
         }
         assert!(is_empty(elsewhere.path()));
         assert!(!root.path().join("outside").exists());

@@ -132,9 +132,10 @@ impl Updater {
         fs::create_dir(&staging).map_err(|error| {
             UpdateError::io(format!("cannot create `{}`", staging.display()), error)
         })?;
-        if !presence.holds(&staging) {
+        // The drive is still there, so this is where the folder is, too.
+        if let Err(removed) = presence.require() {
             let _ = fs::remove_dir(&staging);
-            return Err(UpdateError::DriveRemoved);
+            return Err(removed);
         }
         Ok(staging)
     }
