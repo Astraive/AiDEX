@@ -15,6 +15,7 @@
 use std::{
     fs,
     io::{ErrorKind, Read},
+    net::Ipv6Addr,
 };
 
 use aidex_core::WorkspacePath;
@@ -575,18 +576,31 @@ fn parse_url(url: &str) -> Option<GitRemote> {
         let (user, host) = before
             .rsplit_once('@')
             .map_or(("", before), |(user, _)| before.split_at(user.len() + 1));
-        if host.is_empty() {
-            return None;
-        }
-        return Some(GitRemote {
+        let scp = |host: String, shown: &str, path: &str| GitRemote {
             name: String::new(),
-            display: format!("{user}{}:{path}", host.to_ascii_lowercase()),
+            display: format!("{user}{shown}:{path}"),
             transport: GitTransport::Ssh,
-            host: Some(host.to_ascii_lowercase()),
+            host: Some(host),
             port: None,
             embeds_credentials: false,
             exact: true,
-        });
+        };
+        if before.contains('[') {
+            // An IPv6 host is bracketed, so its own colons do not end it. Git also reads
+            // a user and a port inside the brackets; that form is not supported.
+            if !host.starts_with('[') || user.contains('[') {
+                return None;
+            }
+            let (host, path) = url[user.len() + 1..].split_once("]:")?;
+            let host = host.parse::<Ipv6Addr>().ok()?.to_string();
+            let shown = format!("[{host}]");
+            return Some(scp(host, &shown, path));
+        }
+        if host.is_empty() {
+            return None;
+        }
+        let host = host.to_ascii_lowercase();
+        return Some(scp(host.clone(), &host, path));
     }
     let mut remote = local(url);
     // Elsewhere than on Windows git reads `c:path` as a path on the ssh host `c`.
@@ -738,6 +752,10 @@ mod tests {
             "https://github.com/acme\u{7f}/app.git",
             "/srv/a\0b",
             " https://github.com/acme/app.git",
+            "[git@example.com:2222]:acme/app.git",
+            "git@[example.com:2222]:acme/app.git",
+            "git@[2001:db8::1]2222:acme/app.git",
+            "git@[2001:db8::1",
         ] {
             assert!(parse_url(url).is_none(), "{url}");
         }
@@ -783,6 +801,20 @@ mod tests {
         assert_eq!(scp.network_target().unwrap().port(), 22);
         // Another account on the same host is another destination.
         assert_eq!(scp.display, "git@github.com:acme/app.git");
+        for (url, display) in [
+            (
+                "git@[2001:DB8::1]:acme/app.git",
+                "git@[2001:db8::1]:acme/app.git",
+            ),
+            ("[2001:db8::1]:acme/app.git", "[2001:db8::1]:acme/app.git"),
+        ] {
+            let ipv6 = parse_url(url).unwrap();
+            assert_eq!(ipv6.transport, GitTransport::Ssh);
+            assert_eq!(ipv6.host.as_deref(), Some("2001:db8::1"));
+            assert_eq!(ipv6.display, display);
+            let target = ipv6.network_target().unwrap();
+            assert_eq!((target.host(), target.port()), ("2001:db8::1", 22));
+        }
         let ssh = parse_url("ssh://git:pw@github.com/acme/app.git").unwrap();
         assert_eq!(ssh.display, "ssh://git@github.com/acme/app.git");
         assert_eq!(
