@@ -21,6 +21,7 @@ import {
 } from "../catalog/providerAccounts";
 import {
   runtimeBrand,
+  runtimeDamage,
   runtimeHealthKind,
   runtimeName,
   type RuntimeHealthState,
@@ -116,9 +117,11 @@ export function runtimeSummary(
     case "binary_missing":
       return {
         headline: "Not found",
-        detail: `${name} is not installed on this drive.`,
+        detail: health.health.problem || `${name} is not installed on this drive.`,
         tone: "danger",
       };
+    case "damaged":
+      return { headline: "Not started", detail: runtimeDamage(health.health), tone: "danger" };
     case "auth_required":
       return { headline: "Not authenticated", detail: "Sign in to use this runtime.", tone: "warning" };
     case "auth_pending":

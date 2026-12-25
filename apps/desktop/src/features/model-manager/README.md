@@ -29,7 +29,7 @@ One `ProviderCatalogProvider` (mounted in `app/Workspace.tsx`) merges `model.lis
 | `useModelPreferences.ts`, `modelPreferencesQueue.ts` | Favorites and hidden models with optimistic saves, sent one at a time: each list is built from the last answer plus every unsaved change, and a refused save is dropped without undoing later changes. |
 | `useRuntimeState.ts` | Runtime list, health, and per-session model cache. |
 
-Picker status: a disabled account is `disabled`; a listing failure is `error`, or `setup` for missing or rejected credentials; `local-llama` is `ready` only while the local model runs; a ready account without chat models is `warning`. Runtimes map `runtime.health` through `runtimeHealthKind` (`ready`; `*_auth_unverified`, and for a managed account `authenticated_cached` and `auth_pending` → warning; `auth_required`, `signed_out`, and `binary_missing` → setup; an unknown code is a generic warning, never shown raw).
+Picker status: a disabled account is `disabled`; a listing failure is `error`, or `setup` for missing or rejected credentials; `local-llama` is `ready` only while the local model runs; a ready account without chat models is `warning`. Runtimes map `runtime.health` through `runtimeHealthKind` (`ready`; `*_auth_unverified`, and for a managed account `authenticated_cached` and `auth_pending` → warning; `auth_required`, `signed_out`, and `binary_missing` → setup; `integrity_failed` → error with the reason the daemon gives; an unknown code is a generic warning, never shown raw).
 
 ## Providers tab (`providers/`)
 
@@ -37,7 +37,7 @@ Mirrors t3code's Settings → Providers. The selected row lives in the route id 
 
 | File | Responsibility |
 | --- | --- |
-| `providerItems.ts` | Rows with status copy (Available, Disabled, Not authenticated, Unavailable, Needs attention, Not found) and relative "Checked" times. |
+| `providerItems.ts` | Rows with status copy (Available, Disabled, Not authenticated, Unavailable, Needs attention, Not found, Not started) and relative "Checked" times. |
 | `ProviderList.tsx` | Left pane: "Model providers" and "Agent runtimes" `ProviderRow`s with enable switches, and the Add provider row. |
 | `ProviderEditor.tsx` | Right pane for an account: header, Setup, Connection, Models, Custom models. |
 | `EditorHeader.tsx` | Brand, badges, Rename (`provider.patch`), Remove with confirmation. |

@@ -14,7 +14,13 @@ import {
 import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
 import type { RuntimeAuth, RuntimeConfig, RuntimeDriverInfo } from "@aidex/client/dto/runtime";
-import { parseArgv, RUNTIME_VAULT_ENV, runtimeDriverName } from "../../catalog/runtimes";
+import {
+  BUNDLED_OMP,
+  parseArgv,
+  RUNTIME_VAULT_ENV,
+  runtimeDriverName,
+  runtimeInstalledText,
+} from "../../catalog/runtimes";
 import { updateStoredRuntime } from "../runtimeEdit";
 import { storeRuntimeKey } from "../runtimeSecret";
 import { RUNTIME_ID, slugify, uniqueId } from "./wizardLogic";
@@ -39,8 +45,9 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
   const name = runtimeDriverName(driver.driver);
   const fixedEnv = RUNTIME_VAULT_ENV[driver.driver];
   const codex = driver.driver === "codex";
+  const omp = driver.driver === "omp";
   const [id, setId] = useState(() => existing?.id ?? uniqueId(slugify(driver.driver, "runtime"), takenIds));
-  const [executable, setExecutable] = useState(existing?.executable ?? "");
+  const [executable, setExecutable] = useState(existing?.executable ?? (omp ? BUNDLED_OMP : ""));
   const [argv, setArgv] = useState(existing?.argv.join("\n") ?? "");
   const [auth, setAuth] = useState<AuthChoice>(existing?.auth.kind ?? (codex ? "codex_oauth" : "none"));
   const [secretName, setSecretName] = useState(
@@ -136,7 +143,7 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
     try {
       const result = await call("runtime.install", { driver: driver.driver });
       setExecutable(result.executable);
-      setInstalled(`Installed and verified ${result.executable}.`);
+      setInstalled(runtimeInstalledText(name, result.executable));
     } catch (caught) {
       // The daemon's own words: what is missing and why.
       setError(toAidexError(caught).message);
@@ -172,7 +179,11 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
             spellCheck={false}
             value={executable}
             error={errors.executable}
-            hint="An absolute path, or a path relative to the AiDEX drive."
+            hint={
+              omp
+                ? `${BUNDLED_OMP} is the one that comes with AiDEX. For another one, enter an absolute path, or a path relative to the AiDEX drive.`
+                : "An absolute path, or a path relative to the AiDEX drive."
+            }
             onChange={(event) => setExecutable(event.target.value)}
           />
           <Stack direction="row">
