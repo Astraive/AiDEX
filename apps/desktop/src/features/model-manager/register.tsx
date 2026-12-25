@@ -1,5 +1,6 @@
 import { BoxIcon, CloudIcon } from "@aidex/ui/icons";
 import type { Register } from "../../app/feature";
+import { isFromLocalModels } from "./modelRoute";
 import { ModelCenterPage } from "./ModelCenterPage";
 import { ModelDetailsPage } from "./ModelDetailsPage";
 
@@ -12,6 +13,7 @@ export const register: Register = () => ({
       label: "Providers",
       Icon: CloudIcon,
       route: { page: "models", tab: "providers" },
+      covers: (route) => route.page === "model" && !isFromLocalModels(route),
     },
     {
       id: "local-models",
@@ -19,7 +21,7 @@ export const register: Register = () => ({
       label: "Local models",
       Icon: BoxIcon,
       route: { page: "models", tab: "local" },
-      pages: ["model"],
+      covers: isFromLocalModels,
     },
   ],
 });

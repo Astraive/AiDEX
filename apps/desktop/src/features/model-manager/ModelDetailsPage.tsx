@@ -15,6 +15,7 @@ import {
   TOOL_LABELS,
 } from "./catalog/modelFacts";
 import { nativeModelKey } from "./catalog/modelKeys";
+import { listOfModel } from "./modelRoute";
 
 export function ModelDetailsPage() {
   const { route, navigate } = useNavigation();
@@ -27,12 +28,13 @@ export function ModelDetailsPage() {
   const favorite = catalog.favorites.has(key);
   const isDefault = key === catalog.defaultKey;
   const source = model ? SOURCE_LABELS[model.source] : undefined;
+  const list = listOfModel(route);
   return (
     <PageFrame width="default">
       <PageHeader
         title={model?.display_name ?? "Model"}
         eyebrow={provider?.name ?? model?.model.provider_id}
-        back={{ label: "Local models", onClick: () => navigate({ page: "models", tab: "local" }) }}
+        back={{ label: list.label, onClick: () => navigate(list.route) }}
         meta={
           model ? (
             <Stack direction="row" gap={2} wrap>

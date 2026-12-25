@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { resolveRoute, viewOf } from "../lib/places";
 import { pageIds, pageTabs, type PageId, type Route, type TabbedPage } from "../lib/routes";
+import { modelRoute } from "../features/model-manager/modelRoute";
 import { isEntryActive } from "../layouts/sidebar/entries";
 import { commands, pages, panelTabs, registry, settingsSections, sidebarEntries } from "./features";
 
@@ -42,5 +43,12 @@ describe("the registered features", () => {
       assert.equal(active.length, 1, `${route.page} ${route.tab ?? ""}`);
     }
     for (const section of settingsSections) assert.equal(viewOf(section.route), "settings");
+  });
+
+  it("list the details of a model under where they were opened", () => {
+    const under = (route: Route) => settingsSections.filter((section) => isEntryActive(section, route)).map(({ id }) => id);
+    assert.deepEqual(under({ page: "model", id: "anthropic/claude-sonnet" }), ["providers"]);
+    assert.deepEqual(under(modelRoute("anthropic/claude-sonnet", "providers")), ["providers"]);
+    assert.deepEqual(under(modelRoute("local-llama/qwen", "local")), ["local-models"]);
   });
 });

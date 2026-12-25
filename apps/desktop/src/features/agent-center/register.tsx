@@ -12,7 +12,7 @@ export const register: Register = () => ({
       label: "Agents",
       Icon: BotIcon,
       route: { page: "agents" },
-      pages: ["agent-config"],
+      covers: ({ page }) => page === "agent-config",
     },
   ],
 });

@@ -15,14 +15,16 @@ type Named = {
 /** A row under Search that opens a page. */
 export type SidebarEntry = Named & {
   route: Route;
-  /** Pages the row stands for besides its own, e.g. the details of something listed there. */
-  pages?: readonly ShownPageId[];
+  /** Whether the row also stands for `route`, e.g. the details of something listed on its page. */
+  covers?: (route: Route) => boolean;
 };
 
 /** A section of the settings with a row in the settings navigation. */
 export type SettingsSection = SidebarEntry & {
   /** The heading it is listed under; sections of several features can share one. */
   group: string;
+  /** A hook: how many things there wait for the user, shown at the end of the row. */
+  useWaiting?: () => number | undefined;
 };
 
 /** A tab of the panel beside the thread. */
