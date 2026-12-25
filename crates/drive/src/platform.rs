@@ -6,6 +6,10 @@ use crate::DriveError;
 
 /// Bytes this user can still write to the volume holding the existing path `root`.
 pub fn available_bytes(root: &Path) -> Result<u64, DriveError> {
+    // Windows answers for the volume, also when the folder itself is missing.
+    std::fs::metadata(root).map_err(|error| {
+        DriveError::Discovery(format!("cannot read `{}`: {error}", root.display()))
+    })?;
     fs2::available_space(root).or_else(|_| queried_bytes(root))
 }
 
