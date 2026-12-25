@@ -161,8 +161,9 @@
   --aidex-touch-target: 44px;
   --aidex-scrollbar-size: 6px;
 
-  /* Shell frame. Constant at every density, so the dock threshold (rail + 4 * 8 + sidebar + main minimum)
-     is exact. --aidex-sidebar-width is overridden inline by the sidebar width setting or a drag. */
+  /* Shell frame. Constant at every density: ../shell/shellLayout.ts repeats the sidebar widths and the main
+     minimum to decide whether the sidebar and the panel dock beside the main region or float over it.
+     --aidex-sidebar-width is overridden inline by the sidebar width setting or a drag. */
   --aidex-sidebar-width: 256px;
   --aidex-sidebar-min-width: 208px;
   --aidex-sidebar-max-width: 480px;

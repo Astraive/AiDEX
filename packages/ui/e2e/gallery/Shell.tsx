@@ -68,6 +68,7 @@ export function Shell() {
   const [tab, setTab] = useState("changes");
   const [asking, setAsking] = useState(false);
   const [project, setProject] = useState(true);
+  const [otherProject, setOtherProject] = useState(false);
   const [current, setCurrent] = useState(PROJECT_THREADS[0].title);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const panelToggle = useRef<HTMLButtonElement>(null);
@@ -141,6 +142,16 @@ export function Shell() {
                 }
               >
                 {rows(PROJECT_THREADS)}
+              </SidebarBranch>
+              <SidebarBranch
+                label="lattice-graph"
+                attention={otherProject ? undefined : "Needs approval"}
+                icon={<FolderIcon />}
+                open={otherProject}
+                onOpenChange={setOtherProject}
+                actions={<IconButton size="sm" label="New thread in lattice-graph" icon={<PlusIcon />} />}
+              >
+                {rows([{ title: "Plan the graph sync", status: { tone: "attention", label: "Needs approval" } }])}
               </SidebarBranch>
               <SidebarBranch label="old-drive" note="Unavailable" icon={<FolderIcon />} open={false} onOpenChange={() => {}}>
                 {null}

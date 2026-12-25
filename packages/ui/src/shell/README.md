@@ -37,3 +37,5 @@ A closed sidebar stays mounted, hidden and inert. A closed panel is not rendered
 ## Status of a thread
 
 `ThreadRow` takes the status as a tone and words, and always shows both: attention (amber), working (accent, pulsing), paused (grey), failed (red), finished (green). News is a bold title, a dot, and the word "Unread" for screen readers. The menu button takes the place of the time on hover and focus, and is always there where nothing can hover.
+
+A folded `SidebarBranch` hides those rows, so pass it as `attention` that one of them needs the user, e.g. "Needs approval".

@@ -36,6 +36,20 @@ test("projects and groups fold, and the current thread is marked", async ({ gall
   await expect(threads.locator("[aria-current=page]")).toHaveText(/^Run the tests/);
 });
 
+test("a folded project says that a thread in it needs the user, also while its actions show", async ({ gallery }) => {
+  const project = sidebar(gallery).getByRole("button", { name: /^lattice-graph/ });
+  await expect(project).toHaveAttribute("aria-expanded", "false");
+  await expect(project).toHaveAccessibleName("lattice-graph Needs approval");
+  await expect(project.getByText("Needs approval")).toBeInViewport();
+  await project.press("Enter");
+  // The row of the thread says it now.
+  await expect(project).toHaveAccessibleName("lattice-graph");
+  await expect(gallery.getByRole("button", { name: /^Plan the graph sync Needs approval$/ })).toBeVisible();
+  await project.press("Enter");
+  await expect(button(gallery, "New thread in lattice-graph")).toBeVisible();
+  await expect(project).toHaveAccessibleName("lattice-graph Needs approval");
+});
+
 test("the sidebar is resized with the arrow keys and by dragging, and a double-click resets it", async ({ gallery }) => {
   const handle = separator(gallery, "Resize sidebar");
   await handle.focus();
