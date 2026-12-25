@@ -3,6 +3,7 @@ import { IconButton } from "@aidex/ui/primitives";
 import { SidebarBranch, SidebarGroup, SidebarNote } from "@aidex/ui/shell";
 import { useNavigation } from "../../app/providers/navigation";
 import { useThreads } from "../../app/providers/threads";
+import { foldedState } from "../../lib/threads";
 import { useShell } from "../shell";
 import { ReadNotes } from "./ReadNotes";
 import { ThreadList } from "./ThreadList";
@@ -30,15 +31,18 @@ export function ProjectsGroup() {
         const threads = groups.projects.get(id) ?? [];
         const available = availability.state === "available";
         const shown = route.page === "workspace" && route.id === id;
+        const open = folds.get(id) ?? threads.length > 0;
+        const state = open ? {} : foldedState(threads);
         return (
           <SidebarBranch
             key={id}
             label={name}
             icon={<FolderIcon />}
-            open={folds.get(id) ?? threads.length > 0}
-            onOpenChange={(open) => setFold(id, open)}
+            open={open}
+            onOpenChange={(next) => setFold(id, next)}
             active={shown || threads.some((thread) => thread.id === route.id)}
-            note={available ? undefined : "Unavailable"}
+            attention={state.attention}
+            note={available ? state.note : "Unavailable"}
             actions={
               <>
                 {available ? (

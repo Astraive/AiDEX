@@ -50,7 +50,15 @@ export function groupThreads(
 /** The words of `ThreadStatus` in `@aidex/ui/shell`. */
 export type ThreadState = { tone: "attention" | "working" | "paused" | "failed" | "finished"; label: string };
 
-export const isWorking = ({ status }: SessionSummary): boolean => status === "running" || status === "pending";
+/** The `status` of a thread or of one of its runs. */
+type HasStatus = { status: string };
+
+export const isWorking = ({ status }: HasStatus): boolean => status === "running" || status === "pending";
+export const needsApproval = ({ status }: HasStatus): boolean => status === "waiting_approval";
+/** Its run is under way: it works, or goes on once it is answered. */
+export const isBusy = (thread: HasStatus): boolean => isWorking(thread) || needsApproval(thread);
+
+const NEEDS_APPROVAL = "Needs approval";
 
 /**
  * What a thread is doing, in words. One that only waits for the next message says nothing, so what
@@ -62,7 +70,7 @@ export function threadState(thread: SessionSummary, now: number, since?: number)
   }
   switch (thread.status) {
     case "waiting_approval":
-      return { tone: "attention", label: "Needs approval" };
+      return { tone: "attention", label: NEEDS_APPROVAL };
     case "interrupted":
       return { tone: "paused", label: "Paused" };
     case "failed":
@@ -72,6 +80,12 @@ export function threadState(thread: SessionSummary, now: number, since?: number)
     default:
       return undefined;
   }
+}
+
+/** What a folded project or space says for the threads in it: that one needs the user, or that one has news. */
+export function foldedState(threads: readonly SessionSummary[]): { attention?: string; note?: string } {
+  if (threads.some(needsApproval)) return { attention: NEEDS_APPROVAL };
+  return threads.some(({ unread }) => unread) ? { note: "Unread" } : {};
 }
 
 /** "42s", "3m", "1h 20m". */
@@ -126,6 +140,6 @@ export function shownThreads(
 ): readonly SessionSummary[] {
   return threads.filter(
     (thread, index) =>
-      index < limit || thread.id === openId || thread.unread || isWorking(thread) || thread.status === "waiting_approval",
+      index < limit || thread.id === openId || thread.unread || isBusy(thread),
   );
 }

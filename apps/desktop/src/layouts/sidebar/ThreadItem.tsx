@@ -20,13 +20,15 @@ import {
   MenuSubPopup,
   MenuSubTrigger,
   MenuTrigger,
+  Tooltip,
+  type MenuItemProps,
 } from "@aidex/ui/primitives";
 import { ThreadRow } from "@aidex/ui/shell";
 import type { SessionSummary } from "@aidex/client/dto/sessions";
 import { useNavigation } from "../../app/providers/navigation";
 import { useThreads } from "../../app/providers/threads";
 import { useNow } from "../../hooks/useNow";
-import { isWorking, lastActivity, shortAge, snoozeChoices, threadRoute, threadState, threadTitle } from "../../lib/threads";
+import { isWorking, lastActivity, needsApproval, shortAge, snoozeChoices, threadRoute, threadState, threadTitle } from "../../lib/threads";
 import type { ThreadActions } from "./useThreadActions";
 
 type Props = {
@@ -51,7 +53,13 @@ export function ThreadItem({ thread, actions, onRename, onDelete, ref }: Props) 
   const time = lastActivity(thread);
   const unread = thread.unread ?? false;
   const pinned = thread.pinned ?? false;
-  const busy = working || thread.status === "waiting_approval";
+  // Core refuses to delete a thread whose run is under way. Put aside, it would leave the sidebar, and
+  // with it the only sign of what the run does or needs.
+  const underWay = working
+    ? "Possible once it has stopped working."
+    : needsApproval(thread)
+      ? "Possible once you have answered its request."
+      : undefined;
   return (
     <ThreadRow
       ref={ref}
@@ -92,20 +100,29 @@ export function ThreadItem({ thread, actions, onRename, onDelete, ref }: Props) 
                 ))}
               </MenuSubPopup>
             </MenuSub>
-            <MenuItem icon={<CheckIcon />} onClick={() => actions.settle(thread)}>
+            <HeldMenuItem heldBecause={underWay} icon={<CheckIcon />} onClick={() => actions.settle(thread)}>
               Mark as done
-            </MenuItem>
-            <MenuItem icon={<ArchiveIcon />} onClick={() => actions.archive(thread)}>
+            </HeldMenuItem>
+            <HeldMenuItem heldBecause={underWay} icon={<ArchiveIcon />} onClick={() => actions.archive(thread)}>
               Archive
-            </MenuItem>
+            </HeldMenuItem>
             <MenuSeparator />
-            {/* Core refuses to delete a thread whose run is under way. */}
-            <MenuItem icon={<TrashIcon />} tone="danger" disabled={busy} onClick={onDelete}>
+            <HeldMenuItem heldBecause={underWay} icon={<TrashIcon />} tone="danger" onClick={onDelete}>
               Delete
-            </MenuItem>
+            </HeldMenuItem>
           </MenuPopup>
         </Menu>
       }
     />
+  );
+}
+
+/** A menu item that is disabled, and says why, while there is a reason. */
+function HeldMenuItem({ heldBecause, ...item }: MenuItemProps & { heldBecause: string | undefined }) {
+  const held = heldBecause !== undefined;
+  return (
+    <Tooltip content={heldBecause} side="right" disabled={!held} describe={held}>
+      <MenuItem {...item} disabled={held} />
+    </Tooltip>
   );
 }

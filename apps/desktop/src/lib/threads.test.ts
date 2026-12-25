@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { SessionSummary } from "@aidex/client/dto/sessions";
-import { duration, groupThreads, shortAge, shownThreads, snoozeChoices, threadState } from "./threads";
+import { duration, foldedState, groupThreads, shortAge, shownThreads, snoozeChoices, threadState } from "./threads";
 
 const NOW = new Date(2026, 5, 10, 14, 30).getTime(); // a Wednesday
 const MINUTE = 60_000;
@@ -70,6 +70,16 @@ describe("a long list", () => {
       thread("news", { unread: true }),
     ];
     assert.deepEqual(ids(shownThreads(threads, 2, "open")), ["1", "2", "open", "running", "asking", "news"]);
+  });
+});
+
+describe("a folded project", () => {
+  it("says that a thread in it needs the user, before anything else, or that one has news", () => {
+    const waits = thread("waits", { status: "waiting_approval" });
+    const news = thread("news", { unread: true });
+    assert.deepEqual(foldedState([thread("quiet"), news, waits]), { attention: "Needs approval" });
+    assert.deepEqual(foldedState([thread("quiet"), news]), { note: "Unread" });
+    assert.deepEqual(foldedState([thread("quiet"), thread("works", { status: "running" })]), {});
   });
 });
 

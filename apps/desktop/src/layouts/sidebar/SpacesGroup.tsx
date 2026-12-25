@@ -3,6 +3,7 @@ import { SidebarBranch, SidebarGroup } from "@aidex/ui/shell";
 import { ErrorKind } from "@aidex/client/errors";
 import { useNavigation } from "../../app/providers/navigation";
 import { useThreads } from "../../app/providers/threads";
+import { foldedState } from "../../lib/threads";
 import { ReadNotes } from "./ReadNotes";
 import { ThreadList } from "./ThreadList";
 
@@ -18,14 +19,16 @@ export function SpacesGroup() {
       <ReadNotes what="Spaces" list={spaces} />
       {spaces.items?.map(({ id, name }) => {
         const threads = groups.spaces.get(id) ?? [];
+        const open = folds.get(id) ?? threads.length > 0;
         return (
           <SidebarBranch
             key={id}
             label={name}
             icon={<LayersIcon />}
-            open={folds.get(id) ?? threads.length > 0}
-            onOpenChange={(open) => setFold(id, open)}
+            open={open}
+            onOpenChange={(next) => setFold(id, next)}
             active={threads.some((thread) => thread.id === route.id)}
+            {...(open ? {} : foldedState(threads))}
           >
             <ThreadList threads={threads} limit={5} />
           </SidebarBranch>

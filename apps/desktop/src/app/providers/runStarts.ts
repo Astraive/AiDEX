@@ -9,7 +9,7 @@ const NONE: ReadonlyMap<string, number> = new Map();
 /** The first run a thread has under way is the one the user started; the others are its children. */
 async function readRunStarts(working: ReadonlySet<string>): Promise<ReadonlyMap<string, number>> {
   const { runs } = await call("execution.status");
-  const active = runs.filter((run) => working.has(run.session_id) && isWorking({ ...run, locked: false }));
+  const active = runs.filter((run) => working.has(run.session_id) && isWorking(run));
   const starts = new Map<string, number>();
   for (const run of await Promise.all(active.map(({ id }) => call("run.get", { id })))) {
     starts.set(run.session_id, Math.min(run.created_at, starts.get(run.session_id) ?? Infinity));
