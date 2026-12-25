@@ -58,9 +58,8 @@ fn decoded(text: &str) -> Zeroizing<String> {
     }
     Zeroizing::new(String::from_utf8_lossy(&plain).into_owned())
 }
-/// Overwrite each of `secrets` in `files` with as many asterisks. Returns
-/// whether none is left.
-pub(super) fn mask(files: &[PathBuf], secrets: &[Zeroizing<String>]) -> bool {
+/// What to look for in a file: each of `secrets` as it is and as JSON has it.
+fn forms(secrets: &[Zeroizing<String>]) -> Vec<Zeroizing<Vec<u8>>> {
     let mut wanted: Vec<Zeroizing<Vec<u8>>> = vec![];
     for secret in secrets.iter().filter(|secret| secret.len() >= SHORTEST) {
         wanted.push(Zeroizing::new(secret.as_bytes().to_vec()));
@@ -70,16 +69,36 @@ pub(super) fn mask(files: &[PathBuf], secrets: &[Zeroizing<String>]) -> bool {
             wanted.push(Zeroizing::new(encoded.to_vec()));
         }
     }
+    wanted
+}
+/// Overwrite each of `secrets` in `files` with as many asterisks. Returns
+/// whether none is left.
+pub(super) fn mask(files: &[PathBuf], secrets: &[Zeroizing<String>]) -> bool {
+    let wanted = forms(secrets);
     let mut clean = true;
     for file in files.iter().filter(|_| !wanted.is_empty()) {
-        match mask_file(file, &wanted) {
+        match find_all(file, &wanted, true) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => clean = false,
             _ => {}
         }
     }
     clean
 }
-fn mask_file(path: &Path, wanted: &[Zeroizing<Vec<u8>>]) -> io::Result<()> {
+/// Whether none of `files` has one of `secrets`, for files a process still
+/// writes to. One that cannot be read may have some.
+pub(super) fn free_of(files: &[PathBuf], secrets: &[Zeroizing<String>]) -> bool {
+    let wanted = forms(secrets);
+    wanted.is_empty()
+        || files
+            .iter()
+            .all(|file| match find_all(file, &wanted, false) {
+                Ok(found) => !found,
+                Err(e) => e.kind() == io::ErrorKind::NotFound,
+            })
+}
+/// Look for `wanted` in a file and tell whether there is some; with `replace`
+/// go on and overwrite all of it.
+fn find_all(path: &Path, wanted: &[Zeroizing<Vec<u8>>], replace: bool) -> io::Result<bool> {
     const PIECE: usize = 1024 * 1024;
     let overlap = wanted.iter().map(|w| w.len()).max().unwrap_or(1) - 1;
     let mut file = fs::File::open(path)?;
@@ -90,12 +109,18 @@ fn mask_file(path: &Path, wanted: &[Zeroizing<Vec<u8>>]) -> io::Result<()> {
     loop {
         let read = file.read(&mut buffer[held..])?;
         if read == 0 {
-            return target.map_or(Ok(()), |file| file.sync_all());
+            return match target {
+                Some(file) => file.sync_all().map(|()| true),
+                None => Ok(false),
+            };
         }
         let filled = held + read;
         for secret in wanted {
             let mut from = 0;
             while let Some(at) = find(&buffer[from..filled], secret) {
+                if !replace {
+                    return Ok(true);
+                }
                 let at = from + at;
                 let file = match &mut target {
                     Some(file) => file,
@@ -146,6 +171,24 @@ pub(super) fn settle(database: &Path) -> bool {
     };
     settle() == Ok(0)
 }
+/// How many credentials OMP keeps in a database, which can be another's.
+fn count(database: &Connection) -> rusqlite::Result<i64> {
+    let table = "SELECT count(*) FROM sqlite_master WHERE name = 'auth_credentials'";
+    let tables: i64 = database.query_row(table, [], |row| row.get(0))?;
+    if tables == 0 {
+        return Ok(0);
+    }
+    database.query_row("SELECT count(*) FROM auth_credentials", [], |row| {
+        row.get(0)
+    })
+}
+/// Whether OMP keeps no credential in a database it may have open.
+pub(super) fn vacant(database: &Path) -> bool {
+    !database.is_file()
+        || open(database)
+            .and_then(|open| count(&open))
+            .is_ok_and(|n| n == 0)
+}
 /// Empty OMP's credential table and overwrite what was in it. A database that
 /// is missing or not OMP's has none.
 pub(super) fn clear(database: &Path) -> bool {
@@ -154,13 +197,7 @@ pub(super) fn clear(database: &Path) -> bool {
     }
     let clear = || -> rusqlite::Result<()> {
         let database = open(database)?;
-        let table = "SELECT count(*) FROM sqlite_master WHERE name = 'auth_credentials'";
-        let mut rows: i64 = database.query_row(table, [], |row| row.get(0))?;
-        if rows > 0 {
-            let count = "SELECT count(*) FROM auth_credentials";
-            rows = database.query_row(count, [], |row| row.get(0))?;
-        }
-        if rows > 0 {
+        if count(&database)? > 0 {
             database.execute_batch(
                 "PRAGMA secure_delete = ON; DELETE FROM auth_credentials; \
                  PRAGMA wal_checkpoint(TRUNCATE);",

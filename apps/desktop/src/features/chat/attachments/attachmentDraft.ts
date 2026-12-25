@@ -568,22 +568,4 @@ export class AttachmentDraft {
     if (leaving.length) this.setItems(this.items.filter((item) => !leaving.includes(item)));
     else if (wasSending) this.notify();
   }
-
-  /** Hands every attachment over (Home → the new chat) and empties this draft. */
-  takeItems(): DraftAttachment[] {
-    const items = this.items.filter((item) => item.status !== "processing");
-    this.setItems([]);
-    return items;
-  }
-
-  /** Takes over attachments prepared elsewhere (they upload once a conversation is bound). */
-  adoptItems(items: readonly DraftAttachment[]): void {
-    const taken = new Set(this.items.map((item) => item.dedupe).filter(Boolean));
-    const fresh = items
-      .filter((item) => !item.dedupe || !taken.has(item.dedupe))
-      .map((item) => ({ ...item, status: "pending" as const, attachmentId: undefined, progress: undefined }));
-    if (!fresh.length) return;
-    this.setItems([...this.items, ...fresh].slice(0, MAX_ATTACHMENTS_PER_MESSAGE));
-    void this.pump();
-  }
 }

@@ -114,9 +114,9 @@ Guarantees:
 
 The launcher binary is `aidex-launcher` inside bundles because `AiDEX.exe` and `aidex.exe` are the same file on case-insensitive filesystems (NTFS, exFAT, FAT32, default APFS). `app` is the drive manifest's `app` path; other layout paths come from `aidex-drive.json` as described in [`portable/layouts/README.md`](../layouts/README.md).
 
-## `bundle.json` (schema 1)
+## `bundle.json` (schemas 1 and 2)
 
-A closed schema: every object rejects unknown fields, and a document with another `schema_version` is reported as unsupported (not as malformed). Rust types: `aidex_bundle::{BundleManifest, BundleFile, FileRole, LicenseEntry, StatePaths}`.
+A closed schema: every object rejects unknown fields, and a document with another `schema_version` is reported as unsupported (not as malformed). Schema 2 adds the role `agent`; nothing else differs. The packager writes schema 1 for a bundle without an agent, so an older AiDEX can still install it and refuses one with an agent as unsupported. Rust types: `aidex_bundle::{BundleManifest, BundleFile, FileRole, LicenseEntry, StatePaths}`.
 
 ```json
 {
@@ -149,7 +149,7 @@ A closed schema: every object rejects unknown fields, and a document with anothe
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version` | Always `1` for this format. |
+| `schema_version` | `2` when a file has the role `agent`, else `1`. |
 | `product` | Always `aidex`. |
 | `version` | Product version (the `aidex-cli` package version): starts with a digit, `[0-9A-Za-z.+-]`, at most 64 bytes. |
 | `git_commit`, `source_dirty` | Source commit and whether tracked or untracked files differed from it (`null` when built outside git). |
@@ -339,7 +339,9 @@ Deterministic by construction: build inputs (`--locked`, pinned toolchain channe
 cargo run -p aidex-packager -- --json smoke --archive dist/aidex-0.1.0-windows-x64.zip --work <empty dir>
 ```
 
-`smoke` checks the archive against `SHA256SUMS` (when present next to it), initializes `<work>/drive` as a developer drive, installs the archive, and runs the drive-root entry (`AiDEX.exe` or `./aidex`) with `--launcher-verify`, `--version`, `doctor --json`, `daemon start`, `daemon status --json`, and `daemon stop`. It requires success for each, except that `doctor` may exit 1 (it requires a removable drive, which CI folders are not) as long as it prints a well-formed report from the bundled CLI version. It then fails if new entries appeared in the home directory, the per-user config/data/state/cache roots (`%APPDATA%` and `%LOCALAPPDATA%` on Windows, XDG directories on Linux, `~/Library/{Application Support,Caches,Preferences,Logs}` on macOS), or AiDEX-named entries in the system temp directory, or if the drive root holds anything but the manifest, `.aidex`, launcher entries, and layout directories. On macOS, background services' own `com.apple.*` state in Preferences, Application Support, and Caches is not counted ([details](../../crates/packager/README.md#limitations)). The host check lists those directories' top level only; deeper writes inside existing directories (for example PowerShell's module cache when `aidexd` is started through `Start-Process`) are not detected.
+`smoke` checks the archive against `SHA256SUMS` (when present next to it), initializes a developer drive in a folder of `<work>` whose name has a space and a letter outside ASCII, installs the archive, and runs the drive-root entry (`AiDEX.exe` or `./aidex`) with `--launcher-verify`, `--version`, `doctor --json`, `update verify`, `daemon start`, `daemon status --json`, and `daemon stop`. Then it moves the drive to another such folder, as if another computer had mounted it, and runs all of them again. It requires success for each, except that `doctor` may exit 1 (it requires a removable drive, which CI folders are not) as long as it prints a well-formed report from the bundled CLI version. It then fails if new entries appeared in the home directory, the per-user config/data/state/cache roots (`%APPDATA%` and `%LOCALAPPDATA%` on Windows, XDG directories on Linux, `~/Library/{Application Support,Caches,Preferences,Logs}` on macOS), or AiDEX-named entries in the system temp directory, or if the drive root holds anything but the manifest, `.aidex`, launcher entries, and layout directories. On macOS, background services' own `com.apple.*` state in Preferences, Application Support, and Caches is not counted ([details](../../crates/packager/README.md#limitations)). The host check lists those directories' top level only; deeper writes inside existing directories (for example PowerShell's module cache when `aidexd` is started through `Start-Process`) are not detected.
+
+When the bundle has an Oh My Pi (`build --omp`), each of the two places also gets `aidex agent test`, which asks it for its version and an answer in its RPC mode. It runs with an empty `PATH`, so that no Node, Bun, or Oh My Pi of the host can help, with a home and a temporary folder that must be empty again afterwards, and on Linux without a network if this user may use `unshare --net` (`agent.offline` in the report). It must be the one of the bundle and the tested version. At the end one byte of it is changed, and the test must end with exit code 11 and say what to do.
 
 ## Platform support
 
@@ -358,6 +360,6 @@ A macOS `AiDEX.app` entry (a signed and notarized app bundle that opens Terminal
 ## Not included yet
 
 - A provisioned release key (see [Signing keys](#signing-keys)), provenance attestations (SLSA/in-toto), OS code signing (Authenticode, notarization), and an online update feed or channels; updates are offline/manual packages.
-- Starting the bundled Oh My Pi: `--omp` ships and verifies it, but `aidex chat` and `aidex run` still look for Oh My Pi (and Bun) on the host. CI does not build with `--omp` yet, and only the `linux-x64` payload has been packaged and installed.
+- `aidex run` with the bundled Oh My Pi: it uses the Oh My Pi SDK and needs Bun on the host. `aidex chat`, the daemon, and `aidex agent test` start the bundled one. CI does not build with `--omp` yet, and only the `linux-x64` payload has been packaged, installed, and started.
 - The native agent and local model runtimes (#15).
 - Building the Tauri desktop and installer apps.

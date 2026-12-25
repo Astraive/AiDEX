@@ -4,9 +4,10 @@ import { Container, Grid, Stack } from "../../src/primitives";
 import { Controls } from "./Controls";
 import { Current } from "./Current";
 import { Data } from "./Data";
-import { Overlays, Shell } from "./Overlays";
+import { Overlays } from "./Overlays";
 import { Pinned } from "./Pinned";
 import { Settings } from "./Settings";
+import { Shell } from "./Shell";
 import { Vendored } from "./Vendored";
 
 /** Pages for one part of the package, opened by their address, e.g. `/#controls`; the rest share the first one. */
@@ -23,23 +24,31 @@ createRoot(document.getElementById("root")!, {
   // An error that a component handles by itself is not a failure of the page.
   onCaughtError: () => {},
 }).render(
-  <Container size="lg">
-    <Stack gap={5}>
+  Page === Shell ? (
+    // The desktop frame takes the whole width of the window.
+    <>
       <Settings />
-      {Page ? (
-        <Suspense>
-          <Page />
-        </Suspense>
-      ) : (
-        <>
-          <Grid columns={2} gap={6}>
-            <Current />
-            <Vendored />
-          </Grid>
-          <Data />
-          <Pinned />
-        </>
-      )}
-    </Stack>
-  </Container>,
+      <Shell />
+    </>
+  ) : (
+    <Container size="lg">
+      <Stack gap={5}>
+        <Settings />
+        {Page ? (
+          <Suspense>
+            <Page />
+          </Suspense>
+        ) : (
+          <>
+            <Grid columns={2} gap={6}>
+              <Current />
+              <Vendored />
+            </Grid>
+            <Data />
+            <Pinned />
+          </>
+        )}
+      </Stack>
+    </Container>
+  ),
 );

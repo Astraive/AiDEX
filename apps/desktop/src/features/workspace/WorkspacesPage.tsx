@@ -59,19 +59,20 @@ export function WorkspacesPage() {
       <Stack gap={5}>
         <PageHeader
           titleRef={titleRef}
-          title="Workspaces"
-          description="Registered projects on the drive and this computer."
+          title="Projects"
+          description="Project folders on the drive and on this computer."
           actions={
             <Button
               variant="primary"
               onClick={() => navigate({ page: "workspace-create" })}
             >
-              Add workspace
+              Add project
             </Button>
           }
         />
         <SearchField
-          label="Search workspaces"
+          label="Search projects"
+          placeholder="Search projects…"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
@@ -100,7 +101,7 @@ export function WorkspacesPage() {
                     setRemoving(workspace);
                   }}
                 >
-                  Remove registration
+                  Remove
                 </Button>
               }
             />
@@ -108,14 +109,14 @@ export function WorkspacesPage() {
         </List>
         {readEmpty(workspaces, () => items) && (
           <Text tone="muted">
-            {query ? "No workspaces match this search." : "No workspaces yet. Add a project to start an agent task."}
+            {query ? "No projects match this search." : "No projects yet. Add one to start an agent task."}
           </Text>
         )}
       </Stack>
       <Dialog
         open={removing !== undefined}
-        title={removing ? `Remove ${removing.name} from AiDEX?` : "Remove this workspace?"}
-        description="AiDEX forgets this workspace. Project files are kept."
+        title={removing ? `Remove ${removing.name} from AiDEX?` : "Remove this project?"}
+        description="AiDEX forgets this project. Its files are kept."
         onClose={closeRemove}
         returnFocus={removalFocus.returnFocus}
       >
@@ -136,7 +137,7 @@ export function WorkspacesPage() {
               focusableWhenDisabled={removeBusy}
               onClick={() => removing && void remove(removing)}
             >
-              {removeBusy ? "Removing…" : "Remove registration"}
+              {removeBusy ? "Removing…" : "Remove"}
             </Button>
           </Stack>
         </Stack>

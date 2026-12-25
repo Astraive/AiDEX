@@ -85,7 +85,7 @@ export function AgentCenterPage() {
                 variant="ghost"
                 size="md"
                 aria-label={`Set ${name} as default`}
-                title={runtime.enabled ? undefined : "Enable this runtime in Models → Providers first."}
+                title={runtime.enabled ? undefined : "Enable this runtime in Settings → Providers first."}
                 disabled={busy || !runtime.enabled || !preferences.loaded}
                 onClick={() => void setDefault(runtimeModelKey(runtime.id, RUNTIME_DEFAULT_MODEL), name)}
               >
@@ -169,7 +169,7 @@ export function AgentCenterPage() {
               <ListRow
                 media={<IconBadge size="md" icon={<PlusIcon />} />}
                 title="Add a runtime"
-                subtitle="Connect Codex, Claude Code, or another agent in Models → Providers."
+                subtitle="Connect Codex, Claude Code, or another agent in Settings → Providers."
                 onSelect={() => openProviders()}
               />
             </List>

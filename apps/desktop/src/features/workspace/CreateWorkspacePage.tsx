@@ -38,8 +38,8 @@ export function CreateWorkspacePage() {
     <PageFrame width="narrow">
       <Stack gap={4}>
         <PageHeader
-          title="Add workspace"
-          description="Register an existing directory or create a project on the portable drive."
+          title="Add project"
+          description="Use a folder of this computer, or create a project on the portable drive."
         />
         {error && <Notice tone="danger">{error}</Notice>}
         <Select
@@ -67,7 +67,7 @@ export function CreateWorkspacePage() {
           disabled={busy || (source === "host" ? !path.trim() : !name.trim())}
           onClick={() => void create()}
         >
-          Add workspace
+          Add project
         </Button>
       </Stack>
     </PageFrame>

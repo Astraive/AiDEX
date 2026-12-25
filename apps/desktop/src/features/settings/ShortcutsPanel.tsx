@@ -7,11 +7,12 @@ import { keyChordParts } from "../../lib/keyChord";
 import {
   DEFAULT_NEW_SESSION_SHORTCUT,
   DEFAULT_PROVIDERS_SHORTCUT,
+  DEFAULT_SEARCH_SHORTCUT,
+  DEFAULT_TOGGLE_SIDEBAR_SHORTCUT,
   MODEL_PICKER_SHORTCUT,
+  PANEL_SHORTCUT,
+  SETTINGS_SHORTCUT,
 } from "../../lib/shortcuts";
-
-/** Default of `AppPreferences.shortcuts.toggle_sidebar`; the shell binds the saved chord. */
-const DEFAULT_TOGGLE_SIDEBAR_SHORTCUT = "Mod+b";
 
 type Shortcut = {
   id: string;
@@ -26,14 +27,17 @@ export function ShortcutsPanel() {
   const { settings } = usePreferences();
   const { unsupported } = useAppearance();
   const shortcuts: readonly Shortcut[] = [
-    { id: "new-session", action: "New chat", chord: settings.shortcuts?.new_session || DEFAULT_NEW_SESSION_SHORTCUT },
-    { id: "model-picker", action: "Choose a model (in a conversation)", chord: MODEL_PICKER_SHORTCUT },
+    { id: "new-session", action: "New thread", chord: settings.shortcuts?.new_session || DEFAULT_NEW_SESSION_SHORTCUT },
+    { id: "search", action: "Search", chord: settings.shortcuts?.search || DEFAULT_SEARCH_SHORTCUT },
+    { id: "model-picker", action: "Choose a model (in a thread)", chord: MODEL_PICKER_SHORTCUT },
     { id: "providers", action: "Open Providers", chord: settings.shortcuts?.providers || DEFAULT_PROVIDERS_SHORTCUT },
     {
       id: "toggle-sidebar",
       action: "Toggle sidebar",
       chord: settings.shortcuts?.toggle_sidebar || DEFAULT_TOGGLE_SIDEBAR_SHORTCUT,
     },
+    { id: "toggle-panel", action: "Toggle the panel beside the thread", chord: PANEL_SHORTCUT },
+    { id: "settings", action: "Open settings", chord: SETTINGS_SHORTCUT },
     // The zoom keys are fixed (see app/providers/zoomKeys.ts) and need a Core with `appearance.*`.
     ...(unsupported
       ? []

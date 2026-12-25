@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import type { AppPreferences } from "@aidex/client/dto/preferences";
 import type { ProviderModel } from "@aidex/client/dto/models";
 import type { SessionConfig } from "@aidex/client/dto/sessions";
-import { buildSessionConfig, settingsConfiguration, type SessionConfigInput } from "./sessionConfig";
+import type { RuntimeConfig, RuntimeDriver, RuntimeDriverInfo } from "@aidex/client/dto/runtime";
+import {
+  buildSessionConfig,
+  runtimePermission,
+  settingsConfiguration,
+  type SessionConfigInput,
+} from "./sessionConfig";
 import { fallbackModelOptions, sessionSettingsErrors } from "./sessionSettings";
 
 const defaults: AppPreferences = {
@@ -221,4 +227,29 @@ test("a settings-only save of an external runtime conversation keeps its runtime
   assert.equal(config.permission_mode, "full_access");
   assert.equal(config.mode, "agent");
   assert.equal(config.instructions, "Be brief.");
+});
+
+test("a conversation keeps the permission mode its external runtime offers", () => {
+  const runtime = (id: string, driver: RuntimeDriver) => ({ id, driver }) as RuntimeConfig;
+  const runtimes = [runtime("omp", "omp"), runtime("work", "codex")];
+  const drivers = [
+    { driver: "omp", permission_modes: ["supervised", "auto_accept_edits", "full_access"] },
+    { driver: "codex", permission_modes: ["full_access"] },
+  ] as RuntimeDriverInfo[];
+  const on = (runtime_id: string | null, permission_mode: SessionConfig["permission_mode"]) => ({
+    ...session,
+    runtime_id,
+    permission_mode,
+  });
+  const permission = (target: string, current?: SessionConfig, known = drivers) =>
+    runtimePermission(target, current, runtimes, known);
+  for (const mode of ["supervised", "auto_accept_edits", "auto", "full_access"] as const)
+    assert.equal(permission("omp", on("omp", mode)), mode);
+  // Asking less is never the answer to a list that has not loaded.
+  assert.equal(permission("omp", on("omp", "supervised"), []), "supervised");
+  assert.equal(permission("work", on("work", "supervised")), "full_access");
+  // A new chat, and one that comes from AiDEX or another runtime.
+  assert.equal(permission("omp"), "full_access");
+  assert.equal(permission("omp", on(null, "supervised")), "full_access");
+  assert.equal(permission("omp", on("work", "full_access")), "full_access");
 });

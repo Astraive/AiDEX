@@ -1,34 +1,25 @@
 import { PageHeader } from "@aidex/ui/components";
 import { PageFrame } from "@aidex/ui/desktop";
-import { TabPanel, Tabs } from "@aidex/ui/primitives";
 import { useNavigation } from "../../app/providers/navigation";
-import { tabOf, type PageTab } from "../../lib/routes";
+import { tabOf } from "../../lib/routes";
 import { LocalModelsPanel } from "./LocalModelsPanel";
 import { ProvidersPanel } from "./ProvidersPanel";
-const items = [
-  { value: "providers", label: "Providers" },
-  { value: "local", label: "Local models" },
-] as const satisfies readonly { value: PageTab<"models">; label: string }[];
+
+/** Providers and agent runtimes, or the models on the drive; the settings navigation picks one. */
 export function ModelCenterPage() {
-  const { route, replace } = useNavigation();
-  const tab = tabOf(route, "models");
+  const { route } = useNavigation();
+  const local = tabOf(route, "models") === "local";
   return (
     <PageFrame width="wide">
       <PageHeader
-        title="Models"
-        description="Connect model providers and agent runtimes, and run verified local models from this drive."
+        title={local ? "Local models" : "Providers"}
+        description={
+          local
+            ? "Models that run on this computer from the drive."
+            : "Where models come from: accounts, API keys and agent runtimes."
+        }
       />
-      <Tabs
-        id="models-tabs"
-        label="Model sections"
-        variant="underline"
-        items={items}
-        value={tab}
-        onValueChange={(next) => replace({ page: "models", tab: next })}
-      />
-      <TabPanel tabsId="models-tabs" value={tab}>
-        {tab === "local" ? <LocalModelsPanel /> : <ProvidersPanel />}
-      </TabPanel>
+      {local ? <LocalModelsPanel /> : <ProvidersPanel />}
     </PageFrame>
   );
 }

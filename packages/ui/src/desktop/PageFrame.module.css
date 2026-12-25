@@ -20,7 +20,7 @@
   max-width: var(--aidex-page-max-width-full);
 }
 
-/* A narrow main region (AppShell's `aidex-main` container) keeps more width for content. */
+/* A narrow main region (ShellFrame's `aidex-main` container) keeps more width for content. */
 @container aidex-main (max-width: 640px) {
   .frame {
     padding-inline: var(--aidex-page-pad-x-narrow);

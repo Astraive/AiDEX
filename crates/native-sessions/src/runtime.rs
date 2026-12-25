@@ -84,6 +84,13 @@ pub enum RuntimeEvent {
     TextDelta {
         text: String,
     },
+    /// The agent took up a message the user gave the running turn
+    /// ([`crate::LiveRuntimeSession::steer`], [`crate::LiveRuntimeSession::queue`]).
+    /// What the reply says from here on answers it, and
+    /// [`RuntimeResponse::message`] is only the text after the last of these.
+    UserMessage {
+        text: String,
+    },
     ToolProgress {
         call_id: String,
         tool_name: String,

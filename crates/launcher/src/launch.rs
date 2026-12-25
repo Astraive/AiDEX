@@ -164,10 +164,12 @@ pub fn run(args: Vec<OsString>) -> Result<i32, LaunchError> {
     }
 }
 
-/// `bin` followed by the inherited `PATH` entries.
+/// `bin` followed by the inherited `PATH` entries. An empty entry is left out: on
+/// Unix it stands for the folder a program happens to run in.
 fn prepend_path(bin: &Path) -> Result<OsString, LaunchError> {
     let inherited = env::var_os("PATH").unwrap_or_default();
-    let entries = std::iter::once(bin.to_path_buf()).chain(env::split_paths(&inherited));
+    let inherited = env::split_paths(&inherited).filter(|entry| !entry.as_os_str().is_empty());
+    let entries = std::iter::once(bin.to_path_buf()).chain(inherited);
     env::join_paths(entries).map_err(|error| {
         LaunchError::io(
             format_args!("cannot add `{}` to PATH", bin.display()),

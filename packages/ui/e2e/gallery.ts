@@ -50,9 +50,10 @@ export const test = base.extend<{ gallery: Page; outside: string[]; section: str
 
 export const pick = (page: Page, option: string) => page.getByRole("radio", { name: option, exact: true }).check({ force: true });
 
-/** What axe finds on the page as it is now, except for problems it calls minor. */
-export async function accessibilityProblems(page: Page): Promise<string[]> {
-  const { violations } = await new AxeBuilder({ page }).analyze();
+/** What axe finds on the page as it is now, or in the parts of it that `within` selects, except for problems it calls minor. */
+export async function accessibilityProblems(page: Page, ...within: string[]): Promise<string[]> {
+  const axe = within.reduce((builder, selector) => builder.include(selector), new AxeBuilder({ page }));
+  const { violations } = await axe.analyze();
   return violations
     .filter(({ impact }) => impact !== "minor")
     .flatMap(({ id, impact, nodes }) => nodes.map((node) => `${impact} ${id}: ${node.html}`));

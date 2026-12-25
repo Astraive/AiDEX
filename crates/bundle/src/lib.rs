@@ -36,7 +36,7 @@ pub use digest::{is_sha256_hex, sha256_file, sha256_file_metered, sha256_hex};
 pub use entry::{LAUNCHER_MARKER, is_aidex_launcher, unix_entry_script};
 pub use error::{BundleError, BundleErrorKind, DocumentError, IntegrityProblem, SignatureError};
 pub use folder::{create_dirs_below, ensure_drive_dir};
-pub use fsutil::{stale_temporaries, sync_dir, write_atomic, write_atomic_with};
+pub use fsutil::{FileLock, stale_temporaries, sync_dir, write_atomic, write_atomic_with};
 pub use install::{
     DAEMON_LOCK_FILE_NAME, InstallLock, InstallReport, InstallSource, InstallStep,
     LOCK_RECORD_FILE_NAME, LauncherPlacement, PlacementAction, daemon_is_running, install_signed,

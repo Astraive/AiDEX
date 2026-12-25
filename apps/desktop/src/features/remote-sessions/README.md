@@ -1,3 +1,3 @@
 # Remote access
 
-The Windows release displays non-interactive Coming soon content. No sample paired devices, decorative QR codes or simulated networking actions are exposed. Remote networking is tracked separately in issue #29.
+Nothing is shown until remote access works (issue #29). The old `remote` route opens an empty thread (`src/lib/places.ts`).

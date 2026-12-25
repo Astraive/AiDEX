@@ -3,7 +3,7 @@
 //! Every change carries a `command_id`, so sending it again changes nothing.
 use crate::{
     errors::RpcError,
-    methods::{native::native_error, native_view as view},
+    methods::{conversation_changed, native::native_error, native_view as view},
     router::{Router, RouterError},
     rpc::{parse_params, to_result},
     services::Services,
@@ -82,12 +82,13 @@ fn change<P: DeserializeOwned + 'static>(
     let s = services.clone();
     router.register(method, move |_, p: Value| {
         let (id, command_id, change) = command(parse_params(p)?);
-        to_result(
-            &s.native()
-                .store()
-                .change_conversation(&id, &command_id, &change)
-                .map_err(refusal)?,
-        )
+        let changed = s
+            .native()
+            .store()
+            .change_conversation(&id, &command_id, &change)
+            .map_err(refusal)?;
+        conversation_changed(&s, &id, changed.workspace_id.as_deref());
+        to_result(&changed)
     })
 }
 
@@ -318,5 +319,100 @@ mod tests {
             )),
             -32020
         );
+    }
+
+    #[test]
+    fn a_change_tells_other_windows_which_conversation_to_read_again_and_nothing_else() {
+        let drive = crate::services::testing::temp_drive();
+        let project = tempfile::tempdir().unwrap();
+        let shutdown = ShutdownSignal::new();
+        let services = Arc::new(Services::open(drive.path(), shutdown.clone()).unwrap());
+        services
+            .vault()
+            .init(&SecretString::from("fixture-passphrase".to_owned()), false)
+            .unwrap();
+        let workspace = services
+            .workspaces()
+            .add_host(project.path(), None)
+            .unwrap();
+        let mut router = Router::new();
+        register(&mut router, &services).unwrap();
+        crate::methods::native::register(&mut router, &services).unwrap();
+        crate::methods::spaces::register(&mut router, &services).unwrap();
+        let ctx = CallContext::detached(ClientInfo::new("test", "1"), shutdown);
+        let call = |method: &str, params: Value| router.call(&ctx, method, params);
+        // What was published since the last look, as it is stored.
+        let seen = std::cell::Cell::new(aidex_events::Cursor::ZERO);
+        let published = || {
+            let changed = aidex_events::EventFilter::all().with_kind("conversation");
+            let page = services.events().replay(&changed, seen.get(), 100).unwrap();
+            seen.set(page.next_cursor);
+            page.events
+                .into_iter()
+                .map(|e| {
+                    (
+                        serde_json::to_value(e.scope).unwrap(),
+                        serde_json::to_value(e.event).unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let change = |workspace: &str, id: &str| {
+            (
+                json!({"workspace_id": workspace, "session_id": id}),
+                json!({"type": "conversation.changed", "data": {}}),
+            )
+        };
+
+        let config = json!({"title":"Plan","provider_id":"fixture","model_id":"small"});
+        let id = call("conversation.create", config.clone()).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(published(), [change("workspace_chat", &id)]);
+        let space = call("space.create", json!({"name":"Launch"})).unwrap()["id"].clone();
+        let member = json!({"space_id":space,"session_id":id});
+        let until = aidex_native_sessions::now() + 60_000;
+        for (method, params) in [
+            (
+                "conversation.rename",
+                json!({"id":id,"title":"Private title","command_id":"c1"}),
+            ),
+            ("conversation.archive", json!({"id":id,"command_id":"c2"})),
+            ("conversation.unarchive", json!({"id":id,"command_id":"c3"})),
+            (
+                "conversation.snooze",
+                json!({"id":id,"until":until,"command_id":"c4"}),
+            ),
+            ("conversation.settle", json!({"id":id,"command_id":"c5"})),
+            ("conversation.mark_read", json!({"id":id,"command_id":"c6"})),
+            ("conversation.pin", json!({"id":id,"pinned":true})),
+            ("space.add_conversation", member.clone()),
+            ("space.remove_conversation", member),
+        ] {
+            call(method, params).unwrap();
+            assert_eq!(published(), [change("workspace_chat", &id)], "{method}");
+        }
+
+        // Once it is in a project, the project's scope names it.
+        let mut moved = config;
+        moved["workspace_id"] = json!(workspace.id);
+        let configuration = json!({"session_id":id,"configuration":moved});
+        call("agent.configuration.set", configuration).unwrap();
+        assert_eq!(published(), [change(workspace.id.as_str(), &id)]);
+
+        // A refused change says nothing.
+        let refused = json!({"id":id,"title":"","command_id":"c7"});
+        assert_eq!(code(call("conversation.rename", refused)), -32602);
+        services.vault().lock();
+        let locked = json!({"id":id,"command_id":"c8"});
+        assert_eq!(code(call("conversation.archive", locked)), -32020);
+        assert_eq!(published(), []);
+        services
+            .vault()
+            .unlock(&SecretString::from("fixture-passphrase".to_owned()))
+            .unwrap();
+        call("conversation.delete", json!({"id":id})).unwrap();
+        assert_eq!(published(), [change(workspace.id.as_str(), &id)]);
     }
 }

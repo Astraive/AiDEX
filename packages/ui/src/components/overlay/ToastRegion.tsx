@@ -13,6 +13,7 @@ import {
 import {
   createToaster,
   Toast,
+  ToastAction,
   ToastClose,
   ToastContent,
   ToastRegion as BaseToastRegion,
@@ -39,9 +40,12 @@ export type ToastProviderProps = {
   dismissLabel?: string;
 };
 
+/** One thing to do about a toast while it shows, e.g. Undo. Pressing it closes the toast. */
+export type ToastActionOption = { label: string; onAction: () => void };
+
 export type ToastManager = {
   /** Shows a toast and returns its id. `danger` toasts are announced assertively. */
-  notify: (message: string, tone?: ToastTone) => string;
+  notify: (message: string, tone?: ToastTone, action?: ToastActionOption) => string;
   dismiss: (id: string) => void;
 };
 
@@ -60,17 +64,31 @@ const toneOf = (type: string | undefined) =>
 
 type Manager = ReturnType<typeof createToaster<string>>;
 
+/**
+ * Under the header bar at the end of the window, and growing down from there: what is pressed under time
+ * pressure (Stop, Send, Approve, an installer's Continue) is at the bottom, and no toast may cover it.
+ */
+const REGION = "top-[calc(var(--aidex-topbar-height)+var(--aidex-space-3))] bottom-auto";
+/** The vendored toast hangs from the bottom edge: this turns its stacking and its ways in and out around. */
+const FROM_THE_TOP = [
+  "top-0 bottom-auto origin-top rounded-xl",
+  "[--offset-y:calc(var(--toast-offset,0px)+var(--toast-index)*var(--gap)+var(--toast-swipe-y,0px))]",
+  "data-starting-style:[transform:translateX(calc(100%+2rem))_translateY(var(--offset-y))]",
+  "[&[data-ending-style]:not([data-swipe-direction])]:[transform:translateX(calc(100%+2rem))_translateY(var(--offset-y))]",
+].join(" ");
+
 /** The rendered stack, newest nearest the corner and every message in full. F6 moves focus to it. */
 function ToastList({ manager, limit, dismissLabel }: { manager: Manager; limit: number; dismissLabel: string }) {
   return (
-    <BaseToastRegion toaster={manager} maxVisible={limit} expanded>
+    <BaseToastRegion toaster={manager} side="top" maxVisible={limit} expanded className={REGION}>
       {({ type }) => {
         const { icon: Icon, color } = toneOf(type);
         return (
-          <Toast className="rounded-xl">
+          <Toast className={FROM_THE_TOP}>
             <ToastContent className="py-(--aidex-space-2) pr-(--aidex-space-2) pl-(--aidex-space-4)">
               <Icon className={`size-4 shrink-0 ${color}`} aria-hidden="true" />
               <ToastTitle className="min-w-0 flex-1 font-normal wrap-anywhere" />
+              <ToastAction />
               <ToastClose aria-label={dismissLabel}>
                 <XIcon aria-hidden="true" />
               </ToastClose>
@@ -87,7 +105,7 @@ const ToastManagerContext = createContext<ToastManager | null>(null);
 /**
  * App-wide notifications: each stays `timeout` ms, pausing while hovered, focused or while the window is
  * in the background; `danger` ones are announced assertively; F6 jumps to them; Escape or a swipe right
- * or down dismisses one. Toasts sit above dialogs. Read `useToastManager()`.
+ * or up dismisses one. Toasts sit above dialogs. Read `useToastManager()`.
  */
 export function ToastProvider({
   children,
@@ -98,9 +116,9 @@ export function ToastProvider({
   const [manager] = useState(() => createToaster<string>());
   const api = useMemo<ToastManager>(
     () => ({
-      notify: (message, tone = "info") => {
+      notify: (message, tone = "info", action) => {
         const { type, priority } = TONES[tone];
-        const id = manager(message, { type, priority, duration: timeout });
+        const id = manager(message, { type, priority, duration: timeout, action });
         // UI SDK would hold back the ones over the limit and show them later, after newer ones.
         for (const old of manager.toasts().slice(limit)) manager.dismiss(old.id);
         return id;

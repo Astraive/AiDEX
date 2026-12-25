@@ -104,7 +104,7 @@ const FROZEN_LIGHT = [
   "--aidex-chart-6: #006e00",
 ];
 
-/** The only tokens a density block may remap. The shell frame (shell-pad, shell-gap) is deliberately absent. */
+/** The only tokens a density block may remap. */
 const DENSITY_TOKENS = [
   "--aidex-space-3",
   "--aidex-space-4",
@@ -221,8 +221,6 @@ describe("tokens", () => {
     assert.equal(value(root, "--aidex-control-md"), "32px");
     assert.equal(value(compact, "--aidex-control-md"), "28px");
     assert.equal(value(spacious, "--aidex-control-md"), "36px");
-    assert.equal(value(root, "--aidex-shell-pad"), "8px");
-    assert.equal(value(root, "--aidex-shell-gap"), "8px");
   });
 
   test("body line height stays unitless", () => {
