@@ -1052,11 +1052,8 @@ fn real_omp_takes_messages_up_in_their_order() {
 }
 /// The text of the user's last message, as the model sees it.
 fn asked_for(body: &Value) -> String {
-    let messages = body["messages"].as_array().unwrap().iter();
-    let last = messages
-        .filter(|m| m["role"] == "user")
-        .next_back()
-        .unwrap();
+    let mut messages = body["messages"].as_array().unwrap().iter();
+    let last = messages.rfind(|m| m["role"] == "user").unwrap();
     match &last["content"] {
         Value::String(text) => text.clone(),
         parts => {
@@ -1262,6 +1259,12 @@ fn real_omp_asks_before_an_edit_does_more_than_that() {
         let arguments = json!({"path":path,"old_string":"text","new_string":"new"});
         ("edit", arguments)
     };
+    let update = json!({"op":"update","diff":"@@\n-text\n+new"});
+    let create = json!({"op":"create","diff":"new"});
+    let mixed = (
+        "edit",
+        json!({"path":"settings.json","edits":[update, create]}),
+    );
     let mut cases = vec![
         // Mode, call, and whether a person decides.
         ("hashline", input("[a.txt#TAG]\nPUT 1.=1:\n+new\n"), false),
@@ -1272,12 +1275,9 @@ fn real_omp_asks_before_an_edit_does_more_than_that() {
         ("replace", replace("a.txt"), false),
         ("replace", replace("settings.json"), true),
         ("replace", replace(".vscode/settings.json"), true),
-        (
-            "patch",
-            patch("a.txt", json!({"op":"update","diff":"@@\n-text\n+new"})),
-            false,
-        ),
+        ("patch", patch("a.txt", update.clone()), false),
         ("patch", patch("a.txt", json!({"op":"delete"})), true),
+        ("patch", mixed, true),
         (
             "apply_patch",
             input("*** Begin Patch\n*** Update File: a.txt\n@@\n-text\n+new\n*** End Patch\n"),
