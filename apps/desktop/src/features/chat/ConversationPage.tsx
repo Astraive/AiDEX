@@ -30,7 +30,7 @@ import {
   Text,
 } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
-import { toAidexError } from "@aidex/client/errors";
+import { ErrorKind, toAidexError } from "@aidex/client/errors";
 import type {
   ConversationMode,
   PermissionMode,
@@ -58,6 +58,7 @@ import { approvalDecision } from "../approvals/approvalDecision";
 import { useDecisionFocus } from "../approvals/useDecisionFocus";
 import { HistoryMessages } from "../sessions/HistoryMessages";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
+import { LockedNotice } from "../system/LockedNotice";
 import { ArtifactsDialog } from "./artifacts/ArtifactsDialog";
 import { useArtifactDownload } from "./artifacts/useArtifactDownload";
 import { attachmentSendBlock, reasonOf } from "./attachments/attachmentFiles";
@@ -134,7 +135,8 @@ export function ConversationPage({
   const { route, replace, navigate } = useNavigation();
   const { daemonRunning } = useAidexStatus();
   // The sidebar knows the title before the conversation is read.
-  const listed = useThreads().threads.items?.find(({ id }) => id === route.id);
+  const { threads } = useThreads();
+  const listed = threads.items?.find(({ id }) => id === route.id);
   const preferences = usePreferences();
   const catalog = useProviderCatalog();
   const notify = useToast();
@@ -145,6 +147,8 @@ export function ConversationPage({
     { id: route.id ?? "" },
     { enabled: !!route.id },
   );
+  const locked = [threads.error, session.error].some((failure) => failure?.is(ErrorKind.vaultLocked));
+  const unreadable = locked ? null : session.error;
   const [draft, setDraft] = useState(() => preferences.pendingPrompt ?? "");
   const [mode, setMode] = useState(initialMode);
   const [workspaceId, setWorkspaceId] = useState(
@@ -1054,7 +1058,7 @@ export function ConversationPage({
       ]}
       attachDisabledReason={external ? EXTERNAL_ATTACH_REASON : undefined}
       canSubmitEmpty={attachments.items.length > 0}
-      submitBlockedReason={attachmentBlock}
+      submitBlockedReason={locked ? "Unlock the drive to send a message." : attachmentBlock}
       placeholder={mode === "chat" ? "Message AiDEX…" : "Describe the task…"}
       attachments={
         attachments.items.length > 0 ? (
@@ -1134,7 +1138,11 @@ export function ConversationPage({
     >
       <DockLayout width="prose" dock={dock}>
         <ConversationLayout
-          title={session.data?.title || listed?.title || (route.id ? "Untitled thread" : "New thread")}
+          title={
+            session.data?.title ||
+            listed?.title ||
+            (!route.id ? "New thread" : locked ? "Locked thread" : "Untitled thread")
+          }
           titleRef={headingRef}
           actions={
             route.id && (
@@ -1169,13 +1177,18 @@ export function ConversationPage({
           }
         >
           <CoreStatusNotice requires="daemon" />
+          {locked && (
+            <LockedNotice>
+              The drive is locked. Unlock it to {route.id ? "read this thread" : "start a thread"}.
+            </LockedNotice>
+          )}
           {(error ||
-            session.error ||
+            unreadable ||
             catalog.error ||
             workspaces.error) && (
             <Notice tone="danger" role="alert">
               {error ??
-                session.error?.message ??
+                unreadable?.message ??
                 catalog.error ??
                 `Projects could not be read: ${workspaces.error?.message}`}
             </Notice>
@@ -1184,7 +1197,7 @@ export function ConversationPage({
             status={inference}
             onRefresh={catalog.refreshInference}
           />
-          {daemonRunning && (!route.id || session.data) && (
+          {daemonRunning && !locked && (!route.id || session.data) && (
             <ModelStateNotice
               state={resolved.state}
               name={modelName}

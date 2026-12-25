@@ -20,6 +20,7 @@ import { useNavigation } from "../../app/providers/navigation";
 import { useToast } from "../../app/providers/toast";
 import { firstControl, useRemovalFocus } from "../../hooks/useRemovalFocus";
 import { useRpc } from "../../hooks/useRpc";
+import { openUnlockScreen } from "../../lib/unlockScreen";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { AddSecretForm, secretKindLabels } from "./AddSecretForm";
 import { PassphraseForm } from "./PassphraseForm";
@@ -42,9 +43,6 @@ const formatTime = (time: string | undefined): string => {
   const date = time ? new Date(time) : null;
   return date && !Number.isNaN(date.getTime()) ? formatDateTime(date) : "Unknown";
 };
-
-/** The launch screens own creating and unlocking the vault; reloading the window returns to them. */
-const openUnlockScreen = () => window.location.reload();
 
 /**
  * Vault and secrets: live vault status with Lock, value-free secret metadata (`vault.secret.list`),
@@ -99,8 +97,7 @@ export function VaultPanel({ status }: Props) {
     setLockError(undefined);
     try {
       await call("vault.lock");
-      // Reloading drops decrypted preferences and cached data, like Lock drive in the sidebar.
-      window.location.reload();
+      openUnlockScreen();
     } catch (caught) {
       setLockError(`The vault could not be locked: ${toAidexError(caught).message}`);
       setBusy(undefined);
