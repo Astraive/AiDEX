@@ -114,8 +114,12 @@ const staysTheSame = (page: Page): Promise<boolean> =>
     await new Promise((resolve) => setTimeout(resolve, 150));
     // Not longer than this: a page that shows a run reads it again every 250 ms.
     const isQuiet = host?.calls.length === calls;
-    // Its turn comes after the work that waits, which a slow machine has not done by now.
-    await new Promise((resolve) => requestIdleCallback(resolve, { timeout: 2000 }));
+    // Its turn comes after the work that waits, which a slow machine has not done by now. The frame is
+    // for a page that stands still: the browser finds no idle time while it draws nothing.
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => {});
+      requestIdleCallback(resolve, { timeout: 2000 });
+    });
     observer.disconnect();
 
     const isLoading =
