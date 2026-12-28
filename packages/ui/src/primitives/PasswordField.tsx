@@ -68,7 +68,8 @@ export function PasswordField({
           aria-invalid={error ? true : inputProps["aria-invalid"]}
           aria-describedby={ids.describedBy}
           // The group's focus and invalid styles find its control by this slot.
-          render={<input data-slot="input-group-control" />}
+          // Shown, it is a text field; `data-secret` still tells that keys typed here are no shortcuts.
+          render={<input data-slot="input-group-control" data-secret />}
           className={cn("h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground", inputText)}
         />
         <LeadingIcon icon={leadingIcon} />

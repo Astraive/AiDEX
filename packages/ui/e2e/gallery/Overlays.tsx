@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ImageLightbox } from "../../src/components/attachments";
 import { Composer } from "../../src/components/composer";
+import { FileTree, Markdown } from "../../src/components/content";
 import { ModelPicker, ModelPickerTrigger, type ModelPickerModel, type ModelPickerProvider } from "../../src/components/ModelPicker";
 import {
   AlertDialog,
@@ -736,6 +737,8 @@ function Searching() {
         id="suggestions"
         label="Suggestions"
       />
+      <Markdown source="[Guide link](https://example.com)" onOpenLink={() => setRan("Guide link")} />
+      <FileTree nodes={[{ id: "notes", name: "notes.txt", kind: "file" }]} onSelect={() => setRan("notes.txt")} />
       <Text tone="muted">
         Ran: {ran}
       </Text>

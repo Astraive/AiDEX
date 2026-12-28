@@ -20,6 +20,7 @@ import { LoaderIcon, SlidersIcon, StarFilledIcon, StarIcon } from "../../icons/i
 import { ModelPickerList } from "./ModelPickerList";
 import { ModelPickerRail, type ModelPickerRailHandle } from "./ModelPickerRail";
 import type { ModelPickerModel, ModelPickerProvider } from "./types";
+import { isInputMethodKey } from "../../primitives/inputMethod";
 import {
   adjacentRailSelection,
   buildPickerView,
@@ -265,7 +266,7 @@ export function ModelPickerPanel({
   };
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (isInputMethodKey(event.nativeEvent)) return;
     const modified = event.altKey || event.ctrlKey || event.metaKey;
     if (!modified) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
