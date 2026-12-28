@@ -69,6 +69,16 @@ pub struct RuntimeCommand {
 /// the calling thread; the other methods are called from other threads, during
 /// a turn or between two.
 pub trait LiveRuntimeSession: Send + Sync {
+    /// What this session can do. It can be more exact than what
+    /// [`crate::RuntimeExecutor::capabilities`] says about the runtime: the efforts
+    /// are those of the session's model, and known once a turn has started.
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities::default()
+    }
+    /// The effort in use, `None` while it is not known.
+    fn effort(&self) -> Option<String> {
+        None
+    }
     /// Run one turn, with the contract of [`crate::RuntimeExecutor::execute`]: its
     /// events, its pause for an approval, which another `send` with
     /// `RuntimeOperation::Approval` continues, and its cancellation. The
@@ -94,13 +104,16 @@ pub trait LiveRuntimeSession: Send + Sync {
     fn respond(&self, _request_id: &str, _reply: &RuntimeReply) -> Result<(), RuntimeError> {
         Err(RuntimeError::unsupported("answering questions"))
     }
-    /// Stop the running turn. Its [`send`](Self::send) returns as it does for a
-    /// stopped cancel token, but the session stays open.
-    fn interrupt(&self) -> Result<(), RuntimeError> {
+    /// Stop the running turn. Its [`send`](Self::send) fails with `cancelled` as
+    /// it does for a stopped cancel token, but the session stays open. Returns
+    /// once the turn has ended, with the messages of the user it did not take up,
+    /// oldest first.
+    fn interrupt(&self) -> Result<Vec<String>, RuntimeError> {
         Err(RuntimeError::unsupported("interrupting"))
     }
     /// Use `model` from the next model call on; it is named as in
-    /// [`RuntimeRequest::model`].
+    /// [`RuntimeRequest::model`]. [`crate::RUNTIME_DEFAULT_MODEL`] is the
+    /// runtime's own choice, which it can refuse while a turn runs.
     fn set_model(&self, _model: &str) -> Result<(), RuntimeError> {
         Err(RuntimeError::unsupported("changing the model"))
     }

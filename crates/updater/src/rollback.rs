@@ -58,14 +58,18 @@ impl Updater {
         let (lock, _) = self
             .lock(&format!("rollback {}", id.as_str()), false)
             .map_err(|error| presence.explain(error, small))?;
-        self.ensure_no_pending()?;
         let result = self
-            .run_rollback(&id, options, hook, &presence)
+            .ensure_no_pending()
+            .and_then(|()| self.run_rollback(&id, options, hook, &presence))
             .map_err(|error| presence.explain(error, small));
         match &result {
-            Err(UpdateError::Interrupted(_)) => lock.abandon(),
+            Err(UpdateError::Interrupted(_) | UpdateError::DriveRemoved) => lock.abandon(),
+            _ => presence.release(lock),
+        }
+        match &result {
+            // A program that crashed says nothing, and one that could not start is told so.
+            Ok(_) | Err(UpdateError::Interrupted(_) | UpdateError::RecoveryRequired { .. }) => {}
             Err(error) => self.emit_failed(Some(&id), "rollback", error),
-            Ok(_) => {}
         }
         result
     }
@@ -113,7 +117,7 @@ impl Updater {
         journal.candidate_version = Some(previous.version.clone());
         journal.signer_key_id = candidate.signature.key_id().map(str::to_owned);
         journal.to = Some(previous.clone());
-        let mut op = Journalled::new(journal, self.journal_file(), hook);
+        let mut op = Journalled::new(journal, self.journal_file(), presence, hook);
         let mut pointer = before;
         pointer.switch(self.target, previous.clone());
         let switched = (|| {
@@ -122,7 +126,10 @@ impl Updater {
             op.write_pointer(&pointer, &self.pointer_file())
         })();
         if let Err(error) = switched {
-            if !matches!(error, UpdateError::Interrupted(_)) && presence.require().is_ok() {
+            if !matches!(
+                error,
+                UpdateError::Interrupted(_) | UpdateError::DriveRemoved
+            ) {
                 // The pointer was not replaced; close the journal.
                 let _ = op.finish(JournalState::Aborted, format!("rollback refused: {error}"));
             }

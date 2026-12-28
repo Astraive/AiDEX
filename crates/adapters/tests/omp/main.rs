@@ -2,6 +2,7 @@
 //! a recorded session, and (ignored by default) against a real OMP.
 mod bundled;
 mod drive;
+mod live;
 mod real;
 mod trust;
 use aidex_adapters::*;

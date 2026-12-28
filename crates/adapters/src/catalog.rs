@@ -155,7 +155,10 @@ impl Driver {
                 Some("@oh-my-pi/pi-coding-agent"),
             ),
         };
-        let mut limitations=vec!["External runtime owns its tools; AiDEX does not intercept every tool. Full access runs as the current user with a terminable process tree, without filesystem or network confinement.".into(),"CLI auth readiness requires a supported account/status response; binary presence alone is not authentication.".into(),"Only agent/full_access is currently selectable; vendor-specific confined modes require a verified enforcement probe.".into()];
+        let mut limitations=vec!["External runtime owns its tools; AiDEX does not intercept every tool. Full access runs as the current user with a terminable process tree, without filesystem or network confinement.".into(),"CLI auth readiness requires a supported account/status response; binary presence alone is not authentication.".into()];
+        if self != Self::Omp {
+            limitations.push("Only agent/full_access is currently selectable; vendor-specific confined modes require a verified enforcement probe.".into());
+        }
         if self == Self::Antigravity {
             limitations.push("Configure the official ACP executable and literal launcher argv for this platform. No invented Windows launcher or host-keychain portability is claimed.".into());
         }
@@ -163,7 +166,7 @@ impl Driver {
             limitations.push("RPC tool execution has no universal approval callback; supervised modes are unavailable.".into());
         }
         if self == Self::Omp {
-            limitations.push("OMP can ask before it runs a tool, but AiDEX does not show those requests yet, so tools run without asking.".into());
+            limitations.push("With full access, tools run without asking. In the other modes OMP asks before a tool that can change something, but not before it reads a file, and the agents it starts itself (subagents) run all their tools without asking.".into());
             limitations.push("A project's extensions, hooks, tools, commands, MCP servers and OMP settings, and OMP's subagents, stay off until you trust the workspace. The app has no way to do that yet, so for now they are off.".into());
             limitations.push("Project plugins, background commands and services, the language server, the debugger and the Cursor model provider are off for now.".into());
         }
@@ -177,7 +180,15 @@ impl Driver {
             command: args.into_iter().map(str::to_owned).collect(),
             package: package.map(str::to_owned),
             modes: vec![Mode::Agent],
-            permission_modes: vec![PermissionMode::FullAccess],
+            permission_modes: if self == Self::Omp {
+                vec![
+                    PermissionMode::Supervised,
+                    PermissionMode::AutoAcceptEdits,
+                    PermissionMode::FullAccess,
+                ]
+            } else {
+                vec![PermissionMode::FullAccess]
+            },
             limitations,
             // `native_cli` and `profile_import` are the managed account
             // (`runtime.login.*`, `runtime.profile.import`); other drivers

@@ -434,7 +434,9 @@ impl Protocol {
     }
     pub fn events(&mut self, v: &Value) -> Vec<RuntimeEvent> {
         if self.driver == Driver::Omp {
-            return self.omp.event(v).into_iter().collect();
+            let mut events = self.omp.queue(v);
+            events.extend(self.omp.event(v));
+            return events;
         }
         let progress =
             |id: &str, name: &str, status: RuntimeToolStatus| RuntimeEvent::ToolProgress {

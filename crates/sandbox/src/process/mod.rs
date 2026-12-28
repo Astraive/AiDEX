@@ -350,6 +350,15 @@ impl ManagedProcess {
             None => Ok(Vec::new()),
         }
     }
+
+    /// Process ids of the whole tree, also of the programs that left its process group
+    /// on Unix: everything [`Self::kill_tree`] would end now.
+    pub fn tree_pids(&self) -> Result<Vec<u32>, SandboxError> {
+        match self.shared.tree.get() {
+            Some(tree) => tree.tree(),
+            None => Ok(Vec::new()),
+        }
+    }
 }
 
 impl std::fmt::Debug for ManagedProcess {

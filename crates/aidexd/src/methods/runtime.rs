@@ -112,7 +112,7 @@ struct Trust {
 
 /// Map a runtime error: `data.reason` is always the adapter's stable code, and
 /// the message is the adapter's fixed text (never credential or file content).
-fn error(e: RuntimeError) -> RpcError {
+pub(super) fn error(e: RuntimeError) -> RpcError {
     RpcError::new(
         match e.code.as_str() {
             "vault_locked" => ErrorCode::VaultLocked,

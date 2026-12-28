@@ -41,6 +41,7 @@ pub use place::{LauncherPlacement, PlacementAction};
 use crate::{
     BundleError, CurrentPointer, SignaturePolicy, SignatureState, Target, VerifyScope, VersionRef,
     digest::sha256_hex,
+    folder::{create_dirs_below, ensure_drive_dir},
     layout::{STAGING_DIR, VERSIONS_DIR, pointer_path},
     path::pointer_dir,
     signature::verify_signature,
@@ -145,12 +146,12 @@ pub fn install_signed(
     observer: &mut dyn FnMut(InstallStep) -> Result<(), BundleError>,
 ) -> Result<InstallReport, BundleError> {
     let paths = DrivePaths::open(drive_root)?;
-    let app = paths.ensure_dir(&paths.app())?;
+    let app = ensure_drive_dir(&paths, &paths.app())?;
     let pointer_file = pointer_path(&paths);
     // Refuse an unreadable pointer before writing anything.
     CurrentPointer::load(&pointer_file)?;
-    let staging_root = paths.ensure_dir(&app.join(STAGING_DIR))?;
-    let versions = paths.ensure_dir(&app.join(VERSIONS_DIR))?;
+    let staging_root = create_dirs_below(&app, Path::new(STAGING_DIR))?;
+    let versions = create_dirs_below(&app, Path::new(VERSIONS_DIR))?;
     let id = EntityId::generate("stage").map_err(|error| {
         BundleError::io(
             "cannot name a staging directory",

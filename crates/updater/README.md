@@ -48,17 +48,17 @@ An update applies these rules before it copies anything. A version that is there
 
 ## Install jobs
 
-A job recovers what an interrupted install left, applies the package, and checks that the launcher would start the result. It never accepts an unsigned package or an older version, and a build without a release key installs nothing and leaves the drive as it is, also after an interrupted install. `error` is `JobError { code, reason, message, detail, required_bytes, available_bytes }`:
+A job recovers what an interrupted install left, applies the package, and checks that the launcher would start the result. It never accepts an unsigned package or an older version, and a build without a release key installs nothing and leaves the drive as it is, also after an interrupted install, but for the receipt of its job. `cancel` returns `true` until the new version starts to be activated; the job then ends as `cancelled` without an error, whatever else stopped it: also if another program has the drive, or while it still finishes an interrupted install, which is then left for the next job. `error` is `JobError { code, reason, message, detail, required_bytes, available_bytes }`:
 
 | Code | When |
 | --- | --- |
 | `low_space` | The package and 64 MiB do not fit next to the versions that are there, or the drive filled up meanwhile. |
 | `read_only` | The drive, or its folders, cannot be written. |
-| `drive_removed` | The drive's manifest is gone or on another device. Nothing is written after that, also if the job was cancelled; the next job or start of AiDEX recovers the drive. |
+| `drive_removed` | The drive's manifest is gone or on another device. Nothing is written after that, and the folder where the drive was mounted stays empty, also if the job was cancelled; the next job or start of AiDEX recovers the drive. |
 | `busy` | Another install, update, or rollback has the drive. |
 | `not_signed` | No `bundle.sig`. |
 | `untrusted_key` | Signed by a key that is unknown, revoked, or was not valid when the package was made, or this build has no key at all. Also if such a key signed the version of an interrupted install (`recovery_untrusted`). |
-| `damaged` | The signature, manifest, archive, or a file is not what was published. |
+| `damaged` | The signature, manifest, archive, or a file is not what was published. A listed file of a package folder that has another size, is a link, or is no regular file is refused before anything is copied. |
 | `incompatible`, `not_newer`, `no_package`, `self_test_failed`, `occupied`, `failed` | As their names say; `reason` is the finer one. |
 
 Receipts of jobs are in `.aidex/runtime/install-jobs/<id>.json`, without paths of the computer. They are only a history: recovery uses the journal. The end of a job removes all but the newest 20 (`KEEP_RECEIPTS`).
@@ -68,6 +68,7 @@ Receipts of jobs are in `.aidex/runtime/install-jobs/<id>.json`, without paths o
 - Nothing is switched until the package passed signature, integrity, version, and self-test checks; every refusal leaves `app/current.json` byte-for-byte unchanged, removes staging, and records `aborted` with the reason. Tests: `crates/updater/tests/refusals.rs`.
 - Power loss at any of the 12 apply checkpoints or 6 rollback checkpoints, with torn temporary files, recovers to the old or the new valid version and leaves no lock, staging, temporary files, or stray version directories (`crates/updater/tests/recovery.rs`).
 - A job whose program is killed at any of the 12 checkpoints, or whose drive fills up, turns read-only, or is unplugged, leaves the old or the new version whole and no part of one that a next job does not remove (`crates/updater/tests/jobs.rs`, `crates/updater/tests/mounts.rs`). `mounts.rs` uses real file systems: a tmpfs that is filled or unmounted, and an ext4 disk that is forced read-only, at each checkpoint. Without the right to mount it tests nothing, unless `AIDEX_TEST_MOUNTS` is set, which makes that a failure; CI runs it as root on Linux.
+- An update, check, rollback, or recovery writes only to the drive it began on. It looks for that drive before every record, pointer, and version, and after every checkpoint; what it stages is created inside a staging folder that only this drive has. If the drive is removed or exchanged at any moment, the folder where it was mounted stays empty, another drive there stays as it is, and the operation ends with `drive_removed` (or as cancelled). `mounts.rs` removes a drive whose root is the mount point itself at each checkpoint and between any two blocks.
 - Unsigned packages are refused unless `allow_unsigned` (development), which emits `update.verified { unsigned_allowed: true }` and a warning; an invalid or untrusted signature is never accepted.
 - Running processes never swap their own binaries: a switch takes effect on the next launch (`restart_required`). Pruning never removes current, previous, any other target's entries, or the directory the running executable lives in. While a daemon runs on the drive, only its own updater prunes, because the daemon can be running from a version that is neither current nor previous any more; the next update removes what a setup program left.
 

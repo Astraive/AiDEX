@@ -30,7 +30,10 @@ use aidex_drive::occupied_bytes;
 use aidex_events::EventKind;
 use serde::{Deserialize, Serialize};
 
-use crate::{UpdateError, Updater, drive::Presence, journalled::is_referenced, service::Candidate};
+use crate::{
+    CancelToken, UpdateError, Updater, drive::Presence, journalled::is_referenced,
+    service::Candidate,
+};
 
 /// What recovery did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -84,16 +87,27 @@ impl Updater {
     /// the drive (the daemon at its start): where the file system has no locks, nothing
     /// else tells a crashed operation from a running one.
     pub fn recover(&self) -> Result<RecoveryReport, UpdateError> {
-        self.recover_as(true)
+        self.recover_until(true, &CancelToken::new())
     }
 
-    /// [`recover`](Self::recover) for a caller that may not be `alone` on the drive.
-    pub(crate) fn recover_as(&self, alone: bool) -> Result<RecoveryReport, UpdateError> {
+    /// [`recover`](Self::recover) for a caller that may not be `alone` on the drive. A
+    /// `cancel` while a version is read ends it with [`UpdateError::Cancelled`] and changes
+    /// nothing about that version, so the next one starts over.
+    pub(crate) fn recover_until(
+        &self,
+        alone: bool,
+        cancel: &CancelToken,
+    ) -> Result<RecoveryReport, UpdateError> {
         let _gate = self.gate()?;
         let presence = Presence::of(&self.paths)?;
         let result = self
             .lock("recovery", alone)
-            .and_then(|(_lock, left_behind)| self.run_recover(&presence, left_behind))
+            .and_then(|(lock, left_behind)| {
+                let report = self.run_recover(&presence, cancel, left_behind);
+                presence.release(lock);
+                // A drive that went away has nothing on it that could be missed.
+                report.and_then(|report| presence.require().map(|()| report))
+            })
             .map_err(|error| presence.explain(error, required_free_bytes(0)));
         if let Err(error) = &result {
             self.emit_failed(None, "recover", error);
@@ -133,9 +147,10 @@ impl Updater {
     fn run_recover(
         &self,
         presence: &Presence,
+        cancel: &CancelToken,
         left_behind: Option<String>,
     ) -> Result<RecoveryReport, UpdateError> {
-        let app = self.app()?;
+        let app = self.paths.app();
         let mut report = RecoveryReport::new();
         if let Some(holder) = left_behind {
             report
@@ -147,6 +162,7 @@ impl Updater {
                 UpdateError::io(format!("cannot list `{}`", app.display()), error)
             })?;
             for path in leftovers {
+                presence.require()?;
                 match fs::remove_file(&path) {
                     Ok(()) => report.removed.push(file_name(&path)),
                     Err(error) => report
@@ -159,6 +175,7 @@ impl Updater {
         let journal = match UpdateJournal::load(&journal_file) {
             Ok(journal) => journal,
             Err(BundleError::Journal { .. }) => {
+                presence.require()?;
                 let aside = app.join(format!(
                     "{JOURNAL_FILE_NAME}.corrupt-{}",
                     Timestamp::now().unix_millis()
@@ -174,32 +191,37 @@ impl Updater {
                     "the update journal was unreadable and was kept as `{}`",
                     file_name(&aside)
                 ));
-                self.finish_clean(&mut report);
+                self.finish_clean(presence, &mut report)?;
                 return Ok(report);
             }
             Err(error) => return Err(error.into()),
         };
         let Some(mut journal) = journal.filter(|journal| !journal.state.is_terminal()) else {
-            self.finish_clean(&mut report);
+            self.finish_clean(presence, &mut report)?;
             return Ok(report);
         };
         report.update_id = Some(journal.id.clone());
         report.operation = Some(journal.operation);
         report.interrupted_state = Some(journal.state);
-        let switched = self.switched_to(&journal)?;
+        let switched = self.switched_to(&journal, cancel)?;
         // Reading a whole version takes a while, and a drive that went away meanwhile looks
         // like a damaged one.
         presence.require()?;
         match switched {
             Some((to, candidate)) => {
-                self.roll_forward(&mut journal, to, &candidate, &mut report)?;
+                self.roll_forward(presence, &mut journal, to, &candidate, &mut report)?;
             }
-            None => self.roll_back(&mut journal, &mut report)?,
+            None => self.roll_back(presence, &mut journal, &mut report)?,
         }
         Ok(report)
     }
 
-    fn finish_clean(&self, report: &mut RecoveryReport) {
+    fn finish_clean(
+        &self,
+        presence: &Presence,
+        report: &mut RecoveryReport,
+    ) -> Result<(), UpdateError> {
+        presence.require()?;
         let removed = self.clean_staging(&mut report.warnings);
         report.removed.extend(removed);
         report.active = self
@@ -207,6 +229,7 @@ impl Updater {
             .ok()
             .flatten()
             .and_then(|pointer| pointer.get(self.target).map(|entry| entry.current()));
+        Ok(())
     }
 
     /// The journal's `to` bundle, if the pointer selects it and it verifies. `None` means
@@ -215,6 +238,7 @@ impl Updater {
     fn switched_to(
         &self,
         journal: &UpdateJournal,
+        cancel: &CancelToken,
     ) -> Result<Option<(VersionRef, Candidate)>, UpdateError> {
         let Some(to) = journal
             .to
@@ -235,8 +259,12 @@ impl Updater {
         // An unsigned bundle was accepted only through the development opt-in; keeping
         // the pointer is harmless because the launcher still refuses it without one.
         let policy = self.policy(journal.signer_key_id.is_none())?;
-        match self.verify_dir(&dir, &policy, Some(&to.manifest_sha256), &mut |_| true) {
+        match self.verify_dir(&dir, &policy, Some(&to.manifest_sha256), &mut |_| {
+            !cancel.is_cancelled()
+        }) {
             Ok(candidate) => Ok(Some((to, candidate))),
+            // Not read to its end, which says nothing about the version either.
+            Err(UpdateError::Cancelled) => Err(UpdateError::Cancelled),
             // Another program accepted this very signer. Not knowing it says nothing
             // about the version, which may be the only one on the drive.
             Err(UpdateError::Signature(SignatureError::UnknownKey { key_id }))
@@ -250,6 +278,7 @@ impl Updater {
 
     fn roll_forward(
         &self,
+        presence: &Presence,
         journal: &mut UpdateJournal,
         to: VersionRef,
         candidate: &Candidate,
@@ -270,6 +299,7 @@ impl Updater {
                 to.version
             ),
         );
+        presence.require()?;
         journal.store(&self.journal_file())?;
         let from_version = journal
             .before
@@ -290,12 +320,14 @@ impl Updater {
                 reason: "requested (completed by recovery)".into(),
             }),
         }
+        presence.require()?;
         let removed = self.clean_staging(&mut report.warnings);
         report.removed.extend(removed);
         if journal.operation == JournalOperation::Apply
             && let Ok(Some(pointer)) = self.load_pointer()
         {
-            let pruned = self.prune(&pointer, journal.id.as_str(), &mut report.warnings);
+            let tag = journal.id.as_str();
+            let pruned = self.prune(&pointer, tag, presence, &mut report.warnings);
             report
                 .removed
                 .extend(pruned.into_iter().map(|name| format!("versions/{name}")));
@@ -307,6 +339,7 @@ impl Updater {
 
     fn roll_back(
         &self,
+        presence: &Presence,
         journal: &mut UpdateJournal,
         report: &mut RecoveryReport,
     ) -> Result<(), UpdateError> {
@@ -357,6 +390,7 @@ impl Updater {
                 journal.before.clone()
             }
         };
+        presence.require()?;
         if journal.created_version_dir
             && let Some(name) = journal
                 .to
@@ -384,6 +418,7 @@ impl Updater {
                 interrupted.as_str()
             ),
         );
+        presence.require()?;
         journal.store(&self.journal_file())?;
         self.emit(EventKind::UpdateRolledBack {
             update_id: journal.id.clone(),
@@ -409,20 +444,21 @@ fn file_name(path: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use aidex_bundle::{Target, TrustStore, pointer_dir, sha256_hex};
     use aidex_drive::{DrivePaths, InitOptions, init_with};
 
     use super::*;
     use crate::UpdaterConfig;
 
-    #[test]
-    fn a_drive_that_goes_away_during_recovery_is_not_rolled_back() {
-        let root = tempfile::tempdir().unwrap();
+    /// An update that was interrupted after its version became the active one.
+    fn interrupted(root: &Path) -> (Updater, CurrentPointer) {
         let options = InitOptions {
             require_removable: false,
         };
-        init_with(root.path(), options).unwrap();
-        let paths = DrivePaths::open(root.path()).unwrap();
+        init_with(root, options).unwrap();
+        let paths = DrivePaths::open(root).unwrap();
         let config = UpdaterConfig::new(TrustStore::empty());
         let updater = Updater::new(paths, Target::LinuxX64, config);
         let to = VersionRef {
@@ -432,7 +468,7 @@ mod tests {
         };
         let mut pointer = CurrentPointer::default();
         pointer.switch(updater.target, to.clone());
-        updater.app().unwrap();
+        fs::create_dir_all(updater.paths.app()).unwrap();
         pointer.store(&updater.pointer_file()).unwrap();
         let mut journal = UpdateJournal::new(
             EntityId::generate(aidex_bundle::UPDATE_ID_PREFIX).unwrap(),
@@ -443,12 +479,19 @@ mod tests {
         );
         journal.to = Some(to);
         journal.store(&updater.journal_file()).unwrap();
+        (updater, pointer)
+    }
 
+    #[test]
+    fn a_drive_that_goes_away_during_recovery_is_not_rolled_back() {
+        let root = tempfile::tempdir().unwrap();
+        let (updater, pointer) = interrupted(root.path());
         let presence = Presence::of(&updater.paths).unwrap();
         let manifest = root.path().join(aidex_drive::MANIFEST_FILE_NAME);
         let content = fs::read(&manifest).unwrap();
         fs::remove_file(&manifest).unwrap();
-        let error = updater.run_recover(&presence, None).unwrap_err();
+        let cancel = CancelToken::new();
+        let error = updater.run_recover(&presence, &cancel, None).unwrap_err();
         assert!(matches!(error, UpdateError::DriveRemoved), "{error}");
         assert_eq!(updater.load_pointer().unwrap(), Some(pointer));
 

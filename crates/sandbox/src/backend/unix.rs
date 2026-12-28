@@ -181,6 +181,17 @@ impl TreeHandle {
         result
     }
 
+    /// The group and every descendant outside it.
+    pub(crate) fn tree(&self) -> Result<Vec<u32>, SandboxError> {
+        let tree = descendants(&platform::processes()?, |process| {
+            process.group == self.pgid || platform::carries(process.pid, &self.mark)
+        });
+        Ok(tree
+            .into_iter()
+            .filter_map(|pid| u32::try_from(pid).ok())
+            .collect())
+    }
+
     pub(crate) fn members(&self) -> Result<Vec<u32>, SandboxError> {
         let mut members: Vec<u32> = platform::processes()?
             .into_iter()

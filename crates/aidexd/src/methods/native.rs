@@ -72,7 +72,7 @@ const START_REASONS: [&str; 3] = [
 /// `attachments_unsupported`, `context_too_large_for_runtime`, or an
 /// attachment reason such as `attachment_unavailable`); a web switch that
 /// cannot be honoured is `unavailable` with `"web_unavailable"`.
-fn start_error(message: String) -> RpcError {
+pub(crate) fn start_error(message: String) -> RpcError {
     for reason in START_REASONS {
         if let Some(detail) = message
             .strip_prefix(reason)
@@ -270,11 +270,12 @@ fn forget_snapshots(services: &Services, dropped: &[Value], kept: &[Value]) {
     }
 }
 
-/// After a conversation was deleted: a launch still parked for one of its runs
-/// (none should be: a cancel releases it), then every snapshot the
+/// After a conversation was deleted: its open runtime session, a launch still
+/// parked for one of its runs (none should be: a cancel releases it), then every snapshot the
 /// conversation's references name, and the one a daemon from before branch
 /// snapshots kept for it under each runtime it used. Best effort.
 pub(super) fn forget_conversation_snapshots(services: &Services, detail: &SessionDetail) {
+    services.native().forget_session(&detail.id);
     let Ok(manager) = services.runtime() else {
         return;
     };

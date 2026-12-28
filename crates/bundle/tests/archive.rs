@@ -4,6 +4,8 @@ mod common;
 
 use std::{fs, io::Write, path::Path};
 
+#[cfg(unix)]
+use aidex_bundle::steps;
 use aidex_bundle::{
     BundleError, BundleErrorKind, InstallSource, Target, VerifyScope,
     archive::{
@@ -187,6 +189,14 @@ fn hostile_zip_entries_are_refused() {
             "case duplicate",
             vec![("root/bin/aidex", b"1"), ("root/BIN/AIDEX", b"2")],
         ),
+        (
+            "a file as a folder",
+            vec![("root/bin", b"1"), ("root/bin/aidex", b"2")],
+        ),
+        (
+            "a folder as a file",
+            vec![("root/bin/aidex", b"1"), ("root/bin", b"2")],
+        ),
         ("device name", vec![("root/bin/CON", b"x")]),
         ("no manifest", vec![("root/bin/aidex", b"x")]),
     ];
@@ -236,6 +246,52 @@ fn links_in_archives_are_refused() {
     builder.into_inner().unwrap().finish().unwrap();
     let error = extract(&tar_path).unwrap_err();
     assert_eq!(error.kind(), BundleErrorKind::InvalidInput, "{error}");
+}
+
+/// The folder that a drive was mounted in stays, empty and writable, when the drive is
+/// removed. `updater/tests/mounts.rs` does this with real mounts.
+#[cfg(unix)]
+#[test]
+fn a_copy_creates_nothing_where_its_drive_was() {
+    let out = tempfile::tempdir().unwrap();
+    let (_source, dir) = common::bundle(common::host(), "0.1.0", "a");
+    let mut sources = vec![InstallSource::Directory(dir.clone())];
+    let bundle = verify_bundle(&dir, VerifyScope::All).unwrap();
+    for (name, format) in [
+        ("a.zip", ArchiveFormat::Zip),
+        ("a.tgz", ArchiveFormat::TarGz),
+    ] {
+        let archive = out.path().join(name);
+        write_archive(&bundle, &archive, format).unwrap();
+        sources.push(InstallSource::Archive(archive));
+    }
+    for source in &sources {
+        // Told once per file, or more often: from before the first folder to the last file.
+        let mut reports = 0;
+        for unplug_at in 0..50 {
+            let mount = tempfile::tempdir().unwrap();
+            let staging = mount.path().join("app/staging/upd_test");
+            fs::create_dir_all(&staging).unwrap();
+            let mut report = 0;
+            let result = steps::stage(source, &staging, &mut |_| {
+                if report == unplug_at {
+                    fs::remove_dir_all(mount.path()).unwrap();
+                    fs::create_dir(mount.path()).unwrap();
+                }
+                report += 1;
+                true
+            });
+            if report <= unplug_at {
+                result.unwrap();
+                reports = report;
+                break;
+            }
+            assert!(result.is_err(), "{source:?} {unplug_at}");
+            let left = fs::read_dir(mount.path()).unwrap().count();
+            assert_eq!(left, 0, "{source:?} {unplug_at}");
+        }
+        assert!(reports > bundle.manifest.files.len(), "{source:?}");
+    }
 }
 
 #[test]
