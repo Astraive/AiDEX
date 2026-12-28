@@ -3,15 +3,20 @@
 use aidex_core::EntityId;
 use aidex_events::{EventKind, EventScope};
 
-use super::Broker;
+use super::{Broker, PendingCall};
 use crate::{
     ApprovalRefusal, BrokerError, Principal,
     approvals::{ApprovalFilter, ApprovalRecord, ApprovalResolution, ApprovalState},
-    audit::events_scope,
+    audit::{CallAudit, events_scope},
 };
 
-fn scope_of(record: &ApprovalRecord) -> EventScope {
-    EventScope::session(record.workspace_id.clone(), record.session_id.clone())
+/// The refusal of an answer that did not come through the request's conversation.
+pub(super) fn in_conversation(approval_id: &EntityId) -> BrokerError {
+    BrokerError::approval(
+        approval_id,
+        ApprovalRefusal::InConversation,
+        "this request belongs to a conversation; answer it there",
+    )
 }
 
 fn refusal_for(state: &ApprovalState) -> ApprovalRefusal {
@@ -49,6 +54,35 @@ impl Broker {
     /// `approve_session` is accepted only when the card offered the session scope;
     /// it creates a session grant valid for the configured grant lifetime.
     pub fn resolve_approval(
+        &self,
+        approval_id: &EntityId,
+        resolution: ApprovalResolution,
+        by: &Principal,
+    ) -> Result<ApprovalRecord, BrokerError> {
+        if self.in_conversation(approval_id) {
+            return Err(in_conversation(approval_id));
+        }
+        self.resolve(approval_id, resolution, by)
+    }
+
+    /// Decide a pending approval of a conversation, whose owner calls this. The owner's
+    /// [`settled`](crate::ConversationHost::settled) has the last word: when it cannot
+    /// record an approval, the approval is taken back and this fails.
+    pub fn answer_in_conversation(
+        &self,
+        approval_id: &EntityId,
+        approved: bool,
+        by: &Principal,
+    ) -> Result<ApprovalRecord, BrokerError> {
+        let resolution = if approved {
+            ApprovalResolution::ApproveOnce
+        } else {
+            ApprovalResolution::Deny
+        };
+        self.resolve(approval_id, resolution, by)
+    }
+
+    fn resolve(
         &self,
         approval_id: &EntityId,
         resolution: ApprovalResolution,
@@ -94,7 +128,6 @@ impl Broker {
                     })
             }
             None => self.store.deny(approval_id, by, &now)?.map(|record| {
-                self.pending().remove(approval_id);
                 let event = EventKind::ApprovalDenied {
                     approval_id: approval_id.clone(),
                     reason: Some(format!("denied by {by}")),
@@ -105,7 +138,39 @@ impl Broker {
         };
         match changed {
             Some((record, event)) => {
-                self.audit.after(&scope_of(&record), event)?;
+                let denied = matches!(record.state, ApprovalState::Denied { .. });
+                // An approved call stays held until it continues.
+                let held = if denied {
+                    self.pending().remove(approval_id)
+                } else {
+                    self.pending().get(approval_id).cloned()
+                };
+                let audit = self.approval_audit(&record, held.as_ref());
+                if let Some(Err(reason)) = held.as_ref().map(|call| call.settled(&record))
+                    && !denied
+                {
+                    self.pending().remove(approval_id);
+                    if self
+                        .store
+                        .revoke(approval_id, by, &now, Some(&reason))?
+                        .is_some()
+                    {
+                        audit.note(EventKind::ApprovalRevoked {
+                            approval_id: approval_id.clone(),
+                            reason: None,
+                            stored_call_id: None,
+                        });
+                    }
+                    return Err(BrokerError::approval(
+                        approval_id,
+                        ApprovalRefusal::Cancelled,
+                        reason,
+                    ));
+                }
+                audit.after(event)?;
+                if denied {
+                    self.end_call(&audit, held.as_ref(), &record);
+                }
                 Ok(record)
             }
             None => {
@@ -135,9 +200,8 @@ impl Broker {
             .unwrap_or_else(|| format!("revoked by {by}"));
         match self.store.revoke(approval_id, by, &now, Some(&reason))? {
             Some(record) => {
-                self.pending().remove(approval_id);
-                self.audit.after(
-                    &scope_of(&record),
+                self.withdraw(
+                    &record,
                     EventKind::ApprovalRevoked {
                         approval_id: approval_id.clone(),
                         reason: Some(reason),
@@ -174,9 +238,8 @@ impl Broker {
         let now = self.clock.now();
         match self.store.cancel(approval_id, &now, reason)? {
             Some(record) => {
-                self.pending().remove(approval_id);
-                self.audit.after(
-                    &scope_of(&record),
+                self.withdraw(
+                    &record,
                     EventKind::ApprovalCancelled {
                         approval_id: approval_id.clone(),
                         stored_call_id: None,
@@ -200,9 +263,8 @@ impl Broker {
     pub fn expire_due(&self) -> Result<Vec<ApprovalRecord>, BrokerError> {
         let expired = self.store.expire_due(&self.clock.now())?;
         for record in &expired {
-            self.pending().remove(&record.approval_id);
-            self.audit.after(
-                &scope_of(record),
+            self.withdraw(
+                record,
                 EventKind::ApprovalExpired {
                     approval_id: record.approval_id.clone(),
                     stored_call_id: None,
@@ -210,5 +272,46 @@ impl Broker {
             )?;
         }
         Ok(expired)
+    }
+
+    /// Let go of the call `record` was asked for, tell its conversation, and publish
+    /// `event`.
+    pub(super) fn withdraw(
+        &self,
+        record: &ApprovalRecord,
+        event: EventKind,
+    ) -> Result<(), BrokerError> {
+        let held = self.pending().remove(&record.approval_id);
+        let audit = self.approval_audit(record, held.as_ref());
+        if let Some(call) = &held {
+            // The decision stands whether or not the conversation could note it.
+            let _ = call.settled(record);
+        }
+        audit.after(event)?;
+        self.end_call(&audit, held.as_ref(), record);
+        Ok(())
+    }
+
+    /// Where the events of the approval `record` go.
+    fn approval_audit(&self, record: &ApprovalRecord, held: Option<&PendingCall>) -> CallAudit {
+        match held {
+            Some(call) => self.call_audit(&call.invocation),
+            None => CallAudit::new(
+                self.audit.clone(),
+                EventScope::session(record.workspace_id.clone(), record.session_id.clone()),
+            ),
+        }
+    }
+
+    /// A conversation's call whose approval ended without an approval is over; other
+    /// callers learn that when they continue it.
+    fn end_call(&self, audit: &CallAudit, held: Option<&PendingCall>, record: &ApprovalRecord) {
+        if held.is_some_and(|call| call.invocation.conversation.is_some()) {
+            audit.note(EventKind::ToolDenied {
+                call_id: record.call_id.clone(),
+                reason: format!("the approval was {}", record.status()),
+                stored_call_id: None,
+            });
+        }
     }
 }

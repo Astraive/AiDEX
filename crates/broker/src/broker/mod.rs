@@ -2,17 +2,20 @@
 //!
 //! Behaviour lives in `submit.rs` (submit and continue), `prepare.rs` (planning,
 //! policy evaluation, dry runs), `execute.rs` (permits, sandbox checks, denials),
-//! `approvals.rs` (resolve/revoke/cancel/expire), and `control.rs` (policy changes,
-//! session cancellation, emergency stop).
+//! `approvals.rs` (resolve/revoke/cancel/expire), `control.rs` (policy changes,
+//! session cancellation, emergency stop), `conversation.rs` (what is different for the
+//! calls of a conversation), and `inspect.rs` (read-only views for the local user).
 
 mod approvals;
 mod control;
+mod conversation;
 mod execute;
+mod inspect;
 mod prepare;
 mod submit;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard},
@@ -21,22 +24,24 @@ use std::{
 
 use aidex_core::EntityId;
 use aidex_drive::DrivePaths;
-use aidex_events::{EventKind, EventScope, EventSink};
+use aidex_events::{EventKind, EventScope, EventSink, NullEventSink};
 use aidex_policy::{
-    Decision, HARD_RULES, HardVerdict, Intent, PolicySet, RuleOrigin, RuleRef, SandboxLevel,
-    Verdict,
+    Decision, EvaluationContext, HARD_RULES, HardVerdict, Intent, PolicySet, RuleOrigin, RuleRef,
+    SandboxLevel, Verdict,
 };
 use aidex_sandbox::Sandbox;
-use aidex_tools::{CancelToken, ToolDescriptor, ToolLimits, ToolRegistry};
+use aidex_tools::{CancelToken, Tool, ToolDescriptor, ToolId, ToolLimits, ToolRegistry};
 use aidex_vault::VaultService;
 use serde::Serialize;
 
 pub use control::SessionCancelReport;
+pub use conversation::{ConversationAction, NO_WORKSPACE, rules};
 
 use crate::{
     BrokerError, Clock, PolicySettings, SystemClock, ToolInvocation,
-    approvals::{APPROVALS_FILE, ApprovalStore},
-    audit::Audit,
+    approvals::{APPROVALS_FILE, ApprovalRecord, ApprovalStore},
+    audit::{Audit, CallAudit},
+    conversation::PrivateEvents,
     emergency::EmergencyState,
     launcher::SandboxLauncher,
     rate::RateLimiter,
@@ -130,16 +135,35 @@ struct PolicyState {
 
 /// An invocation waiting for a human decision (memory only: raw tool input is never
 /// persisted, so approvals pending across a restart are cancelled).
+#[derive(Clone)]
 struct PendingCall {
     invocation: ToolInvocation,
     call_id: EntityId,
+    /// What the approval was asked under, for a call of a conversation: its policy
+    /// ([`Prepared::policy_stamp`](crate::intent::Prepared)) and isolation.
+    asked: Option<(String, SandboxLevel)>,
+}
+
+impl PendingCall {
+    /// Tell the call's conversation that its approval no longer waits.
+    fn settled(&self, record: &ApprovalRecord) -> Result<(), String> {
+        match &self.invocation.conversation {
+            Some(conversation) => conversation.host.settled(record),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A call currently executing.
 struct ActiveCall {
     session_id: EntityId,
     cancel: CancelToken,
+    /// The call belongs to a conversation.
+    conversation: bool,
 }
+
+/// Where the settings that conversations are evaluated under come from.
+type SettingsSource = Arc<dyn Fn() -> EvaluationContext + Send + Sync>;
 
 /// Builds a [`Broker`].
 pub struct BrokerBuilder {
@@ -147,6 +171,8 @@ pub struct BrokerBuilder {
     workspaces: Arc<dyn WorkspaceResolver>,
     events: Arc<dyn EventSink>,
     registry: Option<ToolRegistry>,
+    conversation_tools: Vec<Box<dyn Tool>>,
+    conversation_settings: Option<SettingsSource>,
     sandbox: Option<Sandbox>,
     vault: Option<Arc<VaultService>>,
     clock: Arc<dyn Clock>,
@@ -156,6 +182,24 @@ impl BrokerBuilder {
     /// Tools to mediate (default: every built-in tool).
     pub fn registry(mut self, registry: ToolRegistry) -> Self {
         self.registry = Some(registry);
+        self
+    }
+
+    /// Tools only a [`crate::Conversation`] can call (web, skills, artifacts, MCP
+    /// servers). They are mediated like every other tool, but [`Broker::tools`] does not
+    /// list them and other callers are told they do not exist. They need no workspace.
+    pub fn conversation_tools(mut self, tools: Vec<Box<dyn Tool>>) -> Self {
+        self.conversation_tools = tools;
+        self
+    }
+
+    /// Evaluate conversations under the settings `source` returns instead of this
+    /// broker's own, for an embedder that keeps the drive's settings itself.
+    pub fn conversation_settings(
+        mut self,
+        source: impl Fn() -> EvaluationContext + Send + Sync + 'static,
+    ) -> Self {
+        self.conversation_settings = Some(Arc::new(source));
         self
     }
 
@@ -191,13 +235,23 @@ impl BrokerBuilder {
         let launcher = Arc::new(SandboxLauncher::new(
             self.sandbox.unwrap_or_else(Sandbox::locate),
             self.config.scratch_dir.clone(),
-            Arc::clone(audit.sink()),
             secrets.clone(),
         ));
+        let mut registry = self
+            .registry
+            .unwrap_or_else(ToolRegistry::with_builtin_tools);
+        let mut only_conversations = HashSet::new();
+        for tool in self.conversation_tools {
+            let id = tool.descriptor().id.clone();
+            registry
+                .register(tool)
+                .map_err(|error| BrokerError::internal("conversation tool", error))?;
+            only_conversations.insert(id);
+        }
         let broker = Broker {
-            registry: self
-                .registry
-                .unwrap_or_else(ToolRegistry::with_builtin_tools),
+            registry,
+            only_conversations,
+            conversation_settings: self.conversation_settings,
             workspaces: self.workspaces,
             audit,
             store,
@@ -279,6 +333,9 @@ pub struct PolicyStatus {
 pub struct Broker {
     config: BrokerConfig,
     registry: ToolRegistry,
+    /// The registered tools only a conversation can call.
+    only_conversations: HashSet<ToolId>,
+    conversation_settings: Option<SettingsSource>,
     workspaces: Arc<dyn WorkspaceResolver>,
     audit: Audit,
     store: ApprovalStore,
@@ -313,6 +370,8 @@ impl Broker {
             workspaces,
             events,
             registry: None,
+            conversation_tools: Vec::new(),
+            conversation_settings: None,
             sandbox: None,
             vault: None,
             clock: Arc::new(SystemClock),
@@ -328,14 +387,50 @@ impl Broker {
         &self.store
     }
 
-    /// Every registered tool descriptor (with risk metadata), ordered by id.
+    /// The descriptor (with risk metadata) of every tool any caller may submit, ordered
+    /// by id. Tools only a conversation can call are left out.
     pub fn tools(&self) -> Vec<&ToolDescriptor> {
-        self.registry.descriptors()
+        self.registry
+            .descriptors()
+            .into_iter()
+            .filter(|descriptor| !self.only_conversations.contains(&descriptor.id))
+            .collect()
     }
 
-    /// The registry's model-facing tool specs.
+    /// The model-facing specs of [`Self::tools`].
     pub fn tool_specs(&self) -> Vec<aidex_tools::ToolSpec> {
-        self.registry.specs()
+        self.tools().into_iter().map(ToolDescriptor::spec).collect()
+    }
+
+    /// The descriptor of the tool `invocation` names, if its caller may use it.
+    fn descriptor(&self, invocation: &ToolInvocation) -> Result<&ToolDescriptor, BrokerError> {
+        self.registry
+            .descriptor(&invocation.tool_id)
+            .filter(|_| {
+                invocation.conversation.is_some()
+                    || !self.only_conversations.contains(&invocation.tool_id)
+            })
+            .ok_or_else(|| BrokerError::UnknownTool(invocation.tool_id.to_string()))
+    }
+
+    /// Where the events of `invocation` go.
+    fn call_audit(&self, invocation: &ToolInvocation) -> CallAudit {
+        let audit = match &invocation.conversation {
+            Some(conversation) => Audit::new(Arc::new(PrivateEvents::new(
+                Arc::clone(self.audit.sink()),
+                conversation.stored_call_id.clone(),
+            ))),
+            None => self.audit.clone(),
+        };
+        CallAudit::new(audit, prepare::session_scope(invocation))
+    }
+
+    /// Records nothing: dry runs, and reads that are no call of an agent.
+    fn silent_audit(&self, invocation: &ToolInvocation) -> CallAudit {
+        CallAudit::new(
+            Audit::new(Arc::new(NullEventSink)),
+            prepare::session_scope(invocation),
+        )
     }
 
     /// The sandbox (and its process registry) tool processes run in.

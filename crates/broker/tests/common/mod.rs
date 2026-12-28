@@ -16,7 +16,7 @@ use aidex_core::{EntityId, Timestamp};
 use aidex_events::{EventEnvelope, MemoryEventSink};
 use aidex_policy::Profile;
 use aidex_sandbox::Sandbox;
-use aidex_tools::ToolId;
+use aidex_tools::{Tool, ToolId};
 use aidex_vault::VaultService;
 use aidex_workspace::ConfinedRoot;
 use serde_json::Value;
@@ -49,6 +49,8 @@ pub struct Options {
     pub protected: Vec<String>,
     /// The host's sandbox (default: the real helper).
     pub sandbox: Sandbox,
+    /// Tools only a conversation can call.
+    pub conversation_tools: Vec<Box<dyn Tool>>,
 }
 
 impl Default for Options {
@@ -59,6 +61,7 @@ impl Default for Options {
             vault: None,
             protected: Vec::new(),
             sandbox: Sandbox::new(HELPER),
+            conversation_tools: Vec::new(),
         }
     }
 }
@@ -131,6 +134,7 @@ impl Fixture {
         );
         let mut builder = Broker::builder(config, workspaces.clone(), events.clone())
             .sandbox(options.sandbox)
+            .conversation_tools(options.conversation_tools)
             .clock(clock.clone());
         if let Some(vault) = options.vault {
             builder = builder.vault(vault);

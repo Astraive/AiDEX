@@ -1,17 +1,20 @@
 //! Execution under a permit, denials, and sandbox availability checks.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use aidex_core::EntityId;
-use aidex_events::{EventKind, EventScope, RiskLevel, redact_text};
+use aidex_events::{EventKind, RiskLevel, redact_text};
 use aidex_policy::SandboxLevel;
 use aidex_sandbox::MountAccess;
 use aidex_tools::{ExecutionPermit, PermitIssuer, ToolContext, ToolError};
 
-use super::{ActiveCall, Broker};
+use super::{
+    ActiveCall, Broker,
+    conversation::{correctable, rules},
+};
 use crate::{
-    BrokerError, BrokerOutcome, PermitInfo, ToolFailure, ToolInvocation,
-    audit::{events_level, sandbox_level},
+    BrokerError, BrokerOutcome, FailureStage, PermitInfo, ToolFailure, ToolInvocation,
+    audit::{CallAudit, events_level, sandbox_level},
     intent::Prepared,
     launcher::LaunchGrant,
     workspaces::ResolvedWorkspace,
@@ -20,65 +23,94 @@ use crate::{
 /// Extra lifetime of a secret handle beyond the tool's process timeout.
 const HANDLE_GRACE: Duration = Duration::from_secs(30);
 
-pub(super) fn failure(error: &ToolError) -> ToolFailure {
+fn failure(error: &ToolError, stage: FailureStage) -> ToolFailure {
     ToolFailure {
         reason: error.reason().to_owned(),
         code: error.code(),
         message: redact_text(&error.to_string()).into_owned(),
+        stage,
     }
 }
 
+/// The failure of a call that could not be planned.
+pub(super) fn plan_failure(error: &ToolError) -> ToolFailure {
+    let stage = if correctable(error) {
+        FailureStage::Correctable
+    } else {
+        FailureStage::Refused
+    };
+    failure(error, stage)
+}
+
 impl Broker {
+    /// Record that `prepared` was asked for, with what the policy decided about it.
+    pub(super) fn requested(
+        &self,
+        audit: &CallAudit,
+        call_id: &EntityId,
+        prepared: &Prepared,
+    ) -> Result<(), BrokerError> {
+        audit.before(EventKind::ToolRequested {
+            call_id: call_id.clone(),
+            tool_id: prepared.plan.tool_id().entity_id().clone(),
+            summary: prepared.plan.summary().to_owned(),
+            risk: prepared.plan.risk(),
+            stored_call_id: None,
+        })?;
+        self.record_decisions(audit, prepared)
+    }
+
+    /// Record that a call was asked for that has no plan.
+    pub(super) fn rejected_request(
+        &self,
+        audit: &CallAudit,
+        invocation: &ToolInvocation,
+        call_id: &EntityId,
+        risk: RiskLevel,
+    ) -> Result<(), BrokerError> {
+        audit.before(EventKind::ToolRequested {
+            call_id: call_id.clone(),
+            tool_id: invocation.tool_id.entity_id().clone(),
+            summary: format!("{} (rejected before planning)", invocation.tool_id),
+            risk,
+            stored_call_id: None,
+        })
+    }
+
     pub(super) fn plan_failed(
         &self,
-        scope: &EventScope,
+        audit: &CallAudit,
         invocation: &ToolInvocation,
         call_id: EntityId,
         risk: RiskLevel,
-        error: &ToolError,
+        failure: ToolFailure,
         requested: bool,
     ) -> Result<BrokerOutcome, BrokerError> {
-        let failure = failure(error);
         if requested {
-            self.audit.before(
-                scope,
-                EventKind::ToolRequested {
-                    call_id: call_id.clone(),
-                    tool_id: invocation.tool_id.entity_id().clone(),
-                    summary: format!("{} (rejected before planning)", invocation.tool_id),
-                    risk,
-                    stored_call_id: None,
-                },
-            )?;
+            self.rejected_request(audit, invocation, &call_id, risk)?;
         }
-        self.audit.after(
-            scope,
-            EventKind::ToolFailed {
-                call_id: call_id.clone(),
-                code: failure.reason.clone(),
-                message: failure.message.clone(),
-                stored_call_id: None,
-            },
-        )?;
+        audit.after(EventKind::ToolFailed {
+            call_id: call_id.clone(),
+            code: failure.reason.clone(),
+            message: failure.message.clone(),
+            stored_call_id: None,
+        })?;
         Ok(BrokerOutcome::Failed { call_id, failure })
     }
 
     pub(super) fn deny(
         &self,
-        scope: &EventScope,
+        audit: &CallAudit,
         call_id: EntityId,
         reason: String,
         rule: String,
     ) -> Result<BrokerOutcome, BrokerError> {
         let reason = redact_text(&reason).into_owned();
-        self.audit.before(
-            scope,
-            EventKind::ToolDenied {
-                call_id: call_id.clone(),
-                reason: format!("{reason} [{rule}]"),
-                stored_call_id: None,
-            },
-        )?;
+        audit.before(EventKind::ToolDenied {
+            call_id: call_id.clone(),
+            reason: format!("{reason} [{rule}]"),
+            stored_call_id: None,
+        })?;
         Ok(BrokerOutcome::Denied {
             call_id,
             reason,
@@ -88,26 +120,23 @@ impl Broker {
 
     pub(super) fn sandbox_denied(
         &self,
-        scope: &EventScope,
+        audit: &CallAudit,
         call_id: EntityId,
         prepared: &Prepared,
         reason: String,
     ) -> Result<BrokerOutcome, BrokerError> {
-        self.audit.note(
-            scope,
-            EventKind::SandboxNegotiated {
-                level: events_level(required_level(prepared)),
-                enforced: false,
-            },
-        );
+        audit.note(EventKind::SandboxNegotiated {
+            level: events_level(required_level(prepared)),
+            enforced: false,
+        });
         self.deny(
-            scope,
+            audit,
             call_id,
             format!(
                 "the required `{}` sandbox cannot be enforced on this host: {reason}",
                 prepared.combined.sandbox.max(SandboxLevel::Brokered)
             ),
-            "broker:sandbox:unavailable".into(),
+            rules::SANDBOX_UNAVAILABLE.into(),
         )
     }
 
@@ -145,7 +174,7 @@ impl Broker {
         workspace: &ResolvedWorkspace,
         prepared: Prepared,
         issuer: PermitIssuer,
-        scope: &EventScope,
+        audit: &CallAudit,
     ) -> Result<BrokerOutcome, BrokerError> {
         let call_id = ctx.call_id.clone();
         let plan = &prepared.plan;
@@ -158,7 +187,7 @@ impl Broker {
             );
             if !self.rate.try_acquire(&key, limit) {
                 return self.deny(
-                    scope,
+                    audit,
                     call_id,
                     format!(
                         "rate limit reached: at most {} calls per {} s",
@@ -170,7 +199,7 @@ impl Broker {
             }
         }
         if let Some(reason) = self.sandbox_unavailable(&prepared, workspace) {
-            return self.sandbox_denied(scope, call_id, &prepared, reason);
+            return self.sandbox_denied(audit, call_id, &prepared, reason);
         }
         let issued = match self.secrets.issue(
             &prepared.credentials,
@@ -182,16 +211,14 @@ impl Broker {
                     reason: "credential_unavailable".into(),
                     code: error.code(),
                     message: error.to_string(),
+                    stage: FailureStage::Refused,
                 };
-                self.audit.after(
-                    scope,
-                    EventKind::ToolFailed {
-                        call_id: call_id.clone(),
-                        code: failure.reason.clone(),
-                        message: failure.message.clone(),
-                        stored_call_id: None,
-                    },
-                )?;
+                audit.after(EventKind::ToolFailed {
+                    call_id: call_id.clone(),
+                    code: failure.reason.clone(),
+                    message: failure.message.clone(),
+                    stored_call_id: None,
+                })?;
                 return Ok(BrokerOutcome::Failed { call_id, failure });
             }
         };
@@ -199,14 +226,11 @@ impl Broker {
             let consumer = EntityId::new(secret.handle.consumer.to_string())
                 .map_err(|error| BrokerError::internal("consumer id", error));
             let granted = consumer.and_then(|consumer| {
-                self.audit.before(
-                    scope,
-                    EventKind::SecretGranted {
-                        handle_id: secret.handle.handle_id.clone(),
-                        secret_name: secret.secret_name.as_str().to_owned(),
-                        consumer,
-                    },
-                )
+                audit.before(EventKind::SecretGranted {
+                    handle_id: secret.handle.handle_id.clone(),
+                    secret_name: secret.secret_name.as_str().to_owned(),
+                    consumer,
+                })
             });
             if let Err(error) = granted {
                 self.secrets.revoke(&issued);
@@ -221,6 +245,8 @@ impl Broker {
                 workspace_id: plan.workspace_id().clone(),
                 level,
                 secrets: issued.clone(),
+                conversation: prepared.policy_stamp.is_some(),
+                events: Arc::clone(audit.sink()),
             },
         );
         self.active().insert(
@@ -228,6 +254,7 @@ impl Broker {
             ActiveCall {
                 session_id: plan.session_id().clone(),
                 cancel: ctx.cancel.clone(),
+                conversation: prepared.policy_stamp.is_some(),
             },
         );
         // An emergency stop that began after the submission check still wins.
@@ -242,13 +269,10 @@ impl Broker {
         drop(permit_guard);
         self.secrets.revoke(&issued);
         for secret in &issued {
-            self.audit.note(
-                scope,
-                EventKind::SecretRevoked {
-                    handle_id: secret.handle.handle_id.clone(),
-                    reason: Some("the tool call finished".into()),
-                },
-            );
+            audit.note(EventKind::SecretRevoked {
+                handle_id: secret.handle.handle_id.clone(),
+                reason: Some("the tool call finished".into()),
+            });
         }
         Ok(match result {
             Ok(output) => BrokerOutcome::Completed {
@@ -261,7 +285,7 @@ impl Broker {
             },
             Err(error) => BrokerOutcome::Failed {
                 call_id,
-                failure: failure(&error),
+                failure: failure(&error, FailureStage::Started),
             },
         })
     }

@@ -79,7 +79,22 @@ ModelEgress::new(Arc<Broker>)?.with_offline_switch(offline) // impl aidex_provid
 | `EmergencyReport` | `stopped_at`, `reason`, `cancelled_approvals`, `revoked_approvals`, `cancelled_calls`, `terminated_processes`, `failed_terminations`, `revoked_handles`, `vault_locked` (set by the daemon). |
 | `PolicySettings` | `profile`, `privacy`, `host_trust`, `network_mode`; default Balanced / hybrid / known / normal; persisted in `private_config/policy.toml`. |
 | `SandboxLauncher` | `aidex_tools::ProcessLauncher` over `aidex-sandbox`; refuses any launch whose plan fingerprint the broker did not register. |
-| `BrokerError` | `code()` and stable `reason()`: `emergency_stop`, `unknown_tool`, workspace reasons, approval refusals (`approval_not_found`, `approval_pending`, `approval_denied`, `approval_expired`, `approval_revoked`, `approval_cancelled`, `already_resolved`, `already_consumed`, `scope_not_offered`, `intent_changed`, `invocation_lost`), `unauthorized`, `invalid_request`, `approval_store`, `policy_settings`, `event_not_recorded`, `internal`. |
+| `BrokerError` | `code()` and stable `reason()`: `emergency_stop`, `unknown_tool`, workspace reasons, approval refusals (`approval_not_found`, `approval_pending`, `approval_denied`, `approval_expired`, `approval_revoked`, `approval_cancelled`, `already_resolved`, `already_consumed`, `scope_not_offered`, `intent_changed`, `invocation_lost`, `in_conversation`), `unauthorized`, `invalid_request`, `approval_store`, `policy_settings`, `event_not_recorded`, `internal`. |
+
+## Conversations
+
+The calls of an encrypted conversation carry a `Conversation`: its permission mode (`Autonomy`), the id its transcript stores the call under, and its `ConversationHost`. Everything above still holds for them. What is added only ever refuses, asks, or isolates more:
+
+- **Permission mode.** `supervised` and `auto` ask before every call that is not read-only, `auto-accept-edits` before every such call but `fs.write` and `fs.patch`, `full-access` only where the policy asks. `fs.delete` always asks, and deletes one regular file only. Every approval is for one call: session grants neither answer for a conversation nor are offered to it. An approval the policy asks for expires when the policy says; one only the mode asks for expires after 24 hours.
+- **Drive settings.** The stricter of the drive's profile and the one the mode asks for holds (balanced is every drive's default and does not hold back full access). `BrokerBuilder::conversation_settings` replaces the broker's own settings for conversations. Outside full access `shell.exec` runs at `restricted` or above; where the host cannot do that, the call is refused and nobody is asked.
+- **Policy per call.** Policy documents and project rules are read for every call. If they, or the settings, changed while a call waited for its approval, the call is refused.
+- **Network.** While `ConversationHost::network_blocked` gives a reason, calls that reach the network are refused, and commands run without a network where the host can take it away.
+- **Conversation tools.** `BrokerBuilder::conversation_tools` registers tools (web, MCP, skills, artifacts) that exist for conversations only. They are judged by the drive's own settings in every mode, and work without a workspace (`NO_WORKSPACE`).
+- **Privacy.** Events carry the stored call id and none of the arguments, paths, commands, or errors. The full card goes to `ConversationHost::waiting` before `approval.created`; the approvals database, which is not encrypted, keeps who asks for which tool, its risk, its workspace, and its expiry.
+- **One owner.** Only `answer_in_conversation` and `continue_in_conversation` answer and continue such a request; `resolve_approval` and `continue_after_approval` refuse it (`in_conversation`). `ConversationHost::settled` hears of every way a request can end, before its event.
+- **Planning errors.** A planning error can tell what is in a file. It is passed on only when the policy lets the conversation read that file without asking.
+
+`Broker::read_for_conversation` runs a read for a conversation's automatic context, `restore_for_user` puts one of its files back, `authorize` judges what it does besides tools, `inspect` shows a workspace to the local user, and `sweep_scratch` removes scratch folders a killed run left behind.
 
 ## Guarantees
 

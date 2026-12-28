@@ -34,6 +34,8 @@ pub enum ApprovalRefusal {
     IntentChanged,
     /// The approved invocation is no longer held by this broker (daemon restart).
     InvocationLost,
+    /// The request belongs to a conversation, which answers and continues it.
+    InConversation,
 }
 
 impl ApprovalRefusal {
@@ -50,6 +52,7 @@ impl ApprovalRefusal {
             Self::ScopeNotOffered => "scope_not_offered",
             Self::IntentChanged => "intent_changed",
             Self::InvocationLost => "invocation_lost",
+            Self::InConversation => "in_conversation",
         }
     }
 
@@ -60,9 +63,11 @@ impl ApprovalRefusal {
             Self::Denied | Self::Expired | Self::Revoked | Self::Cancelled => {
                 ServiceErrorCode::PermissionDenied
             }
-            Self::Pending | Self::AlreadyResolved | Self::AlreadyConsumed | Self::IntentChanged => {
-                ServiceErrorCode::Conflict
-            }
+            Self::Pending
+            | Self::AlreadyResolved
+            | Self::AlreadyConsumed
+            | Self::IntentChanged
+            | Self::InConversation => ServiceErrorCode::Conflict,
         }
     }
 }

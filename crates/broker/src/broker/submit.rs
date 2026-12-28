@@ -3,18 +3,20 @@
 use std::time::Duration;
 
 use aidex_core::{EntityId, Timestamp};
-use aidex_events::{EventKind, EventScope};
+use aidex_events::EventKind;
 use aidex_policy::{ApprovalScope, Verdict};
-use aidex_tools::PermitIssuer;
+use aidex_tools::{PermitIssuer, ToolContext};
 
 use super::{
     Broker, PendingCall,
-    prepare::{generate, session_scope},
+    conversation::rules,
+    execute::plan_failure,
+    prepare::{Planned, generate},
 };
 use crate::{
     ApprovalRefusal, BrokerError, BrokerOutcome, ToolInvocation,
     approvals::{ApprovalState, NewApproval, card},
-    audit::events_scope,
+    audit::{CallAudit, events_scope},
     intent::Prepared,
     workspaces::ResolvedWorkspace,
 };
@@ -23,6 +25,18 @@ use crate::{
 struct ApprovalRequest {
     scope_options: Vec<ApprovalScope>,
     expires_in: Duration,
+}
+
+/// Tell the owner of a conversation that its call is about to be asked about, or to run.
+fn announce(
+    invocation: &ToolInvocation,
+    ctx: &ToolContext,
+    prepared: &Prepared,
+) -> Result<(), String> {
+    match &invocation.conversation {
+        Some(conversation) => conversation.host.planned(ctx, &prepared.plan),
+        None => Ok(()),
+    }
 }
 
 impl Broker {
@@ -41,57 +55,44 @@ impl Broker {
             Some(id) => id.clone(),
             None => generate("call")?,
         };
-        let scope = session_scope(&invocation);
+        let audit = self.call_audit(&invocation);
         if let Err(stopped) = self.emergency.check() {
-            self.audit.note(
-                &scope,
-                EventKind::ToolDenied {
-                    call_id,
-                    reason: "an emergency stop is in effect".into(),
-                    stored_call_id: None,
-                },
-            );
+            audit.note(EventKind::ToolDenied {
+                call_id,
+                reason: "an emergency stop is in effect".into(),
+                stored_call_id: None,
+            });
             return Err(stopped);
         }
-        let descriptor = self
-            .registry
-            .descriptor(&invocation.tool_id)
-            .ok_or_else(|| BrokerError::UnknownTool(invocation.tool_id.to_string()))?;
-        let base_risk = descriptor.risk.base_risk;
-        let workspace = self.workspaces.resolve(&invocation.workspace_id)?;
-        let ctx = self.tool_context(&invocation, &call_id, &workspace);
-        let plan = match self
-            .registry
-            .plan(&ctx, &invocation.tool_id, invocation.input.clone())
-        {
-            Ok(plan) => plan,
-            Err(error) => {
-                return self.plan_failed(&scope, &invocation, call_id, base_risk, &error, true);
+        let base_risk = self.descriptor(&invocation)?.risk.base_risk;
+        let workspace = self.resolve_for(&invocation)?;
+        let ctx = self.tool_context(&invocation, &call_id, &workspace, &audit);
+        let prepared = match self.plan_call(&invocation, &ctx, &workspace)? {
+            Planned::Ready(prepared) => *prepared,
+            Planned::Refused { reason, rule } => {
+                return self.refuse(&audit, &invocation, call_id, base_risk, reason, rule);
+            }
+            Planned::Invalid(error) => {
+                let failure = plan_failure(&error);
+                return self.plan_failed(&audit, &invocation, call_id, base_risk, failure, true);
             }
         };
-        let prepared = self.prepare(&invocation, &workspace, plan)?;
-        self.audit.before(
-            &scope,
-            EventKind::ToolRequested {
-                call_id: call_id.clone(),
-                tool_id: invocation.tool_id.entity_id().clone(),
-                summary: prepared.plan.summary().to_owned(),
-                risk: prepared.plan.risk(),
-                stored_call_id: None,
-            },
-        )?;
-        self.record_decisions(&scope, &prepared)?;
+        self.requested(&audit, &call_id, &prepared)?;
         match prepared.combined.verdict.clone() {
             Verdict::Deny => {
                 let reason = prepared.combined.reason.clone();
                 let rule = prepared.combined.rule.clone();
-                self.deny(&scope, call_id, reason, rule)
+                self.deny(&audit, call_id, reason, rule)
             }
             Verdict::RequireApproval {
                 scope_options,
                 expires_in,
             } => {
-                if scope_options.contains(&ApprovalScope::Session) {
+                // A session grant is made outside the conversation, for calls whose
+                // details everyone may read; it never answers for one of these.
+                if invocation.conversation.is_none()
+                    && scope_options.contains(&ApprovalScope::Session)
+                {
                     let now = self.clock.now();
                     if let Some(grant) = self.store.find_grant(
                         &invocation.session_id,
@@ -100,35 +101,38 @@ impl Broker {
                         &prepared.grant.key,
                         &now,
                     )? {
-                        self.audit.before(
-                            &scope,
-                            EventKind::PolicyDecision {
-                                intent_id: prepared.primary().intent_id.clone(),
-                                decision: aidex_events::Verdict::Allow,
-                                rule: format!("session_grant:{}", grant.approval_id),
-                            },
-                        )?;
+                        audit.before(EventKind::PolicyDecision {
+                            intent_id: prepared.primary().intent_id.clone(),
+                            decision: aidex_events::Verdict::Allow,
+                            rule: format!("session_grant:{}", grant.approval_id),
+                        })?;
                         let issuer = PermitIssuer::Approval {
                             approval_id: grant.approval_id,
                         };
-                        return self.execute(&ctx, &workspace, prepared, issuer, &scope);
+                        return self.execute(&ctx, &workspace, prepared, issuer, &audit);
                     }
                 }
                 // Never ask a human to approve something this host cannot contain.
                 if let Some(reason) = self.sandbox_unavailable(&prepared, &workspace) {
-                    return self.sandbox_denied(&scope, call_id, &prepared, reason);
+                    return self.sandbox_denied(&audit, call_id, &prepared, reason);
+                }
+                if let Err(reason) = announce(&invocation, &ctx, &prepared) {
+                    return self.deny(&audit, call_id, reason, rules::HOST.into());
                 }
                 let request = ApprovalRequest {
                     scope_options,
                     expires_in,
                 };
-                self.request_approval(invocation, call_id, &workspace, prepared, request, &scope)
+                self.request_approval(invocation, call_id, &workspace, prepared, request, &audit)
             }
             Verdict::Allow | Verdict::Sandbox { .. } | Verdict::RateLimit { .. } => {
+                if let Err(reason) = announce(&invocation, &ctx, &prepared) {
+                    return self.deny(&audit, call_id, reason, rules::HOST.into());
+                }
                 let issuer = PermitIssuer::Policy {
                     rule: prepared.combined.rule.clone(),
                 };
-                self.execute(&ctx, &workspace, prepared, issuer, &scope)
+                self.execute(&ctx, &workspace, prepared, issuer, &audit)
             }
         }
     }
@@ -145,6 +149,23 @@ impl Broker {
         &self,
         approval_id: &EntityId,
     ) -> Result<BrokerOutcome, BrokerError> {
+        if self.in_conversation(approval_id) {
+            return Err(super::approvals::in_conversation(approval_id));
+        }
+        self.continue_call(approval_id)
+    }
+
+    /// [`Self::continue_after_approval`] for a call of a conversation, whose owner alone
+    /// continues it: the result belongs in the conversation. It is also refused when the
+    /// policy or its settings changed since the call was asked about.
+    pub fn continue_in_conversation(
+        &self,
+        approval_id: &EntityId,
+    ) -> Result<BrokerOutcome, BrokerError> {
+        self.continue_call(approval_id)
+    }
+
+    fn continue_call(&self, approval_id: &EntityId) -> Result<BrokerOutcome, BrokerError> {
         self.emergency.check()?;
         let now = self.clock.now();
         let record = self.store.get(approval_id, &now)?.ok_or_else(|| {
@@ -172,42 +193,58 @@ impl Broker {
                 "the approved call was already executed",
             ));
         }
-        let pending = self
-            .pending()
-            .get(approval_id)
-            .map(|call| (call.invocation.clone(), call.call_id.clone()));
-        let Some((invocation, call_id)) = pending else {
+        let held = self.pending().get(approval_id).cloned();
+        let Some(PendingCall {
+            invocation,
+            call_id,
+            asked,
+        }) = held
+        else {
             return Err(BrokerError::approval(
                 approval_id,
                 ApprovalRefusal::InvocationLost,
                 "this broker no longer holds the approved invocation (it restarted); submit it again",
             ));
         };
-        let scope = session_scope(&invocation);
-        let workspace = self.workspaces.resolve(&invocation.workspace_id)?;
-        let ctx = self.tool_context(&invocation, &call_id, &workspace);
-        let plan = match self
-            .registry
-            .plan(&ctx, &invocation.tool_id, invocation.input.clone())
-        {
-            Ok(plan) => plan,
-            Err(error) => {
+        let audit = self.call_audit(&invocation);
+        let workspace = self.resolve_for(&invocation)?;
+        let ctx = self.tool_context(&invocation, &call_id, &workspace, &audit);
+        let prepared = match self.plan_call(&invocation, &ctx, &workspace)? {
+            Planned::Ready(prepared) => *prepared,
+            Planned::Refused { reason, rule } => {
+                self.pending().remove(approval_id);
+                return self.deny(&audit, call_id, reason, rule);
+            }
+            Planned::Invalid(error) => {
                 self.pending().remove(approval_id);
                 let risk = record.card.risk;
-                return self.plan_failed(&scope, &invocation, call_id, risk, &error, false);
+                let failure = plan_failure(&error);
+                return self.plan_failed(&audit, &invocation, call_id, risk, failure, false);
             }
         };
-        let prepared = self.prepare(&invocation, &workspace, plan)?;
-        self.record_decisions(&scope, &prepared)?;
-        if prepared.fingerprint != record.intent_fingerprint {
-            self.audit.note(
-                &scope,
-                EventKind::ToolDenied {
-                    call_id,
-                    reason: format!("the intent changed after approval {approval_id}"),
-                    stored_call_id: None,
-                },
+        self.record_decisions(&audit, &prepared)?;
+        let current = prepared
+            .policy_stamp
+            .clone()
+            .map(|stamp| (stamp, prepared.combined.sandbox));
+        if current != asked {
+            self.pending().remove(approval_id);
+            return self.deny(
+                &audit,
+                call_id,
+                "policy changed since tool planning; request a new plan".into(),
+                rules::POLICY_CHANGED.into(),
             );
+        }
+        if prepared.fingerprint != record.intent_fingerprint {
+            if invocation.conversation.is_some() {
+                self.pending().remove(approval_id);
+            }
+            audit.note(EventKind::ToolDenied {
+                call_id,
+                reason: format!("the intent changed after approval {approval_id}"),
+                stored_call_id: None,
+            });
             return Err(BrokerError::approval(
                 approval_id,
                 ApprovalRefusal::IntentChanged,
@@ -219,7 +256,11 @@ impl Broker {
             self.pending().remove(approval_id);
             let reason = prepared.combined.reason.clone();
             let rule = prepared.combined.rule.clone();
-            return self.deny(&scope, call_id, reason, rule);
+            return self.deny(&audit, call_id, reason, rule);
+        }
+        if let Err(reason) = announce(&invocation, &ctx, &prepared) {
+            self.pending().remove(approval_id);
+            return self.deny(&audit, call_id, reason, rules::HOST.into());
         }
         if !self.store.consume(approval_id, &now)? {
             return Err(BrokerError::approval(
@@ -232,7 +273,7 @@ impl Broker {
         let issuer = PermitIssuer::Approval {
             approval_id: approval_id.clone(),
         };
-        self.execute(&ctx, &workspace, prepared, issuer, &scope)
+        self.execute(&ctx, &workspace, prepared, issuer, &audit)
     }
 
     fn request_approval(
@@ -242,7 +283,7 @@ impl Broker {
         workspace: &ResolvedWorkspace,
         prepared: Prepared,
         request: ApprovalRequest,
-        scope: &EventScope,
+        audit: &CallAudit,
     ) -> Result<BrokerOutcome, BrokerError> {
         let ApprovalRequest {
             scope_options,
@@ -264,6 +305,12 @@ impl Broker {
             created_at.clone(),
             expires_at.clone(),
         );
+        let conversation = invocation.conversation.clone();
+        // The approval database is not encrypted.
+        let stored = match &conversation {
+            Some(_) => card.without_details(),
+            None => card.clone(),
+        };
         let grant_key = scope_options
             .contains(&ApprovalScope::Session)
             .then(|| prepared.grant.key.clone());
@@ -274,11 +321,15 @@ impl Broker {
             PendingCall {
                 invocation,
                 call_id: call_id.clone(),
+                asked: prepared
+                    .policy_stamp
+                    .clone()
+                    .map(|stamp| (stamp, prepared.combined.sandbox)),
             },
         );
         let record = match self.store.insert(
             &NewApproval {
-                card,
+                card: stored,
                 call_id: call_id.clone(),
                 fingerprint: prepared.fingerprint.clone(),
                 grant_key,
@@ -291,33 +342,43 @@ impl Broker {
                 return Err(error);
             }
         };
+        if let Some(conversation) = &conversation
+            && let Err(reason) = conversation.host.waiting(&card, &record.intent_fingerprint)
+        {
+            // Never announced, so nothing says that it is withdrawn either.
+            let now = self.clock.now();
+            self.pending().remove(&approval_id);
+            self.store
+                .cancel(&approval_id, &now, "withdrawn before it was asked")?;
+            return self.deny(audit, call_id, reason, rules::HOST.into());
+        }
         let widest = if scope_options.contains(&ApprovalScope::Session) {
             ApprovalScope::Session
         } else {
             ApprovalScope::Once
         };
-        if let Err(error) = self.audit.before(
-            scope,
-            EventKind::ApprovalCreated {
-                approval_id: approval_id.clone(),
-                intent_id: prepared.primary().intent_id.clone(),
-                summary,
-                scope: events_scope(widest),
-                expires_at: Some(expires_at),
-                stored_call_id: None,
-            },
-        ) {
+        if let Err(error) = audit.before(EventKind::ApprovalCreated {
+            approval_id: approval_id.clone(),
+            intent_id: prepared.primary().intent_id.clone(),
+            summary,
+            scope: events_scope(widest),
+            expires_at: Some(expires_at),
+            stored_call_id: None,
+        }) {
             // An unrecorded approval must not be actionable.
-            let _ = self
+            let cancelled = self
                 .store
                 .cancel(&approval_id, &self.clock.now(), "audit failure");
-            self.pending().remove(&approval_id);
+            let held = self.pending().remove(&approval_id);
+            if let (Ok(Some(record)), Some(held)) = (cancelled, held) {
+                let _ = held.settled(&record);
+            }
             return Err(error);
         }
         Ok(BrokerOutcome::PendingApproval {
             call_id,
             approval_id,
-            card: Box::new(record.card),
+            card: Box::new(card),
         })
     }
 }
