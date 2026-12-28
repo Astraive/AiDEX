@@ -45,9 +45,10 @@ fn recorded_by(run: &Run, history: &[ChatMessage], start: usize, index: usize) -
     run.tool_outputs
         .iter()
         .filter(|record| {
+            let is_stored = |view: Option<String>| view.as_deref() == Some(&stored.content);
             Some(&record.call_id) == stored.tool_call_id.as_ref()
-                && crate::tool_view::model_tool_result(&record.output).as_deref()
-                    == Some(stored.content.as_str())
+                && (is_stored(crate::tool_view::model_tool_result(&record.output))
+                    || is_stored(crate::runtimes::shortened_result(&record.output)))
         })
         .nth(before)
         .map(|record| record.output.clone())
@@ -147,18 +148,16 @@ impl NativeEngine {
         } else {
             recorded_by(&run, &run.transcript, 0, index)
         };
-        Ok(match full {
-            Some(content) => StoredToolOutput {
-                content,
-                complete: true,
-            },
-            // Every other result is stored as it was produced, unless it is
-            // a view whose full record is gone.
-            None => StoredToolOutput {
-                content: stored.content.clone(),
-                complete: !crate::tool_view::is_model_view(&stored.content),
-            },
-        })
+        let kept = full.is_some();
+        // Every other result is stored as it was produced, unless it is a view
+        // whose full record is gone.
+        let content = full.unwrap_or_else(|| stored.content.clone());
+        let complete = if crate::engine::runs_externally(&session.configuration) {
+            crate::runtimes::is_whole(&content, kept)
+        } else {
+            kept || !crate::tool_view::is_model_view(&content)
+        };
+        Ok(StoredToolOutput { content, complete })
     }
     /// The full record of the result at `index` of a conversation's messages.
     /// A fork copies messages without their runs, so the record of a copied

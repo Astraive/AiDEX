@@ -4,7 +4,7 @@
 //!
 //! What a turn waits for (messages, questions) is known only while its run is
 //! active and is never stored: it ends with the run, also when the daemon ends.
-use super::detail::live_detail;
+use super::{detail::live_detail, tools::OpenCalls};
 use crate::{
     NativeEngine,
     engine::{LiveRun, relock},
@@ -38,6 +38,7 @@ pub(crate) struct TurnState {
     /// The commands that gave the turn a message: the message's digest, and
     /// whether the runtime has it.
     commands: HashMap<String, (String, bool)>,
+    pub(super) calls: OpenCalls,
 }
 impl TurnState {
     /// Whether `text` can wait too.
@@ -126,7 +127,11 @@ fn answers(questions: &[Question], reply: &RuntimeReply) -> bool {
 }
 
 impl NativeEngine {
-    fn with_turn<T>(&self, run: &str, change: impl FnOnce(&mut TurnState) -> T) -> Option<T> {
+    pub(super) fn with_turn<T>(
+        &self,
+        run: &str,
+        change: impl FnOnce(&mut TurnState) -> T,
+    ) -> Option<T> {
         relock(&self.live)
             .get_mut(run)
             .map(|live| change(&mut live.turn))

@@ -1026,7 +1026,7 @@ fn tool_detail(part: ToolDetailPart, text: &str) -> RuntimeEvent {
 }
 
 #[test]
-fn live_details_of_a_runtime_reach_clients_and_are_not_stored() {
+fn live_details_of_a_runtime_reach_clients_and_only_calls_are_stored() {
     let events = Arc::new(MemoryEventSink::new());
     let (_d, _ws, e, s) = fixture_with_events("runtime-model", events.clone());
     let progress = |status| RuntimeEvent::ToolProgress {
@@ -1160,8 +1160,14 @@ fn live_details_of_a_runtime_reach_clients_and_are_not_stored() {
     // A request that is no longer open shows no question.
     assert_eq!(*details[8], asked(QuestionStatus::Cancelled, vec![]));
 
-    let stored = serde_json::to_string(&e.store().get(&s).unwrap()).unwrap();
-    assert!(stored.contains("finished"));
+    // The history has the call. What it printed on the way and the rest of the
+    // turn are only live.
+    let session = e.store().get(&s).unwrap();
+    let call = &session.messages[1].tool_calls[0];
+    assert_eq!(call.arguments, r#"{"command":"echo LIVEDETAIL"}"#);
+    assert_eq!(session.messages[2].content, "finished");
+    let stored = serde_json::to_string(&session).unwrap();
+    let stored = stored.replace("echo LIVEDETAIL", "");
     assert!(!stored.contains("LIVEDETAIL"), "{stored}");
 }
 

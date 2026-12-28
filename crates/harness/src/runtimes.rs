@@ -1,21 +1,22 @@
 //! Injected external execution with the same encrypted history and approvals.
 mod detail;
 mod live;
+mod tools;
 
 pub(crate) use live::TurnState;
 pub use live::{Delivery, OpenQuestions, RuntimeSessionState};
+pub(crate) use tools::{as_text, end_open, is_whole, shortened_result};
 
 use crate::{
     NativeEngine,
     engine::{check_runtime_bounds, relock},
 };
 use aidex_core::{CancelToken, EntityId};
-use aidex_events::{EventKind, RiskLevel};
+use aidex_events::EventKind;
 use aidex_native_sessions::*;
-use aidex_providers::ChatMessage;
+use aidex_providers::{ChatMessage, Role};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -199,6 +200,7 @@ impl NativeEngine {
         // Tool results earlier in the conversation carry diff statistics, not
         // applied diffs, as for native models.
         crate::tool_view::tool_results_for_model(&mut messages);
+        as_text(&mut messages);
         if operation == RuntimeOperation::Resume {
             // The thread's saved reference may predate turns that did not
             // complete: their requests and partial output come too.
@@ -284,19 +286,20 @@ impl NativeEngine {
             Ok(())
         })?;
         let approval_id = EntityId::new(&approval.id).map_err(|e| e.to_string())?;
+        let (_, stored_call_id) = self.about_call(&run.id, &approval.arguments);
         self.emit(
             &run.session_id,
             if approved {
                 EventKind::ApprovalApproved {
                     approval_id,
                     scope: aidex_events::ApprovalScope::Once,
-                    stored_call_id: None,
+                    stored_call_id,
                 }
             } else {
                 EventKind::ApprovalDenied {
                     approval_id,
                     reason: None,
-                    stored_call_id: None,
+                    stored_call_id,
                 }
             },
         );
@@ -435,18 +438,23 @@ impl NativeEngine {
                 .ok_or("run not found")?;
             r.steps += 1;
             if r.parent_run_id.is_some() {
-                return Ok((None, String::new(), false));
+                return Ok((None, String::new(), launch == RuntimeLaunch::Approval));
             }
-            // An approval continuation goes on with the turn its paused launch
-            // streamed into its own placeholder (the last message: a root run
-            // is alone in its conversation while it is active), so the turn
-            // stays one message.
+            // An approval continuation goes on with the turn of its paused
+            // launch, whose reply is the last message (a root run is alone in
+            // its conversation while it is active). After a call, or the result
+            // of one, a new reply begins when there is text for it.
             if launch == RuntimeLaunch::Approval
                 && let Some(last) = last.filter(|last| message_index.is_some_and(|m| *last > m))
-                && s.messages[last].role == aidex_providers::Role::Assistant
-                && s.messages[last].tool_calls.is_empty()
             {
-                return Ok((Some(last), s.messages[last].content.clone(), true));
+                let message = &s.messages[last];
+                let is_reply = message.role == Role::Assistant && message.tool_calls.is_empty();
+                let (index, partial) = if is_reply {
+                    (Some(last), message.content.clone())
+                } else {
+                    (None, String::new())
+                };
+                return Ok((index, partial, true));
             }
             let index = s.messages.len();
             s.messages.push(ChatMessage::assistant(""));
@@ -457,7 +465,7 @@ impl NativeEngine {
             &descriptor,
             run,
             &request,
-            (index, &partial),
+            (index, &partial, resumed),
             cancel,
         );
         match (launch, attempt.unstarted()) {
@@ -472,7 +480,7 @@ impl NativeEngine {
                     &descriptor,
                     run,
                     &request,
-                    (index, &partial),
+                    (index, &partial, false),
                     cancel,
                 );
             }
@@ -581,14 +589,25 @@ impl NativeEngine {
                 }
             }
             if response.status == RuntimeStatus::Completed {
-                let message = response
+                let mut message = response
                     .message
                     .clone()
                     .unwrap_or_else(|| ChatMessage::assistant(attempt.partial.clone()));
-                r.transcript.push(message.clone());
-                let slot = attempt.index.and_then(|index| s.messages.get_mut(index));
-                if let Some(slot) = slot {
-                    *slot = message;
+                message.content =
+                    tools::last_text(&message.content, &r.transcript, &attempt.partial).into();
+                // A turn that ends with a call says nothing after it.
+                let is_said = !attempt.called || !message.content.is_empty();
+                if is_said {
+                    r.transcript.push(message.clone());
+                }
+                end_open(&mut r.transcript);
+                if r.parent_run_id.is_none() {
+                    match attempt.index.and_then(|index| s.messages.get_mut(index)) {
+                        Some(slot) => *slot = message,
+                        None if is_said => s.messages.push(message),
+                        None => {}
+                    }
+                    end_open(&mut s.messages);
                 }
             }
             Ok(())
@@ -620,19 +639,19 @@ impl NativeEngine {
         Ok(paused)
     }
     /// One turn of the runtime for `request`, in the conversation's open session
-    /// when the runtime has one, handling the events it reports. Its text goes to the root run's placeholder
-    /// `slot.0`, after the text `slot.1` it already holds (an approval
-    /// continuation's paused turn).
+    /// when the runtime has one, handling the events it reports. Its text goes to
+    /// the root run's placeholder `slot.0`, after the text `slot.1` it already
+    /// holds, when the attempt goes on with a paused turn (`slot.2`).
     fn attempt_runtime(
         &self,
         runtime: &dyn RuntimeExecutor,
         descriptor: &RuntimeDescriptor,
         run: &Run,
         request: &RuntimeRequest,
-        slot: (Option<usize>, &str),
+        slot: (Option<usize>, &str, bool),
         cancel: &CancelToken,
     ) -> Attempt {
-        let (index, partial) = slot;
+        let (index, partial, resumed) = slot;
         let mut turn = Turn {
             run,
             request,
@@ -641,10 +660,12 @@ impl NativeEngine {
             scope: self.event_scope(&run.session_id),
             agent_id: EntityId::new(&run.id).ok(),
             partial: partial.to_owned(),
-            last: Instant::now() - Duration::from_secs(1),
+            last: Instant::now(),
+            pace: Duration::ZERO,
             saved: partial.len(),
+            before: 0,
+            called: resumed && partial.is_empty(),
             paused: false,
-            tools: HashSet::new(),
             started: None,
             approval: None,
         };
@@ -660,6 +681,7 @@ impl NativeEngine {
                     paused: false,
                     partial: turn.partial,
                     index,
+                    called: turn.called,
                     approval: None,
                 };
             }
@@ -711,18 +733,22 @@ impl NativeEngine {
             paused: turn.paused,
             partial: turn.partial,
             index: turn.index,
+            called: turn.called,
             approval: turn.approval,
         }
     }
     /// Save the text streamed since the last save, if any.
     fn flush_partial(&self, turn: &mut Turn) -> Result<(), String> {
         if turn.partial.len() > turn.saved {
-            if turn.index.is_some() {
+            let begun = Instant::now();
+            if turn.is_root() {
                 self.store.update(&turn.run.session_id, |s| {
                     turn.write_partial(s);
                     Ok(())
                 })?;
             }
+            // The longer a conversation is, the longer each save of it takes.
+            turn.pace = (10 * begun.elapsed()).clamp(SAVE_EVERY, 20 * SAVE_EVERY);
             turn.last = Instant::now();
             turn.saved = turn.partial.len();
         }
@@ -770,7 +796,16 @@ impl NativeEngine {
                 Ok(RuntimeControl::Continue)
             }
             RuntimeEvent::TextDelta { text } => {
-                if turn.partial.len() + text.len() > RUNTIME_OUTPUT_BYTES {
+                // A call separates what was said before and after it.
+                let text = if turn.called && turn.partial.is_empty() {
+                    text.trim_start()
+                } else {
+                    text
+                };
+                if text.is_empty() {
+                    return Ok(RuntimeControl::Continue);
+                }
+                if turn.before + turn.partial.len() + text.len() > RUNTIME_OUTPUT_BYTES {
                     return Err("runtime text exceeds output bound".into());
                 }
                 turn.partial.push_str(text);
@@ -780,19 +815,17 @@ impl NativeEngine {
                             scope.clone(),
                             EventKind::AgentRunDelta {
                                 agent_id: agent_id.clone(),
-                                text: text.clone(),
+                                text: text.into(),
                             },
                         );
                     }
-                    if turn.run.parent_run_id.is_none() {
+                    if turn.is_root() {
                         let _ = self
                             .events
-                            .emit(scope.clone(), EventKind::AgentDelta { text: text.clone() });
+                            .emit(scope.clone(), EventKind::AgentDelta { text: text.into() });
                     }
                 }
-                if turn.last.elapsed() >= Duration::from_millis(100)
-                    || turn.partial.len() - turn.saved >= 4096
-                {
+                if turn.last.elapsed() >= turn.pace {
                     self.flush_partial(turn)?;
                 }
                 Ok(RuntimeControl::Continue)
@@ -810,77 +843,7 @@ impl NativeEngine {
                 status,
                 summary,
             } => {
-                if turn.paused || turn.request.mode != Mode::Agent {
-                    return Err(
-                        "runtime attempted tool execution outside an active agent scope".into(),
-                    );
-                }
-                if matches!(
-                    status,
-                    RuntimeToolStatus::Requested | RuntimeToolStatus::Started
-                ) && turn.tools.insert(call_id.clone())
-                {
-                    self.store.update(session, |s| {
-                        let r = s
-                            .runs
-                            .iter_mut()
-                            .find(|r| r.id == id)
-                            .ok_or("run not found")?;
-                        if r.steps >= s.configuration.max_steps {
-                            return Err("runtime step budget exhausted".into());
-                        }
-                        r.steps += 1;
-                        Ok(())
-                    })?;
-                }
-                let call_id = event_id("call", call_id)?;
-                let kind = match status {
-                    RuntimeToolStatus::Requested => EventKind::ToolRequested {
-                        call_id,
-                        tool_id: event_id("tool", tool_name)?,
-                        summary: "external runtime tool requested".into(),
-                        risk: RiskLevel::Medium,
-                        stored_call_id: None,
-                    },
-                    RuntimeToolStatus::Started => EventKind::ToolStarted {
-                        call_id,
-                        stored_call_id: None,
-                    },
-                    RuntimeToolStatus::Completed => EventKind::ToolCompleted {
-                        call_id,
-                        duration_ms: 0,
-                        summary: "external runtime tool completed".into(),
-                        stored_call_id: None,
-                    },
-                    RuntimeToolStatus::Failed => EventKind::ToolFailed {
-                        call_id,
-                        code: "external_tool_failed".into(),
-                        message: "external runtime tool failed; details in encrypted run history"
-                            .into(),
-                        stored_call_id: None,
-                    },
-                };
-                self.emit(session, kind);
-                if matches!(
-                    status,
-                    RuntimeToolStatus::Completed | RuntimeToolStatus::Failed
-                ) {
-                    let summary = aidex_events::redact_text(summary)
-                        .chars()
-                        .take(8192)
-                        .collect::<String>();
-                    self.store.update(session, |s| {
-                        s.runs
-                            .iter_mut()
-                            .find(|r| r.id == id)
-                            .ok_or("run not found")?
-                            .transcript
-                            .push(ChatMessage::assistant(format!(
-                                "Runtime tool {tool_name}: {summary}"
-                            )));
-                        Ok(())
-                    })?;
-                }
+                self.tool_progress(turn, call_id, tool_name, *status, summary)?;
                 Ok(RuntimeControl::Continue)
             }
             RuntimeEvent::ApprovalRequest {
@@ -944,11 +907,12 @@ impl NativeEngine {
                         return Ok(RuntimeControl::Pause);
                     }
                 }
+                let (arguments, stored_call_id) = self.about_call(id, arguments);
                 let approval = Approval {
                     id: aidex_native_sessions::id("approval")?,
                     run_id: id.into(),
                     tool_name: tool_name.clone(),
-                    arguments: arguments.clone(),
+                    arguments,
                     fingerprint,
                     status: "pending".into(),
                     preview: None,
@@ -992,7 +956,7 @@ impl NativeEngine {
                     summary: "review external runtime tool arguments".into(),
                     scope: aidex_events::ApprovalScope::Once,
                     expires_at: None,
-                    stored_call_id: None,
+                    stored_call_id,
                 });
                 turn.paused = true;
                 Ok(RuntimeControl::Pause)
@@ -1008,11 +972,29 @@ impl NativeEngine {
             | RuntimeEvent::Queue { .. }
             | RuntimeEvent::Question { .. }
             | RuntimeEvent::Notice { .. } => {
-                let detail = match &turn.agent_id {
+                let mut detail = match &turn.agent_id {
                     Some(run) => detail::live_detail(run, event)?,
                     None => None,
                 };
                 match event {
+                    RuntimeEvent::ToolDetail {
+                        call_id,
+                        part,
+                        text,
+                        truncated,
+                    } => {
+                        let known = self.note_detail(turn, call_id, *part, text, *truncated)?;
+                        if let Some(known) = known
+                            && let Some(EventKind::ToolDetail {
+                                call_id,
+                                stored_call_id,
+                                ..
+                            }) = &mut detail
+                        {
+                            *stored_call_id = Some(known.as_str().into());
+                            *call_id = known;
+                        }
+                    }
                     RuntimeEvent::Question {
                         request_id,
                         status,
@@ -1061,19 +1043,25 @@ impl NativeEngine {
                 run.transcript.push(reply);
             }
             run.transcript.push(ChatMessage::user(text));
-            if let Some(index) = &mut turn.index {
+            if turn.is_root() {
                 // The reply has no text yet: the message takes its place.
-                if turn.partial.is_empty() && *index + 1 == s.messages.len() {
+                if turn.partial.is_empty()
+                    && turn
+                        .index
+                        .is_some_and(|index| index + 1 == s.messages.len())
+                {
                     s.messages.pop();
                 }
                 s.messages.push(ChatMessage::user(text));
-                *index = s.messages.len();
+                turn.index = Some(s.messages.len());
                 s.messages.push(ChatMessage::assistant(""));
             }
             Ok(())
         })?;
         turn.partial.clear();
         turn.saved = 0;
+        turn.before = 0;
+        turn.called = false;
         Ok(())
     }
     /// Forget the run's and the conversation's saved reference, which the
@@ -1256,6 +1244,8 @@ pub(crate) fn still_named(s: &SessionDetail, except: &str, reference: &Value) ->
             .iter()
             .any(|a| a.status == "pending" && names(&a.runtime_ref))
 }
+/// How often streamed text is saved at most.
+const SAVE_EVERY: Duration = Duration::from_millis(100);
 /// Most text one external turn may stream (1 MiB).
 const RUNTIME_OUTPUT_BYTES: usize = 1024 * 1024;
 
@@ -1295,10 +1285,12 @@ struct Attempt {
     /// Whether the runtime reported any event.
     reported: bool,
     paused: bool,
-    /// The text since the last message of the user, and the root run's
-    /// placeholder that holds it.
+    /// The text since the last message of the user or the last call, and the
+    /// root run's placeholder that holds it.
     partial: String,
     index: Option<usize>,
+    /// Whether the turn made a call since the last message of the user.
+    called: bool,
     /// `approval.created` of the approval the runtime paused for, emitted
     /// once the run waits.
     approval: Option<EventKind>,
@@ -1319,25 +1311,61 @@ struct Turn<'a> {
     run: &'a Run,
     request: &'a RuntimeRequest,
     descriptor: &'a RuntimeDescriptor,
-    /// The root run's assistant placeholder in the conversation.
+    /// The root run's assistant placeholder in the conversation. After a call
+    /// there is one once there is text for it.
     index: Option<usize>,
     scope: Option<aidex_events::EventScope>,
     agent_id: Option<EntityId>,
+    /// The text since the last message of the user or the last call.
     partial: String,
+    /// When it was last saved, how long to wait before the next time, and how
+    /// much of it is saved.
     last: Instant,
+    pace: Duration,
     saved: usize,
+    /// The bytes of the turn's text before that.
+    before: usize,
+    /// Whether the turn made a call since the last message of the user.
+    called: bool,
     paused: bool,
-    tools: HashSet<String>,
     /// The identity `SessionStarted` reported in this attempt.
     started: Option<Value>,
     approval: Option<EventKind>,
 }
 impl Turn<'_> {
+    fn is_root(&self) -> bool {
+        self.run.parent_run_id.is_none()
+    }
+    /// The run in `runs`, while it is active.
+    fn active_in<'r>(&self, runs: &'r mut [Run]) -> Result<&'r mut Run, String> {
+        let run = runs.iter_mut().find(|run| run.id == self.run.id);
+        run.filter(|run| run.status.active())
+            .ok_or_else(|| "run is no longer active".into())
+    }
     /// Put the text streamed so far into the root run's placeholder.
-    fn write_partial(&self, s: &mut SessionDetail) {
-        if let Some(message) = self.index.and_then(|index| s.messages.get_mut(index)) {
-            message.content = self.partial.clone();
+    fn write_partial(&mut self, s: &mut SessionDetail) {
+        let is_active = s
+            .runs
+            .iter()
+            .any(|run| run.id == self.run.id && run.status.active());
+        if self.is_root() && self.index.is_none() && is_active && !self.partial.is_empty() {
+            self.index = Some(s.messages.len());
+            s.messages.push(ChatMessage::assistant(""));
         }
+        // The end of the run can have put results of its calls before it.
+        let after = self.index.and_then(|index| s.messages.get_mut(index..));
+        let mut after = after.into_iter().flatten();
+        let slot = after.find(|m| m.role == Role::Assistant && m.tool_calls.is_empty());
+        if let Some(slot) = slot {
+            slot.content = self.partial.clone();
+        }
+    }
+    /// What was said so far is saved with a call, and new text begins a reply.
+    fn reply_ended(&mut self) {
+        self.before += self.partial.len();
+        self.partial.clear();
+        self.saved = 0;
+        self.index = None;
     }
 }
 

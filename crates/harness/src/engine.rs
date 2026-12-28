@@ -226,11 +226,7 @@ impl NativeEngine {
         if s.configuration.mode == Mode::Agent && s.configuration.workspace_id.is_none() {
             return Err("agent mode requires a selected workspace".into());
         }
-        let external = s
-            .configuration
-            .runtime_id
-            .as_deref()
-            .is_some_and(|id| id != "native");
+        let external = runs_externally(&s.configuration);
         // A retried command returns its run from `begin_with`: its ids are
         // already sent and the conversation already holds its message.
         let retry = s.commands.contains_key(command);
@@ -390,6 +386,7 @@ impl NativeEngine {
             crate::attachments::placeholders_only(&mut messages, &turn, &runtime.name);
         }
         crate::tool_view::tool_results_for_model(&mut messages);
+        crate::runtimes::as_text(&mut messages);
         if operation == RuntimeOperation::Resume {
             resume_messages(&mut messages, first_unseen(s, s.runtime_ref.as_ref(), None));
         }
@@ -556,12 +553,7 @@ impl NativeEngine {
                     None => {}
                 }
                 let session = engine.store.get(&run.session_id)?;
-                if session
-                    .configuration
-                    .runtime_id
-                    .as_deref()
-                    .is_some_and(|id| id != "native")
-                {
+                if runs_externally(&session.configuration) {
                     engine.execute_runtime(&run.id, launch, &token)
                 } else {
                     engine.pump(&run.id, &token, &tool).map(|()| false)
@@ -741,6 +733,14 @@ impl NativeEngine {
                     r.transcript.push(message.clone());
                     if r.parent_run_id.is_none() {
                         s.messages.push(message);
+                    }
+                }
+                // The calls of an external runtime are not pending: it makes
+                // them itself.
+                if runs_externally(&s.configuration) {
+                    crate::runtimes::end_open(&mut r.transcript);
+                    if r.parent_run_id.is_none() {
+                        crate::runtimes::end_open(&mut s.messages);
                     }
                 }
             }
@@ -1053,10 +1053,7 @@ impl NativeEngine {
         let _guard = relock(&self.operations);
         let r = self.store.run(id)?;
         let configuration = self.store.get(&r.session_id)?.configuration;
-        let external = configuration
-            .runtime_id
-            .as_deref()
-            .is_some_and(|id| id != "native");
+        let external = runs_externally(&configuration);
         let runtime = if external {
             // Resuming continues this run's own native thread; replaying its
             // conversation instead could repeat effects.
@@ -1507,11 +1504,7 @@ fn attachment_model_key(
     child: bool,
     options: &RunOptions,
 ) -> Option<ModelKey> {
-    let external = s
-        .configuration
-        .runtime_id
-        .as_deref()
-        .is_some_and(|id| id != "native");
+    let external = runs_externally(&s.configuration);
     let checked =
         !options.attachments.is_empty() && !child && !external && !s.commands.contains_key(command);
     checked.then(|| {
@@ -1558,6 +1551,13 @@ impl ArgvPlatform {
     };
 }
 
+/// Whether another program answers a conversation with `config`.
+pub(crate) fn runs_externally(config: &SessionConfig) -> bool {
+    config
+        .runtime_id
+        .as_deref()
+        .is_some_and(|id| id != "native")
+}
 /// Refuse (`context_too_large_for_runtime`) `messages` that exceed what the
 /// runtime named `runtime` can receive with `instructions`: more than 1 MiB
 /// of message text, a prompt frame over 1 MiB, or, for runtimes that take the

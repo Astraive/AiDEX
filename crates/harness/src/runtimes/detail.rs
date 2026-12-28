@@ -42,6 +42,7 @@ pub(super) fn live_detail(
             truncated,
         } => {
             let (text, cut) = tool_text(*part, text);
+            // The harness puts the id of a call it knows in both places.
             EventKind::ToolDetail {
                 call_id: event_id("call", call_id)?,
                 stored_call_id: None,

@@ -3,11 +3,13 @@
 use super::*;
 use aidex_harness::Delivery;
 use std::collections::VecDeque;
+#[path = "calls.rs"]
+mod calls;
 
 enum Say {
     Event(RuntimeEvent),
-    /// The turn waits for a decision.
-    Ask,
+    /// The turn waits for a decision, about this call if it is not empty.
+    Ask(&'static str),
     /// The turn ends with this reply, or with an error.
     End(Result<&'static str, &'static str>),
 }
@@ -91,9 +93,13 @@ impl LiveRuntimeSession for Session {
                     assert_eq!(on(event), RuntimeControl::Continue);
                     say.pop_front();
                 }
-                Some(Say::Ask) => {
+                Some(&Say::Ask(call)) => {
                     say.pop_front();
-                    break ask(on, "ask", json!({"path": "a.txt"}), &reference);
+                    let mut asked = json!({"path": "a.txt"});
+                    if !call.is_empty() {
+                        asked["tool_call_id"] = json!(call);
+                    }
+                    break ask(on, "ask", asked, &reference);
                 }
                 Some(Say::End(end)) => {
                     let ended = end.map_err(refusal);
@@ -309,7 +315,7 @@ fn a_message_waits_visibly_while_the_run_waits_for_a_decision() {
         steering: vec![],
         queued: vec!["earlier".into()],
     });
-    c.session.say(Say::Ask);
+    c.session.say(Say::Ask(""));
     wait_for(&c.engine, &run.id, RunStatus::WaitingApproval);
     c.events.take();
     c.deliver("now", Delivery::Steer, "c1").unwrap();
