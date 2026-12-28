@@ -29,16 +29,22 @@ const modes: readonly ChoiceCardOption<InstallMode>[] = [
 
 function driveBadge(volume: VolumeInfo) {
   if (volume.system) return <Badge tone="neutral">System drive</Badge>;
+  if (volume.removable === "unknown") return <Badge tone="neutral">Cannot be used</Badge>;
   if (!isEligibleVolume(volume)) return <Badge tone="neutral">Not a USB drive</Badge>;
   if (volume.has_aidex_manifest) return <Badge tone="accent">Has AiDEX files</Badge>;
   return null;
 }
 
+const freeSpace = ({ free_bytes }: VolumeInfo): string =>
+  free_bytes === null ? "Free space unknown" : `${formatBytes(free_bytes)} free`;
+
 function driveOption(volume: VolumeInfo): ChoiceCardOption<string> {
   const space =
     volume.total_bytes === null
       ? "Size unknown"
-      : `${formatBytes(volume.free_bytes)} free of ${formatBytes(volume.total_bytes)}`;
+      : volume.free_bytes === null
+        ? formatBytes(volume.total_bytes)
+        : `${freeSpace(volume)} of ${formatBytes(volume.total_bytes)}`;
   return {
     value: volume.root,
     title: `${volume.label ?? "Untitled drive"} (${volume.root})`,
@@ -113,7 +119,7 @@ export function TargetStep({
           <Drives drives={drives} driveRoot={driveRoot} onDriveChange={onDriveChange} onRefresh={onRefresh} />
         ) : inspection.data ? (
           <Text>
-            {inspection.data.root} · {formatBytes(inspection.data.volume.free_bytes)} free
+            {inspection.data.root} · {freeSpace(inspection.data.volume)}
           </Text>
         ) : null}
         {inspection.error ? (

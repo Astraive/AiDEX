@@ -89,6 +89,7 @@ export function createTargets({
   scenario = "live",
   installed: version = "0.1.0",
   running = false,
+  away = false,
   full = false,
 }: InstallerOptions) {
   const system = { filesystem: "NTFS", removable: "fixed", system: true } as const;
@@ -105,6 +106,7 @@ export function createTargets({
   Object.assign(installed(drives[4], SIGNED_PACKAGE, version), { unfinished: true });
   drives[4].leftoverBytes = 0.4 * GB;
   const found = scenario === "empty" ? [] : drives;
+  let looks = 0;
 
   const find = (target: InstallTarget): Place => {
     if (scenario === "errors") osFailure();
@@ -145,7 +147,11 @@ export function createTargets({
   return {
     find,
     inspect,
-    volumes: () => (scenario === "errors" ? osFailure() : found.map((drive) => drive.volume)),
+    volumes: () => {
+      if (scenario === "errors") osFailure();
+      looks += 1;
+      return found.map((drive) => drive.volume).filter(({ root }) => !(away && looks === 2 && root === "F:\\"));
+    },
   };
 }
 

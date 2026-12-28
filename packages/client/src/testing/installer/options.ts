@@ -22,6 +22,8 @@ export type InstallerOptions = {
   installed?: string;
   /** Whether AiDEX is open on `E:`. Default `false`. */
   running?: boolean;
+  /** Whether `F:` is away the second time Setup looks for drives. Default `false`. */
+  away?: boolean;
   /** Whether `E:` has no room for another copy. Default `false`. */
   full?: boolean;
   /**

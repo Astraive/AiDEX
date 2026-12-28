@@ -99,6 +99,7 @@ for (const { width, height, theme } of looks)
     test("AiDEX is installed for the user of this computer", async ({ page, open }) => {
       await open({ scenario: "empty" });
       await expect(page.getByText("No USB drive found")).toBeVisible();
+      await expect(note(page)).toHaveText("Setup found no USB drive.");
       await look(page, "no-drives");
       await page.getByRole("radio", { name: /^Standard/ }).check();
       await expect(page.getByText(/AppData\\Local\\AiDEX/)).toBeVisible();
@@ -276,6 +277,20 @@ for (const { width, height, theme } of looks)
       await look(page, "package-none");
       await button(page, "Choose a file").click();
       await expect(page.getByText("aidex-release")).toBeVisible();
+    });
+
+    test("a drive that went away is not chosen when a drive comes back in its place", async ({ page, open }) => {
+      await open({ away: true });
+      const drive = page.getByRole("radio", { name: /Portable SSD/ });
+      const again = button(page, "Look for drives again");
+      await drive.check();
+      await again.click();
+      await expect(drive).toHaveCount(0);
+      await again.click();
+      await expect(drive).toBeVisible();
+      await expect(drive).not.toBeChecked();
+      await next(page).click();
+      await expect(note(page)).toHaveText("Choose a drive first.");
     });
 
     test("drives and folders that cannot be read are an error, not a choice", async ({ page, open }) => {
