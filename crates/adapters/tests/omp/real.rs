@@ -1,10 +1,12 @@
 //! A real OMP and a model server on this computer; no account and no network.
 //! `AIDEX_TEST_OMP` names OMP 18.8.7: its executable, or the `dist/cli.js` of
 //! the npm package, which `AIDEX_TEST_BUN` (or the `bun` on `PATH`) runs.
+#[cfg(unix)]
+use crate::live::started;
 use crate::{
     Fixture,
     drive::holding,
-    live::{Turn, asked, decided, started, talk},
+    live::{Turn, asked, decided, talk},
     runtime,
 };
 use aidex_adapters::RuntimeAuth;
@@ -941,6 +943,7 @@ fn with_model(mut request: RuntimeRequest) -> RuntimeRequest {
     request
 }
 /// How many messages the user sent, as the model sees it.
+#[cfg(unix)]
 fn users(body: &Value) -> usize {
     let messages = body["messages"].as_array().unwrap().iter();
     messages.filter(|m| m["role"] == "user").count()

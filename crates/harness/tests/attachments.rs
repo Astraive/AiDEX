@@ -204,7 +204,8 @@ impl Fixture {
 }
 
 fn wait(e: &NativeEngine, id: &str) -> Run {
-    let until = Instant::now() + Duration::from_secs(10);
+    // Megabytes of attachments take a busy machine a while.
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         let r = e.store().run(id).unwrap();
         if !matches!(r.status, RunStatus::Pending | RunStatus::Running) {
