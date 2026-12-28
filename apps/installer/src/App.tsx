@@ -15,9 +15,9 @@ import { useSystemTheme } from "./lib/useSystemTheme";
 import { InstallStep } from "./steps/install/InstallStep";
 import { isNotNeeded } from "./steps/install/Stopped";
 import { useLaunch } from "./steps/install/useLaunch";
+import { TargetStep } from "./steps/location/TargetStep";
 import { PackageStep } from "./steps/package/PackageStep";
 import { installVerb, ReviewStep } from "./steps/review/ReviewStep";
-import { TargetStep } from "./steps/target/TargetStep";
 
 const FORM_ID = "setup-step";
 const NOTE_ID = "setup-note";
