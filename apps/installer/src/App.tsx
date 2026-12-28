@@ -184,7 +184,10 @@ export default function App() {
             }}
             drives={drives}
             inspection={inspection}
-            onRefresh={refresh}
+            onRefresh={() => {
+              setProblem(null);
+              refresh();
+            }}
             titleRef={titleRef}
           />
         );

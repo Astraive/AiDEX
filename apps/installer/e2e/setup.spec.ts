@@ -101,6 +101,10 @@ for (const { width, height, theme } of looks)
       await expect(page.getByText("No USB drive found")).toBeVisible();
       await expect(note(page)).toHaveText("Setup found no USB drive.");
       await look(page, "no-drives");
+      await next(page).click();
+      await expect(note(page)).toHaveText("Choose a drive first.");
+      await button(page, "Look for drives again").click();
+      await expect(note(page)).toHaveText("Setup found no USB drive.");
       await page.getByRole("radio", { name: /^Standard/ }).check();
       await expect(page.getByText(/AppData\\Local\\AiDEX/)).toBeVisible();
       await look(page, "standard-location");
