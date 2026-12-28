@@ -4,26 +4,9 @@ import type {
   ConversationMetaMethods,
 } from "../../methods/conversationMeta";
 import { find, refuse, type Handlers } from "../handlers";
+import { metaOf, type Meta } from "./meta";
+import { announce } from "./runs";
 import { whileUnlocked, type DesktopState } from "./state";
-
-/** What the daemon keeps beside a conversation, and the commands it has applied. */
-type Meta = {
-  updated_at?: number;
-  archived_at?: number;
-  snoozed_until?: number;
-  settled_at?: number;
-  unread?: boolean;
-  space_id?: string;
-  commands: Map<string, string>;
-};
-
-const metas = new WeakMap<SessionDetail, Meta>();
-
-export function metaOf(session: SessionDetail): Meta {
-  const meta = metas.get(session) ?? { commands: new Map<string, string>() };
-  metas.set(session, meta);
-  return meta;
-}
 
 /** The list entry of a conversation in an unlocked vault. */
 export function summaryOf(session: SessionDetail): SessionSummary {
@@ -79,6 +62,7 @@ export function conversationMetaHandlers(state: DesktopState): Handlers<Conversa
       } else if (applied !== fingerprint) {
         refuse("conflict", "command id reused with different arguments");
       }
+      announce(state, session);
       return summaryOf(session);
     };
   };

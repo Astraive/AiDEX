@@ -70,6 +70,7 @@ pub fn samples(text: &str) -> Vec<EventKind> {
             checkpoint_id: id("chk_1"),
             label: Some(t()),
         },
+        EventKind::ConversationChanged {},
         EventKind::TaskCreated {
             task_id: id("task_1"),
             parent_task_id: Some(id("task_0")),

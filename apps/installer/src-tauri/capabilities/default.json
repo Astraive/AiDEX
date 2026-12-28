@@ -1,14 +1,19 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The AiDEX setup window: portable drive discovery and per-user target inspection/initialization, nothing else.",
+  "description": "The AiDEX setup window: look at drives and packages, install a signed package, and open it. The file dialog is opened by Setup itself.",
   "windows": ["main"],
   "permissions": [
     "allow-list-drives",
-    "allow-inspect-drive",
-    "allow-inspect-normal-target",
-    "allow-init-normal-target",
-    "allow-init-drive",
+    "allow-inspect-target",
+    "allow-find-package",
+    "allow-choose-package",
+    "allow-check-install",
+    "allow-start-install",
+    "allow-install-status",
+    "allow-current-install",
+    "allow-cancel-install",
+    "allow-launch-installed",
     "allow-host-profile"
   ]
 }

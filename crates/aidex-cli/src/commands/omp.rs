@@ -4,6 +4,8 @@
 //! sandbox or policy boundary.
 
 use crate::exit::{CliError, Exit};
+use aidex_drive::{DrivePaths, resolve_root};
+use aidexd::bundled_omp::{ExecutableSource, RuntimeError, omp_for_command};
 use clap::Args;
 use std::{
     env, fs,
@@ -32,14 +34,29 @@ pub struct SessionOptions {
     pub model: Option<String>,
 }
 
+/// How to get an Oh My Pi when AiDEX came without one.
 pub fn install_hint() -> String {
     [
-        "Oh My Pi is not available on PATH.",
-        "From the repository root, run `bun install`, then use `bun run dev:cli`.",
-        "For a global installation, run `bun install -g @oh-my-pi/pi-coding-agent@18.8.7`.",
-        "Set AIDEX_OMP to the executable path to use a non-default installation.",
+        "Install it with `bun install -g @oh-my-pi/pi-coding-agent@18.8.7`, or set AIDEX_OMP to where it is.",
+        "In the AiDEX source tree, run `bun install` and then `bun run dev:cli`.",
     ]
     .join("\n")
+}
+
+/// The Oh My Pi AiDEX uses for the active drive, if there is one: a command
+/// works without a drive too.
+pub fn find_omp() -> Result<(PathBuf, ExecutableSource), RuntimeError> {
+    let drive = resolve_root(None).and_then(DrivePaths::open).ok();
+    omp_for_command(drive.as_ref())
+}
+
+/// Why Oh My Pi did not start.
+pub fn omp_error(e: RuntimeError) -> CliError {
+    match e.code.as_str() {
+        "integrity_failed" => CliError::new(Exit::Integrity, e.message),
+        "runtime_missing" => CliError::new(Exit::Failure, e.message).with_hint(install_hint()),
+        _ => CliError::new(Exit::Failure, e.message),
+    }
 }
 
 /// Map a delegated runtime's status onto the stable exit table.
@@ -156,7 +173,8 @@ pub fn chat(options: &SessionOptions, prompt: &[String]) -> Result<Exit, CliErro
             format!("cannot write the settings for Oh My Pi: {error}"),
         )
     })?;
-    let mut command = omp_command();
+    let (omp, _) = find_omp().map_err(omp_error)?;
+    let mut command = Command::new(&omp);
     command.arg("--config").arg(&settings.path);
     command.args([
         "--no-session",
@@ -180,9 +198,14 @@ pub fn chat(options: &SessionOptions, prompt: &[String]) -> Result<Exit, CliErro
     }
     match command.status() {
         Ok(status) => Ok(delegated(status)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err(CliError::new(Exit::Failure, "could not start Oh My Pi").with_hint(install_hint()))
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(CliError::new(
+            Exit::Failure,
+            format!(
+                "could not start Oh My Pi: there is no program at `{}`",
+                omp.display()
+            ),
+        )
+        .with_hint(install_hint())),
         Err(error) => Err(CliError::new(
             Exit::Failure,
             format!("could not start Oh My Pi: {error}"),
@@ -246,34 +269,6 @@ pub fn run(options: &SessionOptions, prompt: &[String]) -> Result<Exit, CliError
             Exit::Failure,
             format!("could not start Oh My Pi SDK runner: {error}"),
         )),
-    }
-}
-
-pub fn omp_version() -> Result<String, String> {
-    let output = omp_command()
-        .arg("--version")
-        .output()
-        .map_err(|error| error.to_string())?;
-    if output.status.success() {
-        let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        return Ok(if version.is_empty() {
-            "version unavailable".to_owned()
-        } else {
-            version
-        });
-    }
-    let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    Err(if error.is_empty() {
-        format!("exited with status {:?}", output.status)
-    } else {
-        error
-    })
-}
-
-fn omp_command() -> Command {
-    match env::var_os("AIDEX_OMP") {
-        Some(path) => Command::new(path),
-        None => Command::new("omp"),
     }
 }
 

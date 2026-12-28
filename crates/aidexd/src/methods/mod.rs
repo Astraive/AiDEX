@@ -51,7 +51,7 @@ use crate::{
     router::{Router, RouterError},
     services::Services,
 };
-use aidex_core::ServiceErrorCode;
+use aidex_core::{EntityId, ServiceErrorCode};
 use aidex_events::{EventKind, EventScope};
 use serde_json::json;
 use std::sync::Arc;
@@ -80,6 +80,23 @@ pub(crate) fn record_event(
             )
             .with_data(json!({"reason": "event_not_recorded", "committed": true}))
         })
+}
+
+/// Tell every window that lists show `conversation` differently now, or not at
+/// all once it is deleted. A window that is not told reads it with the next
+/// change, so an event that could not be stored does not fail the method.
+pub(crate) fn conversation_changed(
+    services: &Services,
+    conversation: &str,
+    workspace: Option<&str>,
+) {
+    let workspace = EntityId::new(workspace.unwrap_or("workspace_chat"));
+    if let (Ok(workspace), Ok(conversation)) = (workspace, EntityId::new(conversation)) {
+        let _ = services.events().append(
+            EventScope::session(workspace, conversation),
+            EventKind::ConversationChanged {},
+        );
+    }
 }
 
 /// Register every built-in and domain method.

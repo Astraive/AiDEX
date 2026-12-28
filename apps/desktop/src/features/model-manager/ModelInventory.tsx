@@ -10,6 +10,7 @@ import { useProviderCatalog } from "./catalog/ProviderCatalog";
 import { capabilityBadges, contextLabel, SOURCE_LABELS } from "./catalog/modelFacts";
 import { nativeModelKey } from "./catalog/modelKeys";
 import { LOCAL_PROVIDER_ID } from "./catalog/providerAccounts";
+import { modelRoute } from "./modelRoute";
 
 /** Listed models (optionally only local ones) with "Use model" to make one the default for new chats. */
 export function ModelInventory({ localOnly = false }: { localOnly?: boolean }) {
@@ -75,7 +76,7 @@ export function ModelInventory({ localOnly = false }: { localOnly?: boolean }) {
                   model.source
                 ),
               ]}
-              onSelect={() => navigate({ page: "model", id: key })}
+              onSelect={() => navigate(modelRoute(key, "local"))}
               trailing={
                 key === catalog.defaultKey ? (
                   <Badge tone="accent" size="sm">

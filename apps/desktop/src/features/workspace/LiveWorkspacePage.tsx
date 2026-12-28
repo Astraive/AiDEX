@@ -151,7 +151,7 @@ export function LiveWorkspacePage() {
     <PageFrame width="default">
       <Stack gap={5}>
         <PageHeader
-          title={workspace.data?.name ?? "Workspace"}
+          title={workspace.data?.name ?? "Project"}
           description={workspace.data?.path ?? "Choose a registered project."}
           actions={
             <Button
@@ -177,7 +177,7 @@ export function LiveWorkspacePage() {
           </Button>
         )}
         <Tabs
-          label="Workspace sections"
+          label="Project sections"
           id="live-workspace-tabs"
           variant="underline"
           value={tab}

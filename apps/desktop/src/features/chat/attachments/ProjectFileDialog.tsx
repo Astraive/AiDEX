@@ -52,7 +52,7 @@ export function ProjectFileDialog({
         {workspacesError ? (
           <Notice tone="danger">Projects could not be read: {workspacesError}</Notice>
         ) : available.length === 0 ? (
-          <Text tone="muted">Add a workspace to attach files from a project.</Text>
+          <Text tone="muted">Add a project to attach files from it.</Text>
         ) : (
           <>
             <Select

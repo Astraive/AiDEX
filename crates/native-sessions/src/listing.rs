@@ -279,15 +279,16 @@ impl SessionStore {
     }
 
     /// Keep the metadata that follows from the runs of `s`, which is about to
-    /// be saved. A new message wakes the conversation and reopens a settled one;
-    /// a run that now waits for an approval or failed wakes it and marks it
-    /// unread, as does a run that completed.
+    /// be saved. A new message wakes the conversation and reopens a settled one.
+    /// A run that now waits for an approval puts it back in sight
+    /// ([`wait_for_user`]). One that failed wakes it and marks it unread, and one
+    /// that completed marks it unread.
     pub(crate) fn note_run_changes(
         &self,
         db: &Connection,
         s: &SessionDetail,
     ) -> Result<(), StoreError> {
-        let (mut sent, mut needs_user, mut finished) = (false, false, false);
+        let (mut sent, mut waits, mut failed, mut finished) = (false, false, false, false);
         for run in &s.runs {
             let before: Option<String> = db
                 .query_row("SELECT status FROM runs WHERE id=?", [&run.id], |r| {
@@ -301,11 +302,11 @@ impl SessionStore {
             }
             let root = run.parent_run_id.is_none();
             sent |= root && before.is_none();
-            needs_user |= run.status == RunStatus::WaitingApproval
-                || (root && run.status == RunStatus::Failed);
+            waits |= run.status == RunStatus::WaitingApproval;
+            failed |= root && run.status == RunStatus::Failed;
             finished |= root && run.status == RunStatus::Completed;
         }
-        if !(sent || needs_user || finished) {
+        if !(sent || waits || failed || finished) {
             return Ok(());
         }
         // Damaged metadata must not stop the conversation from being saved.
@@ -317,10 +318,13 @@ impl SessionStore {
             meta.snoozed_until = None;
             meta.settled_at = None;
         }
-        if needs_user {
+        if waits {
+            wait_for_user(&mut meta);
+        }
+        if failed {
             meta.snoozed_until = None;
         }
-        if needs_user || finished {
+        if failed || finished {
             meta.unread = Some(true);
         }
         if meta != before {
@@ -329,15 +333,23 @@ impl SessionStore {
         Ok(())
     }
 
-    /// End the snooze of a conversation that now needs the user for something
-    /// its record does not show (a question of a running turn).
+    /// Put a conversation back in sight that now needs the user for something its
+    /// record does not show (a question of a running turn).
     pub fn wake(&self, session_id: &str) -> Result<(), StoreError> {
         self.update_session_meta(session_id, |meta| {
-            meta.snoozed_until = None;
-            meta.unread = Some(true);
+            wait_for_user(meta);
             Ok(())
         })
     }
+}
+
+/// A run goes on only once the user has answered, so the conversation is no
+/// longer put aside in any way, whoever put it there.
+fn wait_for_user(meta: &mut SessionMeta) {
+    meta.snoozed_until = None;
+    meta.settled_at = None;
+    meta.archived_at = None;
+    meta.unread = Some(true);
 }
 
 #[cfg(test)]

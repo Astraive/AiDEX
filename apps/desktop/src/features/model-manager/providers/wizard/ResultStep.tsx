@@ -67,7 +67,7 @@ export function ResultStep({
       const health = await call("runtime.health", { id: runtime.id });
       const summary = runtimeSummary(runtime, { state: "ready", health }, target.title);
       const kind = runtimeHealthKind(health.status);
-      if (kind === "binary_missing")
+      if (kind === "binary_missing" || kind === "damaged")
         return { state: "failed", message: summary.detail ?? summary.headline };
       const note =
         kind === "ready"

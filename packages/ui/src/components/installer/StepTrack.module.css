@@ -1,6 +1,6 @@
 .track {
-  display: grid;
-  gap: var(--aidex-space-1);
+  display: flex;
+  gap: var(--aidex-space-3);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -8,17 +8,22 @@
 }
 
 .step {
-  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--aidex-space-3);
   min-width: 0;
 }
 
-/* Connector to the next step, drawn behind the count circles. */
+.step:last-child {
+  flex: none;
+}
+
+/* The line to the next step. */
 .step:not(:last-child)::after {
   content: "";
-  position: absolute;
-  top: 14px;
-  right: var(--aidex-space-2);
-  left: 36px;
+  flex: 1;
+  min-width: var(--aidex-space-2);
   height: 1px;
   background: var(--aidex-color-border);
 }
@@ -28,15 +33,13 @@
 }
 
 .target {
-  position: relative;
-  z-index: 1;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--aidex-space-2);
-  width: 100%;
+  min-width: 0;
   padding: 0;
   border: 0;
+  border-radius: var(--aidex-radius-md);
   background: transparent;
   color: var(--aidex-color-text-muted);
   font: inherit;
@@ -54,6 +57,7 @@ button.target:hover {
 
 .count {
   display: grid;
+  flex: none;
   place-items: center;
   width: 28px;
   height: 28px;
@@ -89,7 +93,6 @@ button.target:hover {
 }
 
 .label {
-  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -103,16 +106,4 @@ button.target:hover {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
-}
-
-@media (max-width: 520px) {
-  .target {
-    align-items: center;
-    font-size: var(--aidex-text-2xs);
-  }
-
-  .step:not(:last-child)::after {
-    left: calc(50% + 18px);
-    right: calc(-50% + 18px);
-  }
 }

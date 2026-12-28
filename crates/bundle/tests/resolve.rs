@@ -101,6 +101,28 @@ fn doc_files_are_checked_only_by_the_full_scope() {
     assert!(problem(&error).is_some(), "{error}");
 }
 
+/// Enough to know what a bundle has, and not that it still has it.
+#[test]
+fn the_list_alone_can_be_checked_without_the_files() {
+    let installed = Installed::new(common::host());
+    let daemon = layout::bin_path(layout::DAEMON_BINARY, installed.target);
+    fs::remove_file(installed.dir.join(&daemon)).unwrap();
+    let active = installed.resolve(VerifyScope::Manifest).unwrap();
+    assert!(active.bundle.manifest.find(&daemon).is_some());
+    assert_eq!(active.bundle.verified_files, 0);
+
+    let mut manifest = active.bundle.manifest;
+    manifest.files.retain(|file| file.path != daemon);
+    manifest.version.push_str("-changed");
+    let list = serde_json::to_vec(&manifest).unwrap();
+    fs::write(installed.dir.join(aidex_bundle::MANIFEST_FILE_NAME), list).unwrap();
+    let error = installed.resolve(VerifyScope::Manifest).unwrap_err();
+    assert!(
+        matches!(problem(&error), Some(IntegrityProblem::ManifestPin { .. })),
+        "{error}"
+    );
+}
+
 #[test]
 fn an_unlisted_file_beside_the_binaries_is_refused() {
     let installed = Installed::new(common::host());

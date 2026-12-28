@@ -1,12 +1,11 @@
 # Extensions feature
 
-The Plugins screen (route `extensions`, tabs `skills`, `mcp`, `plugins`, `web`) and its sidebar. Everything is composed from `@aidex/ui` and reads live AiDEX Core data through the `skill.*`, `mcp.*`, `plugin.*`, `web.*`, and `vault.secret.*` methods (`packages/client` DTOs). The route `id` selects the item a tab shows (a skill id, an MCP server id, or a plugin name), so sidebar shortcuts open a tab with that item selected.
+The Plugins screen (route `extensions`, tabs `skills`, `mcp`, `plugins`, `web`). Everything is composed from `@aidex/ui` and reads live AiDEX Core data through the `skill.*`, `mcp.*`, `plugin.*`, `web.*`, and `vault.secret.*` methods (`packages/client` DTOs). The route `id` selects the item a tab shows (a skill id, an MCP server id, or a plugin name), so a link can open a tab with that item selected.
 
 | File | Shows |
 | --- | --- |
 | `ExtensionsPage.tsx` | Header, the AiDEX Core status notice, and underline tabs with live counts. Panels render only while AiDEX Core runs. |
-| `ExtensionsSidebar.tsx` | Browse (the four tabs with counts), plus shortcuts to running MCP servers and enabled plugins. |
-| `data.ts` | `useExtensionsQuery` (one shared answer per request for the page, panels, and sidebar; kept while reloading; optional polling), `invalidateExtensions` after every change, `useAction` (busy and error state per control group), `useOpenLink` (`web.open`), `useVaultSecrets`, and the shared workspace choice for project and repo skills. |
+| `data.ts` | `useExtensionsQuery` (one shared answer per request for the page and its panels; kept while reloading; optional polling), `invalidateExtensions` after every change, `useAction` (busy and error state per control group), `useOpenLink` (`web.open`), `useVaultSecrets`, and the shared workspace choice for project and repo skills. |
 | `vaultSecrets.ts` | Lists vault secret names and consumers, and stores a value for one consumer while keeping the consumers and kind the secret already has. |
 | `WorkspaceSelect.tsx` | Workspace picker used by the Skills tab and the `.mcp.json` import. |
 | `skills/SkillsPanel.tsx` | Search (ranked like t3code: name prefix, name, then description), scope chips (All, Drive, Project, Repo, Plugin), workspace choice, skill rows with scope badge, `$name`, error state and enable switch, and the detail pane. |

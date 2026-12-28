@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { PageHeader } from "@aidex/ui/components";
 import { PageFrame } from "@aidex/ui/desktop";
-import { TabPanel, Tabs } from "@aidex/ui/primitives";
 import { useNavigation } from "../../app/providers/navigation";
 import { tabOf } from "../../lib/routes";
 import { AppearancePanel } from "./AppearancePanel";
@@ -11,10 +10,6 @@ import { ShortcutsPanel } from "./ShortcutsPanel";
 import { settingsTabs, type SettingsTab } from "./tabs";
 import { UpdatesPanel } from "./UpdatesPanel";
 
-const TABS_ID = "settings-tabs";
-
-const tabItems = settingsTabs.map(({ value, label }) => ({ value, label }));
-
 const panels: Record<SettingsTab, () => ReactNode> = {
   appearance: () => <AppearancePanel />,
   shortcuts: () => <ShortcutsPanel />,
@@ -23,27 +18,14 @@ const panels: Record<SettingsTab, () => ReactNode> = {
   drive: () => <DrivePanel />,
 };
 
+/** One section of the settings that belong to the app and the drive; the settings navigation picks it. */
 export function SettingsPage() {
-  const { route, replace } = useNavigation();
+  const { route } = useNavigation();
   const tab = tabOf(route, "settings");
-
   return (
     <PageFrame width="default">
-      <PageHeader
-        title="Settings"
-        description="Appearance and preferences for this drive."
-      />
-      <Tabs
-        id={TABS_ID}
-        label="Settings sections"
-        variant="underline"
-        items={tabItems}
-        value={tab}
-        onValueChange={(next) => replace({ page: "settings", tab: next })}
-      />
-      <TabPanel tabsId={TABS_ID} value={tab}>
-        {panels[tab]()}
-      </TabPanel>
+      <PageHeader title={settingsTabs.find(({ value }) => value === tab)?.label} />
+      {panels[tab]()}
     </PageFrame>
   );
 }

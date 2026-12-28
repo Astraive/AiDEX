@@ -53,6 +53,8 @@ export type RuntimeDriverInfo = {
 export type RuntimeHealthStatus =
   | "ready"
   | "binary_missing"
+  /** The OMP that came with AiDEX was changed, and is not started. */
+  | "integrity_failed"
   | "auth_required"
   | "installed_auth_unverified"
   | "protocol_ready_auth_unverified";
@@ -63,6 +65,9 @@ export type RuntimeHealthStatus =
  */
 export type RuntimeExecutableSource = "configured" | "override" | "bundle" | "path";
 
+/** Whether AiDEX is tested with a version of OMP. An untested one runs too. */
+export type OmpCompatibility = "tested" | "untested";
+
 export type RuntimeHealth = {
   id: string;
   installed: boolean;
@@ -71,6 +76,13 @@ export type RuntimeHealth = {
   status: RuntimeHealthStatus | string;
   /** Missing in the answer of an older daemon; `null` when no program was found. */
   executable_source?: RuntimeExecutableSource | null;
+  /** The version OMP says it is; `null` for other drivers, and while it was never asked. */
+  version?: string | null;
+  compatibility?: OmpCompatibility | null;
+  /** The version of OMP this AiDEX is tested with; `null` for other drivers. */
+  tested_version?: string | null;
+  /** Why the program is not started, in words for a person. */
+  problem?: string | null;
   limitations: string[];
 };
 

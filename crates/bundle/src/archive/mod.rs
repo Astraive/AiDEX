@@ -14,15 +14,20 @@ mod zip_format;
 use std::{
     collections::HashSet,
     fs::{self, OpenOptions},
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
+use aidex_drive::DriveError;
+
 use crate::{
-    BundleError, MANIFEST_FILE_NAME, Meter, Target, VerifiedBundle, VerifyScope,
+    BundleError, MANIFEST_FILE_NAME, MAX_MANIFEST_BYTES, Meter, SIGNATURE_FILE_NAME, Target,
+    VerifiedBundle, VerifyScope,
     digest::sha256_file,
+    folder::create_dirs_below,
     fsutil::{copy_metered, temp_sibling},
     path::{fold, join_relative, validate_bundle_path},
+    signature::MAX_SIGNATURE_BYTES,
 };
 
 /// Archive container format.
@@ -175,6 +180,7 @@ impl Default for ExtractLimits {
 /// Extract `archive` into the empty directory `destination` and return the bundle
 /// directory (the archive's single top-level directory, which must hold `bundle.json`).
 /// The extracted files are not verified here; install verifies them against the manifest.
+/// `destination` is not created, so nothing is written in its place if its drive is removed.
 pub fn extract_archive(
     archive: &Path,
     destination: &Path,
@@ -190,12 +196,7 @@ pub fn extract_archive_metered(
     limits: &ExtractLimits,
     meter: Meter<'_>,
 ) -> Result<PathBuf, BundleError> {
-    let format = ArchiveFormat::detect(archive).ok_or_else(|| {
-        BundleError::Archive(format!(
-            "`{}` is not a .zip or .tar.gz file",
-            archive.display()
-        ))
-    })?;
+    let format = ArchiveFormat::detect(archive).ok_or_else(|| unknown_format(archive))?;
     let mut sink = Extractor {
         destination: destination.to_path_buf(),
         limits: *limits,
@@ -219,6 +220,64 @@ pub fn extract_archive_metered(
         )));
     }
     Ok(bundle_dir)
+}
+
+/// `bundle.json` and `bundle.sig` as an archive holds them. Nothing about them was checked.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchiveHead {
+    pub manifest: Vec<u8>,
+    pub signature: Option<Vec<u8>>,
+}
+
+/// Read what `archive` says about itself without writing anything. It is for showing a
+/// package before it is installed; extraction and verification look at everything again.
+pub fn read_head(archive: &Path, limits: &ExtractLimits) -> Result<ArchiveHead, BundleError> {
+    let mut manifest = None;
+    let mut signature = None;
+    let mut visit = |name: &str, size: u64, reader: &mut dyn Read| {
+        let (slot, limit) = match name.split_once('/') {
+            Some((_, MANIFEST_FILE_NAME)) => (&mut manifest, MAX_MANIFEST_BYTES),
+            Some((_, SIGNATURE_FILE_NAME)) => (&mut signature, MAX_SIGNATURE_BYTES),
+            _ => return Ok(true),
+        };
+        if size > limit {
+            return Err(BundleError::ArchiveLimit(format!(
+                "`{name}` is larger than {limit} bytes"
+            )));
+        }
+        let mut bytes = Vec::new();
+        reader
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(|error| BundleError::Archive(format!("cannot read `{name}`: {error}")))?;
+        *slot = Some(bytes);
+        Ok(manifest.is_none() || signature.is_none())
+    };
+    match ArchiveFormat::detect(archive) {
+        Some(ArchiveFormat::Zip) => zip_format::visit_files(archive, limits, &mut visit)?,
+        Some(ArchiveFormat::TarGz) => tar_format::visit_files(archive, limits, &mut visit)?,
+        None => return Err(unknown_format(archive)),
+    }
+    Ok(ArchiveHead {
+        manifest: manifest.ok_or_else(|| {
+            BundleError::Archive(format!("there is no `{MANIFEST_FILE_NAME}` in the archive"))
+        })?,
+        signature,
+    })
+}
+
+/// Called with the name, size, and content of every regular file until it says `false`.
+type Visitor<'a> = &'a mut dyn FnMut(&str, u64, &mut dyn Read) -> Result<bool, BundleError>;
+
+fn unknown_format(archive: &Path) -> BundleError {
+    BundleError::Archive(format!(
+        "`{}` is not a .zip or .tar.gz file",
+        archive.display()
+    ))
+}
+
+fn too_many_entries(limits: &ExtractLimits) -> BundleError {
+    BundleError::ArchiveLimit(format!("more than {} entries", limits.max_entries))
 }
 
 /// How many bytes `archive` holds when it is unpacked, for progress and a check of the
@@ -254,10 +313,7 @@ impl Extractor<'_> {
     fn admit(&mut self, raw: &str) -> Result<PathBuf, BundleError> {
         self.entries += 1;
         if self.entries > self.limits.max_entries {
-            return Err(BundleError::ArchiveLimit(format!(
-                "more than {} entries",
-                self.limits.max_entries
-            )));
+            return Err(too_many_entries(&self.limits));
         }
         validate_bundle_path(raw).map_err(|reason| unsafe_entry(raw, reason))?;
         let (root, _) = raw.split_once('/').unwrap_or((raw, ""));
@@ -284,9 +340,21 @@ impl Extractor<'_> {
 
     pub(crate) fn directory(&mut self, raw: &str) -> Result<(), BundleError> {
         let raw = raw.strip_suffix('/').unwrap_or(raw);
-        let path = self.admit(raw)?;
-        fs::create_dir_all(&path)
-            .map_err(|error| BundleError::io(format!("cannot create `{}`", path.display()), error))
+        self.admit(raw)?;
+        self.create_folder(raw, raw)
+    }
+
+    /// Create `folder`, which the entry `raw` is or is in.
+    fn create_folder(&self, folder: &str, raw: &str) -> Result<(), BundleError> {
+        match create_dirs_below(&self.destination, Path::new(folder)) {
+            Ok(_) => Ok(()),
+            // Only this archive writes here.
+            Err(BundleError::Drive(DriveError::UnsafeComponent(_))) => Err(unsafe_entry(
+                raw,
+                "is in a folder where the archive has a file",
+            )),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn file(
@@ -296,12 +364,12 @@ impl Extractor<'_> {
         reader: &mut dyn Read,
     ) -> Result<(), BundleError> {
         let path = self.admit(raw)?;
-        if !raw.contains('/') {
+        let Some((folder, _)) = raw.rsplit_once('/') else {
             return Err(unsafe_entry(
                 raw,
                 "is not inside the bundle's top-level directory",
             ));
-        }
+        };
         if declared_size > self.limits.max_file_bytes
             || self.total_bytes + declared_size > self.limits.max_total_bytes
         {
@@ -310,17 +378,16 @@ impl Extractor<'_> {
                 self.limits.max_file_bytes, self.limits.max_total_bytes
             )));
         }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| {
-                BundleError::io(format!("cannot create `{}`", parent.display()), error)
-            })?;
-        }
+        self.create_folder(folder, raw)?;
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
-            .map_err(|error| {
-                BundleError::io(format!("cannot create `{}`", path.display()), error)
+            .map_err(|error| match error.kind() {
+                ErrorKind::AlreadyExists => {
+                    unsafe_entry(raw, "is a file where the archive has a folder")
+                }
+                _ => BundleError::io(format!("cannot create `{}`", path.display()), error),
             })?;
         let written = copy_metered(
             &mut reader.take(declared_size + 1),

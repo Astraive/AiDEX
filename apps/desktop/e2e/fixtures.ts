@@ -6,6 +6,7 @@ import {
   type MockWindow,
 } from "@aidex/client/testing";
 import { expect, test as base, type Page, type Request } from "@playwright/test";
+import { resolveRoute } from "../src/lib/places";
 import type { Route } from "../src/lib/routes";
 
 /** The page's window, for scripting the host with `page.evaluate`. */
@@ -81,8 +82,12 @@ export const sizes = [
 export const shotsDir = (width: number, height: number, theme: string): string =>
   path.resolve(__dirname, "../../../dist/e2e/desktop", `${width}x${height}-${theme}`);
 
+/** The one sidebar: the main navigation, or that of the settings in its place. */
 export const mainNavigation = (page: Page) =>
-  page.getByRole("navigation", { name: "Main navigation" });
+  page.getByRole("navigation", { name: /^(Main navigation|Settings)$/ });
+
+/** The panel beside the thread. */
+export const sidePanel = (page: Page) => page.getByRole("complementary", { name: "Panel" });
 
 /**
  * Waits until the page has everything it asked for, shows it, and asks for nothing more: the host's
@@ -109,8 +114,12 @@ const staysTheSame = (page: Page): Promise<boolean> =>
     await new Promise((resolve) => setTimeout(resolve, 150));
     // Not longer than this: a page that shows a run reads it again every 250 ms.
     const isQuiet = host?.calls.length === calls;
-    // Its turn comes after the work that waits, which a slow machine has not done by now.
-    await new Promise((resolve) => requestIdleCallback(resolve, { timeout: 2000 }));
+    // Its turn comes after the work that waits, which a slow machine has not done by now. The frame is
+    // for a page that stands still: the browser finds no idle time while it draws nothing.
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => {});
+      requestIdleCallback(resolve, { timeout: 2000 });
+    });
     observer.disconnect();
 
     const isLoading =
@@ -137,10 +146,11 @@ type Navigation = { route: Route; navigate: (route: Route) => void };
 /**
  * Opens `route` the way a link inside the app does. Routes have no URL, and what leads to one
  * changes with the design, so this calls the `navigate` of `NavigationProvider` itself
- * (src/app/providers/navigation.tsx), found through React's own tree.
+ * (src/app/providers/navigation.tsx), found through React's own tree. An old name opens what took
+ * its place (src/lib/places.ts).
  */
 export async function openRoute(page: Page, route: Route): Promise<void> {
-  const opened = await page.evaluate(async (target) => {
+  const shown = (target?: Route) => page.evaluate(async (target) => {
     type Fiber = { memoizedProps?: { value?: unknown }; return: Fiber | null };
     const find = (): Navigation | null => {
       const main = document.querySelector("main");
@@ -154,9 +164,10 @@ export async function openRoute(page: Page, route: Route): Promise<void> {
       }
       return null;
     };
-    find()?.navigate(target);
+    if (target) find()?.navigate(target);
     await new Promise((resolve) => setTimeout(resolve, 50));
     return find()?.route ?? null;
-  }, route);
-  expect(opened, "the route the app shows").toEqual(route);
+  }, target);
+  await shown(route);
+  await expect.poll(() => shown(), { message: "the route the app shows" }).toEqual(resolveRoute(route).route);
 }

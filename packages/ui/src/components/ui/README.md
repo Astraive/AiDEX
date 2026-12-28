@@ -25,8 +25,9 @@ CLI 4.24.1). They are source code to build on, not a dependency.
   names up with `Object.hasOwn`. It stays on the JavaScript regular expression engine: the Oniguruma engine needs
   WebAssembly, which the app's content security policy blocks.
 
-`sidebar.tsx` is unchanged in behavior: it writes a cookie and binds Ctrl/Cmd+B. A wrapper has to replace
-both, since the app shell already stores its layout and owns that shortcut.
+`sidebar.tsx` is unchanged in behavior: its `SidebarProvider` writes a cookie and binds Ctrl/Cmd+B. The app
+shell stores its layout and owns that shortcut itself, so `src/shell/ShellSidebar.tsx` gives the parts their
+context without the provider; `SidebarContext` is exported for that.
 
 ## Adding or updating a component
 

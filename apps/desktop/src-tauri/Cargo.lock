@@ -457,6 +457,7 @@ dependencies = [
  "aidex-adapters",
  "aidex-auth",
  "aidex-broker",
+ "aidex-bundle",
  "aidex-context",
  "aidex-core",
  "aidex-drive",

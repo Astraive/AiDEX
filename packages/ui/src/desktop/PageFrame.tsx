@@ -10,7 +10,7 @@ export type PageFrameProps = {
 };
 
 /**
- * Scrollable page body inside `AppShell`: centered, width-capped (896 / 1024 / 1152px), with the page
+ * Scrollable page body inside `ShellFrame`: centered, width-capped (896 / 1024 / 1152px), with the page
  * padding and section rhythm tokens. The side padding narrows when the main region is 640px or less.
  */
 export function PageFrame({ width = "default", children, className }: PageFrameProps) {

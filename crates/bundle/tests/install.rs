@@ -2,11 +2,12 @@
 
 mod common;
 
-use std::fs;
+use std::{fs, path::Path};
 
 use aidex_bundle::{
-    BundleError, BundleErrorKind, CurrentPointer, InstallSource, InstallStep, LAUNCHER_MARKER,
-    PlacementAction, Target, VerifyScope, install_signed, layout, resolve_active,
+    BundleError, BundleErrorKind, CurrentPointer, FileRole, InstallSource, InstallStep,
+    IntegrityProblem, LAUNCHER_MARKER, PlacementAction, Target, VerifyScope, install_signed,
+    layout, resolve_active, steps,
 };
 use aidex_drive::DrivePaths;
 
@@ -190,6 +191,146 @@ fn a_tampered_source_is_rejected_before_anything_is_committed() {
     assert!(common::pointer_bytes(drive.path()).is_none());
     assert!(common::version_dirs(drive.path()).is_empty());
     assert_eq!(common::staging_leftovers(drive.path()), 0);
+}
+
+/// What a listed file can become (given its place and its content), and why it is refused.
+type Odd = (
+    &'static str,
+    fn(&Path, &[u8]),
+    fn(&IntegrityProblem) -> bool,
+);
+
+const ODD: &[Odd] = &[
+    (
+        "larger",
+        |at, content| fs::write(at, [content, b"x"].concat()).unwrap(),
+        |problem| matches!(problem, IntegrityProblem::SizeMismatch { .. }),
+    ),
+    (
+        "empty",
+        |at, _| fs::write(at, "").unwrap(),
+        |problem| matches!(problem, IntegrityProblem::SizeMismatch { actual: 0, .. }),
+    ),
+    (
+        "a folder",
+        |at, _| fs::create_dir(at).unwrap(),
+        |problem| *problem == IntegrityProblem::NotRegularFile,
+    ),
+    #[cfg(unix)]
+    (
+        "a pipe",
+        |at, _| {
+            let made = std::process::Command::new("mkfifo").arg(at).status();
+            assert!(made.unwrap().success());
+        },
+        |problem| *problem == IntegrityProblem::NotRegularFile,
+    ),
+    #[cfg(unix)]
+    (
+        "a link to what was listed",
+        |at, content| {
+            let original = at.with_extension("original");
+            fs::write(&original, content).unwrap();
+            std::os::unix::fs::symlink(original, at).unwrap();
+        },
+        |problem| *problem == IntegrityProblem::Link,
+    ),
+];
+
+fn assert_refused(error: &BundleError, file: &str, problem: fn(&IntegrityProblem) -> bool) {
+    assert!(
+        matches!(error, BundleError::Integrity { path, problem: found, .. }
+            if path == file && problem(found)),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_package_folder_with_an_odd_file_is_refused_before_anything_is_copied() {
+    for (name, put, problem) in ODD {
+        let (_source, dir) = common::bundle(common::host(), "0.1.0", "a");
+        // The last file of all, so that everything else would be copied before it.
+        let last = aidex_bundle::read_manifest(&dir).unwrap().0.files.pop();
+        let last = last.unwrap().path;
+        let content = fs::read(dir.join(&last)).unwrap();
+        fs::remove_file(dir.join(&last)).unwrap();
+        put(&dir.join(&last), &content);
+        let staging = tempfile::tempdir().unwrap();
+        let mut copied = 0;
+        let error = steps::stage(
+            &InstallSource::Directory(dir.clone()),
+            staging.path(),
+            &mut |bytes| {
+                copied += bytes;
+                true
+            },
+        )
+        .unwrap_err();
+        assert_refused(&error, &last, *problem);
+        assert_eq!(copied, 0, "{name}");
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0, "{name}");
+
+        let drive = common::temp_drive();
+        let error = install_dir(&dir, drive.path()).unwrap_err();
+        assert_refused(&error, &last, *problem);
+        assert_eq!(common::staging_leftovers(drive.path()), 0, "{name}");
+        assert!(common::version_dirs(drive.path()).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_file_that_changes_while_others_are_copied_is_refused_as_well() {
+    for (name, put, problem) in ODD {
+        let (_source, dir) = common::bundle(common::host(), "0.1.0", "a");
+        let last = aidex_bundle::read_manifest(&dir).unwrap().0.files.pop();
+        let last = last.unwrap().path;
+        let content = fs::read(dir.join(&last)).unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let mut changed = false;
+        let error = steps::stage(
+            &InstallSource::Directory(dir.clone()),
+            staging.path(),
+            &mut |bytes| {
+                if bytes > 0 && !changed {
+                    changed = true;
+                    fs::remove_file(dir.join(&last)).unwrap();
+                    put(&dir.join(&last), &content);
+                }
+                true
+            },
+        )
+        .unwrap_err();
+        assert_refused(&error, &last, *problem);
+        assert!(changed, "{name}");
+        assert!(!staging.path().join("bundle").join(&last).exists());
+    }
+}
+
+#[test]
+fn a_file_that_grows_while_it_is_copied_does_not_fill_the_drive() {
+    let (_source, dir) = common::bundle(common::host(), "0.1.0", "a");
+    // More than one block, so that it can grow in between.
+    let size = 700 * 1024;
+    common::add_file(&dir, "runtime/large", FileRole::Agent, &vec![1; size]);
+    let large = dir.join("runtime/large");
+    let staging = tempfile::tempdir().unwrap();
+    let copy = staging.path().join("bundle/runtime/large");
+    let mut grown = false;
+    let from = InstallSource::Directory(dir);
+    let error = steps::stage(&from, staging.path(), &mut |_| {
+        if !grown && copy.exists() {
+            grown = true;
+            fs::write(&large, vec![1; size * 4]).unwrap();
+        }
+        true
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&error, BundleError::Integrity { problem: IntegrityProblem::SizeMismatch { expected, .. }, .. }
+            if *expected == size as u64),
+        "{error}"
+    );
+    assert_eq!(fs::metadata(&copy).unwrap().len(), size as u64 + 1);
 }
 
 #[test]

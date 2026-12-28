@@ -2,15 +2,20 @@
 //!
 //! A job is [`Updater::apply_monitored`] with the strictest options: the package must be
 //! signed by a key this build trusts, and neither an unsigned nor an older one is ever
-//! accepted. A build that trusts no key does not touch the drive. Before the install, the
-//! job finishes or undoes what an interrupted one left, so starting again is the way to
-//! continue; only a program that does not know the signer of the interrupted version leaves
-//! it as it is and says so. Afterwards the job checks that the launcher would start the
-//! version it installed.
+//! accepted. A build that trusts no key installs nothing: its jobs fail, and all that they
+//! change on the drive are the receipts. Before the install, the job finishes or undoes
+//! what an interrupted one left, so starting again is the way to continue; only a program
+//! that does not know the signer of the interrupted version leaves it as it is and says so.
+//! Afterwards the job checks that the launcher would start the version it installed.
+//!
+//! A job that was cancelled in time ends as cancelled, whatever else ended it: also if
+//! another program has the drive, if the drive is gone, or if it was still at what an
+//! interrupted install left. That is then left for the next job.
 //!
 //! Every job leaves a receipt in the drive's `.aidex/runtime/install-jobs/`, without any
-//! path of the computer. Receipts are a history, not a journal: a drive that is full or
-//! gone does not get one, and nothing is ever recovered from them.
+//! path of the computer, also one that fails before it has changed anything else. Receipts
+//! are a history, not a journal: a drive that is full or gone does not get one, nothing is
+//! ever recovered from them, and only the newest [`KEEP_RECEIPTS`] stay.
 
 use std::{
     collections::HashMap,
@@ -23,8 +28,8 @@ use std::{
 };
 
 use aidex_bundle::{
-    BundleError, SignatureError, VerifyScope, required_free_bytes, resolve_active, steps,
-    write_atomic,
+    BundleError, SignatureError, VerifyScope, ensure_drive_dir, required_free_bytes,
+    resolve_active, steps, write_atomic,
 };
 use aidex_core::{EntityId, Timestamp};
 use aidex_drive::{DriveError, DrivePaths};
@@ -36,6 +41,8 @@ use crate::{
 };
 
 const RECEIPTS_DIR: &str = "install-jobs";
+/// Receipts a drive keeps; the end of a job removes the oldest ones beyond that.
+pub const KEEP_RECEIPTS: usize = 20;
 const RECEIPT_SCHEMA_VERSION: u32 = 1;
 /// Largest receipt that is read back.
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
@@ -145,6 +152,9 @@ impl From<&UpdateError> for JobError {
             }
             UpdateError::RecoveryUntrusted { .. } => {
                 "An earlier installation on this drive did not finish, and this version of AiDEX does not know its signer. Run the setup that started it again."
+            }
+            UpdateError::NotNewer { .. } => {
+                "Another build of this version is installed already. It is not damaged, so nothing was replaced."
             }
             UpdateError::LauncherMissing => {
                 "The new version is installed, but its launcher could not be written. Try again."
@@ -266,6 +276,8 @@ pub struct InstallJob {
     pub bytes_done: u64,
     /// All bytes it will read and write; 0 while that is not known.
     pub bytes_total: u64,
+    /// The version that is installed was found damaged, and the job has not replaced it.
+    pub damaged: bool,
     pub report: Option<Installed>,
     pub error: Option<JobError>,
 }
@@ -278,6 +290,8 @@ struct Receipt {
     started_at: Timestamp,
     state: JobState,
     phase: Phase,
+    #[serde(default)]
+    damaged: bool,
     report: Option<Installed>,
     error: Option<JobError>,
 }
@@ -298,6 +312,7 @@ impl Receipt {
             started_at: job.started_at.clone(),
             state: job.state,
             phase: job.phase,
+            damaged: job.damaged,
             report,
             error,
         }
@@ -325,6 +340,7 @@ impl Receipt {
             phase: self.phase,
             bytes_done: 0,
             bytes_total: 0,
+            damaged: self.damaged,
             report: self.report,
             error: self.error,
         }
@@ -351,6 +367,7 @@ impl Job {
         job.phase = progress.phase;
         job.bytes_done = progress.bytes_done;
         job.bytes_total = progress.bytes_total;
+        job.damaged = progress.damaged;
         let snapshot = new_phase.then(|| job.clone());
         drop(job);
         if let Some(job) = snapshot {
@@ -363,6 +380,9 @@ impl Job {
         // A crash writes nothing.
         let silent = matches!(result, Err(UpdateError::Interrupted(_)));
         match result {
+            // Whoever cancelled was told that the new version does not become the active one,
+            // so this is no failure. From here on it is too late to cancel.
+            Err(_) if !silent && self.cancel.close().is_err() => job.state = JobState::Cancelled,
             Ok(report) => {
                 job.state = JobState::Completed;
                 job.phase = Phase::Activate;
@@ -379,6 +399,7 @@ impl Job {
         // First the receipt, so that whoever sees the end also finds it in the history.
         if !silent {
             self.keep_receipt(&job);
+            self.prune_receipts();
         }
         *self.seen() = job;
         self.ended.notify_all();
@@ -394,6 +415,40 @@ impl Job {
             let _ = write_atomic(path, &bytes);
         }
     }
+
+    /// Best effort, and only where the drive still is.
+    fn prune_receipts(&self) {
+        let Some((presence, own)) = &self.receipt else {
+            return;
+        };
+        let Some(dir) = own.parent().filter(|_| presence.require().is_ok()) else {
+            return;
+        };
+        let mut others: Vec<(Option<Timestamp>, PathBuf)> = receipt_files(dir)
+            .filter(|path| path != own)
+            .map(|path| (Receipt::read(&path).map(|receipt| receipt.started_at), path))
+            .collect();
+        // One that cannot be read counts as the oldest.
+        others.sort();
+        let extra = (others.len() + 1).saturating_sub(KEEP_RECEIPTS);
+        for (_, path) in others.drain(..extra) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// The files in `dir` that have the name of a receipt.
+fn receipt_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let id = path.file_name().and_then(|name| name.to_str());
+            id.is_some_and(|name| name.starts_with("install_") && name.ends_with(".json"))
+        })
 }
 
 /// Decides at every checkpoint of a job whether it ends there as if the power had failed.
@@ -452,6 +507,7 @@ impl InstallJobs {
             phase: Phase::default(),
             bytes_done: 0,
             bytes_total: 0,
+            damaged: false,
             report: None,
             error: None,
         };
@@ -470,8 +526,7 @@ impl InstallJobs {
             seen: Mutex::new(seen.clone()),
             ended: Condvar::new(),
             cancel: CancelToken::new(),
-            receipt: paths
-                .ensure_dir(&receipts)
+            receipt: ensure_drive_dir(&paths, &receipts)
                 .ok()
                 .map(|dir| (presence, dir.join(format!("{}.json", seen.id)))),
         });
@@ -506,9 +561,9 @@ impl InstallJobs {
         self.job(id).map(|job| job.seen().clone())
     }
 
-    /// Stop a job. It ends soon as [`JobState::Cancelled`] and leaves the active version
-    /// as it was. `false` if it is too late for that, because the new version is being
-    /// activated or the job is over, or if there is no such job.
+    /// Stop a job. If this returns `true`, it ends soon as [`JobState::Cancelled`] and does
+    /// not activate the new version. `false` if it is too late for that, because the new
+    /// version is being activated or the job is over, or if there is no such job.
     pub fn cancel(&self, id: &str) -> bool {
         self.job(id)
             .is_some_and(|job| job.seen().state == JobState::Running && job.cancel.cancel())
@@ -529,15 +584,7 @@ impl InstallJobs {
     /// interrupted, or that another program is still running.
     pub fn history(&self, root: &Path) -> Result<Vec<InstallJob>, JobError> {
         let paths = open(root).map_err(|error| JobError::from(&error))?;
-        let mut history: Vec<InstallJob> = fs::read_dir(paths.runtime_state().join(RECEIPTS_DIR))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "json")
-            })
+        let mut history: Vec<InstallJob> = receipt_files(&paths.runtime_state().join(RECEIPTS_DIR))
             .filter_map(|path| Receipt::read(&path))
             .map(|receipt| {
                 self.status(&receipt.id)
@@ -573,10 +620,11 @@ fn install(
     fault: Option<&Fault>,
 ) -> Result<Installed, UpdateError> {
     let options = ApplyOptions::default();
-    // First of all: a program that can install nothing has no business on the drive.
+    // First of all: a program that can install nothing leaves the drive as it is, but for
+    // the receipt.
     updater.require_trust(&options)?;
     // Another program may be using the drive, so this must not take over its lock.
-    updater.recover_as(false)?;
+    updater.recover_until(false, &job.cancel)?;
     let report = updater.apply_monitored(
         source,
         &options,
@@ -601,5 +649,91 @@ impl Updater {
             return Err(UpdateError::LauncherMissing);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aidex_bundle::{InstallLock, KeyPair, KeySource, TrustStore};
+    use aidex_drive::{InitOptions, init_with};
+
+    use super::*;
+
+    fn job(root: &Path) -> Job {
+        let seen = InstallJob {
+            id: "install_test".into(),
+            drive_root: root.to_path_buf(),
+            started_at: Timestamp::now(),
+            state: JobState::Running,
+            phase: Phase::default(),
+            bytes_done: 0,
+            bytes_total: 0,
+            damaged: false,
+            report: None,
+            error: None,
+        };
+        Job {
+            seen: Mutex::new(seen),
+            ended: Condvar::new(),
+            cancel: CancelToken::new(),
+            receipt: None,
+        }
+    }
+
+    #[test]
+    fn a_job_that_was_cancelled_in_time_ends_as_cancelled_whatever_else_stopped_it() {
+        let errors: [fn() -> UpdateError; 4] = [
+            || UpdateError::Cancelled,
+            || UpdateError::DriveRemoved,
+            || UpdateError::Busy {
+                holder: "another program".into(),
+            },
+            || UpdateError::NoTrustedKey,
+        ];
+        for error in errors {
+            let cancelled = job(Path::new("drive"));
+            assert!(cancelled.cancel.cancel());
+            cancelled.end(Err(error()));
+            let seen = cancelled.seen().clone();
+            assert_eq!((seen.state, seen.error), (JobState::Cancelled, None));
+        }
+        for error in &errors[1..] {
+            let failed = job(Path::new("drive"));
+            failed.end(Err(error()));
+            let expected = JobError::from(&error());
+            let seen = failed.seen().clone();
+            assert_eq!((seen.state, seen.error), (JobState::Failed, Some(expected)));
+            assert!(!failed.cancel.cancel(), "it is over");
+        }
+    }
+
+    #[test]
+    fn a_job_that_is_cancelled_before_it_finds_the_drive_busy_ends_as_cancelled() {
+        let root = tempfile::tempdir().unwrap();
+        let options = InitOptions {
+            require_removable: false,
+        };
+        init_with(root.path(), options).unwrap();
+        let paths = DrivePaths::open(root.path()).unwrap();
+        let key = KeyPair::generate("test").unwrap();
+        let trust = TrustStore::empty().with_key(key.trusted_key(KeySource::Explicit));
+        let updater = Updater::for_host(paths.clone(), UpdaterConfig::new(trust)).unwrap();
+        let source = UpdateSource::LocalFile(root.path().join("package.zip"));
+        let other = InstallLock::acquire(&paths, "another program").unwrap();
+        for cancel in [true, false] {
+            let job = job(root.path());
+            assert!(!cancel || job.cancel.cancel());
+            let result = install(&updater, &source, &job, None);
+            assert!(matches!(result, Err(UpdateError::Busy { .. })));
+            job.end(result);
+            let state = job.seen().state;
+            let expected = if cancel {
+                JobState::Cancelled
+            } else {
+                JobState::Failed
+            };
+            assert_eq!(state, expected);
+        }
+        drop(other);
     }
 }

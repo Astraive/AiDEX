@@ -1,6 +1,7 @@
 //! Run a launched command with captured output and a deadline.
 
 use std::{
+    ffi::OsString,
     io::Read,
     path::Path,
     process::{Command, Stdio},
@@ -36,6 +37,19 @@ impl Ran {
         })
     }
 
+    /// This command, if it ended with one of `codes`.
+    pub fn expect(&self, codes: &[i32]) -> Result<&Self, PackagerError> {
+        if self.exit_code.is_some_and(|code| codes.contains(&code)) {
+            return Ok(self);
+        }
+        Err(PackagerError::new(format!(
+            "`{}` exited with {:?}{}",
+            self.args.join(" "),
+            self.exit_code,
+            self.stderr_suffix()
+        )))
+    }
+
     pub fn stderr_suffix(&self) -> String {
         if self.stderr.trim().is_empty() {
             String::new()
@@ -45,18 +59,20 @@ impl Ran {
     }
 }
 
-/// Run `program args` in `cwd` with `env` added, killing it after `timeout`.
+/// Run `program args` in `cwd` with `env` added, killing it after `timeout`. An OMP
+/// this host names for AiDEX is not what the bundle is tested with.
 pub fn run(
     program: &Path,
     args: &[&str],
     cwd: &Path,
-    env: &[(&str, &str)],
+    env: &[(&str, OsString)],
     timeout: Duration,
 ) -> Result<Ran, PackagerError> {
     let started = Instant::now();
     let mut child = Command::new(program)
         .args(args)
-        .envs(env.iter().copied())
+        .env_remove("AIDEX_OMP")
+        .envs(env.iter().map(|(name, value)| (name, value)))
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

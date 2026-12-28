@@ -1,57 +1,40 @@
-/** Every screen in the desktop workspace shell. Launch screens (unlock, detection) sit outside it. */
-export type PageId =
-  | "home"
-  | "workspaces"
-  | "workspace-create"
-  | "workspace"
-  | "chat"
-  | "agent"
-  | "execution"
-  | "review"
-  | "history"
-  | "checkpoints"
-  | "agents"
-  | "agent-config"
-  | "models"
-  | "model"
-  | "extensions"
-  | "security"
-  | "remote"
-  | "settings";
+/**
+ * Every name a link can use. `home`, `execution`, `review`, `checkpoints` and `remote` have no page of
+ * their own any more: `resolveRoute` (places.ts) says where they lead now.
+ */
+export const pageIds = [
+  "home",
+  "workspaces",
+  "workspace-create",
+  "workspace",
+  "chat",
+  "agent",
+  "execution",
+  "review",
+  "history",
+  "checkpoints",
+  "agents",
+  "agent-config",
+  "models",
+  "model",
+  "extensions",
+  "security",
+  "remote",
+  "settings",
+] as const;
+
+export type PageId = (typeof pageIds)[number];
 
 /** `tab` selects a section within a page; `id` names the record a page shows (workspace, conversation, agent, model). */
 export type Route = { page: PageId; tab?: string; id?: string };
 
-export const pageTitles: Record<PageId, string> = {
-  home: "Home",
-  workspaces: "Workspaces",
-  "workspace-create": "Add workspace",
-  workspace: "Workspace",
-  chat: "Chat",
-  agent: "Agent",
-  execution: "Execution",
-  review: "Review changes",
-  history: "Session history",
-  checkpoints: "Checkpoints",
-  agents: "Agents",
-  "agent-config": "Agent configuration",
-  models: "Models",
-  model: "Model details",
-  extensions: "Plugins",
-  security: "Security",
-  remote: "Remote access",
-  settings: "Settings",
-};
-
 /** Tabs available on pages that have sections, in display order. The first is the default. */
 export const pageTabs = {
   workspace: ["overview", "files", "git", "environment", "sessions", "memory"],
-  execution: ["execution", "graph"],
   models: ["providers", "local"],
   extensions: ["skills", "mcp", "plugins", "web"],
   security: ["overview", "vault", "sandbox", "approvals"],
-  remote: ["devices", "sessions"],
-  settings: ["appearance", "shortcuts", "updates", "diagnostics", "drive"],
+  settings: ["appearance", "shortcuts", "drive", "updates", "diagnostics"],
 } as const satisfies Partial<Record<PageId, readonly string[]>>;
 
 export type TabbedPage = keyof typeof pageTabs;
@@ -68,22 +51,17 @@ export function tabOf<Page extends TabbedPage>(
   ) as PageTab<Page>;
 }
 
-/** Pages whose `id` is an in-page selection (the conversation picked on Review changes or Checkpoints, a provider, a skill, MCP server, or plugin) rather than the record shown. */
-const selectionPages: ReadonlySet<PageId> = new Set([
-  "review",
-  "checkpoints",
-  "history",
-  "remote",
-  "extensions",
-  "models",
-]);
+/** Pages whose tabs are sections with an entry of their own in the settings navigation. */
+const sectionPages: ReadonlySet<PageId> = new Set(["settings", "security", "models"]);
 
 /**
  * Identity of the screen a route shows. Changing it remounts the page, resets scroll, and moves focus
- * to the new title; tab switches and in-page selections keep the same identity.
+ * to the new title; tabs within a page and in-page selections (a provider, a skill, an MCP server, or
+ * a plugin) keep the same identity. A thread is the same screen whichever mode opened it.
  */
 export function screenKeyOf(route: Route): string {
-  return selectionPages.has(route.page)
-    ? route.page
-    : `${route.page}:${route.id ?? ""}`;
+  const { page, id } = route;
+  if (page === "chat" || page === "agent") return id ? `thread:${id}` : `thread:new:${page}`;
+  if (sectionPages.has(page)) return `${page}:${tabOf(route, page as TabbedPage)}`;
+  return page === "extensions" || page === "history" ? page : `${page}:${id ?? ""}`;
 }

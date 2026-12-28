@@ -110,6 +110,16 @@ pub(super) fn digest(file: &Path) -> Result<String, RuntimeError> {
     }
     Ok(text(&sum))
 }
+/// Whether somebody said something in a conversation.
+pub(super) fn has_messages(file: &Path) -> Result<bool, RuntimeError> {
+    let mut conversation = Conversation::read(file)?;
+    while let Some(entry) = conversation.next()? {
+        if serde_json::from_slice::<Value>(&entry).is_ok_and(|entry| entry["type"] == "message") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 /// What a conversation has now, and how much of it is from before the point a
 /// digest was taken at.
 struct Saved {

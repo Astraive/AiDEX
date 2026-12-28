@@ -49,7 +49,7 @@ pub const SIGNATURE_SCHEMA_VERSION: u32 = 1;
 /// Domain-separation prefix of every signed message, so a bundle signature can never
 /// be replayed as a signature over another kind of AiDEX document.
 pub const SIGNATURE_CONTEXT: &[u8] = b"AIDEX-BUNDLE-SIG-V1\n";
-const MAX_SIGNATURE_BYTES: u64 = 4096;
+pub(crate) const MAX_SIGNATURE_BYTES: u64 = 4096;
 
 /// The parsed `bundle.sig`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -123,15 +123,16 @@ pub fn sign_manifest(manifest_bytes: &[u8], key: &KeyPair) -> BundleSignature {
 /// Read `bundle.sig` from a bundle directory: `Ok(None)` when there is none. A link,
 /// a non-file, an oversized or malformed file is a [`SignatureError::Malformed`].
 pub fn read_signature(bundle_dir: &Path) -> Result<Option<BundleSignature>, BundleError> {
-    let Some(bytes) = read_signature_bytes(bundle_dir)? else {
-        return Ok(None);
-    };
-    BundleSignature::from_json(&bytes)
-        .map(Some)
-        .map_err(|error| BundleError::Signature {
-            bundle: bundle_dir.to_path_buf(),
-            error: SignatureError::Malformed(error),
-        })
+    read_signature_bytes(bundle_dir)?
+        .map(|bytes| parse_signature(bundle_dir, &bytes))
+        .transpose()
+}
+
+fn parse_signature(bundle: &Path, bytes: &[u8]) -> Result<BundleSignature, BundleError> {
+    BundleSignature::from_json(bytes).map_err(|error| BundleError::Signature {
+        bundle: bundle.to_path_buf(),
+        error: SignatureError::Malformed(error),
+    })
 }
 
 /// The unparsed bytes of `bundle.sig` (never read through a link): `Ok(None)` when
@@ -238,11 +239,37 @@ pub fn verify_signature(
     created_at: &Timestamp,
     policy: &SignaturePolicy,
 ) -> Result<SignatureState, BundleError> {
+    let signature = read_signature(bundle_dir)?;
+    accept_signature(bundle_dir, signature, manifest_bytes, created_at, policy)
+}
+
+/// [`verify_signature`] for a `bundle` that is not unpacked: `signature` is its `bundle.sig`
+/// as it was read, if it has one.
+pub fn verify_signature_bytes(
+    bundle: &Path,
+    signature: Option<&[u8]>,
+    manifest_bytes: &[u8],
+    created_at: &Timestamp,
+    policy: &SignaturePolicy,
+) -> Result<SignatureState, BundleError> {
+    let signature = signature
+        .map(|bytes| parse_signature(bundle, bytes))
+        .transpose()?;
+    accept_signature(bundle, signature, manifest_bytes, created_at, policy)
+}
+
+fn accept_signature(
+    bundle: &Path,
+    signature: Option<BundleSignature>,
+    manifest_bytes: &[u8],
+    created_at: &Timestamp,
+    policy: &SignaturePolicy,
+) -> Result<SignatureState, BundleError> {
     let fail = |error| BundleError::Signature {
-        bundle: bundle_dir.to_path_buf(),
+        bundle: bundle.to_path_buf(),
         error,
     };
-    let Some(signature) = read_signature(bundle_dir)? else {
+    let Some(signature) = signature else {
         return if policy.allow_unsigned {
             Ok(SignatureState::UnsignedAllowed)
         } else {

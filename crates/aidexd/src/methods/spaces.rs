@@ -4,7 +4,10 @@
 //! store what it says and touch no conversation's configuration.
 use crate::{
     errors::{ErrorCode, RpcError},
-    methods::native::{forget_conversation_snapshots, native_error},
+    methods::{
+        conversation_changed,
+        native::{forget_conversation_snapshots, native_error},
+    },
     router::{Router, RouterError},
     rpc::{expect_no_params, parse_params, to_result},
     services::Services,
@@ -132,14 +135,18 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
     router.register("space.add_conversation", move |_, p| {
         let p: Member = parse_params(p)?;
         let added = s.native().store().add_to_space(&p.space_id, &p.session_id);
-        to_result(&added.map_err(refusal)?)
+        let added = added.map_err(refusal)?;
+        conversation_changed(&s, &added.id, added.workspace_id.as_deref());
+        to_result(&added)
     })?;
     let s = services.clone();
     router.register("space.remove_conversation", move |_, p| {
         let p: Member = parse_params(p)?;
         let store = s.native().store();
         let removed = store.remove_from_space(&p.space_id, &p.session_id);
-        to_result(&removed.map_err(refusal)?)
+        let removed = removed.map_err(refusal)?;
+        conversation_changed(&s, &removed.id, removed.workspace_id.as_deref());
+        to_result(&removed)
     })?;
     Ok(())
 }

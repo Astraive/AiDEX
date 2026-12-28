@@ -1,3 +1,8 @@
 # Setup components
 
-Installer-only compositions go here when a step needs them. The setup window frame (`SetupWindow`, `SetupFooter`, `StepTrack`) and every visual building block come from `@aidex/ui`. Drive discovery and initialization are live (`../../src-tauri`, `@aidex/client/installer`); bundle copy, model transfer, agent setup, and vault creation are not part of this app yet.
+Parts that several steps share, composed from `@aidex/ui`:
+
+- `ErrorNotice`: the sentence of an error, the space that is missing, and the exact cause behind "Technical details".
+- `TargetNotices`: what is at the chosen place already, or why AiDEX cannot be installed there.
+
+The window itself (`SetupWindow`, `SetupFooter`, `StepTrack`) and every other visual building block come from `@aidex/ui`.

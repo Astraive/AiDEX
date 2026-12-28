@@ -5,12 +5,13 @@
 
 mod common;
 
-use std::fs;
+use std::{fs, io::Write};
 
 use aidex_bundle::{
     InstallSource, InstallStep, JournalState, KeyPair, SIGNATURE_FILE_NAME, SignaturePolicy,
     TrustStore, UpdateJournal, install_signed, journal_path, layout, revocations_path,
 };
+use aidex_drive::occupied_bytes;
 use aidex_updater::{
     ApplyOptions, Checkpoint, Interrupted, RecoveryOutcome, RollbackOptions, UpdateError,
     UpdateSource,
@@ -438,7 +439,10 @@ fn leave_install_staging(fixture: &Fixture) {
     ] {
         let bundle = staging.join(name).join("bundle");
         fs::create_dir_all(&bundle).unwrap();
-        fs::write(bundle.join("aidex.part"), b"partial").unwrap();
+        let mut part = fs::File::create(bundle.join("aidex.part")).unwrap();
+        part.write_all(b"partial").unwrap();
+        // Some file systems only then decide how much a file takes up.
+        part.sync_all().unwrap();
     }
 }
 
@@ -520,4 +524,50 @@ fn an_update_removes_leftover_staging_whether_it_succeeds_or_fails() {
         .apply(&v2, &ApplyOptions::default())
         .unwrap();
     assert_only_unknown_entries_remain(&fixture);
+}
+
+/// What a setup program may count as free before it starts the job that recovers.
+#[test]
+fn the_room_that_recovery_gives_back_is_known_before_it_runs() {
+    for checkpoint in Checkpoint::APPLY {
+        let context = checkpoint.as_str();
+        let fixture = Fixture::new();
+        fixture.install("0.1.0");
+        assert_eq!(fixture.updater().leftover_bytes(), 0);
+        let v2 = fixture.package("v2", &Spec::new("0.2.0").payload(400 * 1024));
+        let error = fixture
+            .updater()
+            .apply_with(
+                &UpdateSource::LocalFile(v2),
+                &ApplyOptions::default(),
+                &mut |reached| {
+                    if reached == checkpoint {
+                        Err(Interrupted)
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(error, UpdateError::Interrupted(_)), "{context}");
+        leave_install_staging(&fixture);
+
+        // What is in the two folders that an install fills.
+        let filled = || -> u64 {
+            ["staging", "versions"]
+                .iter()
+                .flat_map(|folder| fs::read_dir(fixture.root().join("app").join(folder)).unwrap())
+                .map(|entry| occupied_bytes(&entry.unwrap().path()))
+                .sum()
+        };
+        let (tree, before) = (fixture.tree(), filled());
+        let left = fixture.updater().leftover_bytes();
+        assert_eq!(fixture.tree(), tree, "{context}: asking changes nothing");
+        let copied = checkpoint != Checkpoint::JournalStaging && !checkpoint.after_switch();
+        assert_eq!(left > 400 * 1024, copied, "{context}: {left}");
+
+        fixture.updater().recover().unwrap();
+        assert_eq!(before - filled(), left, "{context}");
+        assert_eq!(fixture.updater().leftover_bytes(), 0, "{context}");
+    }
 }

@@ -81,7 +81,7 @@ pub enum Commands {
         #[command(subcommand)]
         command: EventsCommand,
     },
-    /// Check host information, drive health, and Oh My Pi availability.
+    /// Check host information, drive health, and which Oh My Pi is used.
     Doctor,
     /// Manage the drive's encrypted vault and its secrets.
     Vault {

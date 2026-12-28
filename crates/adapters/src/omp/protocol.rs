@@ -2,7 +2,7 @@
 //! carries its `type` and an `id` its `response` repeats, OMP reports what
 //! happens in frames of its own types, and it asks for input with
 //! `extension_ui_request`, which only an `extension_ui_response` answers.
-use super::{chunks::Chunks, launch::argument};
+use super::{approvals::Calls, chunks::Chunks, launch::argument, session::levels};
 use crate::{state::error, transport::Transport};
 use aidex_core::CancelToken;
 use aidex_native_sessions::{RuntimeError, RuntimeEvent, RuntimeToolStatus};
@@ -11,19 +11,38 @@ use std::path::PathBuf;
 /// The events of a turn AiDEX reads. The others repeat whole messages, and
 /// `agent_end` the whole transcript. A tool's progress is not shown, but it
 /// tells a tool that works from one that hangs.
-const EVENTS: [&str; 4] = [
+const EVENTS: [&str; 5] = [
     "message_update",
     "tool_execution_start",
     "tool_execution_update",
     "tool_execution_end",
+    "queue_update",
 ];
-/// The state of one OMP process and of the one prompt AiDEX sends it.
+/// The state of one OMP process and of the last prompt AiDEX sent it.
 #[derive(Default)]
 pub(crate) struct Rpc {
     seq: u64,
     /// The conversation OMP was started to continue, and its id.
     pub conversation: PathBuf,
     pub session: String,
+    /// The conversation has messages already, so OMP must not open an empty one.
+    pub continued: bool,
+    /// The messages of the user that wait in OMP.
+    pub waiting: Waiting,
+    /// The turn is being interrupted, so a message that no longer waits was
+    /// withdrawn.
+    pub stopping: bool,
+    /// The tool calls of the turn.
+    pub calls: Calls,
+    /// OMP has the conversation open.
+    opened: bool,
+    /// The model AiDEX selected, `None` for OMP's own choice.
+    pub model: Option<String>,
+    /// The process stays open for more turns, so the efforts of its model are
+    /// of interest: those there are, and the one in use.
+    pub live: bool,
+    pub efforts: Vec<String>,
+    pub effort: Option<String>,
     /// Id of the prompt in flight; empty before one is sent.
     prompt: String,
     /// OMP answered the prompt command, so what settles now is this prompt.
@@ -34,6 +53,55 @@ pub(crate) struct Rpc {
     /// Id of the message the last text belonged to.
     message: String,
     chunks: Chunks,
+}
+/// The messages that wait for the running turn, oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Waiting {
+    /// They join the turn at its next step.
+    pub steering: Vec<String>,
+    /// They follow it.
+    pub queued: Vec<String>,
+}
+impl Waiting {
+    /// The messages an interrupted turn gave back.
+    pub fn withdrawn(data: &Value) -> Vec<String> {
+        ["steering", "followUp"]
+            .iter()
+            .filter_map(|name| data[name].as_array())
+            .flatten()
+            .filter_map(|message| message["text"].as_str())
+            .map(str::to_owned)
+            .collect()
+    }
+    pub fn all(&self) -> Vec<String> {
+        [self.steering.as_slice(), &self.queued].concat()
+    }
+    pub fn of(frame: &Value) -> Self {
+        let texts = |name: &str| {
+            let texts = frame[name].as_array().into_iter().flatten();
+            texts.filter_map(Value::as_str).map(str::to_owned).collect()
+        };
+        Self {
+            steering: texts("steering"),
+            queued: texts("followUp"),
+        }
+    }
+    /// What `later` does not have any more, in the order it was taken up.
+    fn gone(&self, later: &Self) -> Vec<String> {
+        let mut left = later.all();
+        [&self.steering, &self.queued]
+            .into_iter()
+            .flatten()
+            .filter(|text| match left.iter().position(|other| other == *text) {
+                Some(at) => {
+                    left.remove(at);
+                    false
+                }
+                None => true,
+            })
+            .cloned()
+            .collect()
+    }
 }
 enum Reply {
     Data(Value),
@@ -70,14 +138,34 @@ impl Rpc {
     pub fn next(&mut self, t: &mut Transport, cancel: &CancelToken) -> Result<Value, RuntimeError> {
         loop {
             let frame = t.next(cancel)?;
-            if frame["type"] != "rpc_chunk" {
-                self.chunks.idle()?;
+            if let Some(frame) = self.whole(t, frame)? {
                 return Ok(frame);
             }
-            if let Some(frame) = self.chunks.push(&frame)? {
-                return Ok(t.scrub_frame(frame));
-            }
         }
+    }
+    /// The next whole frame that is there already, for a caller that has more to
+    /// look after than frames.
+    pub fn poll(
+        &mut self,
+        t: &mut Transport,
+        cancel: &CancelToken,
+    ) -> Result<Option<Value>, RuntimeError> {
+        if cancel.is_stopped() {
+            t.stop();
+            return Err(error("cancelled", "Runtime cancelled"));
+        }
+        match t.poll()? {
+            Some(frame) => self.whole(t, frame),
+            None => Ok(None),
+        }
+    }
+    /// `frame`, or the one it is the last part of.
+    fn whole(&mut self, t: &Transport, frame: Value) -> Result<Option<Value>, RuntimeError> {
+        if frame["type"] != "rpc_chunk" {
+            self.chunks.idle()?;
+            return Ok(Some(frame));
+        }
+        Ok(self.chunks.push(&frame)?.map(|frame| t.scrub_frame(frame)))
     }
     /// Make sure OMP works in the workspace, select the model, if one was
     /// chosen, and return the native session id.
@@ -90,24 +178,21 @@ impl Rpc {
         // An OMP that cannot enter the workspace stays in the folder it started
         // in and may report no error. It then refuses this conversation,
         // because it belongs to another folder.
-        let conversation = json!({"sessionPath":argument(&self.conversation)});
-        let opened = self.call(t, "switch_session", conversation, cancel)?;
-        if opened["cancelled"] != false {
-            return Err(error(
-                "launch_failed",
-                "OMP could not open the workspace folder",
-            ));
+        if !self.opened {
+            let conversation = json!({"sessionPath":argument(&self.conversation)});
+            let opened = self.call(t, "switch_session", conversation, cancel)?;
+            if opened["cancelled"] != false {
+                return Err(error(
+                    "launch_failed",
+                    "OMP could not open the workspace folder",
+                ));
+            }
         }
-        if let Some(model) = model {
-            let (provider, id) = model
-                .split_once('/')
-                .ok_or_else(|| error("model_invalid", "OMP model must be provider/model"))?;
-            self.call(
-                t,
-                "set_model",
-                json!({"provider":provider,"modelId":id}),
-                cancel,
-            )?;
+        if let Some(model) = model
+            && self.model.as_deref() != Some(model)
+        {
+            self.call(t, "set_model", model_choice(model)?, cancel)?;
+            self.model = Some(model.to_owned());
         }
         let state = self.call(t, "get_state", json!({}), cancel)?;
         // OMP starts a new conversation when it cannot read the one it is
@@ -118,13 +203,65 @@ impl Rpc {
                 "OMP opened another conversation than the saved one",
             ));
         }
+        if self.continued && state["messageCount"] == 0 {
+            return Err(error(
+                "resume_unavailable",
+                "OMP opened the saved conversation without its messages",
+            ));
+        }
+        self.opened = true;
+        if self.live {
+            self.choose_effort(t, &state, cancel)?;
+        }
         Ok(self.session.clone())
     }
+    /// Use the chosen effort, if the model has it, and learn which it has. An
+    /// OMP that has no such command says nothing about them.
+    fn choose_effort(
+        &mut self,
+        t: &mut Transport,
+        state: &Value,
+        cancel: &CancelToken,
+    ) -> Result<(), RuntimeError> {
+        let wanted = self.effort.take();
+        self.effort = state["thinkingLevel"].as_str().map(str::to_owned);
+        self.efforts = match self.request(t, "get_available_thinking_levels", json!({}), cancel)? {
+            Reply::Data(data) => levels(&data),
+            Reply::Refused(_) => vec![],
+        };
+        let Some(wanted) = wanted.filter(|wanted| self.efforts.contains(wanted)) else {
+            return Ok(());
+        };
+        if self.effort.as_ref() != Some(&wanted) {
+            self.call(t, "set_thinking_level", json!({"level":wanted}), cancel)?;
+            self.effort = Some(wanted);
+        }
+        Ok(())
+    }
+    /// Send a message that starts a turn. What came before it belongs to no turn.
     pub fn prompt(&mut self, t: &mut Transport, message: &str) -> Result<(), RuntimeError> {
+        self.waiting = Waiting::default();
+        self.stopping = false;
+        self.calls.clear();
+        self.message.clear();
         self.prompt = self.id();
         self.accepted = false;
         self.answered = false;
         t.send(json!({"type":"prompt","id":self.prompt,"message":message}))
+    }
+    /// Send a command without waiting for its response, which will have the id
+    /// this returns.
+    pub fn send(
+        &mut self,
+        t: &Transport,
+        command: &str,
+        mut params: Value,
+    ) -> Result<String, RuntimeError> {
+        let id = self.id();
+        params["type"] = json!(command);
+        params["id"] = json!(id);
+        t.send(params)?;
+        Ok(id)
     }
     /// Send a command and wait for its response. A refused command is an
     /// error.
@@ -140,20 +277,17 @@ impl Rpc {
             Reply::Refused(reason) => Err(failure(&reason)),
         }
     }
-    /// Frames that arrive while a command waits belong to no turn: AiDEX sends
-    /// commands only before its prompt. A dialog among them is still
-    /// dismissed, since OMP may hold the response back until it is answered.
+    /// Frames that arrive while a command waits before a prompt belong to no
+    /// turn. A dialog among them is still dismissed, since OMP may hold the
+    /// response back until it is answered.
     fn request(
         &mut self,
         t: &mut Transport,
         command: &str,
-        mut params: Value,
+        params: Value,
         cancel: &CancelToken,
     ) -> Result<Reply, RuntimeError> {
-        let id = self.id();
-        params["type"] = json!(command);
-        params["id"] = json!(id);
-        t.send(params)?;
+        let id = self.send(t, command, params)?;
         loop {
             let frame = self.next(t, cancel)?;
             if frame["type"] == "response" && frame["id"] == id {
@@ -167,6 +301,35 @@ impl Rpc {
                 t.send(reply)?;
             }
         }
+    }
+    /// What changed in the messages that wait: those the agent took up, each of
+    /// which starts a reply of its own, and what waits now.
+    pub fn queue(&mut self, frame: &Value) -> Vec<RuntimeEvent> {
+        if frame["type"] != "queue_update" {
+            return vec![];
+        }
+        let now = Waiting::of(frame);
+        if now == self.waiting {
+            return vec![];
+        }
+        let before = std::mem::replace(&mut self.waiting, now);
+        let taken = if self.stopping {
+            vec![]
+        } else {
+            before.gone(&self.waiting)
+        };
+        let mut events: Vec<_> = taken
+            .into_iter()
+            .map(|text| RuntimeEvent::UserMessage { text })
+            .collect();
+        if !events.is_empty() {
+            self.message.clear();
+        }
+        events.push(RuntimeEvent::Queue {
+            steering: self.waiting.steering.clone(),
+            queued: self.waiting.queued.clone(),
+        });
+        events
     }
     /// What a frame of the turn shows the user. A reply is one text, so each
     /// message after its first starts a paragraph of its own.
@@ -240,6 +403,23 @@ impl Rpc {
             _ => Ok(false),
         }
     }
+}
+/// OMP names a model by its provider and its id there.
+pub(crate) fn model_choice(model: &str) -> Result<Value, RuntimeError> {
+    let (provider, id) = model
+        .split_once('/')
+        .ok_or_else(|| error("model_invalid", "OMP model must be provider/model"))?;
+    Ok(json!({"provider":provider,"modelId":id}))
+}
+/// What `frame` answers to the command `id`; `None` when it is something else.
+pub(crate) fn response(frame: &Value, id: &str) -> Option<Result<Value, RuntimeError>> {
+    (frame["type"] == "response" && frame["id"] == id).then(|| {
+        if frame["success"] == true {
+            Ok(frame.get("data").cloned().unwrap_or_else(|| json!({})))
+        } else {
+            Err(failure(&frame["error"]))
+        }
+    })
 }
 /// The answer that closes a dialog OMP opened without choosing anything: a
 /// question stays unanswered and a confirmation is not given. `None` for every

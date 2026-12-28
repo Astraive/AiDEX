@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { EmptyState, Notice } from "@aidex/ui/components";
-import { ChevronLeftIcon, ChevronRightIcon, ClipboardCheckIcon, LockOpenIcon } from "@aidex/ui/icons";
+import { ChevronLeftIcon, ChevronRightIcon, ClipboardCheckIcon } from "@aidex/ui/icons";
 import { Button, Stack, TabPanel, Tabs, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import { ErrorKind, toAidexError } from "@aidex/client/errors";
@@ -9,6 +9,7 @@ import { useToast } from "../../app/providers/toast";
 import { describeApproval } from "../../lib/approvalDescriptions";
 import { useRpc } from "../../hooks/useRpc";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
+import { LockedNotice } from "../system/LockedNotice";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
 import { approvalDecision } from "./approvalDecision";
 import { approvalPageView, firstApprovalRange, type ApprovalRange } from "./approvalPage";
@@ -25,9 +26,6 @@ const views: readonly { value: View; label: string; empty: string }[] = [
   { value: "expired", label: "Expired", empty: "No expired requests." },
   { value: "all", label: "All requests", empty: "No approval requests yet." },
 ];
-
-/** The launch screens own unlocking the vault; reloading the window returns to them. */
-const openUnlockScreen = () => window.location.reload();
 
 type Props = {
   /** Changes on every Security refresh; the list re-reads its page when it does. */
@@ -114,14 +112,7 @@ export function LiveApprovalsPanel({ version, onChanged }: Props) {
         </Notice>
       ) : null}
       {locked ? (
-        <Notice tone="warning">
-          <Stack gap={3} align="start">
-            <Text as="span">The vault is locked, so approval requests cannot be read. Unlock it from the start screen.</Text>
-            <Button variant="outline" size="md" icon={<LockOpenIcon />} onClick={openUnlockScreen}>
-              Go to unlock
-            </Button>
-          </Stack>
-        </Notice>
+        <LockedNotice>The vault is locked, so approval requests cannot be read. Unlock it from the start screen.</LockedNotice>
       ) : approvals.error ? (
         <Notice tone="danger">Cannot read approval requests: {approvals.error.message}</Notice>
       ) : null}

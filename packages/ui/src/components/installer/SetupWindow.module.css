@@ -20,7 +20,7 @@
   border: 1px solid var(--aidex-color-border);
   border-radius: var(--aidex-radius-xl);
   background: var(--aidex-color-surface);
-  box-shadow: 0 24px 80px rgb(0 0 0 / 0.5);
+  box-shadow: 0 24px 80px -24px var(--aidex-color-shadow);
 }
 
 .titleBar {
@@ -29,7 +29,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--aidex-space-4);
-  height: 68px;
+  height: 56px;
   padding: 0 var(--aidex-space-9);
   border-bottom: 1px solid var(--aidex-color-border-subtle);
   user-select: none;
@@ -48,7 +48,7 @@
 
 .mark {
   width: auto;
-  height: 30px;
+  height: 26px;
 }
 
 .hint {
@@ -61,7 +61,7 @@
 
 .steps {
   flex: none;
-  padding: var(--aidex-space-6) var(--aidex-space-9) var(--aidex-space-5);
+  padding: var(--aidex-space-4) var(--aidex-space-9);
   border-bottom: 1px solid var(--aidex-color-border-subtle);
 }
 
@@ -86,7 +86,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--aidex-space-4);
-  min-height: 80px;
+  min-height: 64px;
   padding: var(--aidex-space-3) var(--aidex-space-9);
   border-top: 1px solid var(--aidex-color-border-subtle);
   background: var(--aidex-color-surface-raised);
@@ -98,6 +98,10 @@
   font-size: var(--aidex-text-label);
 }
 
+.note[data-tone="danger"] {
+  color: var(--aidex-color-danger);
+}
+
 .actions {
   display: flex;
   flex: none;
@@ -105,17 +109,23 @@
   gap: var(--aidex-space-2);
 }
 
-@media (max-width: 780px) {
+/* Where it would leave only a rim, it fills the window it is in. */
+@media (max-width: 1200px), (max-height: 860px) {
   .backdrop {
-    padding: var(--aidex-space-3);
+    padding: 0;
   }
 
   .window {
     width: 100%;
-    height: calc(100dvh - 24px);
+    height: 100dvh;
     min-height: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
   }
+}
 
+@media (max-width: 780px) {
   .titleBar,
   .steps,
   .footer {
@@ -128,16 +138,6 @@
 }
 
 @media (max-width: 520px) {
-  .backdrop {
-    padding: 0;
-  }
-
-  .window {
-    height: 100dvh;
-    border: 0;
-    border-radius: 0;
-  }
-
   .hint {
     display: none;
   }

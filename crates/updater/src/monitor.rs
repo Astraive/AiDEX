@@ -53,8 +53,8 @@ impl CancelToken {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
-    /// Looking at the package and the free space, and hashing an archive that has a
-    /// `SHA256SUMS`.
+    /// Looking at the package and the free space, hashing an archive that has a
+    /// `SHA256SUMS`, and hashing the installed copy if it has the same version.
     #[default]
     Check,
     /// Copying or extracting the package to the drive.
@@ -68,13 +68,15 @@ pub enum Phase {
 }
 
 /// How far an install is. `bytes_done` never goes back. `bytes_total` grows if an
-/// installed copy turns out to need a comparison.
+/// installed copy of the same version turns out to be damaged.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
     pub phase: Phase,
     /// Bytes read or written, over all phases.
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// The installed version is damaged, and the package has not taken its place yet.
+    pub damaged: bool,
 }
 
 /// Who follows [`Updater::apply_monitored`](crate::Updater::apply_monitored).
@@ -129,6 +131,14 @@ impl<'a> Watch<'a> {
             (self.report)(self.now);
         }
         !self.cancel.is_cancelled()
+    }
+
+    /// Tell whether the installed version is known to be damaged.
+    pub fn damaged(&mut self, damaged: bool) {
+        if self.now.damaged != damaged {
+            self.now.damaged = damaged;
+            (self.report)(self.now);
+        }
     }
 
     /// Fail if the install was cancelled.

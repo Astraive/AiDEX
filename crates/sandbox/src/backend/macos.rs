@@ -161,14 +161,20 @@ pub(crate) fn processes() -> Result<Vec<Listed>, SandboxError> {
     if !output.status.success() {
         return Err(failed("ps failed"));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
+    let listed: Vec<Listed> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             let (pid, parent, group) = (fields.next()?, fields.next()?, fields.next()?);
             Listed::parse(pid, parent, group, fields.next()?)
         })
-        .collect())
+        .collect();
+    // `ps` can fail, print nothing and still report success. A true list has this process.
+    let own = i32::try_from(std::process::id()).ok();
+    if !listed.iter().any(|process| Some(process.pid) == own) {
+        return Err(failed("ps left out this process"));
+    }
+    Ok(listed)
 }
 
 /// macOS hides the environment of its own programs, so descendants are told only by the

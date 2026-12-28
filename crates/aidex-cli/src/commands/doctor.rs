@@ -1,9 +1,9 @@
 //! `aidex doctor`: host, active drive, daemon, and Oh My Pi diagnostics.
 //!
-//! Exits 0 when the drive is healthy and an installed bundle (if any) verifies.
-//! The daemon check is informational, and so is Oh My Pi: external agents are
-//! optional. `integrity` reports the installed bundle's version, signer key id,
-//! verification, and SBOM.
+//! Exits 0 when the drive is healthy and an installed bundle (if any) verifies,
+//! with the Oh My Pi that came in it. The daemon check is informational, and so
+//! is a missing Oh My Pi: external agents are optional. `integrity` reports the
+//! installed bundle's version, signer key id, verification, and SBOM.
 
 use crate::{
     commands::{
@@ -66,9 +66,10 @@ struct DoctorReport {
     integrity: Option<IntegrityReport>,
 }
 
-/// Whether AiDEX itself is healthy. Missing external agents do not count.
-fn healthy(drive: &DriveCheck, integrity: Option<&IntegrityReport>) -> bool {
-    drive.ok && integrity.is_none_or(|report| !report.installed || report.verified)
+/// Whether AiDEX itself is healthy. Missing external agents do not count, but
+/// one that came with AiDEX and was changed does (`damaged`).
+fn healthy(drive: &DriveCheck, integrity: Option<&IntegrityReport>, damaged: bool) -> bool {
+    drive.ok && !damaged && integrity.is_none_or(|report| !report.installed || report.verified)
 }
 
 pub fn run(output: Output) -> Result<Exit, CliError> {
@@ -140,7 +141,7 @@ pub fn run(output: Output) -> Result<Exit, CliError> {
         .ok()
         .map(|root| local_integrity(root, VerifyScope::Critical, false));
     let report = DoctorReport {
-        ok: healthy(&drive, integrity.as_ref()),
+        ok: healthy(&drive, integrity.as_ref(), runtime.damaged),
         cli_version: env!("CARGO_PKG_VERSION"),
         host: HostReport {
             os: host.os,
@@ -166,15 +167,9 @@ pub fn run(output: Output) -> Result<Exit, CliError> {
             (true, Some(pid)) => println!("Daemon: running (pid {pid})"),
             _ => println!("Daemon: not running"),
         }
-        match (&report.oh_my_pi.version, &report.oh_my_pi.error) {
-            (Some(version), _) => println!("Oh My Pi (optional): available ({version})"),
-            (None, error) => {
-                println!(
-                    "Oh My Pi (optional): unavailable ({})",
-                    error.as_deref().unwrap_or("unknown error")
-                );
-                eprintln!("{}", install_hint());
-            }
+        println!("Oh My Pi (optional): {}", report.oh_my_pi.summary());
+        if report.oh_my_pi.source.is_none() {
+            eprintln!("{}", install_hint());
         }
     })?;
     Ok(if report.ok {
@@ -199,7 +194,8 @@ mod tests {
     #[test]
     fn health_depends_on_the_drive_and_the_bundle_only() {
         // No installed bundle, or no report at all: the drive decides.
-        assert!(healthy(&drive(true), None));
-        assert!(!healthy(&drive(false), None));
+        assert!(healthy(&drive(true), None, false));
+        assert!(!healthy(&drive(false), None, false));
+        assert!(!healthy(&drive(true), None, true));
     }
 }

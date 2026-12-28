@@ -43,6 +43,14 @@ impl Presence {
         Ok(())
     }
 
+    /// End an operation that had the drive. If it is gone, the record of who has it stays on
+    /// it for recovery, and one that is in its place is not touched.
+    pub fn release(&self, lock: InstallLock) {
+        if self.require().is_err() {
+            lock.abandon();
+        }
+    }
+
     /// What `error` means for whoever started the operation: a drive that is gone, full,
     /// or read-only is behind many other errors. `required` is the free space it needs.
     pub fn explain(&self, error: UpdateError, required: u64) -> UpdateError {

@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { open } from "./openHost";
+
+const message = (session_id: string, content: string, command_id = content) => ({
+  session_id,
+  content,
+  command_id,
+});
+async function onOmp() {
+  const host = open();
+  const { id } = await host.call("conversation.create", {
+    provider_id: "runtime",
+    model_id: "default",
+    runtime_id: "omp",
+    title: "On OMP",
+    workspace_id: null,
+    mode: "agent",
+    permission_mode: "supervised",
+  });
+  await host.follow(id);
+  return { ...host, id };
+}
+
+describe("the mock host's runtime sessions", () => {
+  it("keeps what waits for the turn and gives it back at an interrupt", async () => {
+    const { id, call, refusal, events } = await onOmp();
+    const early = await refusal("runtime.session.steer", message(id, "early"));
+    assert.deepEqual(early.data, { reason: "no_running_turn" });
+    const run = await call("runtime.session.send", message(id, "begin"));
+    await call("runtime.session.queue", message(id, "later"));
+    await call("runtime.session.steer", message(id, "now"));
+    await call("runtime.session.steer", message(id, "now"));
+    const other = await refusal("runtime.session.steer", message(id, "other", "now"));
+    assert.deepEqual(other.data, { reason: "conflict" });
+    const { steering, queued, ...state } = await call("runtime.session.get", { session_id: id });
+    assert.equal(state.run?.id, run.id);
+    assert.deepEqual([steering, queued], [["now"], ["later"]]);
+    assert.deepEqual(events.findLast(({ type }) => type === "agent.queue")?.data, {
+      agent_id: run.id,
+      steering,
+      queued,
+    });
+
+    const late = { session_id: id, run_id: "run_earlier" };
+    const refused = await refusal("runtime.session.interrupt", late);
+    assert.deepEqual(refused.data, { reason: "no_running_turn" });
+    const ended = await call("runtime.session.interrupt", { session_id: id, run_id: run.id });
+    assert.equal(ended.run.status, "cancelled");
+    assert.deepEqual(ended.messages, ["now", "later"]);
+    const { queued: left } = await call("runtime.session.get", { session_id: id });
+    assert.deepEqual(left, []);
+  });
+
+  it("keeps a model and an effort with the conversation", async () => {
+    const { id, call, refusal } = await onOmp();
+    await call("runtime.session.set_effort", { session_id: id, effort: "high" });
+    const state = await call("runtime.session.set_model", { session_id: id, model_id: "small" });
+    assert.deepEqual([state.model_id, state.effort], ["small", "high"]);
+    assert.equal((await call("conversation.get", { id })).model_id, "small");
+    await call("runtime.session.send", message(id, "begin"));
+    const unknown = { session_id: id, effort: "ultra" };
+    assert.deepEqual((await refusal("runtime.session.set_effort", unknown)).data, {
+      reason: "effort_unsupported",
+    });
+  });
+
+  it("refuses a conversation AiDEX answers itself", async () => {
+    const { call, refusal } = open();
+    const [{ id }] = (await call("conversation.list")).sessions;
+    const state = await call("runtime.session.get", { session_id: id });
+    assert.equal(state.runtime_id, null);
+    assert.equal(state.capabilities.live_session, false);
+    const refused = await refusal("runtime.session.steer", message(id, "now"));
+    assert.deepEqual(refused.data, { reason: "unsupported" });
+  });
+});

@@ -5,6 +5,7 @@ export {
   ToastProvider,
   ToastRegion,
   useToastManager,
+  type ToastActionOption,
   type ToastManager,
   type ToastMessage,
   type ToastProviderProps,

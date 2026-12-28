@@ -4,11 +4,13 @@ mod common;
 
 use std::{fs, io::Write, path::Path};
 
+#[cfg(unix)]
+use aidex_bundle::steps;
 use aidex_bundle::{
     BundleError, BundleErrorKind, InstallSource, Target, VerifyScope,
     archive::{
         ArchiveFormat, ExtractLimits, archive_file_name, bundle_root_name, extract_archive,
-        extract_archive_metered, unpacked_bytes, write_archive,
+        extract_archive_metered, read_head, unpacked_bytes, write_archive,
     },
     resolve_active, verify_bundle,
 };
@@ -187,6 +189,14 @@ fn hostile_zip_entries_are_refused() {
             "case duplicate",
             vec![("root/bin/aidex", b"1"), ("root/BIN/AIDEX", b"2")],
         ),
+        (
+            "a file as a folder",
+            vec![("root/bin", b"1"), ("root/bin/aidex", b"2")],
+        ),
+        (
+            "a folder as a file",
+            vec![("root/bin/aidex", b"1"), ("root/bin", b"2")],
+        ),
         ("device name", vec![("root/bin/CON", b"x")]),
         ("no manifest", vec![("root/bin/aidex", b"x")]),
     ];
@@ -236,6 +246,52 @@ fn links_in_archives_are_refused() {
     builder.into_inner().unwrap().finish().unwrap();
     let error = extract(&tar_path).unwrap_err();
     assert_eq!(error.kind(), BundleErrorKind::InvalidInput, "{error}");
+}
+
+/// The folder that a drive was mounted in stays, empty and writable, when the drive is
+/// removed. `updater/tests/mounts.rs` does this with real mounts.
+#[cfg(unix)]
+#[test]
+fn a_copy_creates_nothing_where_its_drive_was() {
+    let out = tempfile::tempdir().unwrap();
+    let (_source, dir) = common::bundle(common::host(), "0.1.0", "a");
+    let mut sources = vec![InstallSource::Directory(dir.clone())];
+    let bundle = verify_bundle(&dir, VerifyScope::All).unwrap();
+    for (name, format) in [
+        ("a.zip", ArchiveFormat::Zip),
+        ("a.tgz", ArchiveFormat::TarGz),
+    ] {
+        let archive = out.path().join(name);
+        write_archive(&bundle, &archive, format).unwrap();
+        sources.push(InstallSource::Archive(archive));
+    }
+    for source in &sources {
+        // Told once per file, or more often: from before the first folder to the last file.
+        let mut reports = 0;
+        for unplug_at in 0..50 {
+            let mount = tempfile::tempdir().unwrap();
+            let staging = mount.path().join("app/staging/upd_test");
+            fs::create_dir_all(&staging).unwrap();
+            let mut report = 0;
+            let result = steps::stage(source, &staging, &mut |_| {
+                if report == unplug_at {
+                    fs::remove_dir_all(mount.path()).unwrap();
+                    fs::create_dir(mount.path()).unwrap();
+                }
+                report += 1;
+                true
+            });
+            if report <= unplug_at {
+                result.unwrap();
+                reports = report;
+                break;
+            }
+            assert!(result.is_err(), "{source:?} {unplug_at}");
+            let left = fs::read_dir(mount.path()).unwrap().count();
+            assert_eq!(left, 0, "{source:?} {unplug_at}");
+        }
+        assert!(reports > bundle.manifest.files.len(), "{source:?}");
+    }
 }
 
 #[test]
@@ -299,4 +355,62 @@ fn the_unpacked_size_is_known_before_extracting_and_extraction_counts_up_to_it()
     fs::write(&broken, "not a zip").unwrap();
     assert_eq!(unpacked_bytes(&broken), None);
     assert_eq!(unpacked_bytes(&out.path().join("missing.tar.gz")), None);
+}
+
+#[test]
+fn the_head_of_an_archive_is_what_it_holds_and_nothing_is_written() {
+    let key = aidex_bundle::KeyPair::generate("head").unwrap();
+    for target in [Target::WindowsX64, Target::LinuxX64] {
+        let (_source, dir) = common::bundle(target, "0.1.0", "a");
+        let bundle = verify_bundle(&dir, VerifyScope::All).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let archive = out.path().join(archive_file_name("0.1.0", target));
+        let limits = ExtractLimits::default();
+        let manifest = fs::read(dir.join("bundle.json")).unwrap();
+
+        write_archive(&bundle, &archive, ArchiveFormat::for_target(target)).unwrap();
+        let head = read_head(&archive, &limits).unwrap();
+        assert_eq!((head.manifest, head.signature), (manifest.clone(), None));
+
+        let signature = aidex_bundle::sign_manifest(&manifest, &key);
+        aidex_bundle::write_signature(&dir, &signature).unwrap();
+        write_archive(&bundle, &archive, ArchiveFormat::for_target(target)).unwrap();
+        let head = read_head(&archive, &limits).unwrap();
+        assert_eq!(head.manifest, manifest);
+        assert_eq!(head.signature, Some(signature.to_json().unwrap()));
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1);
+
+        let few = ExtractLimits {
+            max_entries: 2,
+            ..limits
+        };
+        assert!(read_head(&archive, &few).is_err(), "{target}");
+        // What a `.tar.gz` holds is only known by unpacking it.
+        if !target.is_windows() {
+            let small = ExtractLimits {
+                max_total_bytes: 64,
+                ..limits
+            };
+            let error = read_head(&archive, &small).unwrap_err();
+            assert!(matches!(error, BundleError::ArchiveLimit(_)), "{error}");
+        }
+    }
+}
+
+#[test]
+fn an_archive_without_a_usable_head_is_refused() {
+    let out = tempfile::tempdir().unwrap();
+    let refused = |name: &str, entries: &[(&str, &[u8])]| {
+        let archive = out.path().join(name);
+        zip_with(&archive, entries);
+        let error = read_head(&archive, &ExtractLimits::default()).unwrap_err();
+        assert_eq!(error.kind(), BundleErrorKind::InvalidInput, "{error}");
+        error.to_string()
+    };
+    assert!(refused("none.zip", &[("root/bin/aidex", b"x")]).contains("bundle.json"));
+    assert!(refused("deep.zip", &[("root/docs/bundle.json", b"{}")]).contains("bundle.json"));
+    let long = vec![b' '; 5000];
+    let entries: [(&str, &[u8]); 2] = [("root/bundle.json", b"{}"), ("root/bundle.sig", &long)];
+    assert!(refused("long.zip", &entries).contains("larger than"));
+    assert!(refused("name.rar", &[]).contains("not a .zip"));
 }

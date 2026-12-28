@@ -8,6 +8,10 @@ export const runtimeHealthOmp = {
   authenticated: false,
   status: "protocol_ready_auth_unverified",
   executable_source: "override",
+  version: "18.8.7",
+  compatibility: "tested",
+  tested_version: "18.8.7",
+  problem: null,
   limitations: [
     "External runtime owns its tools; AiDEX does not intercept every tool. Full access runs as the current user with a terminable process tree, without filesystem or network confinement.",
     "CLI auth readiness requires a supported account/status response; binary presence alone is not authentication.",

@@ -3,10 +3,15 @@ fn main() {
     // grants exactly these (checked by a unit test in `src/app.rs`).
     let manifest = tauri_build::AppManifest::new().commands(&[
         "list_drives",
-        "inspect_drive",
-        "init_drive",
-        "inspect_normal_target",
-        "init_normal_target",
+        "inspect_target",
+        "find_package",
+        "choose_package",
+        "check_install",
+        "start_install",
+        "install_status",
+        "current_install",
+        "cancel_install",
+        "launch_installed",
         "host_profile",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))

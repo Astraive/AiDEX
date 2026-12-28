@@ -51,6 +51,12 @@ impl UpdateSource {
             Self::LocalFile(path) | Self::Directory(path) => path,
         }
     }
+
+    /// Which package for `target` this is: the archive or unpacked bundle itself, or the
+    /// newest archive in a release directory. Nothing in it is checked.
+    pub fn package(&self, target: Target) -> Result<PathBuf, UpdateError> {
+        locate(self, target, &UpdateLimits::default()).map(|package| package.path)
+    }
 }
 
 /// How the package's `SHA256SUMS` entry was checked.

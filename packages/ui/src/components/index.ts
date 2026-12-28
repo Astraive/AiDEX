@@ -11,4 +11,4 @@ export * from "./settings";
 export * from "./spaces";
 export * from "./terminal";
 // Page headings and the brand mark belong to the shell; apps import them from here.
-export * from "../shell";
+export { Brand, PageHeader, SectionHeader, type BrandProps, type PageHeaderProps, type SectionHeaderProps } from "../shell";

@@ -1,2 +1,39 @@
-/** Live control of an external runtime run: steer, queue, answer, change model. No method exists yet. */
-export type RuntimeSessionMethods = Record<never, never>;
+import type { RuntimeMessage, RuntimeReply, RuntimeSession } from "../dto/runtimeSession";
+import type { Run } from "../dto/sessions";
+
+/**
+ * Live control of an external runtime: what a client does while its turn runs. A refusal names its
+ * cause in `data.reason`; `unsupported` means that the runtime keeps no session open.
+ */
+export type RuntimeSessionMethods = {
+  /** Works for every conversation. Read it to follow a conversation whose events were missed. */
+  "runtime.session.get": { params: { session_id: string }; result: RuntimeSession };
+  /** Starts a turn, as `message.send` does. */
+  "runtime.session.send": { params: RuntimeMessage; result: Run };
+  /** The running turn gets the message at its next step. */
+  "runtime.session.steer": { params: RuntimeMessage; result: Run };
+  /** The message follows once the running turn has nothing more to do. */
+  "runtime.session.queue": { params: RuntimeMessage; result: Run };
+  /**
+   * Ends the running turn, and only that of `run_id` when it is given. `messages` are the ones the
+   * turn did not take up: give them back to the user.
+   */
+  "runtime.session.interrupt": {
+    params: { session_id: string; run_id?: string };
+    result: { run: Run; messages: string[] };
+  };
+  /** `question_closed` when it was answered, withdrawn, or its run has ended. */
+  "runtime.session.answer": {
+    params: { session_id: string; request_id: string; reply: RuntimeReply };
+    result: Run;
+  };
+  /** From the next model call on, also in the running turn. */
+  "runtime.session.set_model": {
+    params: { session_id: string; model_id: string };
+    result: RuntimeSession;
+  };
+  "runtime.session.set_effort": {
+    params: { session_id: string; effort: string };
+    result: RuntimeSession;
+  };
+};

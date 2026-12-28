@@ -104,7 +104,7 @@ export function AgentConfigForm() {
             <Grid columns={2} gap={4}>
               <Select
                 label="Default model"
-                hint="New chats start with it. Agent runtimes run as agents with full access."
+                hint="New chats start with it. On an agent runtime they start as agents with full access."
                 options={modelOptions}
                 value={draft.model_id}
                 aria-invalid={errors.model_id ? true : undefined}

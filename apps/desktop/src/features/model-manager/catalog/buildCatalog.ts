@@ -53,7 +53,7 @@ export type PickerCatalog = {
   models: ModelPickerModel[];
 };
 
-const LOCAL_SETUP_TEXT = "Start the local model in Models to use it.";
+const LOCAL_SETUP_TEXT = "Start the local model in Local models to use it.";
 
 /** The failure the latest listing reported for a provider, falling back to its recorded catalog status. */
 export function providerFailure(

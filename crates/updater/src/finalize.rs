@@ -6,11 +6,13 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use aidex_bundle::{
     BundleManifest, CurrentPointer, LauncherPlacement, MANIFEST_FILE_NAME, SIGNATURE_FILE_NAME,
-    daemon_is_running, layout::versions_dir, read_manifest, steps, write_atomic,
+    create_dirs_below, daemon_is_running, ensure_drive_dir, layout::versions_dir, read_manifest,
+    steps, write_atomic,
 };
 
 use crate::{
     Updater,
+    drive::Presence,
     sbom::{SBOM_BUNDLE_PATH, SBOM_FILE_NAME},
     service::running_bundle_dir,
 };
@@ -46,13 +48,8 @@ impl Updater {
         warnings: &mut Vec<String>,
     ) {
         let result = (|| -> Result<(), String> {
-            let root = self
-                .paths
-                .ensure_dir(&self.paths.manifests())
-                .map_err(|error| error.to_string())?;
-            let destination = self
-                .paths
-                .ensure_dir(&root.join(name))
+            let destination = ensure_drive_dir(&self.paths, &self.paths.manifests())
+                .and_then(|root| create_dirs_below(&root, Path::new(name)))
                 .map_err(|error| error.to_string())?;
             let sbom_source = SBOM_BUNDLE_PATH
                 .split('/')
@@ -85,11 +82,13 @@ impl Updater {
     /// target's current or previous entry) nor the running executable uses. Deletes none
     /// while the daemon of another program runs on the drive: it may be running from one
     /// of them, and starts the programs next to it. The next update removes them then.
-    /// Returns the removed names.
+    /// `pointer` says nothing about another drive that is there instead. Returns the removed
+    /// names.
     pub(crate) fn prune(
         &self,
         pointer: &CurrentPointer,
         tag: &str,
+        presence: &Presence,
         warnings: &mut Vec<String>,
     ) -> Vec<String> {
         if !self.in_daemon && daemon_is_running(&self.paths) {
@@ -126,6 +125,9 @@ impl Updater {
             };
             if !ours {
                 continue;
+            }
+            if presence.require().is_err() {
+                break;
             }
             match self.remove_version_dir(&name, tag) {
                 Ok(()) => pruned.push(name),

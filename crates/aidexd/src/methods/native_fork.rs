@@ -4,6 +4,7 @@ use crate::{
     errors::RpcError,
     methods::{
         attachments::attachment_error,
+        conversation_changed,
         native::{native_error, validate_workspace},
         native_view as view,
     },
@@ -64,6 +65,8 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
                 },
             )
             .map_err(attachment_error)?;
+        let workspace = detail.configuration.workspace_id.as_deref();
+        conversation_changed(&s, &detail.id, workspace);
         let attachments = store
             .message_attachments(&detail.id)
             .map_err(native_error)?;

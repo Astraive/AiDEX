@@ -38,7 +38,7 @@ pub use usage::UsageService;
 pub use web::WebServices;
 pub use worktrees::WorktreesService;
 
-use crate::{endpoint, lifecycle::ShutdownSignal};
+use crate::{bundled_omp::InstalledOmp, endpoint, lifecycle::ShutdownSignal};
 use aidex_broker::{Broker, BrokerConfig};
 use aidex_context::ContextService;
 use aidex_core::ServiceErrorCode;
@@ -245,6 +245,10 @@ impl Services {
             Arc::clone(&vault),
             Arc::clone(&runtime_gate),
             &models,
+            InstalledOmp::new(
+                Some(&paths),
+                updater.as_ref().map(|config| config.trust.clone()),
+            ),
         )
         .map_err(|error| error.to_string());
         // Every end of the vault session (lock, idle auto-lock, a dropped session)

@@ -11,7 +11,7 @@ import { NATIVE_AGENT_ID } from "./nativeDefaults";
 
 /**
  * Agent configuration: AiDEX Native's defaults for new conversations (route id `native`, or none). A
- * runtime id opens that runtime in Models → Providers, which owns runtime settings.
+ * runtime id opens that runtime in Settings → Providers, which owns runtime settings.
  */
 export function AgentConfigPage() {
   const { route, back, canGoBack, replace } = useNavigation();

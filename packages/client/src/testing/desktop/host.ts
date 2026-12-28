@@ -100,7 +100,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     ...pluginsHandlers(state),
     ...remoteHandlers(),
     ...runtimeHandlers(state),
-    ...runtimeSessionHandlers(),
+    ...runtimeSessionHandlers(state, chat.send),
     ...scmHandlers(state),
     ...settingsHandlers(state),
     ...skillsHandlers(state),

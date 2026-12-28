@@ -17,22 +17,17 @@ function track(draft: AttachmentDraft) {
 const trackedDeps = { ...browserDeps, onChange: track };
 
 /**
- * The attachments of a conversation's composer. A new chat (no id) starts with `arrival` (handed over
- * from Home) and uploads nothing until `adopt` binds the conversation its first send created; an
- * existing conversation uploads as soon as files are added. An existing conversation without a draft
- * in this window first gets back its staged copies (`restoreStaged`), which would otherwise be
+ * The attachments of a conversation's composer. A new chat (no id) uploads nothing until `adopt` binds
+ * the conversation its first send created; an existing one uploads as soon as files are added. Without a
+ * draft in this window it first gets back its staged copies (`restoreStaged`), which would otherwise be
  * invisible yet still count against the daemon's caps.
  */
-export function useConversationAttachments(
-  conversationId: string | undefined,
-  arrival?: readonly DraftAttachment[] | null,
-) {
+export function useConversationAttachments(conversationId: string | undefined) {
   const [draft] = useState(() => {
     const existing = conversationId ? drafts.get(conversationId) : undefined;
     if (existing) return existing;
     const created = new AttachmentDraft(trackedDeps);
     if (conversationId) created.bindExisting(conversationId);
-    else if (arrival?.length) created.adoptItems(arrival);
     return created;
   });
   // Outside the initializer, which may run twice; the draft restores only once.
@@ -46,13 +41,6 @@ export function useConversationAttachments(
   /** Binds the conversation a new chat's first send created; pending attachments start uploading. */
   const adopt = useCallback((createdId: string) => draft.bind(createdId), [draft]);
   return { draft, items, sending, adopt };
-}
-
-/** Attachments of a composer that never uploads (Home): prepared here, handed to the new chat. */
-export function useDraftAttachments() {
-  const [draft] = useState(() => new AttachmentDraft(browserDeps));
-  const items = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
-  return { draft, items };
 }
 
 /** How the composer tray shows a draft attachment. */

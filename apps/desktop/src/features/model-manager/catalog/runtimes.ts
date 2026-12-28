@@ -48,6 +48,16 @@ export const RUNTIME_VAULT_ENV: Partial<Record<RuntimeDriver, string>> = {
   muse: "META_API_KEY",
 };
 
+/** What a runtime names to use the Oh My Pi that comes with AiDEX. */
+export const BUNDLED_OMP = "bundle:omp";
+
+/** What `runtime.install` did, for a person. The Oh My Pi in AiDEX is only checked. */
+export function runtimeInstalledText(name: string, executable: string): string {
+  return executable === BUNDLED_OMP
+    ? `AiDEX comes with ${name}, and it is intact.`
+    : `Installed and verified ${executable}.`;
+}
+
 const CLAUDE_CODE_ALIASES: readonly RuntimeModel[] = [
   { id: "sonnet", name: "Claude Sonnet (latest)" },
   { id: "opus", name: "Claude Opus (latest)" },
@@ -108,6 +118,7 @@ export function supportsModelDiscovery(driver: RuntimeDriver): boolean {
 export type RuntimeHealthKind =
   | "ready"
   | "binary_missing"
+  | "damaged"
   | "auth_required"
   | "auth_pending"
   | "signed_in_unverified"
@@ -120,6 +131,8 @@ export function runtimeHealthKind(status: string): RuntimeHealthKind {
       return "ready";
     case "binary_missing":
       return "binary_missing";
+    case "integrity_failed":
+      return "damaged";
     case "auth_required":
     case "signed_out":
       return "auth_required";
@@ -135,6 +148,11 @@ export function runtimeHealthKind(status: string): RuntimeHealthKind {
   }
 }
 
+/** Why a changed program is not started and what to do, in the daemon's own words. */
+export function runtimeDamage(health: RuntimeHealth): string {
+  return health.problem || "Its program was changed. Install AiDEX on this drive again.";
+}
+
 /** Picker readiness of a runtime from its health check. */
 export function runtimePickerStatus(
   health: RuntimeHealthState | undefined,
@@ -148,6 +166,8 @@ export function runtimePickerStatus(
       return { status: "ready" };
     case "binary_missing":
       return { status: "setup", statusText: `Install ${name} in Providers to use it.` };
+    case "damaged":
+      return { status: "error", statusText: runtimeDamage(health.health) };
     case "auth_required":
       return { status: "setup" };
     case "auth_pending":

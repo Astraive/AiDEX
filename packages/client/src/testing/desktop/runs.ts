@@ -3,12 +3,17 @@
 import type { EventKind } from "../../dto/daemon";
 import type { Message, Run, RunStatus, SessionDetail } from "../../dto/sessions";
 import { find, refuse } from "../handlers";
+import { waitForUser } from "./meta";
 import { message } from "./nativeView";
 import type { DesktopState } from "./state";
 
 /** The run with the conversation it belongs to, both as the state holds them. */
 export type RunRecord = { session: SessionDetail; run: Run };
 export type EndStatus = Extract<RunStatus, "completed" | "failed" | "cancelled" | "interrupted">;
+
+/** As the daemon does, once what lists show of `session` changed. */
+export const announce = (state: DesktopState, session: SessionDetail) =>
+  state.events.emit({ type: "conversation.changed", data: {} }, scopeOf(session));
 
 export const scopeOf = ({ id, workspace_id }: SessionDetail) => ({
   session_id: id,
@@ -55,6 +60,7 @@ export function requestApproval(state: DesktopState, { session, run }: RunRecord
   run.status = "waiting_approval";
   session.approvals = [...session.approvals, approval];
   session.total_approvals = session.approvals.length;
+  waitForUser(session);
   state.events.emit(
     {
       type: "approval.created",

@@ -1,5 +1,6 @@
 //! External runtimes share the daemon's vault, ChatGPT auth and offline switch.
 use super::{ModelServices, ServicesError};
+use crate::bundled_omp::InstalledOmp;
 use aidex_adapters::RuntimeManager;
 use aidex_broker::Broker;
 use aidex_core::ServiceErrorCode;
@@ -94,12 +95,13 @@ impl Drop for AccountChange<'_> {
 /// processes and official logins only while the drive is online, the vault is
 /// unlocked and no emergency stop is in effect; once it closes, adapters stop
 /// running vendor processes and pending logins within about 25 ms and refuse
-/// new launches (`offline_refused`).
+/// new launches (`offline_refused`). `omp` knows the OMP that came with AiDEX.
 pub fn open_runtime(
     paths: &DrivePaths,
     vault: Arc<VaultService>,
     gate: Arc<dyn Fn() -> bool + Send + Sync>,
     models: &ModelServices,
+    omp: InstalledOmp,
 ) -> Result<Arc<RuntimeManager>, ServicesError> {
     RuntimeManager::open(
         paths.root().to_path_buf(),
@@ -108,7 +110,7 @@ pub fn open_runtime(
         Sandbox::locate(),
         gate,
     )
-    .map(Arc::new)
+    .map(|manager| Arc::new(manager.with_bundled_omp(Arc::new(omp))))
     .map_err(|e| ServicesError::new("runtime", ServiceErrorCode::Unavailable, e.to_string()))
 }
 

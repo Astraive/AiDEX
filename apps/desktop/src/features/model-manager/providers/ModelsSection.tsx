@@ -7,7 +7,7 @@ import {
   rankBySearch,
   SettingsSection,
 } from "@aidex/ui/components";
-import { LayersIcon, RefreshIcon, StarFilledIcon, StarIcon } from "@aidex/ui/icons";
+import { InfoIcon, LayersIcon, RefreshIcon, StarFilledIcon, StarIcon } from "@aidex/ui/icons";
 import {
   Badge,
   Button,
@@ -19,6 +19,7 @@ import {
 } from "@aidex/ui/primitives";
 import { toAidexError } from "@aidex/client/errors";
 import type { ProviderModel } from "@aidex/client/dto/models";
+import { useNavigation } from "../../../app/providers/navigation";
 import { useProviderCatalog } from "../catalog/ProviderCatalog";
 import {
   capabilityBadges,
@@ -28,6 +29,7 @@ import {
 } from "../catalog/modelFacts";
 import { nativeModelKey } from "../catalog/modelKeys";
 import { isAuthFailure } from "../catalog/providerAccounts";
+import { modelRoute } from "../modelRoute";
 import type { AccountItem } from "./providerItems";
 import { useProviderActions } from "./useProviderActions";
 
@@ -36,6 +38,7 @@ const FILTER_THRESHOLD = 8;
 
 /** The account's models: favorites, picker visibility, default model, and a refresh. */
 export function ModelsSection({ item }: { item: AccountItem }) {
+  const { navigate } = useNavigation();
   const catalog = useProviderCatalog();
   const actions = useProviderActions();
   const [query, setQuery] = useState("");
@@ -105,6 +108,13 @@ export function ModelsSection({ item }: { item: AccountItem }) {
         ]}
         trailing={
           <Stack direction="row" gap={2} align="center">
+            <IconButton
+              size="sm"
+              label={`Details of ${name}`}
+              tooltip="Details"
+              icon={<InfoIcon />}
+              onClick={() => navigate(modelRoute(key, "providers"))}
+            />
             {key === catalog.defaultKey ? (
               <Badge tone="accent" size="sm">
                 Default

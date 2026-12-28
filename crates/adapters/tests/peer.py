@@ -35,6 +35,9 @@ if driver in ('claude_code','cursor'):
     send({'type':'assistant','message':{'content':[{'type':'text','text':'hello'}]}})
     send({'type':'result','subtype':'success','result':'hello','session_id':'native-session'})
     sys.exit(0)
+if driver=='omp' and sys.argv[3:]==['--version']:
+    print('omp/19.0.0' if scenario=='newer' else 'omp/18.8.7')
+    sys.exit(0)
 if driver=='omp':
     # The start of a real OMP 18.8.7 session, recorded and shortened: what it
     # says unasked, then how it answers each command.
@@ -87,11 +90,16 @@ if driver=='omp':
     for frame in recorded:
         if frame['type']=='response': break
         send(frame)
+    if scenario.startswith('live'):
+        sys.dont_write_bytecode=True
+        import omp_live
+        omp_live.serve({'send':send,'flag':flag,'workspace':workspace,'save':save,'scenario':scenario,'session':conversation['id']})
     while True:
         r=command(); kind=r.get('type')
         if kind=='get_state':
             if scenario=='dialog': dialog('before-turn')
-            answer(r,data={**answers[kind]['data'],'sessionId':conversation['id'],'sessionFile':flag('--resume')})
+            with open(flag('--resume'),encoding='utf-8') as f: count=sum(json.loads(line)['type']=='message' for line in f)
+            answer(r,data={**answers[kind]['data'],'sessionId':conversation['id'],'sessionFile':flag('--resume'),'messageCount':0 if scenario=='forgets' else count})
         elif kind=='get_available_models':
             models={'models':[{'id':'fixture','provider':'fixture-provider','name':'Fixture'}]}
             if scenario=='chunks': chunks({**answers[kind],'id':r['id'],'data':models})
@@ -131,7 +139,7 @@ if driver=='omp':
                 beats=os.path.join(workspace,'beats.txt')
                 program='import sys,time\nfor _ in range(600):\n open(sys.argv[1],"a").write("x"); time.sleep(.1)'
                 subprocess.Popen([sys.executable,'-c',program,beats],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-                while not os.path.exists(beats): time.sleep(.01)
+                while not (os.path.exists(beats) and os.path.getsize(beats)): time.sleep(.01)
             if scenario=='memory':
                 os.makedirs(os.path.dirname(memory),exist_ok=True)
                 with open(memory,'a') as f: f.write(r['message']+'\n')

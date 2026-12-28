@@ -179,6 +179,39 @@ fn settling_and_snoozing_replace_each_other() {
 }
 
 #[test]
+fn an_approval_brings_a_conversation_back_from_wherever_it_was_put() {
+    let (_fixture, store) = Fixture::new();
+    for (command, aside) in [
+        ("archive", MetaChange::Archive),
+        ("settle", MetaChange::Settle(true)),
+        ("snooze", MetaChange::Snooze(Some(now() + 60_000))),
+    ] {
+        let id = store.create(config(command)).unwrap().id;
+        let run = store.begin(&id, "hello", "send", None).unwrap().id;
+        set_status(&store, &id, &run, RunStatus::Running);
+        let put_aside = |s: &aidex_native_sessions::SessionSummary| {
+            s.archived_at.is_some() || s.settled_at.is_some() || s.snoozed_until.is_some()
+        };
+        let before = store.change_conversation(&id, command, &aside).unwrap();
+        assert!(put_aside(&before), "{command}");
+
+        set_status(&store, &id, &run, RunStatus::WaitingApproval);
+        let back = store.summary(&id).unwrap();
+        assert!(!put_aside(&back) && back.unread == Some(true), "{back:?}");
+    }
+
+    // A run that only ends leaves the conversation in the archive.
+    let id = store.create(config("ends")).unwrap().id;
+    let run = store.begin(&id, "hello", "send", None).unwrap().id;
+    store
+        .change_conversation(&id, "archive", &MetaChange::Archive)
+        .unwrap();
+    set_status(&store, &id, &run, RunStatus::Failed);
+    let ended = store.summary(&id).unwrap();
+    assert!(ended.archived_at.is_some() && ended.unread == Some(true));
+}
+
+#[test]
 fn an_approval_or_a_failure_ends_a_snooze_and_a_completion_does_not() {
     let (_fixture, store) = Fixture::new();
     let id = store.create(config("title")).unwrap().id;

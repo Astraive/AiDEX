@@ -155,6 +155,11 @@ impl TreeHandle {
         Ok(())
     }
 
+    /// A process cannot leave its job.
+    pub(crate) fn tree(&self) -> Result<Vec<u32>, SandboxError> {
+        self.members()
+    }
+
     pub(crate) fn members(&self) -> Result<Vec<u32>, SandboxError> {
         let guard = self.job.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(job) = guard.as_ref() else {
