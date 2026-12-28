@@ -69,7 +69,7 @@ export function installed(
     desktop: true,
     launcher: `${place.root.replace(/\\$/, "")}\\AiDEX.exe`,
     unfinished: false,
-    running: false,
+    running: place.installation?.running ?? false,
   };
   return place.installation;
 }
@@ -88,6 +88,7 @@ const refusal = ({ system, removable }: VolumeInfo): string | null =>
 export function createTargets({
   scenario = "live",
   installed: version = "0.1.0",
+  running = false,
   full = false,
 }: InstallerOptions) {
   const system = { filesystem: "NTFS", removable: "fixed", system: true } as const;
@@ -100,7 +101,7 @@ export function createTargets({
     place("G:\\", "Old stick", 8, 0.3),
     place("H:\\", "Travel", 64, 0.5),
   ];
-  installed(drives[1], SIGNED_PACKAGE, version);
+  installed(drives[1], SIGNED_PACKAGE, version).running = running;
   Object.assign(installed(drives[4], SIGNED_PACKAGE, version), { unfinished: true });
   drives[4].leftoverBytes = 0.4 * GB;
   const found = scenario === "empty" ? [] : drives;

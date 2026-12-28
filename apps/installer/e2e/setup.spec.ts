@@ -127,6 +127,21 @@ for (const { width, height, theme } of looks)
       await expect(title(page)).toHaveText("AiDEX 0.2.0 is complete");
     });
 
+    test("AiDEX that is open is asked to reopen only for a new version", async ({ page, open }) => {
+      await open({ running: true });
+      await review(page, "AIDEX");
+      await button(page, "Upgrade").click();
+      await expect(title(page)).toHaveText("AiDEX was upgraded to 0.2.0");
+      const reopen = page.getByText("AiDEX is open already.");
+      await expect(reopen).toBeVisible();
+
+      await button(page, "Install somewhere else").click();
+      await review(page, "AIDEX");
+      await button(page, "Check and repair").click();
+      await expect(title(page)).toHaveText("AiDEX 0.2.0 is complete");
+      await expect(reopen).toHaveCount(0);
+    });
+
     test("an install that was interrupted is put in order", async ({ page, open }) => {
       await open();
       await chooseDrive(page, "Travel");
