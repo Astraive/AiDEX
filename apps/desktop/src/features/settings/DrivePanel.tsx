@@ -4,13 +4,16 @@ import { Button, Card, IconBadge, Stack, StatusIndicator, Text } from "@aidex/ui
 import { removableLabels } from "@aidex/client/dto/drive";
 import { formatBytes, UNKNOWN } from "@aidex/client/format";
 import { useNavigation } from "../../app/providers/navigation";
+import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { useDriveReport } from "../../hooks/useCoreReports";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { driveSourceLabels } from "../system/labels";
+import { Read } from "./Read";
 
 /** The session's AiDEX drive: live identity, health, capacity, and migration advice; integrity is in Updates. */
 export function DrivePanel() {
   const { replace } = useNavigation();
+  const aidex = useAidexStatus();
   const drive = useDriveReport();
   const report = drive.data;
   const health = report?.health ?? null;
@@ -33,65 +36,71 @@ export function DrivePanel() {
   return (
     <Stack gap={10}>
       <CoreStatusNotice requires="drive" />
-      {report ? (
-        <>
-          <Card padding="md">
-            <MediaItem
-              media={<IconBadge icon={<HardDriveIcon />} tone="accent" />}
-              title={volume?.label ?? report.root}
-              titleLevel={2}
-              description={[report.root, volume?.filesystem, volume ? removableLabels[volume.removable] : null]
-                .filter(Boolean)
-                .join(" · ")}
-              trailing={
-                <Stack direction="row" gap={4} align="center" wrap>
-                  {healthIndicator}
-                  <Button variant="ghost" size="md" icon={<RefreshIcon />} onClick={drive.refetch}>
-                    Refresh
-                  </Button>
-                </Stack>
-              }
-            />
-          </Card>
-          {health?.migration_advice ? <Notice tone="warning">{health.migration_advice}</Notice> : null}
-          {report.health_error ? (
-            <Notice tone="danger" role="alert">
-              {report.health_error.message}
-            </Notice>
-          ) : null}
-          <section>
-            <SectionHeader title="Storage" />
-            {volume?.total_bytes != null && used !== null ? (
-              <Meter
-                label="Drive storage"
-                value={used}
-                max={volume.total_bytes}
-                valueText={`${formatBytes(used)} of ${formatBytes(volume.total_bytes)} used · ${formatBytes(volume.free_bytes)} free`}
-              />
-            ) : (
-              <Text tone="secondary">
-                Capacity is unknown{report.volume_error ? `: ${report.volume_error.message}` : "."}
-              </Text>
-            )}
-          </section>
-          <section>
-            <SectionHeader title="Details" />
-            <KeyValueList
-              items={[
-                { label: "Root", value: report.root },
-                { label: "Found", value: driveSourceLabels[report.source] },
-                {
-                  label: "Manifest schema",
-                  value: health ? `v${health.schema_version ?? "?"} (current v${health.current_schema_version})` : UNKNOWN,
-                },
-                { label: "Writable", value: health ? (health.writable ? "Yes" : "No") : UNKNOWN },
-                { label: "Free space", value: formatBytes(health?.free_bytes ?? volume?.free_bytes) },
-                { label: "Attachment", value: volume ? removableLabels[volume.removable] : UNKNOWN },
-                { label: "System volume", value: volume ? (volume.system ? "Yes" : "No") : UNKNOWN },
-              ]}
-            />
-          </section>
-        </>
+      {aidex.status?.drive.state === "resolved" ? (
+        <Read query={drive} what="the drive's details" local isEmpty={() => false}>
+          {() =>
+            report ? (
+              <>
+                <Card padding="md">
+                  <MediaItem
+                    media={<IconBadge icon={<HardDriveIcon />} tone="accent" />}
+                    title={volume?.label ?? report.root}
+                    titleLevel={2}
+                    description={[report.root, volume?.filesystem, volume ? removableLabels[volume.removable] : null]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    trailing={
+                      <Stack direction="row" gap={4} align="center" wrap>
+                        {healthIndicator}
+                        <Button variant="ghost" size="md" icon={<RefreshIcon />} onClick={drive.refetch}>
+                          Refresh
+                        </Button>
+                      </Stack>
+                    }
+                  />
+                </Card>
+                {health?.migration_advice ? <Notice tone="warning">{health.migration_advice}</Notice> : null}
+                {report.health_error ? (
+                  <Notice tone="danger" role="alert">
+                    {report.health_error.message}
+                  </Notice>
+                ) : null}
+                <section>
+                  <SectionHeader title="Storage" />
+                  {volume?.total_bytes != null && used !== null ? (
+                    <Meter
+                      label="Drive storage"
+                      value={used}
+                      max={volume.total_bytes}
+                      valueText={`${formatBytes(used)} of ${formatBytes(volume.total_bytes)} used · ${formatBytes(volume.free_bytes)} free`}
+                    />
+                  ) : (
+                    <Text tone="secondary">
+                      Capacity is unknown{report.volume_error ? `: ${report.volume_error.message}` : "."}
+                    </Text>
+                  )}
+                </section>
+                <section>
+                  <SectionHeader title="Details" />
+                  <KeyValueList
+                    items={[
+                      { label: "Root", value: report.root },
+                      { label: "Found", value: driveSourceLabels[report.source] },
+                      {
+                        label: "Manifest schema",
+                        value: health ? `v${health.schema_version ?? "?"} (current v${health.current_schema_version})` : UNKNOWN,
+                      },
+                      { label: "Writable", value: health ? (health.writable ? "Yes" : "No") : UNKNOWN },
+                      { label: "Free space", value: formatBytes(health?.free_bytes ?? volume?.free_bytes) },
+                      { label: "Attachment", value: volume ? removableLabels[volume.removable] : UNKNOWN },
+                      { label: "System volume", value: volume ? (volume.system ? "Yes" : "No") : UNKNOWN },
+                    ]}
+                  />
+                </section>
+              </>
+            ) : null
+          }
+        </Read>
       ) : null}
       <section>
         <SectionHeader

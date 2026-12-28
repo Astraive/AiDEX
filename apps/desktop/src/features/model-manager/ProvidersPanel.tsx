@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Notice, SectionHeader } from "@aidex/ui/components";
+import { AsyncView, Notice, SectionHeader } from "@aidex/ui/components";
 import { LockIcon, PlusIcon, RefreshIcon } from "@aidex/ui/icons";
 import { Button, Split, Stack, Text } from "@aidex/ui/primitives";
 import { ErrorKind, toAidexError } from "@aidex/client/errors";
@@ -79,23 +79,33 @@ export function ProvidersPanel() {
           {refreshError ?? catalog.error}
         </Notice>
       )}
-      <Split emphasis="end" divided>
-        <ProviderList
-          accounts={items.accounts}
-          runtimes={items.runtimes}
-          read={catalog.read}
-          selectedId={selected?.selectionId ?? null}
-          onSelect={select}
-          onAdd={() => setAdding(true)}
-          runtimesNotice={runtimesNotice}
-        />
-        {/* "No providers yet" is only true once the lists were read. */}
-        {selected || (catalog.read.accounts && (catalog.read.runtimes || catalog.runtimesError)) ? (
-          <ProviderEditor item={selected} onAdd={() => setAdding(true)} />
-        ) : (
-          <Text tone="muted">{catalog.loading ? "Loading providers…" : ""}</Text>
+      <AsyncView
+        data={catalog.read.accounts ? true : undefined}
+        loading={catalog.loading}
+        error={catalog.read.accounts ? null : catalog.error}
+        onRetry={catalog.reload}
+        empty={null}
+      >
+        {() => (
+          <Split emphasis="end" divided>
+            <ProviderList
+              accounts={items.accounts}
+              runtimes={items.runtimes}
+              read={catalog.read}
+              selectedId={selected?.selectionId ?? null}
+              onSelect={select}
+              onAdd={() => setAdding(true)}
+              runtimesNotice={runtimesNotice}
+            />
+            {/* "No providers yet" is only true once the lists were read. */}
+            {selected || (catalog.read.accounts && (catalog.read.runtimes || catalog.runtimesError)) ? (
+              <ProviderEditor item={selected} onAdd={() => setAdding(true)} />
+            ) : (
+              <Text tone="muted">{catalog.loading ? "Loading providers…" : ""}</Text>
+            )}
+          </Split>
         )}
-      </Split>
+      </AsyncView>
       <Stack direction="row" gap={2} align="center">
         <LockIcon size={16} />
         <Text tone="muted">Credentials are encrypted in the drive vault and excluded from model prompts.</Text>

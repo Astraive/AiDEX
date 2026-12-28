@@ -13,6 +13,7 @@ import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
 import type { InferenceBackend, ManagedModel } from "@aidex/client/dto/inference";
 import { useRpc } from "../../hooks/useRpc";
+import { Read } from "../settings/Read";
 import { firstControl, useRemovalFocus } from "../../hooks/useRemovalFocus";
 import { ModelInventory } from "./ModelInventory";
 import { inferenceFailure } from "./inferenceFailure";
@@ -110,214 +111,218 @@ export function LocalModelsPanel() {
   };
   return (
     <Stack gap={5}>
-      {(error || catalog.error || status.error) && (
-        <Notice tone="danger">
-          {error ?? catalog.error?.message ?? status.error?.message}
-        </Notice>
+      {(error || status.error) && (
+        <Notice tone="danger">{error ?? status.error?.message}</Notice>
       )}
       <LocalInferenceNotice status={status.data} onRefresh={status.refetch} />
-      <Card padding="md">
-        <Stack gap={3}>
-          <Text>
-            llama.cpp:{" "}
-            {catalog.data?.runtime
-              ? `${catalog.data.runtime.release} · ${catalog.data.runtime.verified ? "verified" : "unverified"}`
-              : catalog.data
-                ? "Not installed"
-                : catalog.error
-                  ? "Status unavailable"
-                  : "Checking runtime…"}
-          </Text>
-          {!!catalog.data && (!catalog.data.runtime || showImport) && (
-            <>
-              <TextField
-                label="Verified runtime distribution folder"
-                hint="Leave empty to use the runtime bundled on this drive. A runtime-manifest.json with file checksums is required."
-                value={runtimeSource}
-                onChange={(event) => setRuntimeSource(event.target.value)}
-              />
-              <Button
-                disabled={busy || starting}
-                variant="outline"
-                onClick={() =>
-                  void act(() =>
-                    call(
-                      "inference.runtime.install",
-                      runtimeSource.trim()
-                        ? { source: runtimeSource.trim() }
-                        : {},
-                    ),
-                  )
-                }
-              >
-                Install runtime
-              </Button>
-            </>
-          )}
-          {!!catalog.data && (!installed || showImport) && (
-            <>
-              <TextField
-                ref={importRef}
-                label="Import GGUF file"
-                value={source}
-                onChange={(event) => setSource(event.target.value)}
-                hint="Absolute file path. The file is checked and copied to the portable drive."
-              />
-              <Button
-                disabled={busy || starting || !source.trim()}
-                onClick={() =>
-                  void act(async () => {
-                    await call("inference.import", { source: source.trim() });
-                    setSource("");
-                  })
-                }
-              >
-                Import model
-              </Button>
-            </>
-          )}
-          {installed && (
-            <>
-              <Text tone="muted">
-                Your installed models and runtime stay on this drive. AiDEX
-                remembers the last started model and loads it automatically on
-                launch.
-              </Text>
-              <Button
-                variant="ghost"
-                disabled={busy || starting}
-                onClick={() => setShowImport((value) => !value)}
-              >
-                {showImport
-                  ? "Hide setup options"
-                  : "Add another model or replace runtime"}
-              </Button>
-            </>
-          )}
-          {(busy || unfinished) && (
-            <Button variant="outline" onClick={() => void cancel()}>
-              Cancel operation
-            </Button>
-          )}
-        </Stack>
-      </Card>
-      <Stack direction="row" gap={3} wrap>
-        <Select
-          label="Compute"
-          value={backend}
-          options={[
-            { value: "auto", label: "Auto" },
-            { value: "cpu", label: "CPU" },
-            {
-              value: "gpu",
-              label: "GPU",
-              disabled: !catalog.data?.runtime?.gpu_supported,
-            },
-          ]}
-          onChange={(event) =>
-            setBackend(event.target.value as InferenceBackend)
-          }
-        />
-        <TextField
-          label="Context tokens"
-          value={context}
-          onChange={(event) => setContext(event.target.value)}
-        />
-        <TextField
-          label="CPU threads"
-          value={threads}
-          onChange={(event) => setThreads(event.target.value)}
-        />
-      </Stack>
-      <Text>
-        Inference {status.data?.state ?? "loading"}
-        {status.data?.model_name ? ` · ${status.data.model_name}` : ""}
-        {status.data?.backend ? ` · ${status.data.backend}` : ""}
-      </Text>
-      {status.data?.limitations.map((limitation) => (
-        <Notice key={limitation} tone="warning">
-          {limitation}
-        </Notice>
-      ))}
-      {status.data?.state === "ready" && (
-        <Button
-          disabled={busy}
-          variant="outline"
-          onClick={() => void act(() => call("inference.stop"))}
-        >
-          Stop inference
-        </Button>
-      )}
-      <List ref={listRef}>
-        {catalog.data?.models.map((model) => (
-          <ListRow
-            key={model.id}
-            title={model.name}
-            subtitle={model.path}
-            meta={[
-              model.availability,
-              `${(model.size_bytes / 1024 ** 3).toFixed(2)} GiB`,
-              `GGUF v${model.gguf_version}`,
-            ]}
-            trailing={
-              <Stack direction="row" gap={2}>
-                <Button
-                  disabled={
-                    busy ||
-                    starting ||
-                    model.availability !== "available" ||
-                    !catalog.data?.runtime ||
-                    status.data?.state === "ready"
-                  }
-                  onClick={() =>
-                    void act(() => {
-                      const context_window = Number(context),
-                        threadCount = Number(threads);
-                      if (
-                        !Number.isInteger(context_window) ||
-                        context_window < 512 ||
-                        !Number.isInteger(threadCount) ||
-                        threadCount < 1
-                      )
-                        throw new Error(
-                          "Enter valid positive integer limits (context at least 512).",
-                        );
-                      const start = call("inference.start", {
-                        model_id: model.id,
-                        backend,
-                        context_window,
-                        threads: threadCount,
-                      });
-                      status.refetch();
-                      return start;
-                    })
-                  }
-                >
-                  {starting && status.data?.model_id === model.id
-                    ? "Loading…"
-                    : "Start"}
-                </Button>
-                <Button
-                  disabled={
-                    busy || starting || status.data?.model_id === model.id
-                  }
-                  variant="ghost"
-                  aria-haspopup="dialog"
-                  onClick={() => {
-                    setRemoveError(undefined);
-                    setRemoving(model);
-                  }}
-                >
-                  Remove
-                </Button>
+      <Read query={catalog} what="the installed models" isEmpty={() => false}>
+        {() => (
+          <Stack gap={5}>
+            <Card padding="md">
+              <Stack gap={3}>
+                <Text>
+                  llama.cpp:{" "}
+                  {catalog.data?.runtime
+                    ? `${catalog.data.runtime.release} · ${catalog.data.runtime.verified ? "verified" : "unverified"}`
+                    : catalog.data
+                      ? "Not installed"
+                      : catalog.error
+                        ? "Status unavailable"
+                        : "Checking runtime…"}
+                </Text>
+                {!!catalog.data && (!catalog.data.runtime || showImport) && (
+                  <>
+                    <TextField
+                      label="Verified runtime distribution folder"
+                      hint="Leave empty to use the runtime bundled on this drive. A runtime-manifest.json with file checksums is required."
+                      value={runtimeSource}
+                      onChange={(event) => setRuntimeSource(event.target.value)}
+                    />
+                    <Button
+                      disabled={busy || starting}
+                      variant="outline"
+                      onClick={() =>
+                        void act(() =>
+                          call(
+                            "inference.runtime.install",
+                            runtimeSource.trim()
+                              ? { source: runtimeSource.trim() }
+                              : {},
+                          ),
+                        )
+                      }
+                    >
+                      Install runtime
+                    </Button>
+                  </>
+                )}
+                {!!catalog.data && (!installed || showImport) && (
+                  <>
+                    <TextField
+                      ref={importRef}
+                      label="Import GGUF file"
+                      value={source}
+                      onChange={(event) => setSource(event.target.value)}
+                      hint="Absolute file path. The file is checked and copied to the portable drive."
+                    />
+                    <Button
+                      disabled={busy || starting || !source.trim()}
+                      onClick={() =>
+                        void act(async () => {
+                          await call("inference.import", { source: source.trim() });
+                          setSource("");
+                        })
+                      }
+                    >
+                      Import model
+                    </Button>
+                  </>
+                )}
+                {installed && (
+                  <>
+                    <Text tone="muted">
+                      Your installed models and runtime stay on this drive. AiDEX
+                      remembers the last started model and loads it automatically on
+                      launch.
+                    </Text>
+                    <Button
+                      variant="ghost"
+                      disabled={busy || starting}
+                      onClick={() => setShowImport((value) => !value)}
+                    >
+                      {showImport
+                        ? "Hide setup options"
+                        : "Add another model or replace runtime"}
+                    </Button>
+                  </>
+                )}
+                {(busy || unfinished) && (
+                  <Button variant="outline" onClick={() => void cancel()}>
+                    Cancel operation
+                  </Button>
+                )}
               </Stack>
-            }
-          />
-        ))}
-      </List>
-      {!!catalog.data && !catalog.data.models.length && (
-        <Text tone="muted">Import a GGUF model to use local chat.</Text>
-      )}
+            </Card>
+            <Stack direction="row" gap={3} wrap>
+              <Select
+                label="Compute"
+                value={backend}
+                options={[
+                  { value: "auto", label: "Auto" },
+                  { value: "cpu", label: "CPU" },
+                  {
+                    value: "gpu",
+                    label: "GPU",
+                    disabled: !catalog.data?.runtime?.gpu_supported,
+                  },
+                ]}
+                onChange={(event) =>
+                  setBackend(event.target.value as InferenceBackend)
+                }
+              />
+              <TextField
+                label="Context tokens"
+                value={context}
+                onChange={(event) => setContext(event.target.value)}
+              />
+              <TextField
+                label="CPU threads"
+                value={threads}
+                onChange={(event) => setThreads(event.target.value)}
+              />
+            </Stack>
+            <Text>
+              Inference {status.data?.state ?? "loading"}
+              {status.data?.model_name ? ` · ${status.data.model_name}` : ""}
+              {status.data?.backend ? ` · ${status.data.backend}` : ""}
+            </Text>
+            {status.data?.limitations.map((limitation) => (
+              <Notice key={limitation} tone="warning">
+                {limitation}
+              </Notice>
+            ))}
+            {status.data?.state === "ready" && (
+              <Button
+                disabled={busy}
+                variant="outline"
+                onClick={() => void act(() => call("inference.stop"))}
+              >
+                Stop inference
+              </Button>
+            )}
+            <List ref={listRef}>
+              {catalog.data?.models.map((model) => (
+                <ListRow
+                  key={model.id}
+                  title={model.name}
+                  subtitle={model.path}
+                  meta={[
+                    model.availability,
+                    `${(model.size_bytes / 1024 ** 3).toFixed(2)} GiB`,
+                    `GGUF v${model.gguf_version}`,
+                  ]}
+                  trailing={
+                    <Stack direction="row" gap={2}>
+                      <Button
+                        disabled={
+                          busy ||
+                          starting ||
+                          model.availability !== "available" ||
+                          !catalog.data?.runtime ||
+                          status.data?.state === "ready"
+                        }
+                        onClick={() =>
+                          void act(() => {
+                            const context_window = Number(context),
+                              threadCount = Number(threads);
+                            if (
+                              !Number.isInteger(context_window) ||
+                              context_window < 512 ||
+                              !Number.isInteger(threadCount) ||
+                              threadCount < 1
+                            )
+                              throw new Error(
+                                "Enter valid positive integer limits (context at least 512).",
+                              );
+                            const start = call("inference.start", {
+                              model_id: model.id,
+                              backend,
+                              context_window,
+                              threads: threadCount,
+                            });
+                            status.refetch();
+                            return start;
+                          })
+                        }
+                      >
+                        {starting && status.data?.model_id === model.id
+                          ? "Loading…"
+                          : "Start"}
+                      </Button>
+                      <Button
+                        disabled={
+                          busy || starting || status.data?.model_id === model.id
+                        }
+                        variant="ghost"
+                        aria-haspopup="dialog"
+                        onClick={() => {
+                          setRemoveError(undefined);
+                          setRemoving(model);
+                        }}
+                      >
+                        Remove
+                      </Button>
+                    </Stack>
+                  }
+                />
+              ))}
+            </List>
+            {!!catalog.data && !catalog.data.models.length && (
+              <Text tone="muted">Import a GGUF model to use local chat.</Text>
+            )}
+          </Stack>
+        )}
+      </Read>
       <ModelInventory localOnly />
       <Dialog
         open={removing !== undefined}

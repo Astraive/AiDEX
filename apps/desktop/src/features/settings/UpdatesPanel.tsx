@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { Dialog, KeyValueList, Notice, SectionHeader, SettingRow } from "@aidex/ui/components";
-import { RefreshIcon, ShieldCheckIcon } from "@aidex/ui/icons";
+import { ShieldCheckIcon } from "@aidex/ui/icons";
 import { Button, Card, Stack, StatusIndicator, Switch, Text, TextField } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
@@ -16,6 +16,7 @@ import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { usePoll } from "../../hooks/usePoll";
 import { useRpc } from "../../hooks/useRpc";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
+import { Read } from "./Read";
 import { mayStillRun } from "./updateCalls";
 import {
   absoluteUpdateSource,
@@ -243,16 +244,6 @@ export function UpdatesPanel() {
           {error}
         </Notice>
       ) : null}
-      {status.error ? (
-        <Notice tone="danger">
-          <Stack gap={3} align="start">
-            <Text as="span">Cannot read the update status: {status.error.message}</Text>
-            <Button variant="outline" size="md" icon={<RefreshIcon />} disabled={!idle} onClick={status.refetch}>
-              Retry
-            </Button>
-          </Stack>
-        </Notice>
-      ) : null}
       {busy && review === undefined ? <Notice role="status">{busy}</Notice> : null}
       {following ? (
         <Notice role="status">
@@ -269,47 +260,49 @@ export function UpdatesPanel() {
 
       <section>
         <SectionHeader title="Version" />
-        {data ? (
-          <Stack gap={4}>
-            <KeyValueList
-              items={[
-                { label: "Running", value: data.daemon_version },
-                { label: "Selected for next launch", value: data.current?.version ?? "None installed" },
-                { label: "Previous", value: data.previous?.version ?? "None recorded" },
-                { label: "This computer", value: data.target },
-                { label: "Drive", value: driveRoot ?? "Unknown" },
-              ]}
-            />
-            {data.recovery_error ? (
-              <Notice tone="danger">Startup recovery failed: {data.recovery_error}</Notice>
-            ) : data.recovery && data.recovery.outcome !== "clean" ? (
-              <Notice tone="warning">
-                Startup recovery: {data.recovery.outcome.replace(/_/g, " ")}. {data.recovery.warnings.join(" ")}
-              </Notice>
-            ) : null}
-            {data.pending ? (
-              busy !== undefined || following ? (
-                <Text tone="secondary">Current step: {data.journal?.state.replace(/_/g, " ") ?? "starting"}.</Text>
-              ) : (
-                <Notice tone="warning">
-                  An update is unfinished ({data.journal?.state.replace(/_/g, " ") ?? "unknown step"}).{" "}
-                  {data.recovery_error
-                    ? "AiDEX Core must recover it when it starts again"
-                    : "It may still be running, for example from the command line; otherwise AiDEX Core must recover it"}{" "}
-                  before another package is applied.
-                </Notice>
-              )
-            ) : null}
-            {data.restart_required || result?.restart_required ? (
-              <Notice tone="warning">
-                The selected version starts the next time AiDEX launches. Restart AiDEX when you are ready; nothing replaces
-                the running version.
-              </Notice>
-            ) : null}
-          </Stack>
-        ) : status.loading ? (
-          <Text tone="secondary">Reading the update status…</Text>
-        ) : null}
+        <Read query={status} what="the update status" isEmpty={() => false}>
+          {() =>
+            data ? (
+              <Stack gap={4}>
+                <KeyValueList
+                  items={[
+                    { label: "Running", value: data.daemon_version },
+                    { label: "Selected for next launch", value: data.current?.version ?? "None installed" },
+                    { label: "Previous", value: data.previous?.version ?? "None recorded" },
+                    { label: "This computer", value: data.target },
+                    { label: "Drive", value: driveRoot ?? "Unknown" },
+                  ]}
+                />
+                {data.recovery_error ? (
+                  <Notice tone="danger">Startup recovery failed: {data.recovery_error}</Notice>
+                ) : data.recovery && data.recovery.outcome !== "clean" ? (
+                  <Notice tone="warning">
+                    Startup recovery: {data.recovery.outcome.replace(/_/g, " ")}. {data.recovery.warnings.join(" ")}
+                  </Notice>
+                ) : null}
+                {data.pending ? (
+                  busy !== undefined || following ? (
+                    <Text tone="secondary">Current step: {data.journal?.state.replace(/_/g, " ") ?? "starting"}.</Text>
+                  ) : (
+                    <Notice tone="warning">
+                      An update is unfinished ({data.journal?.state.replace(/_/g, " ") ?? "unknown step"}).{" "}
+                      {data.recovery_error
+                        ? "AiDEX Core must recover it when it starts again"
+                        : "It may still be running, for example from the command line; otherwise AiDEX Core must recover it"}{" "}
+                      before another package is applied.
+                    </Notice>
+                  )
+                ) : null}
+                {data.restart_required || result?.restart_required ? (
+                  <Notice tone="warning">
+                    The selected version starts the next time AiDEX launches. Restart AiDEX when you are ready; nothing replaces
+                    the running version.
+                  </Notice>
+                ) : null}
+              </Stack>
+            ) : null
+          }
+        </Read>
       </section>
 
       {data ? (

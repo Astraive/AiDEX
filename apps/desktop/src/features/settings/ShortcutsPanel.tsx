@@ -30,7 +30,7 @@ export function ShortcutsPanel() {
     { id: "new-session", action: "New thread", chord: settings.shortcuts?.new_session || DEFAULT_NEW_SESSION_SHORTCUT },
     { id: "search", action: "Search", chord: settings.shortcuts?.search || DEFAULT_SEARCH_SHORTCUT },
     { id: "model-picker", action: "Choose a model (in a thread)", chord: MODEL_PICKER_SHORTCUT },
-    { id: "providers", action: "Open Providers", chord: settings.shortcuts?.providers || DEFAULT_PROVIDERS_SHORTCUT },
+    { id: "providers", action: "Open models and providers", chord: settings.shortcuts?.providers || DEFAULT_PROVIDERS_SHORTCUT },
     {
       id: "toggle-sidebar",
       action: "Toggle sidebar",

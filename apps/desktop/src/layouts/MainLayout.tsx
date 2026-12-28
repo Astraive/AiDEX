@@ -64,7 +64,7 @@ export function MainLayout({ onNewSession, children }: Props) {
   useKeyChord(chords.newThread, onNewSession);
   useKeyChord(chords.search, () => setSearching(true));
   useKeyChord(chords.providers, () => navigate({ page: "models", tab: "providers" }));
-  useKeyChord(chords.settings, () => view !== "settings" && navigate({ page: "settings" }));
+  useKeyChord(chords.settings, () => view !== "settings" && navigate({ page: "agents" }));
   useKeyChord(chords.sidebar, sidebar.toggleByKey);
   useKeyChord(chords.panel, panel.toggleByKey, { enabled: panel.exists });
 

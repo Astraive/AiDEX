@@ -34,7 +34,7 @@ export function DriveFooter({ settingsShortcut }: { settingsShortcut: string }) 
             label="Settings"
             icon={<SettingsIcon />}
             shortcut={settingsShortcut}
-            onClick={() => navigate({ page: "settings" })}
+            onClick={() => navigate({ page: "agents" })}
           />
         </>
       }
