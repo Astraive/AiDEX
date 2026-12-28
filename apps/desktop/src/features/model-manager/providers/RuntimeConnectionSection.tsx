@@ -4,7 +4,8 @@ import { DownloadIcon, RefreshIcon, TerminalIcon } from "@aidex/ui/icons";
 import { Button, Stack, Text, TextArea, TextField } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import { useProviderCatalog } from "../catalog/ProviderCatalog";
-import { parseArgv, runtimeInstalledText } from "../catalog/runtimes";
+import { ompProgramName, ompSourceText, ompVersionText } from "../catalog/omp";
+import { BUNDLED_OMP, parseArgv, runtimeInstalledText } from "../catalog/runtimes";
 import type { RuntimeItem } from "./providerItems";
 import { useProviderActions } from "./useProviderActions";
 
@@ -21,6 +22,9 @@ export function RuntimeConnectionSection({ item, accountBusy = false }: { item: 
   const [executable, setExecutable] = useState(runtime.executable);
   const [argv, setArgv] = useState(runtime.argv.join("\n"));
   const [installed, setInstalled] = useState<string | null>(null);
+  const omp = runtime.driver === "omp";
+  // The one in AiDEX is named in words; its internal name is never typed or read.
+  const bundled = omp && executable === BUNDLED_OMP;
   const dirty = executable !== runtime.executable || argv !== runtime.argv.join("\n");
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
@@ -34,9 +38,10 @@ export function RuntimeConnectionSection({ item, accountBusy = false }: { item: 
   const install = async () => {
     const result = await actions.run("install", () => call("runtime.install", { driver: runtime.driver }));
     if (!result) return;
-    setExecutable(result.executable);
+    // Checking the Oh My Pi in AiDEX does not choose it.
+    if (!omp) setExecutable(result.executable);
     const done = runtimeInstalledText(item.title, result.executable);
-    setInstalled(result.executable === runtime.executable ? done : `${done} Save to use it.`);
+    setInstalled(omp || result.executable === runtime.executable ? done : `${done} Save to use it.`);
   };
 
   const report = health?.state === "ready" ? health.health : null;
@@ -58,6 +63,13 @@ export function RuntimeConnectionSection({ item, accountBusy = false }: { item: 
       <KeyValueList
         items={[
           { label: "Runtime ID", value: <InlineCode>{runtime.id}</InlineCode> },
+          ...(omp
+            ? [
+                { label: "Program", value: ompProgramName(runtime.executable) },
+                { label: "Source", value: ompSourceText(runtime.executable, report) },
+                { label: "Version", value: ompVersionText(report) },
+              ]
+            : []),
           { label: "Protocol", value: <InlineCode>{driver?.protocol ?? runtime.driver}</InlineCode> },
           ...(driver?.command.length
             ? [{ label: "Launch arguments", value: <InlineCode>{driver.command.join(" ")}</InlineCode> }]
@@ -86,15 +98,31 @@ export function RuntimeConnectionSection({ item, accountBusy = false }: { item: 
       ) : null}
       <form onSubmit={(event) => void save(event)} noValidate aria-label={`${item.title} launch settings`}>
         <Stack gap={3}>
-          <TextField
-            label="Executable path"
-            size="md"
-            spellCheck={false}
-            value={executable}
-            hint="An absolute path, or a path relative to the AiDEX drive."
-            error={executable.trim() ? undefined : "Enter the runtime's executable."}
-            onChange={(event) => setExecutable(event.target.value)}
-          />
+          {bundled ? (
+            <Stack gap={2} align="start">
+              <Text>This runtime uses the Oh My Pi that comes with AiDEX.</Text>
+              <Button variant="ghost" onClick={() => setExecutable("")}>
+                Use another program
+              </Button>
+            </Stack>
+          ) : (
+            <Stack gap={2} align="start">
+              <TextField
+                label="Executable path"
+                size="md"
+                spellCheck={false}
+                value={executable}
+                hint="An absolute path, or a path relative to the AiDEX drive."
+                error={executable.trim() ? undefined : "Enter the runtime's executable."}
+                onChange={(event) => setExecutable(event.target.value)}
+              />
+              {omp ? (
+                <Button variant="ghost" onClick={() => setExecutable(BUNDLED_OMP)}>
+                  Use the Oh My Pi that comes with AiDEX
+                </Button>
+              ) : null}
+            </Stack>
+          )}
           <TextArea
             label="Extra arguments"
             hint="One per line, placed before the driver's own arguments. Never put credentials here."
@@ -118,7 +146,13 @@ export function RuntimeConnectionSection({ item, accountBusy = false }: { item: 
               disabled={actions.busy !== null}
               onClick={() => void install()}
             >
-              {actions.busy === "install" ? "Installing…" : "Install bundled runtime"}
+              {omp
+                ? actions.busy === "install"
+                  ? "Checking files…"
+                  : "Check the files in AiDEX"
+                : actions.busy === "install"
+                  ? "Installing…"
+                  : "Install bundled runtime"}
             </Button>
           </Stack>
         </Stack>

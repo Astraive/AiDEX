@@ -181,7 +181,7 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
             error={errors.executable}
             hint={
               omp
-                ? `${BUNDLED_OMP} is the one that comes with AiDEX. For another one, enter an absolute path, or a path relative to the AiDEX drive.`
+                ? `Leave ${BUNDLED_OMP} to use the Oh My Pi that comes with AiDEX. For another one, enter an absolute path, or a path relative to the AiDEX drive.`
                 : "An absolute path, or a path relative to the AiDEX drive."
             }
             onChange={(event) => setExecutable(event.target.value)}
@@ -193,7 +193,13 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
               disabled={busy !== null}
               onClick={() => void install()}
             >
-              {busy === "install" ? "Installing…" : "Install bundled runtime"}
+              {omp
+                ? busy === "install"
+                  ? "Checking files…"
+                  : "Check the files in AiDEX"
+                : busy === "install"
+                  ? "Installing…"
+                  : "Install bundled runtime"}
             </Button>
           </Stack>
           {installed && <Notice tone="success">{installed}</Notice>}
