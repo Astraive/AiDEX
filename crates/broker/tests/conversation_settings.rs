@@ -378,17 +378,22 @@ fn commands_reach_no_network_while_networking_is_off() {
 fn process_scratch_is_removed_after_success_and_failure() {
     let d = Drive::new();
     d.set(Profile::Autonomous, HostTrust::Known);
-    // The fixture keeps the broker's own files there too.
-    let leftovers = || {
-        std::fs::read_dir(&d.f.broker.config().scratch_dir)
+    // The fixture keeps other folders and the broker's own files there too.
+    let folders = || {
+        let mut names: Vec<_> = std::fs::read_dir(&d.f.broker.config().scratch_dir)
             .unwrap()
-            .filter(|entry| entry.as_ref().unwrap().path().is_dir())
-            .count()
+            .map(Result::unwrap)
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name())
+            .collect();
+        names.sort();
+        names
     };
+    let before = folders();
     let run = |input: Value| {
         let call = d.call(Autonomy::FullAccess, "shell.exec", input);
         let outcome = d.f.broker.submit(call).unwrap();
-        assert_eq!(leftovers(), 0);
+        assert_eq!(folders(), before);
         outcome
     };
     // Read-only entries, as package caches leave them.
