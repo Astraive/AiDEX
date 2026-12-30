@@ -156,5 +156,5 @@ export function useSendMessage(options: Options) {
     }
   };
 
-  return { send, isSending: isSending || attachments.sending, attachmentBlock };
+  return { send, isSending, attachmentBlock };
 }

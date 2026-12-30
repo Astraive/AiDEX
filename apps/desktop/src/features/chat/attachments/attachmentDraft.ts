@@ -10,7 +10,6 @@ import {
   type AttachmentRef,
 } from "@aidex/client/dto/attachments";
 import {
-  attachmentDisplayName,
   dedupeKey,
   fitsMessageTotal,
   intakeMessages,
@@ -21,11 +20,11 @@ import {
 import { stagedCopies, uploadAttachment } from "./attachmentUpload";
 import {
   browserDeps,
-  fallbackName,
   kindOf,
   pastedText,
   pasteProblem,
-  provisionalKind,
+  pickedFile,
+  projectFile,
   refsOf,
   restoredAttachment,
   type DraftAttachment,
@@ -123,16 +122,7 @@ export class AttachmentDraft {
         break;
       }
       const key = this.deps.newKey();
-      const name = attachmentDisplayName(file.name, fallbackName(file.type));
-      next.push({
-        key,
-        name,
-        kind: provisionalKind(file.type, name),
-        size: file.size,
-        source: "file",
-        status: "processing",
-        dedupe,
-      });
+      next.push(pickedFile(key, file, dedupe));
       queued.push({ key, file });
     }
     if (queued.length) this.setItems(next);
@@ -187,21 +177,9 @@ export class AttachmentDraft {
   /** Attaches a file of a registered project; the daemon reads it when the conversation exists. */
   addProjectFile(workspaceId: string, path: string, projectName?: string): string | undefined {
     if (this.items.length >= MAX_ATTACHMENTS_PER_MESSAGE) return intakeMessages.tooMany;
-    const dedupe = `project\u0000${workspaceId}\u0000${path}`;
-    if (this.items.some((item) => item.dedupe === dedupe)) return undefined;
-    const name = attachmentDisplayName(path, "file");
-    this.setItems([
-      ...this.items,
-      {
-        key: this.deps.newKey(),
-        name,
-        kind: provisionalKind("", name),
-        source: "workspace",
-        status: "pending",
-        dedupe,
-        workspace: { workspaceId, path, projectName },
-      },
-    ]);
+    const added = projectFile(this.deps.newKey(), { workspaceId, path, projectName });
+    if (this.items.some(({ dedupe }) => dedupe === added.dedupe)) return undefined;
+    this.setItems([...this.items, added]);
     void this.pump();
     return undefined;
   }

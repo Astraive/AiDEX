@@ -306,6 +306,53 @@ test("a message that did not arrive stays, and is sent once", async ({ page }) =
   await expect(transcript(page).getByText("Are you there?")).toHaveCount(1);
 });
 
+test("a file stays in the composer until its message has arrived", async ({ page }) => {
+  // The mock host takes no uploads by itself.
+  await page.evaluate(() => {
+    const host = (window as HostWindow).__AIDEX_MOCK_HOST__!;
+    host.respond("attachment.upload.begin", { upload_id: "upload_1", chunk_bytes: 262_144 });
+    host.respond("attachment.upload.chunk", { received: 4 });
+    host.respond("attachment.upload.commit", {
+      id: "att_NOTES",
+      session_id: "session_CHAT",
+      name: "notes.txt",
+      kind: "text",
+      mime: "text/plain",
+      size: 4,
+      animated: false,
+      excluded: false,
+      sha256: "00".repeat(32),
+      source: "file",
+      state: "staged",
+      created_at: Date.now(),
+    });
+  });
+  await openThread(page, quiet);
+  const tray = main(page).getByRole("button", { name: "Remove notes.txt" });
+  await page.locator('input[type="file"]').setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("One.") });
+  await expect(tray).toBeEnabled();
+  await settled(page);
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.fail("message.send"));
+  await field(page).fill("Read this");
+  await field(page).press("Enter");
+  const unsent = main(page).getByRole("group", { name: "Message that was not sent" });
+  await expect(unsent.getByText("notes.txt")).toBeVisible();
+  // The message holds it, so it cannot be taken away here, also when the thread is opened again.
+  await expect(tray).toBeDisabled();
+  await openRoute(page, { page: "home" });
+  await openThread(page, quiet);
+  await expect(tray).toBeDisabled();
+
+  // Back in the composer it can be taken away, or sent with the message.
+  await unsent.getByRole("button", { name: "Edit" }).click();
+  await expect(tray).toBeEnabled();
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.fail("message.send"));
+  await field(page).press("Enter");
+  await unsent.getByRole("button", { name: "Send again" }).click();
+  await expect(status(page)).toContainText("Working");
+  await expect(tray).toHaveCount(0);
+});
+
 test("an agent's question is answered in the thread", async ({ page }) => {
   await openThread(page, working.id);
   await chat(page, "question", working.run, "Which port should it use?");

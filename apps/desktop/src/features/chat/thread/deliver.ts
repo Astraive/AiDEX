@@ -16,6 +16,14 @@ export function deliver(session: ChatSession, text: string, sent: SentWith = {})
 export const textOf = (message: AidexMessage | undefined): string =>
   message?.parts.map((part) => (part.type === "text" ? part.text : "")).join("") ?? "";
 
+/** The attachments of messages a run already answers: AiDEX Core has those, whatever became of sending them. */
+export const arrivedAttachments = (messages: readonly AidexMessage[]): ReadonlySet<string> =>
+  new Set(
+    messages.flatMap(({ metadata }, index) =>
+      messages[index + 1]?.metadata?.run ? (metadata?.sent?.attachments ?? []).map(({ id }) => id) : [],
+    ),
+  );
+
 /**
  * The message `run` answered, to send it once more. Undefined when not all of it is known here, or when it
  * had attachments, which belong to the message they were sent with.

@@ -93,7 +93,7 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
   useArrivalPrompt(setup, (text) => void sendDraft(text, new Map()));
   const unsentActions = useUnsent({
     session,
-    unsent,
+    messages,
     error: chat.error,
     attachments,
     onEdit: (text) => {
@@ -105,7 +105,9 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
 
   const isLocked = state.phase === "locked" || !!threads.error?.is(ErrorKind.vaultLocked);
   const isRunning = view.state !== "idle" && !(view.state === "lost" && !view.run);
-  const isDisabled = changes.isBusy || isSending || isRunning;
+  // Attachments are also held by a send that began before this screen was shown again, and by a message
+  // that did not arrive, which can be sent again or edited.
+  const isDisabled = changes.isBusy || isSending || (attachments.sending && !unsent) || isRunning;
 
   const pending = useMemo(() => pendingApprovals(conversation), [conversation]);
   const answers = useDecisions({

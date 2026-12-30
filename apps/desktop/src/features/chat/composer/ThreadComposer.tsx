@@ -133,7 +133,7 @@ export function ThreadComposer(props: Props) {
             items={attachments.items.map(trayItemOf)}
             onRemove={(key) => attachments.draft.remove(key)}
             onRetry={(key) => attachments.draft.retry(key)}
-            disabled={isDisabled}
+            disabled={isDisabled || attachments.sending}
           />
         ) : undefined
       }

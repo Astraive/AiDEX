@@ -7,7 +7,7 @@ import {
   type AttachmentRef,
 } from "@aidex/client/dto/attachments";
 import type { AttachmentDraft } from "./attachmentDraft";
-import { containsPrivateKey, fitsMessageTotal, intakeMessages, toHex } from "./attachmentFiles";
+import { attachmentDisplayName, containsPrivateKey, fitsMessageTotal, intakeMessages, toHex } from "./attachmentFiles";
 import { loadAttachmentImage, seedAttachmentImage } from "./attachmentImages";
 import { prepareFile } from "./attachmentIntake";
 
@@ -70,7 +70,7 @@ export const browserDeps: DraftDeps = {
 };
 
 /** A kind to show while a file is prepared (the bytes decide it afterwards). */
-export function provisionalKind(type: string, name: string): DraftKind {
+function provisionalKind(type: string, name: string): DraftKind {
   const lower = name.toLowerCase();
   if (type.startsWith("image/")) return "image";
   if (type === "application/pdf" || lower.endsWith(".pdf")) return "pdf";
@@ -79,7 +79,7 @@ export function provisionalKind(type: string, name: string): DraftKind {
 }
 
 /** A name for a file that came without one, such as a screenshot from the clipboard. */
-export function fallbackName(type: string): string {
+function fallbackName(type: string): string {
   if (type === "image/png") return "pasted-image.png";
   if (type === "image/jpeg") return "pasted-image.jpg";
   return "attachment";
@@ -107,6 +107,29 @@ export const pastedText = (key: string, name: string, text: string, size: number
   status: "pending",
   blob: new Blob([text], { type: "text/plain" }),
 });
+
+/** A picked, pasted or dropped file, before it is prepared. */
+export function pickedFile(key: string, { name: given, type, size }: File, dedupe: string): DraftAttachment {
+  const name = attachmentDisplayName(given, fallbackName(type));
+  return { key, name, kind: provisionalKind(type, name), size, source: "file", status: "processing", dedupe };
+}
+
+/** A file of a registered project, which the daemon reads itself. */
+export function projectFile(
+  key: string,
+  workspace: { workspaceId: string; path: string; projectName?: string },
+): DraftAttachment & { dedupe: string } {
+  const name = attachmentDisplayName(workspace.path, "file");
+  return {
+    key,
+    name,
+    kind: provisionalKind("", name),
+    source: "workspace",
+    status: "pending",
+    dedupe: `project\u0000${workspace.workspaceId}\u0000${workspace.path}`,
+    workspace,
+  };
+}
 
 /** A copy that was staged before this window knew of it. */
 export const restoredAttachment = (key: string, { id, name, kind, size, mime, source }: Attachment): DraftAttachment => ({

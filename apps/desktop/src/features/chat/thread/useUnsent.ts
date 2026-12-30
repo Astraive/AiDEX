@@ -1,14 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { AidexMessage, ChatSession } from "@aidex/client/chat";
 import { toAidexError } from "@aidex/client/errors";
 import { reasonOf } from "../attachments/attachmentFiles";
 import type { useConversationAttachments } from "../attachments/useConversationAttachments";
-import { textOf } from "./deliver";
+import { arrivedAttachments, textOf } from "./deliver";
 
 type Options = {
   session: ChatSession | undefined;
-  /** The message that did not arrive, if there is one. */
-  unsent: AidexMessage | undefined;
+  messages: readonly AidexMessage[];
   /** Why it did not. */
   error: Error | undefined;
   attachments: ReturnType<typeof useConversationAttachments>;
@@ -17,30 +16,26 @@ type Options = {
   onError: (message: string) => void;
 };
 
-const attachmentIds = (message: AidexMessage): string[] => (message.metadata?.sent?.attachments ?? []).map(({ id }) => id);
-
 /**
  * What can be done about a message that did not arrive. Its attachments stay in the composer, locked, until
- * AiDEX Core has the message, which can also turn out later, or until it is edited.
+ * AiDEX Core has the message, which can also turn out later or while another screen is open, or until it is
+ * edited.
  */
-export function useUnsent({ session, unsent, error, attachments: { draft }, onEdit, onError }: Options) {
-  const held = useRef<AidexMessage>(undefined);
+export function useUnsent({ session, messages, error, attachments: { draft, items }, onEdit, onError }: Options) {
   const [isSending, setIsSending] = useState(false);
 
-  const arrived = () => {
-    if (held.current) draft.markSent(attachmentIds(held.current));
-    held.current = undefined;
-  };
   useEffect(() => {
-    if (unsent) held.current = unsent;
-    else if (!isSending) arrived();
-  }, [unsent, isSending]);
+    if (!items.length) return;
+    const arrived = arrivedAttachments(messages);
+    const sent = items.flatMap(({ attachmentId: id }) => (id !== undefined && arrived.has(id) ? [id] : []));
+    if (sent.length) draft.markSent(sent);
+  }, [draft, items, messages]);
 
   const sendAgain = async () => {
     if (!session || isSending) return;
     setIsSending(true);
     try {
-      await session.resend(arrived);
+      await session.resend();
     } catch (caught) {
       onError(toAidexError(caught).message);
     } finally {
@@ -50,7 +45,6 @@ export function useUnsent({ session, unsent, error, attachments: { draft }, onEd
 
   const edit = async () => {
     const reason = reasonOf(toAidexError(error).data);
-    held.current = undefined;
     const message = session?.takeBack();
     if (!message) return;
     draft.release();

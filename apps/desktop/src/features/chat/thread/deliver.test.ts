@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AidexMessage, ChatSession, SentWith } from "@aidex/client/chat";
-import { deliver, messageToRepeat } from "./deliver";
+import { arrivedAttachments, deliver, messageToRepeat } from "./deliver";
 
 const question = (text: string, sent: SentWith = {}, truncated = false): AidexMessage => ({
   id: "q",
@@ -19,6 +19,11 @@ test("the message a run answered can be sent again when all of it is known", () 
   assert.equal(messageToRepeat([question("Fix it", attached), answer], { id: "run_1" }), undefined);
   // The question is on a page that was not read yet.
   assert.equal(messageToRepeat([answer], { id: "run_1" }), undefined);
+});
+
+test("attachments have arrived once a run answers their message, not when it was only sent", () => {
+  const withFile = (id: string) => question("See this", { attachments: [{ id, name: "a.txt", kind: "text", mime: "", size: 1 }] });
+  assert.deepEqual([...arrivedAttachments([withFile("att_1"), answer, withFile("att_2")])], ["att_1"]);
 });
 
 test("a message is accepted long before its answer ended, and says when it was not sent", async () => {
