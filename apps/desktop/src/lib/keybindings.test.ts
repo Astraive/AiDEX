@@ -172,6 +172,50 @@ describe("recording a key", () => {
   it("refuses keys that type, move around, edit text or zoom", () => {
     for (const chord of ["a", "Shift+a", "Mod+Enter", "Alt+Tab", "Mod+Escape", "Mod+c", "Mod+-", "Mod++", ""])
       assert.notEqual(chordProblem(chord, false), null, chord);
+    for (const apple of [true, false])
+      for (const chord of ["Mod+_", "Mod+Shift+_", "Mod+Shift+-", "Mod+Shift+=", "Mod+0", "Mod+Shift+0"])
+        assert.match(chordProblem(chord, apple) ?? "", /zoom/, chord);
     for (const chord of ["F2", "Alt+a", "Mod+space", "Mod+Shift+k"]) assert.equal(chordProblem(chord, false), null, chord);
+  });
+});
+
+describe("layouts that place letters elsewhere than a US keyboard", () => {
+  const layouts = [
+    { name: "AZERTY", typed: "a", code: "KeyQ" },
+    { name: "AZERTY", typed: "q", code: "KeyA" },
+    { name: "QWERTZ", typed: "z", code: "KeyY" },
+    { name: "QWERTZ", typed: "y", code: "KeyZ" },
+    { name: "Dvorak", typed: "k", code: "KeyV" },
+  ];
+
+  it("record the letter the layout typed, also with Shift or Alt", () => {
+    for (const { name, typed, code } of layouts) {
+      const shifted = ctrl(typed.toUpperCase(), { code, shiftKey: true });
+      assert.equal(chordFromEvent(shifted, false), `Mod+Shift+${typed}`, name);
+      assert.equal(chordFromEvent(press(typed, { code, altKey: true }), false), `Alt+${typed}`, name);
+    }
+    // Redo is refused wherever the layout has its Z.
+    assert.notEqual(chordProblem(chordFromEvent(ctrl("Z", { code: "KeyY", shiftKey: true }), false)!, false), null);
+  });
+
+  it("run only the command of the letter typed", () => {
+    const own = bindings([
+      { key: "Mod+Shift+a", command: "projects" },
+      { key: "Mod+Shift+q", command: "plugins" },
+    ]);
+    assert.equal(commandFor(ctrl("A", { code: "KeyQ", shiftKey: true }), own, anywhere, false), "projects");
+    assert.equal(commandFor(ctrl("Q", { code: "KeyA", shiftKey: true }), own, anywhere, false), "plugins");
+  });
+
+  it("keep punctuation on a letter key and a zoom character on a digit key", () => {
+    assert.equal(chordFromEvent(ctrl(",", { code: "KeyM" }), false), "Mod+,");
+    assert.equal(chordFromEvent(ctrl("-", { code: "Digit6" }), false), "Mod+-");
+    assert.equal(chordFromEvent(ctrl("&", { code: "Digit1" }), false), "Mod+1");
+  });
+
+  it("go by the physical key where no Latin letter was typed", () => {
+    assert.equal(chordFromEvent(ctrl("л", { code: "KeyK" }), false), "Mod+k");
+    assert.equal(commandFor(ctrl("л", { code: "KeyK" }), bindings(), anywhere, false), "search");
+    assert.equal(chordFromEvent(press("Dead", { altKey: true, code: "KeyE" }), true), "Alt+e");
   });
 });

@@ -1,6 +1,7 @@
 // Which command a key press runs. The defaults come first and the user's rules after them, and the
 // last rule that matches wins. A command with a rule of its own loses its default key.
 import type { AppPreferences, KeybindingRule, KeybindingWhen } from "@aidex/client/dto/preferences";
+import { zoomKeyAction } from "../app/providers/appearanceState";
 import { chordSignature, matchesKeyChord, parseKeyChord, type KeyEventLike } from "./keyChord";
 import { keyCommands, type CommandId, type KeyCommand } from "./shortcuts";
 
@@ -50,15 +51,11 @@ const opposite: Partial<Record<KeybindingWhen, KeybindingWhen>> = {
 /** Whether two conditions can hold at the same time. */
 const overlap = (a: KeybindingWhen | undefined, b: KeybindingWhen | undefined) => !a || opposite[a] !== b;
 
-/** Keys that edit text, move around a dialog, or zoom the window. */
+/** Keys that edit text or move around a dialog. The zoom keys are those of `zoomKeyAction`. */
 const RESERVED = [
   ..."cvxaz".split("").map((key) => `Mod+${key}`),
   "Mod+Shift+z",
   "Mod+y",
-  "Mod+=",
-  "Mod+-",
-  "Mod+0",
-  "Mod+Shift+=",
   "Mod+Shift+arrowup",
   "Mod+Shift+arrowdown",
 ];
@@ -71,9 +68,21 @@ export function chordProblem(chord: string, apple: boolean): string | null {
   if (NEVER.has(parsed.key)) return "That key is already used to type or move around.";
   const functionKey = /^f([1-9]|1[0-2])$/.test(parsed.key);
   if (!functionKey && !(parsed.mod || parsed.ctrl || parsed.meta || parsed.alt))
-    return "Add Ctrl, Alt or ⌘, so that typing does not run it.";
+    return `Add ${apple ? "⌘, Ctrl" : "Ctrl"} or Alt, so that typing does not run it.`;
+  const zooms = zoomKeyAction(
+    {
+      key: parsed.key,
+      code: "",
+      metaKey: parsed.meta || (parsed.mod && apple),
+      ctrlKey: parsed.ctrl || (parsed.mod && !apple),
+      altKey: parsed.alt,
+      shiftKey: parsed.shift,
+      isComposing: false,
+    },
+    apple,
+  );
   const signature = chordSignature(parsed, apple);
-  if (RESERVED.some((reserved) => chordSignature(parseKeyChord(reserved)!, apple) === signature))
+  if (zooms || RESERVED.some((reserved) => chordSignature(parseKeyChord(reserved)!, apple) === signature))
     return "That key is already used for editing or zoom.";
   return null;
 }

@@ -152,7 +152,7 @@ export function ShortcutsPanel() {
   );
 }
 
-/** Takes the next key press with Ctrl, Alt or ⌘ (or a function key) as the command's key. */
+/** Takes the next key press with a modifier (or a function key) as the command's key. */
 function KeyDialog({
   command,
   rules,
@@ -207,7 +207,7 @@ function KeyDialog({
       open
       onClose={onClose}
       title={`Change the key for ${command.label}`}
-      description="Press the new keys, with Ctrl or Alt, or a function key."
+      description={`Press the new keys, with ${apple ? `${modifierKey}, Ctrl` : modifierKey} or Alt, or a function key.`}
       footer={
         <>
           <Button variant="ghost" disabled={!current} onClick={() => finish(withRule(rules, command.id, ""))}>
