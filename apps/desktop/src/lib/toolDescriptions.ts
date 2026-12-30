@@ -30,8 +30,8 @@ export function isCodingTool(name: string): name is CodingToolName {
   return (CODING_TOOL_NAMES as readonly string[]).includes(name);
 }
 
-/** What a call without a result means: still running, ended without one, or not on this history page. */
-export type PendingState = "running" | "missing" | "unknown";
+/** What a call without a result means: still running, not begun, ended without one, or not on this history page. */
+export type PendingState = "running" | "queued" | "missing" | "unknown";
 
 export type ToolResultInput = {
   /** Result text as stored (maybe a cut-off excerpt); undefined while there is none. */
@@ -39,7 +39,7 @@ export type ToolResultInput = {
   pending: PendingState;
 };
 
-export type ToolStatus = "running" | "completed" | "failed";
+export type ToolStatus = "running" | "pending" | "completed" | "failed";
 
 export type ToolDescription = {
   /** "Read", "Editing", "Ran command". */
@@ -332,6 +332,7 @@ function outcomeOf(name: CodingToolName, { text, pending }: ToolResultInput): Ou
   const none = { exitCode: null, facts: [] as string[] };
   if (text === undefined) {
     if (pending === "running") return { status: "running", ...none, happened: false };
+    if (pending === "queued") return { status: "pending", ...none, happened: false };
     if (pending === "missing") return { status: "failed", statusText: "No result", ...none, happened: false };
     return { status: "completed", ...none, happened: false };
   }

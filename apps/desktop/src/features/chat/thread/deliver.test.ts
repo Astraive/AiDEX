@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { AidexMessage, ChatSession, SentWith } from "@aidex/client/chat";
+import { deliver, messageToRepeat } from "./deliver";
+
+const question = (text: string, sent: SentWith = {}, truncated = false): AidexMessage => ({
+  id: "q",
+  role: "user",
+  parts: [{ type: "text", text, providerMetadata: { aidex: { index: 0, bytes: 9, truncated } } }],
+  metadata: { sent },
+});
+const answer = { id: "run_1", role: "assistant", parts: [], metadata: { run: { id: "run_1" } } } as unknown as AidexMessage;
+
+test("the message a run answered can be sent again when all of it is known", () => {
+  const sent = { skills: ["drive:review"] };
+  assert.deepEqual(messageToRepeat([question("Fix it", sent), answer], { id: "run_1" }), { text: "Fix it", sent });
+  assert.equal(messageToRepeat([question("Fix i", {}, true), answer], { id: "run_1" }), undefined);
+  const attached = { attachments: [{ id: "att_1", name: "a.txt", kind: "text" as const, mime: "text/plain", size: 1 }] };
+  assert.equal(messageToRepeat([question("Fix it", attached), answer], { id: "run_1" }), undefined);
+  // The question is on a page that was not read yet.
+  assert.equal(messageToRepeat([answer], { id: "run_1" }), undefined);
+});
+
+test("a message is accepted long before its answer ended, and says when it was not sent", async () => {
+  let end = () => {};
+  const session = (send: ChatSession["send"], unsent?: AidexMessage) => ({ send, state: { unsent } }) as unknown as ChatSession;
+  const accepted = session((_, __, onAccepted) => {
+    onAccepted?.();
+    return new Promise((resolve) => (end = resolve));
+  });
+  assert.equal(await deliver(accepted, "Hi"), "accepted");
+  end();
+  assert.equal(await deliver(session(async () => {}, question("Hi")), "Hi"), "unsent");
+  await assert.rejects(deliver(session(async () => Promise.reject(new Error("busy"))), "Hi"), /busy/);
+});

@@ -6,7 +6,7 @@ import { Button, Stack, Text } from "@aidex/ui/primitives";
 import { toolDetails, UNKNOWN_TOOL } from "@aidex/client/chat";
 import type { WebFetchToolResult, WebSearchToolResult } from "@aidex/client/dto/web";
 import { jsonStringField, parseJson, prettyJson } from "../../../../lib/jsonText";
-import { argumentsOf, groupOutcome, liveOutputOf, parseMcpToolName, resultOf, toolOutcome, type RunPhase, type ToolPart } from "../toolKinds";
+import { argumentsOf, groupOutcome, liveOutputOf, parseMcpToolName, resultOf, toolOutcome, type RunPhase, type ToolOutcome, type ToolPart } from "../toolKinds";
 import { useTranscript } from "../TranscriptContext";
 import { argumentsSource, resultSource, useSavedText, type SavedTextView } from "../useSavedText";
 import { MissingText, SavedOutput } from "./SavedText";
@@ -29,7 +29,9 @@ function OtherResult({ result }: { result: SavedTextView }) {
   return result.loading ? <Text tone="muted">Loading…</Text> : <SavedOutput label="Result" saved={result} />;
 }
 
-type LineProps = ToolRowProps & { icon: ReactNode; label: (status: "running" | "completed" | "failed") => string; secondary?: string; children: ReactNode };
+const isOpen = (status: ToolOutcome["status"]): boolean => status === "running" || status === "pending";
+
+type LineProps = ToolRowProps & { icon: ReactNode; label: (status: ToolOutcome["status"]) => string; secondary?: string; children: ReactNode };
 
 /** One call as a line that opens to `children`, or to why it failed. */
 function ToolLine({ part, phase, icon, label, secondary, children }: LineProps) {
@@ -49,7 +51,7 @@ function WebSearchRow(props: ToolRowProps) {
     <ToolLine
       {...props}
       icon={<GlobeIcon />}
-      label={(status) => (status === "running" ? "Searching the web" : webSearchSummary(1))}
+      label={(status) => (isOpen(status) ? "Searching the web" : webSearchSummary(1))}
       secondary={query}
     >
       <WebSearchResults part={props.part} />
@@ -92,7 +94,7 @@ export function WebFetchRow(props: ToolRowProps) {
     <ToolLine
       {...props}
       icon={<GlobeIcon />}
-      label={(status) => (status === "running" ? `Reading ${host}` : `Read ${host}`)}
+      label={(status) => (isOpen(status) ? `Reading ${host}` : `Read ${host}`)}
       secondary={urlPath(url)}
     >
       <WebFetchDetail part={props.part} />
@@ -146,7 +148,7 @@ function WebFetchDetail({ part }: { part: ToolPart }) {
 /** "Loaded skill <name>"; opens to the instructions the model read. */
 export function SkillLoadRow(props: ToolRowProps) {
   const name = jsonStringField(argumentsOf(props.part), "name") ?? "a skill";
-  const words = { running: "Loading", completed: "Loaded", failed: "Load" };
+  const words = { running: "Loading", pending: "Loading", completed: "Loaded", failed: "Load" };
   return (
     <ToolLine {...props} icon={<SparklesIcon />} label={(status) => `${words[status]} skill ${name}`}>
       <SkillBody part={props.part} />
@@ -194,7 +196,7 @@ function targetOf(part: ToolPart): string | undefined {
 export function OtherToolRow({ part, phase }: ToolRowProps) {
   const { status, statusText } = toolOutcome(part, phase);
   const mcp = parseMcpToolName(part.toolName);
-  const name = part.toolName === UNKNOWN_TOOL ? (status === "running" ? "Using a tool" : "Used a tool") : part.toolName;
+  const name = part.toolName === UNKNOWN_TOOL ? (isOpen(status) ? "Using a tool" : "Used a tool") : part.toolName;
   const live = liveOutputOf(part);
   return (
     <ToolTrace

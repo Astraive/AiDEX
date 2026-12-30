@@ -4,6 +4,7 @@
 import {
   approvalOf,
   savedText,
+  toolDetails,
   type AidexMessage,
   type AidexMetadata,
   type LiveRun,
@@ -75,6 +76,9 @@ function answerItems(message: AidexMessage): TranscriptItem[] {
   const items: TranscriptItem[] = [];
   const add = (key: string | number, item: Item) => items.push({ key: `${message.id}:${key}`, ...item } as TranscriptItem);
 
+  /** A run makes its calls in order, so those after one that waits for an answer have not begun. */
+  let isWaiting = false;
+
   message.parts.forEach((part, index) => {
     const isWriting = "state" in part && part.state === "streaming";
     if (part.type === "text") {
@@ -83,10 +87,15 @@ function answerItems(message: AidexMessage): TranscriptItem[] {
       add(index, { type: "reasoning", text: part.text, isWriting: isWriting && phase !== "over" });
     } else if (part.type === "dynamic-tool") {
       const approval = approvalOf(part);
-      if (approval && isOpen(approval, phase))
+      if (approval && isOpen(approval, phase)) {
         add(`approval:${approval.id}`, { type: "approval", approval, isLapsed: phase === "over" });
-      else if (toolKindOf(part.toolName) === "web_search") addSearch(items, `${message.id}:${part.toolCallId}`, { part, phase, run });
-      else add(part.toolCallId, { type: "tool", part, phase, run });
+        isWaiting = phase === "active";
+        return;
+      }
+      const isQueued = isWaiting && toolDetails(part).progress?.state !== "running";
+      const call = { part, phase: isQueued ? ("queued" as const) : phase, run };
+      if (toolKindOf(part.toolName) === "web_search") addSearch(items, `${message.id}:${part.toolCallId}`, call);
+      else add(part.toolCallId, { type: "tool", ...call });
     } else if (part.type === "data-notice") {
       add(part.id ?? index, { type: "notice", notice: part.data });
     } else if (part.type === "data-process") {
@@ -100,7 +109,7 @@ function answerItems(message: AidexMessage): TranscriptItem[] {
 /** Searches in a row become one row. */
 function addSearch(items: TranscriptItem[], key: string, { part, phase, run }: { part: ToolPart; phase: RunPhase; run?: string }): void {
   const last = items.at(-1);
-  if (last?.type === "searches") last.parts.push(part);
+  if (last?.type === "searches" && last.phase === phase) last.parts.push(part);
   else items.push({ key, type: "searches", parts: [part], phase, run });
 }
 

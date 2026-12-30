@@ -6,7 +6,6 @@ import type { Run } from "@aidex/client/dto/sessions";
 import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
 import { useAidexStatus } from "../../hooks/useAidexStatus";
-import { usePoll } from "../../hooks/usePoll";
 import { useRpc } from "../../hooks/useRpc";
 import { runDelta } from "../../hooks/sessionEvents";
 import { useSessionUpdates } from "../../hooks/useSessionUpdates";
@@ -30,15 +29,10 @@ const isActive = (run: Run) =>
   run.status === "running" ||
   run.status === "waiting_approval";
 
-/** Executing (not waiting for a person): the daemon holds the vault open for it anyway. */
-const isExecuting = (run: Run) =>
-  run.status === "pending" || run.status === "running";
-
-/** Poll while a run is active or the event stream is down; otherwise events trigger reloads. */
-const ACTIVE_POLL_MS = 1000;
-const IDLE_POLL_MS = 5000;
-
-/** What the thread's runs are doing: task graphs, each run and its live output, and its history. */
+/**
+ * What the thread's runs are doing: task graphs, each run and its live output, and its history. Read again
+ * when an event says that something changed, and once the events come again after they were lost.
+ */
 export function RunPanel({ threadId }: { threadId: string }) {
   const { connectionKey } = useAidexStatus();
   const session = useRpc("conversation.get", { id: threadId });
@@ -89,15 +83,6 @@ export function RunPanel({ threadId }: { threadId: string }) {
     if (snapshot)
       setRunTexts((previous) => pruneRunTexts(previous, snapshot.runs, isActive));
   }, [snapshot]);
-  const running = runs.some(isActive);
-  // Reads decrypt the conversation: only while the user is present, except while a run executes,
-  // which holds the vault open anyway.
-  usePoll(
-    session.refetch,
-    running || !live.active ? ACTIVE_POLL_MS : IDLE_POLL_MS,
-    { whileAway: runs.some(isExecuting) },
-  );
-  const selectedRun = runs.find((run) => run.id === selected);
   return (
     <Stack gap={5}>
       <CoreStatusNotice requires="daemon" />
@@ -239,12 +224,7 @@ export function RunPanel({ threadId }: { threadId: string }) {
       {/* Shown only next to the snapshot it belongs to: a failed or pending read shows none. */}
       {session.data && <ProcessOutputPanel traces={processes} />}
       {selected && session.data && (
-        <HistoryMessages
-          key={selected}
-          scope={{ run_id: selected }}
-          live={!!selectedRun && isActive(selectedRun)}
-          executing={!!selectedRun && isExecuting(selectedRun)}
-        />
+        <HistoryMessages key={selected} scope={{ run_id: selected }} version={session.data} />
       )}
     </Stack>
   );

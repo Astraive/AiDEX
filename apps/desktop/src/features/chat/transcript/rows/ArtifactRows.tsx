@@ -17,7 +17,7 @@ import { FailureDetail, useResult, type ToolRowProps } from "./ToolRows";
 function PendingRow({ part, phase, icon, running, failed }: ToolRowProps & { icon: ReactNode; running: string; failed: string }) {
   const { status, statusText } = toolOutcome(part, phase);
   return (
-    <ToolTrace icon={icon} label={status === "running" ? running : failed} status={status} statusText={statusText}>
+    <ToolTrace icon={icon} label={status === "failed" ? failed : running} status={status} statusText={statusText}>
       {status === "failed" && resultOf(part) !== undefined ? <FailureDetail part={part} /> : undefined}
     </ToolTrace>
   );

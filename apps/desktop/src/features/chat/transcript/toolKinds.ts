@@ -5,8 +5,11 @@ import { isCodingTool, textFailure, type PendingState } from "../../../lib/toolD
 
 export type ToolPart = Extract<AidexPart, { type: "dynamic-tool" }>;
 
-/** How far the run of a call is. A page of saved messages does not say: `unknown`. */
-export type RunPhase = "active" | "over" | "unknown";
+/**
+ * How far the run of a call is. `queued`: it waits for an answer to an earlier call first. A page of saved
+ * messages does not say: `unknown`.
+ */
+export type RunPhase = "active" | "queued" | "over" | "unknown";
 
 export type ToolKind =
   | "web_search"
@@ -65,9 +68,9 @@ export function liveOutputOf(part: ToolPart): string | undefined {
 }
 
 export const pendingOf = (phase: RunPhase): PendingState =>
-  phase === "active" ? "running" : phase === "over" ? "missing" : "unknown";
+  ({ active: "running", queued: "queued", over: "missing", unknown: "unknown" } as const)[phase];
 
-export type ToolOutcome = { status: "running" | "completed" | "failed"; statusText?: string };
+export type ToolOutcome = { status: "running" | "pending" | "completed" | "failed"; statusText?: string };
 
 /** How a call went, from its result or, without one, from its run. */
 export function toolOutcome(part: ToolPart, phase: RunPhase): ToolOutcome {
@@ -77,13 +80,15 @@ export function toolOutcome(part: ToolPart, phase: RunPhase): ToolOutcome {
     return words ? { status: "failed", statusText: words } : { status: "completed" };
   }
   if (phase === "active") return { status: "running" };
+  if (phase === "queued") return { status: "pending" };
   return phase === "over" ? { status: "failed", statusText: "No result" } : { status: "completed" };
 }
 
 /** Aggregate status of a group: running while any member runs, failed when one failed. */
 export function groupOutcome(parts: readonly ToolPart[], phase: RunPhase): ToolOutcome {
   const outcomes = parts.map((part) => toolOutcome(part, phase));
-  if (outcomes.some(({ status }) => status === "running")) return { status: "running" };
+  const open = (["running", "pending"] as const).find((state) => outcomes.some(({ status }) => status === state));
+  if (open) return { status: open };
   if (outcomes.some(({ status }) => status === "failed")) return { status: "failed", statusText: "Some failed" };
   return { status: "completed" };
 }
