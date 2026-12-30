@@ -138,14 +138,18 @@ impl Tool for ConversationTool {
     }
 }
 
-/// The run whose call the broker works on now, by call id.
+/// The run whose call the broker works on now, by call id, and how many threads do: a
+/// call can continue on another thread before the one that submitted it is done with it.
 #[derive(Default)]
-pub(crate) struct Calling(std::sync::Mutex<std::collections::HashMap<EntityId, String>>);
+pub(crate) struct Calling(std::sync::Mutex<std::collections::HashMap<EntityId, (String, usize)>>);
 
 impl Calling {
-    /// Note that `run` makes the call `id` until the result is dropped.
+    /// Note that `run` makes the call `id` until every such note of it is dropped.
     pub(crate) fn enter(&self, id: &EntityId, run: &str) -> CallingGuard<'_> {
-        crate::engine::relock(&self.0).insert(id.clone(), run.to_owned());
+        crate::engine::relock(&self.0)
+            .entry(id.clone())
+            .or_insert_with(|| (run.to_owned(), 0))
+            .1 += 1;
         CallingGuard {
             calling: self,
             id: id.clone(),
@@ -153,7 +157,9 @@ impl Calling {
     }
 
     pub(crate) fn run(&self, id: &EntityId) -> Option<String> {
-        crate::engine::relock(&self.0).get(id).cloned()
+        crate::engine::relock(&self.0)
+            .get(id)
+            .map(|(run, _)| run.clone())
     }
 }
 
@@ -164,6 +170,29 @@ pub(crate) struct CallingGuard<'a> {
 
 impl Drop for CallingGuard<'_> {
     fn drop(&mut self) {
-        crate::engine::relock(&self.calling.0).remove(&self.id);
+        let mut calling = crate::engine::relock(&self.calling.0);
+        if let Some((_, threads)) = calling.get_mut(&self.id) {
+            *threads -= 1;
+            if *threads == 0 {
+                calling.remove(&self.id);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_that_continues_early_keeps_its_run() {
+        let calling = Calling::default();
+        let id = EntityId::new("call_1").unwrap();
+        let submitting = calling.enter(&id, "run_1");
+        let continuing = calling.enter(&id, "run_1");
+        drop(submitting);
+        assert_eq!(calling.run(&id).as_deref(), Some("run_1"));
+        drop(continuing);
+        assert_eq!(calling.run(&id), None);
     }
 }
