@@ -1,7 +1,7 @@
 import type { Run, SessionDetail, ToolCall } from "@aidex/client/dto/sessions";
 import { fileEdit } from "@aidex/client/testing";
 import type { Page } from "@playwright/test";
-import { answer, enterWorkspace, expect, openRoute, settled, test, type HostWindow } from "./fixtures";
+import { answer, enterWorkspace, expect, openRoute, settled, sidePanel, test, type HostWindow } from "./fixtures";
 
 /** A thread whose run is still going, one that waits for an answer, and one that is quiet (the mock host's). */
 const working = { id: "session_AGENT", run: "run_AGENT", question: /Two tabs refreshing at the same time/ };
@@ -368,6 +368,25 @@ test("a thread is read when something happens, not by the clock", async ({ page 
     expect(await callsOf(page, "conversation.get"), id).toBe(before);
   }
 });
+
+for (const { name, page: route, content } of [
+  { name: "Plan and tasks", page: "execution", content: /Task graph/ },
+  { name: "Changes", page: "checkpoints", content: /original bytes/ },
+] as const)
+  test(`after a lock ${name} comes back without reading the thread by the clock`, async ({ page }) => {
+    await openRoute(page, { page: route, id: working.id });
+    const panel = sidePanel(page);
+    await expect(panel.getByText(content).first()).toBeVisible();
+    await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
+    await expect(panel.getByText(content)).toHaveCount(0);
+    await settled(page);
+    const before = await callsOf(page, "conversation.get");
+    await page.waitForTimeout(6000);
+    expect(await callsOf(page, "conversation.get")).toBe(before);
+
+    await ask(page, "vault.unlock", { passphrase: "aidex" });
+    await expect(panel.getByText(content).first()).toBeVisible({ timeout: 15_000 });
+  });
 
 test("files of a project run only after someone trusts them", async ({ page }) => {
   await page.evaluate(() =>

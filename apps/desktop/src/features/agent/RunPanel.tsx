@@ -4,8 +4,9 @@ import { Button, Card, Stack, Text } from "@aidex/ui/primitives";
 import type { EventEnvelope } from "@aidex/client/dto/daemon";
 import type { Run } from "@aidex/client/dto/sessions";
 import { call } from "@aidex/client/rpc";
-import { toAidexError } from "@aidex/client/errors";
+import { ErrorKind, toAidexError } from "@aidex/client/errors";
 import { useAidexStatus } from "../../hooks/useAidexStatus";
+import { useOnceUnlocked } from "../../hooks/useOnceUnlocked";
 import { useRpc } from "../../hooks/useRpc";
 import { runDelta } from "../../hooks/sessionEvents";
 import { useSessionUpdates } from "../../hooks/useSessionUpdates";
@@ -70,6 +71,7 @@ export function RunPanel({ threadId }: { threadId: string }) {
   // A read refused because the vault locked: the decrypted excerpts and transcript go with the
   // snapshot (`useBridgeQuery` already dropped it), so nothing read before the lock stays on screen.
   const sessionError = session.error;
+  useOnceUnlocked(sessionError?.kind === ErrorKind.vaultLocked, session.refetch);
   useEffect(() => {
     if (!dropsLiveOutput(sessionError)) return;
     setProcesses((previous) => liveOutputAfterRead(sessionError, previous));
@@ -88,6 +90,11 @@ export function RunPanel({ threadId }: { threadId: string }) {
       <CoreStatusNotice requires="daemon" />
       {(session.error || error) && (
         <Notice tone="danger">{error ?? session.error?.message}</Notice>
+      )}
+      {session.error && session.error.kind !== ErrorKind.vaultLocked && (
+        <Button variant="outline" onClick={session.refetch}>
+          Try again
+        </Button>
       )}
       {live.reconnecting && (
         <Notice tone="warning">

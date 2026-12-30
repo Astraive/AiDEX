@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Chat, useChat } from "@ai-sdk/react";
 import { CHAT_THROTTLE_MS, type AidexMessage, type ChatSession, type ChatSessionState } from "@aidex/client/chat";
-import { call } from "@aidex/client/rpc";
 import { reconnectDelay } from "../../../hooks/sessionEvents";
 import { useAidexStatus } from "../../../hooks/useAidexStatus";
-import { usePoll } from "../../../hooks/usePoll";
+import { useOnceUnlocked } from "../../../hooks/useOnceUnlocked";
 import { needsConnection, type AnswerStatus } from "./chatConnection";
 import { useChats } from "./ChatsProvider";
 
@@ -22,8 +21,6 @@ export type ThreadChat = {
 
 const NOTHING: ChatSessionState = { phase: "loading", older: "none", isFollowing: false };
 const never = () => () => {};
-/** How often a locked window asks whether the drive was unlocked. */
-const LOCKED_RETRY_MS = 3000;
 
 /** The conversation `id`. While AiDEX Core does not answer, the one that was open stays as it was. */
 function useSession(id: string | undefined): ChatSession | undefined {
@@ -34,23 +31,6 @@ function useSession(id: string | undefined): ChatSession | undefined {
   if (daemonRunning) opened.current = { chats, session: chats.open(id) };
   const { current } = opened;
   return current?.chats === chats && current.session.id === id ? current.session : undefined;
-}
-
-/** Reads a locked conversation again once the drive is unlocked, wherever that happened. */
-function useUnlocked(isLocked: boolean): void {
-  const { unlocked } = useChats();
-  const isAsking = useRef(false);
-  const ask = () => {
-    if (isAsking.current) return;
-    isAsking.current = true;
-    call("vault.status")
-      .then(({ state }) => state === "unlocked" && unlocked())
-      .catch(() => undefined)
-      .finally(() => {
-        isAsking.current = false;
-      });
-  };
-  usePoll(ask, LOCKED_RETRY_MS, { enabled: isLocked });
 }
 
 /** Connects again to a conversation that is not followed any more, less often the longer it takes. */
@@ -76,12 +56,13 @@ function useReconnect(session: ChatSession | undefined, isLost: boolean): void {
 /** The conversation `id` as it is now: what is saved, and what is being written. */
 export function useThreadChat(id: string | undefined): ThreadChat {
   const session = useSession(id);
+  const { unlocked } = useChats();
   const [nothing] = useState(() => new Chat<AidexMessage>({}));
   const { messages, status, error } = useChat({ chat: session?.chat ?? nothing, throttle: CHAT_THROTTLE_MS });
   const read = () => session?.state ?? NOTHING;
   const state = useSyncExternalStore(session?.subscribe ?? never, read, read);
   const isLost = session !== undefined && needsConnection({ state, status, error });
-  useUnlocked(state.phase === "locked");
+  useOnceUnlocked(state.phase === "locked", unlocked);
   useReconnect(session, isLost);
   return { session, state, messages, status, error, isLost };
 }

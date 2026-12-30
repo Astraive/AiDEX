@@ -9,9 +9,10 @@ import {
 } from "@aidex/ui/components";
 import { Button, Card, Stack, Text } from "@aidex/ui/primitives";
 import { call, callUntyped } from "@aidex/client/rpc";
-import { toAidexError } from "@aidex/client/errors";
+import { ErrorKind, toAidexError } from "@aidex/client/errors";
 import type { Checkpoint, ContentChunk } from "@aidex/client/dto/sessions";
 import { useAidexStatus } from "../../hooks/useAidexStatus";
+import { useOnceUnlocked } from "../../hooks/useOnceUnlocked";
 import { usePoll } from "../../hooks/usePoll";
 import { useRpc } from "../../hooks/useRpc";
 import { useSessionUpdates } from "../../hooks/useSessionUpdates";
@@ -26,10 +27,7 @@ import {
 } from "./checkpointPages";
 import { createLatestRequest } from "./latestRequest";
 
-/**
- * While the session's event stream is down, or a read failed (a locked vault, until it is unlocked
- * again), the panel is re-read this often instead, while the user is present.
- */
+/** The list is read again this often while the session's event stream is down or a read of it failed. */
 const POLL_MS = 5000;
 
 /** The snapshots taken before an agent changed a file of the thread, to read, compare and restore. */
@@ -49,18 +47,11 @@ export function CheckpointsPanel({ threadId }: { threadId: string }) {
   const { refetch: refetchSession } = session;
   const { refetch: refetchList } = checkpoints;
   // Session events (a run editing files) re-read the list; a poll stands in while the stream is down.
-  // After a failed read it re-reads what failed, so the page recovers once the vault is unlocked
-  // again (the vault.unlocked event is drive-wide and never reaches this session's stream).
-  const live = useSessionUpdates(threadId, refetchList);
-  const recovering = !!session.error || !!checkpoints.error;
-  usePoll(
-    () => {
-      if (session.error) refetchSession();
-      else refetchList();
-    },
-    POLL_MS,
-    { enabled: recovering || (listEnabled && !live.active) },
-  );
+  // The conversation is only read again for a reason: an event, the unlocked drive, or the button.
+  const readAgain = () => (session.error ? refetchSession() : refetchList());
+  const live = useSessionUpdates(threadId, readAgain);
+  usePoll(refetchList, POLL_MS, { enabled: listEnabled && (!live.active || !!checkpoints.error) });
+  useOnceUnlocked(session.error?.kind === ErrorKind.vaultLocked, refetchSession);
   // The newest page is placed by the conversation's count. When the list counts more, re-read the
   // conversation so that page moves on to the new checkpoints; when it counts fewer, re-read the list.
   useEffect(() => {
@@ -217,6 +208,11 @@ export function CheckpointsPanel({ threadId }: { threadId: string }) {
       <Stack gap={5}>
         <CoreStatusNotice requires="daemon" />
         {problem && <Notice tone="danger">{problem}</Notice>}
+        {session.error && session.error.kind !== ErrorKind.vaultLocked && (
+          <Button variant="outline" onClick={refetchSession}>
+            Try again
+          </Button>
+        )}
         <List>
           {[...listed].reverse().map((checkpoint) => (
             <ListRow
