@@ -55,11 +55,8 @@ export function ThreadItem({ thread, actions, onRename, onDelete, ref }: Props) 
   const pinned = thread.pinned ?? false;
   // Core refuses to delete a thread whose run is under way. Put aside, it would leave the sidebar, and
   // with it the only sign of what the run does or needs.
-  const underWay = working
-    ? "Possible once it has stopped working."
-    : needsApproval(thread)
-      ? "Possible once you have answered its request."
-      : undefined;
+  const waits = needsApproval(thread) ? "Possible once you have answered its request." : undefined;
+  const underWay = working ? "Possible once it has stopped working." : waits;
   return (
     <ThreadRow
       ref={ref}
@@ -90,16 +87,23 @@ export function ThreadItem({ thread, actions, onRename, onDelete, ref }: Props) 
               {unread ? "Mark as read" : "Mark as unread"}
             </MenuItem>
             <MenuSeparator />
-            <MenuSub>
-              <MenuSubTrigger icon={<ClockIcon />}>Snooze</MenuSubTrigger>
-              <MenuSubPopup>
-                {snoozeChoices(now).map(({ label, until }) => (
-                  <MenuItem key={label} onClick={() => actions.snooze(thread, until)}>
-                    {label}
-                  </MenuItem>
-                ))}
-              </MenuSubPopup>
-            </MenuSub>
+            {/* One that works comes back once it needs an answer. One that waits already has asked. */}
+            {waits ? (
+              <HeldMenuItem heldBecause={waits} icon={<ClockIcon />}>
+                Snooze
+              </HeldMenuItem>
+            ) : (
+              <MenuSub>
+                <MenuSubTrigger icon={<ClockIcon />}>Snooze</MenuSubTrigger>
+                <MenuSubPopup>
+                  {snoozeChoices(now).map(({ label, until }) => (
+                    <MenuItem key={label} onClick={() => actions.snooze(thread, until)}>
+                      {label}
+                    </MenuItem>
+                  ))}
+                </MenuSubPopup>
+              </MenuSub>
+            )}
             <HeldMenuItem heldBecause={underWay} icon={<CheckIcon />} onClick={() => actions.settle(thread)}>
               Mark as done
             </HeldMenuItem>

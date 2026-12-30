@@ -244,7 +244,7 @@ for (const { size, thread: title, card } of [
     const undo = page.getByRole("button", { name: "Undo" });
     await expect(undo).toBeInViewport();
     // Playwright presses what is shown at the middle of a button, and gives up when that is something else.
-    for (const name of card ? [/^Approve/, /^Deny/] : [/^Stop generation$/])
+    for (const name of card ? [/^Approve/, /^Deny/] : [/^Stop$/])
       await page.getByRole("main").getByRole("button", { name }).last().click({ trial: true, timeout: 2000 });
     await expect(undo).toBeVisible();
   });
@@ -266,6 +266,10 @@ test("a thread that works or waits is not put aside, and its menu says why", asy
         await expect(item).toHaveAccessibleDescription(reason);
       } else await expect(item).toBeEnabled();
     }
+    // One that works can be snoozed: it comes back once it needs an answer.
+    const snooze = page.getByRole("menuitem", { name: "Snooze", exact: true });
+    if (reason?.includes("answered")) await expect(snooze).toBeDisabled();
+    else await expect(snooze).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
   }
