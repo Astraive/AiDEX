@@ -1,12 +1,12 @@
-import { useState } from "react";
-import { DangerAction, DangerZone, Dialog, Notice } from "@aidex/ui/components";
+import { useEffect, useRef, useState } from "react";
+import { DangerAction, DangerZone, Dialog, InlineError, Notice } from "@aidex/ui/components";
 import { PlayIcon, StopIcon } from "@aidex/ui/icons";
 import { Button, Checkbox, Stack, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
 import type { EmergencyReport, PolicyStatus } from "@aidex/client/dto/policy";
 import type { BridgeQuery } from "../../hooks/useBridgeQuery";
-import { Read } from "../settings/Read";
+import { firstControl } from "../../hooks/useRemovalFocus";
 
 type Props = {
   policy: BridgeQuery<PolicyStatus>;
@@ -21,6 +21,24 @@ export function EmergencyStop({ policy, onChanged }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [report, setReport] = useState<EmergencyReport>();
+  const reason = policy.data?.emergency_stop;
+  // The report belongs to the stop in effect: once that was lifted, here or elsewhere, it goes.
+  const wasStopped = useRef(false);
+  useEffect(() => {
+    if (reason) wasStopped.current = true;
+    else if (policy.data && wasStopped.current) {
+      wasStopped.current = false;
+      setReport(undefined);
+    }
+  }, [policy.data, reason]);
+  // Resume leaves with the banner, so focus goes on to the stop button that takes its place.
+  const zone = useRef<HTMLDivElement>(null);
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (reason || !resumed.current) return;
+    resumed.current = false;
+    firstControl(zone.current)?.focus();
+  }, [reason]);
 
   const act = async (perform: () => Promise<void>) => {
     setBusy(true);
@@ -43,7 +61,7 @@ export function EmergencyStop({ policy, onChanged }: Props) {
   const resume = () =>
     act(async () => {
       await call("emergency.resume");
-      setReport(undefined);
+      resumed.current = true;
     });
   const close = () => {
     if (busy) return;
@@ -52,73 +70,84 @@ export function EmergencyStop({ policy, onChanged }: Props) {
   };
 
   return (
-    <Read query={policy} what="the emergency stop">
-      {({ emergency_stop: reason }) => (
-        <Stack gap={3}>
-          {report ? <Report report={report} /> : null}
-          {error && !confirming ? (
+    <Stack gap={3}>
+      {report && (reason || !policy.data) ? <Report report={report} /> : null}
+      {error && !confirming ? (
+        <Notice tone="danger" role="alert">
+          {error}
+        </Notice>
+      ) : null}
+      {/* The stop needs no read, so a failed one never takes the button away. */}
+      {policy.error ? (
+        <InlineError onRetry={policy.refetch}>
+          Could not check whether an emergency stop is on: {policy.error.message}
+        </InlineError>
+      ) : null}
+      {reason ? (
+        <Notice tone="danger" variant="banner">
+          <Stack gap={3} align="start">
+            <Text as="span">
+              Emergency stop is on. Agent runtimes and online models stay off until you resume. Stopped runs do not start
+              again. Reason: {reason}
+            </Text>
+            <Button
+              variant="primary"
+              icon={<PlayIcon />}
+              disabled={busy}
+              focusableWhenDisabled={busy}
+              onClick={() => void resume()}
+            >
+              {busy ? "Resuming…" : "Resume"}
+            </Button>
+          </Stack>
+        </Notice>
+      ) : (
+        <Stack ref={zone}>
+          <DangerZone title="Emergency stop" titleLevel={2}>
+            <DangerAction
+              title="Stop everything now"
+              description="Ends every run, tool and agent runtime now, and cancels what waits for approval. Agent runtimes and online models stay off until you resume."
+              actionLabel="Emergency stop"
+              onAction={() => setConfirming(true)}
+            />
+          </DangerZone>
+        </Stack>
+      )}
+      <Dialog
+        open={confirming}
+        title="Stop everything?"
+        description="Work in progress is cut off and cannot be continued."
+        onClose={close}
+      >
+        <Stack gap={4}>
+          <Checkbox
+            label="Also lock the vault"
+            description="Every secret then needs your passphrase again."
+            checked={lockVault}
+            onCheckedChange={setLockVault}
+          />
+          {error ? (
             <Notice tone="danger" role="alert">
               {error}
             </Notice>
           ) : null}
-          {reason ? (
-            <Notice tone="danger" variant="banner">
-              <Stack gap={3} align="start">
-                <Text as="span">
-                  Everything is stopped. No agent, tool or runtime can run until you resume. Stopped runs do not start again. Reason: {reason}
-                </Text>
-                <Button variant="primary" icon={<PlayIcon />} disabled={busy} onClick={() => void resume()}>
-                  {busy ? "Resuming…" : "Resume"}
-                </Button>
-              </Stack>
-            </Notice>
-          ) : (
-            <DangerZone title="Emergency stop" titleLevel={2}>
-              <DangerAction
-                title="Stop everything now"
-                description="Ends every run, tool and agent runtime, and cancels what waits for approval. Nothing starts until you resume."
-                actionLabel="Emergency stop"
-                onAction={() => setConfirming(true)}
-              />
-            </DangerZone>
-          )}
-          <Dialog
-            open={confirming}
-            title="Stop everything?"
-            description="Work in progress is cut off and cannot be continued."
-            onClose={close}
-          >
-            <Stack gap={4}>
-              <Checkbox
-                label="Also lock the vault"
-                description="Every secret then needs your passphrase again."
-                checked={lockVault}
-                onCheckedChange={setLockVault}
-              />
-              {error ? (
-                <Notice tone="danger" role="alert">
-                  {error}
-                </Notice>
-              ) : null}
-              <Stack direction="row" gap={2} justify="end">
-                <Button variant="ghost" disabled={busy} onClick={close}>
-                  Cancel
-                </Button>
-                <Button
-                  variant="danger"
-                  icon={<StopIcon />}
-                  disabled={busy}
-                  focusableWhenDisabled={busy}
-                  onClick={() => void stop()}
-                >
-                  {busy ? "Stopping…" : "Stop everything"}
-                </Button>
-              </Stack>
-            </Stack>
-          </Dialog>
+          <Stack direction="row" gap={2} justify="end">
+            <Button variant="ghost" disabled={busy} onClick={close}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              icon={<StopIcon />}
+              disabled={busy}
+              focusableWhenDisabled={busy}
+              onClick={() => void stop()}
+            >
+              {busy ? "Stopping…" : "Stop everything"}
+            </Button>
+          </Stack>
         </Stack>
-      )}
-    </Read>
+      </Dialog>
+    </Stack>
   );
 }
 

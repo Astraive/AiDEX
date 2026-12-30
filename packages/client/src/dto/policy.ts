@@ -1,6 +1,6 @@
 /** Mirrors `policy.show` (aidex-broker `PolicyStatus`); only the fields the apps read. */
 export type PolicyProfile = "autonomous" | "balanced" | "safe" | "offline_secure";
-export type HostTrust = "known" | "new" | "restricted" | "untrusted";
+export type HostTrust = "trusted" | "known" | "new" | "restricted" | "untrusted";
 
 export type PolicyStatus = {
   settings: { profile: PolicyProfile; host_trust: HostTrust };
