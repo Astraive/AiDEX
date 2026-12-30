@@ -56,7 +56,10 @@ export default function CodeDiffRenderer({ fileDiff, layout, onShown }: CodeDiff
       diffStyle: layout,
       // Also called before the highlighter is ready and after an error, when there are no lines.
       onPostRender: (node, _, phase) => {
-        if (phase !== "unmount" && node.shadowRoot?.querySelector("[data-line]")) shown.current?.();
+        // React can give the same element to the next view, as in Strict Mode. That view would take what is
+        // left in it for its own finished work and draw nothing.
+        if (phase === "unmount") node.shadowRoot?.replaceChildren();
+        else if (node.shadowRoot?.querySelector("[data-line]")) shown.current?.();
       },
     }),
     [layout],
