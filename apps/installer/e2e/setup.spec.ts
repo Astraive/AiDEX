@@ -99,7 +99,12 @@ for (const { width, height, theme } of looks)
     test("AiDEX is installed for the user of this computer", async ({ page, open }) => {
       await open({ scenario: "empty" });
       await expect(page.getByText("No USB drive found")).toBeVisible();
+      await expect(note(page)).toHaveText("Setup found no USB drive.");
       await look(page, "no-drives");
+      await next(page).click();
+      await expect(note(page)).toHaveText("Choose a drive first.");
+      await button(page, "Look for drives again").click();
+      await expect(note(page)).toHaveText("Setup found no USB drive.");
       await page.getByRole("radio", { name: /^Standard/ }).check();
       await expect(page.getByText(/AppData\\Local\\AiDEX/)).toBeVisible();
       await look(page, "standard-location");
@@ -125,6 +130,21 @@ for (const { width, height, theme } of looks)
       await review(page, "AIDEX");
       await button(page, "Check and repair").click();
       await expect(title(page)).toHaveText("AiDEX 0.2.0 is complete");
+    });
+
+    test("AiDEX that is open is asked to reopen only for a new version", async ({ page, open }) => {
+      await open({ running: true });
+      await review(page, "AIDEX");
+      await button(page, "Upgrade").click();
+      await expect(title(page)).toHaveText("AiDEX was upgraded to 0.2.0");
+      const reopen = page.getByText("AiDEX is open already.");
+      await expect(reopen).toBeVisible();
+
+      await button(page, "Install somewhere else").click();
+      await review(page, "AIDEX");
+      await button(page, "Check and repair").click();
+      await expect(title(page)).toHaveText("AiDEX 0.2.0 is complete");
+      await expect(reopen).toHaveCount(0);
     });
 
     test("an install that was interrupted is put in order", async ({ page, open }) => {
@@ -261,6 +281,20 @@ for (const { width, height, theme } of looks)
       await look(page, "package-none");
       await button(page, "Choose a file").click();
       await expect(page.getByText("aidex-release")).toBeVisible();
+    });
+
+    test("a drive that went away is not chosen when a drive comes back in its place", async ({ page, open }) => {
+      await open({ away: true });
+      const drive = page.getByRole("radio", { name: /Portable SSD/ });
+      const again = button(page, "Look for drives again");
+      await drive.check();
+      await again.click();
+      await expect(drive).toHaveCount(0);
+      await again.click();
+      await expect(drive).toBeVisible();
+      await expect(drive).not.toBeChecked();
+      await next(page).click();
+      await expect(note(page)).toHaveText("Choose a drive first.");
     });
 
     test("drives and folders that cannot be read are an error, not a choice", async ({ page, open }) => {

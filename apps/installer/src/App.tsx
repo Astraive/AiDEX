@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { SetupFooter, SetupWindow, StepTrack } from "@aidex/ui/installer";
 import { ArrowLeftIcon, ArrowRightIcon } from "@aidex/ui/icons";
 import { Button, Stack } from "@aidex/ui/primitives";
+import { isEligibleVolume } from "@aidex/client/dto/drive";
 import type { InstallTarget } from "@aidex/client/dto/installer";
 import { checkInstall, inspectTarget, listDrives } from "@aidex/client/installer";
 import { stepIndex, steps, type StepId } from "./lib/steps";
@@ -15,9 +16,9 @@ import { useSystemTheme } from "./lib/useSystemTheme";
 import { InstallStep } from "./steps/install/InstallStep";
 import { isNotNeeded } from "./steps/install/Stopped";
 import { useLaunch } from "./steps/install/useLaunch";
+import { TargetStep } from "./steps/location/TargetStep";
 import { PackageStep } from "./steps/package/PackageStep";
 import { installVerb, ReviewStep } from "./steps/review/ReviewStep";
-import { TargetStep } from "./steps/target/TargetStep";
 
 const FORM_ID = "setup-step";
 const NOTE_ID = "setup-note";
@@ -35,6 +36,11 @@ export default function App() {
   const drives = useQuery("drives", listDrives);
   // A drive that is not there any more is not chosen any more.
   const drive = drives.data?.find((volume) => volume.root === driveRoot)?.root ?? null;
+  // Another drive that gets its letter later is a new choice.
+  const gone = drives.data !== null && driveRoot !== null && drive === null;
+  useEffect(() => {
+    if (gone) setDriveRoot(null);
+  }, [gone]);
   const target: InstallTarget | null =
     mode === "standard" ? { mode } : drive === null ? null : { mode, root: drive };
   const targetKey = target && JSON.stringify(target);
@@ -99,6 +105,8 @@ export default function App() {
 
   /** The place that is chosen, in the part of the window that never scrolls away. */
   const targetNote = (): string | null => {
+    if (!target && drives.loading) return "Looking for drives…";
+    if (!target && drives.data && !drives.data.some(isEligibleVolume)) return "Setup found no USB drive.";
     if (inspection.loading) return "Looking at this place…";
     if (!inspection.data) return null;
     const { eligible, health_error, installation } = inspection.data;
@@ -176,7 +184,10 @@ export default function App() {
             }}
             drives={drives}
             inspection={inspection}
-            onRefresh={refresh}
+            onRefresh={() => {
+              setProblem(null);
+              refresh();
+            }}
             titleRef={titleRef}
           />
         );

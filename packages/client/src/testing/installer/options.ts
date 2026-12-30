@@ -20,6 +20,10 @@ export type InstallerOptions = {
   package?: "signed" | "rebuilt" | "unsigned" | "foreign" | "none";
   /** The version on `E:` and `H:`, from the signed package; that one has 0.2.0. Default 0.1.0. */
   installed?: string;
+  /** Whether AiDEX is open on `E:`. Default `false`. */
+  running?: boolean;
+  /** Whether `F:` is away the second time Setup looks for drives. Default `false`. */
+  away?: boolean;
   /** Whether `E:` has no room for another copy. Default `false`. */
   full?: boolean;
   /**
