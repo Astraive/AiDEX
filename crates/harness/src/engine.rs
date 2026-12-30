@@ -1212,7 +1212,7 @@ impl NativeEngine {
         }
         Ok(r)
     }
-    /// The checkpoint `id` of `session` with the path of its file now.
+    /// The checkpoint `id` of the conversation `s`.
     fn checkpoint(s: &SessionDetail, id: &str) -> Result<Checkpoint, String> {
         s.checkpoints
             .iter()
