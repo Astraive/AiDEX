@@ -26,6 +26,17 @@ describe("the settings search", () => {
     assert.equal(matches.filter((match) => match === matches[0]).length, 1);
   });
 
+  it("matches the start of words, and a plural", () => {
+    assert.ok(found("omp").includes("agents: Oh My Pi"));
+    for (const other of ["local-models: Compute and limits", "appearance: Density"])
+      assert.ok(!found("omp").includes(other), other);
+    assert.ok(found("sign in").includes("providers: Add provider"));
+    assert.ok(!found("sign in").includes("updates: Integrity"));
+    assert.ok(found("permissions").includes("security-sandbox: Default permission"));
+    assert.equal(found("oh my p")[0], "agents: Oh My Pi");
+    assert.ok(found("llama.cpp").includes("local-models: Import a model"));
+  });
+
   it("needs every word, and finds nothing for nothing", () => {
     assert.deepEqual(found("theme passphrase"), []);
     assert.deepEqual(found("   "), []);

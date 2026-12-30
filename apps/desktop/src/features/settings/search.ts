@@ -45,6 +45,18 @@ type Section = { id: string; label: string; group: string };
 
 export type SettingMatch = { section: string; title: string };
 
+const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}.]+/u).filter(Boolean);
+
+/**
+ * Whether `word` starts a word of `text`, also without a plural "s". A two-letter word among others
+ * ("sign in") must be a whole word, or it would find every word that begins with it.
+ */
+function found(word: string, text: readonly string[], among: number): boolean {
+  if (word.length === 2 && among > 1) return text.includes(word);
+  const stem = word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word;
+  return text.some((candidate) => candidate.startsWith(stem));
+}
+
 /**
  * The settings whose title, other names or section match every word of `query`, in the order of the
  * sections. A section that matches by its own name is one result, before the settings in it.
@@ -54,9 +66,12 @@ export function searchSettings(
   sections: readonly Section[],
   entries: readonly SettingEntry[] = SETTING_ENTRIES,
 ): SettingMatch[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = wordsOf(query);
   if (!words.length) return [];
-  const matches = (text: string) => words.every((word) => text.toLowerCase().includes(word));
+  const matches = (text: string) => {
+    const candidates = wordsOf(text);
+    return words.every((word) => found(word, candidates, words.length));
+  };
   return sections.flatMap((section) => {
     const own = matches(`${section.label} ${section.group}`);
     const found = entries.filter(
