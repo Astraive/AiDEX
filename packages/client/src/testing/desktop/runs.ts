@@ -4,10 +4,8 @@ import type { EventKind } from "../../dto/daemon";
 import type { Message, Run, RunStatus, SessionDetail } from "../../dto/sessions";
 import { find, refuse } from "../handlers";
 import { waitForUser } from "./meta";
-import { message } from "./nativeView";
+import { expiresAt, message } from "./nativeView";
 import type { DesktopState } from "./state";
-
-const MINUTE_MS = 60_000;
 
 /** The run with the conversation it belongs to, both as the state holds them. */
 export type RunRecord = { session: SessionDetail; run: Run };
@@ -59,9 +57,7 @@ export function requestApproval(state: DesktopState, { session, run }: RunRecord
   const [next] = state.pendingCalls.get(run.id) ?? [];
   if (!next?.approval) return;
   const { approval, call } = next;
-  // A push waits as long as its policy rule says, what only the permission mode asks for a day.
-  const waits = approval.tool_name === "git_push" ? 10 * MINUTE_MS : 24 * 60 * MINUTE_MS;
-  approval.expires_at = new Date(Date.now() + waits).toISOString();
+  approval.expires_at = expiresAt(approval.tool_name);
   run.status = "waiting_approval";
   session.approvals = [...session.approvals, approval];
   session.total_approvals = session.approvals.length;
