@@ -21,6 +21,23 @@ async function shortcuts(page: Page) {
 const change = (page: Page, action: string) => page.getByRole("button", { name: `Change the key for ${action}`, exact: true });
 const row = (page: Page, action: string) => page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: action, exact: true }) });
 
+/** From here on the message search never answers; `window.asked` records what it was asked. */
+async function stallSearch(page: Page) {
+  await page.evaluate(() => {
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: (...args: unknown[]) => Promise<unknown> } })
+      .__TAURI_INTERNALS__;
+    const invoke = internals.invoke.bind(internals);
+    const asked: string[] = [];
+    (window as unknown as { asked: string[] }).asked = asked;
+    internals.invoke = (...args: unknown[]) => {
+      const { method, params } = (args[1] ?? {}) as { method?: string; params?: { query: string } };
+      if (method !== "conversation.search") return invoke(...args);
+      asked.push(params!.query);
+      return new Promise(() => {});
+    };
+  });
+}
+
 async function rebind(page: Page, action: string, keys: string) {
   await change(page, action).click();
   const form = dialog(page, `Change the key for ${action}`);
@@ -136,20 +153,7 @@ test("threads are also found by what was said in them", async ({ page, open }) =
 
 test("a slow message search shows that it runs, can be stopped, and never holds typing back", async ({ page, open }) => {
   await start(page, open);
-  // The search never answers from here on.
-  await page.evaluate(() => {
-    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: (...args: unknown[]) => Promise<unknown> } })
-      .__TAURI_INTERNALS__;
-    const invoke = internals.invoke.bind(internals);
-    const asked: string[] = [];
-    (window as unknown as { asked: string[] }).asked = asked;
-    internals.invoke = (...args: unknown[]) => {
-      const { method, params } = (args[1] ?? {}) as { method?: string; params?: { query: string } };
-      if (method !== "conversation.search") return invoke(...args);
-      asked.push(params!.query);
-      return new Promise(() => {});
-    };
-  });
+  await stallSearch(page);
   const asked = () => page.evaluate(() => (window as unknown as { asked: string[] }).asked);
   await page.keyboard.press("Control+K");
   await page.keyboard.type("aide");
@@ -198,6 +202,10 @@ for (const theme of ["dark", "light"] as const)
     await shot("palette-search");
     await field(page).fill(">");
     await shot("palette-actions");
+    await stallSearch(page);
+    await field(page).fill("aidex");
+    await expect(palette(page).getByRole("button", { name: "Stop" })).toBeVisible();
+    await shot("palette-searching");
     await page.keyboard.press("Escape");
     await shortcuts(page);
     await shot("shortcuts");

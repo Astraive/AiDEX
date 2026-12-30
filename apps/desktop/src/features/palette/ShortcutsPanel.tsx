@@ -75,21 +75,17 @@ export function ShortcutsPanel() {
       header: "Keys",
       render: (row) => {
         if (row.fixed) return keys(row.fixed);
-        if (!row.bindings.length)
-          return (
-            <Text as="span" variant="label" tone="muted">
-              No key
-            </Text>
-          );
+        // Plain text takes the table's own size.
+        if (!row.bindings.length) return "No key";
         return (
           <Stack gap={1}>
             {row.bindings.map((binding) => (
               <Stack key={`${binding.chord}:${binding.when ?? ""}`} gap={1}>
                 {keys(binding.chord)}
                 {conflictsOf(binding, bindings, apple).map(({ other, wins }) => (
-                  <Text key={other.command} variant="label" tone="secondary">
+                  <Stack key={other.command}>
                     {`Also used by ${commandLabel(other.command)}. ${wins ? commandLabel(other.command) : row.action} wins.`}
-                  </Text>
+                  </Stack>
                 ))}
               </Stack>
             ))}
@@ -100,6 +96,7 @@ export function ShortcutsPanel() {
     {
       key: "when",
       header: "Where",
+      width: "10rem",
       render: (row) => (row.bindings[0] ? whenLabel(row.bindings[0].when) : row.fixed ? whenLabel(undefined) : null),
     },
     {
