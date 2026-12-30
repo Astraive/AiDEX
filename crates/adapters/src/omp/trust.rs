@@ -14,7 +14,7 @@ use crate::{
     Driver,
     state::{State, error},
 };
-use aidex_core::Timestamp;
+use aidex_core::{CancelToken, Timestamp};
 use aidex_native_sessions::{RuntimeError, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -68,11 +68,23 @@ const SERVERS: [&str; 6] = [
     "mcp.json",
     ".mcp.json",
 ];
-/// What a file with a program in it is called.
-const PROGRAMS: [&str; 28] = [
-    "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "node", "wasm", "py", "pyw", "pyz", "sh",
-    "bash", "zsh", "rb", "pl", "php", "lua", "ps1", "cmd", "bat", "exe", "dll", "so", "dylib",
-    "jar",
+/// What a file with a program in it is called, for a name without a folder.
+const PROGRAMS: [&str; 50] = [
+    "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "node", "wasm", "py", "pyw", "pyc",
+    "pyz", "sh", "bash", "zsh", "fish", "ksh", "rb", "pl", "php", "lua", "ps1", "psm1", "cmd",
+    "bat", "vbs", "exe", "dll", "so", "dylib", "jar", "java", "kts", "groovy", "scala", "go", "rs",
+    "swift", "dart", "ex", "exs", "r", "jl", "awk", "tcl", "nu", "mk", "sql",
+];
+/// What a file is called that holds a text, data, a picture or a packed folder.
+/// These change with the work on a project, so one that is only named by its
+/// path does not count. A file with any other ending does.
+const DATA: [&str; 61] = [
+    "md", "markdown", "txt", "rst", "adoc", "log", "diff", "patch", "json", "jsonc", "json5",
+    "jsonl", "ndjson", "csv", "tsv", "xml", "yml", "yaml", "toml", "lock", "map", "snap", "db",
+    "sqlite", "sqlite3", "parquet", "html", "htm", "css", "scss", "sass", "less", "svg", "png",
+    "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "mp3", "mp4", "mov", "wav", "webm", "ogg",
+    "flac", "pdf", "woff", "woff2", "ttf", "otf", "eot", "tar", "gz", "tgz", "bz2", "xz", "zst",
+    "7z",
 ];
 /// Where a package names its extensions, and what its package manager starts.
 const MANIFEST: &str = "package.json";
@@ -183,17 +195,19 @@ fn decision(
     let mine = |d: &Decision| d.driver == driver && d.workspace_id == workspace_id;
     Ok(decisions(state)?.into_iter().find(mine))
 }
-/// Whether what `workspace` has now is what a person trusted.
+/// Whether what `workspace` has now is what a person trusted. It is not, once
+/// `cancel` stops the look at it.
 pub(crate) fn trusted(
     state: &State,
     driver: Driver,
     workspace_id: &str,
     workspace: &Path,
+    cancel: &CancelToken,
 ) -> Result<bool, RuntimeError> {
     let decision = decision(state, driver, workspace_id)?.filter(|decision| decision.trusted);
     // What cannot be checked is not what was trusted.
     Ok(decision.is_some_and(|decision| {
-        Inventory::of(workspace).is_ok_and(|inventory| inventory.digest() == decision.digest)
+        Inventory::of(workspace, cancel).is_ok_and(|now| now.digest() == decision.digest)
     }))
 }
 /// What `workspace` would run and what was decided about it.
@@ -205,7 +219,7 @@ pub(crate) fn get(
     workspace: &Path,
 ) -> Result<WorkspaceTrust, RuntimeError> {
     let decision = decision(state, driver, workspace_id)?;
-    let inventory = Inventory::of(workspace)?;
+    let inventory = Inventory::of(workspace, &CancelToken::new())?;
     let digest = inventory.digest();
     Ok(WorkspaceTrust {
         id: id.into(),
@@ -232,7 +246,7 @@ pub(crate) fn set(
     digest: &str,
 ) -> Result<WorkspaceTrust, RuntimeError> {
     let _guard = DECIDING.lock().unwrap_or_else(PoisonError::into_inner);
-    if Inventory::of(workspace)?.digest() != digest {
+    if Inventory::of(workspace, &CancelToken::new())?.digest() != digest {
         return Err(error(
             "conflict",
             "The workspace changed. Look at what it would run again.",
@@ -275,6 +289,8 @@ struct Inventory {
     names: BTreeMap<PathBuf, Option<BTreeSet<String>>>,
     bytes: u64,
     lookups: usize,
+    /// Ends the look at a workspace nobody waits for any more.
+    cancel: CancelToken,
 }
 fn too_much() -> RuntimeError {
     error(
@@ -283,7 +299,7 @@ fn too_much() -> RuntimeError {
     )
 }
 impl Inventory {
-    fn of(workspace: &Path) -> Result<Self, RuntimeError> {
+    fn of(workspace: &Path, cancel: &CancelToken) -> Result<Self, RuntimeError> {
         let root = workspace
             .canonicalize()
             .map_err(|_| error("trust_unavailable", "The workspace is not available"))?;
@@ -300,6 +316,7 @@ impl Inventory {
             names: BTreeMap::new(),
             bytes: 0,
             lookups: 0,
+            cancel: cancel.clone(),
         };
         for (names, kind) in [
             (SETTINGS.as_slice(), TrustKind::Settings),
@@ -313,6 +330,7 @@ impl Inventory {
             found.folder(kind, &found.root.join(folder), 0)?;
         }
         loop {
+            found.goes_on()?;
             if let Some(path) = found.named.pop() {
                 found.extension(&path)?;
             } else if let Some((file, kind, text)) = found.texts.pop() {
@@ -487,6 +505,7 @@ impl Inventory {
     }
     /// The content of a file, which counts from now on.
     fn read(&mut self, path: &Path) -> Result<Option<Vec<u8>>, RuntimeError> {
+        self.goes_on()?;
         // Nothing but a file: reading a pipe would wait forever.
         if !path.is_file() {
             return Ok(None);
@@ -575,6 +594,7 @@ impl Inventory {
             }
         }
         for name in names {
+            self.goes_on()?;
             let name = bare(&name);
             if name.is_empty() || name.len() > 1024 || name.contains("://") {
                 continue;
@@ -585,8 +605,11 @@ impl Inventory {
             }
             let path = Path::new(name);
             let slash = name.contains(['/', '\\']);
-            let program = match path.extension().and_then(|e| e.to_str()) {
-                Some(ending) => PROGRAMS.contains(&ending.to_ascii_lowercase().as_str()),
+            let ending = path.extension().map(|ending| ending.to_string_lossy());
+            let ending = ending.map(|ending| ending.to_ascii_lowercase());
+            let program = match ending.as_deref() {
+                Some(ending) if slash => !DATA.contains(&ending),
+                Some(ending) => PROGRAMS.contains(&ending),
                 None => slash,
             } || (kind == TrustKind::Server && path.ends_with(MANIFEST));
             let import = name.starts_with("./")
@@ -879,6 +902,12 @@ impl Inventory {
         let starts = |place: &PathBuf| folders.iter().map(|f| plain(&place.join(f))).collect();
         let starts: Vec<Vec<_>> = places.iter().map(starts).collect();
         self.python(&args.join("\n"), &starts.concat())
+    }
+    fn goes_on(&self) -> Result<(), RuntimeError> {
+        if self.cancel.is_stopped() {
+            return Err(error("cancelled", "Runtime launch cancelled"));
+        }
+        Ok(())
     }
     fn look(&mut self) -> Result<(), RuntimeError> {
         self.lookups += 1;

@@ -587,6 +587,49 @@ fn what_a_server_or_a_hook_names_counts() {
     }
 }
 #[test]
+fn a_file_named_by_its_path_counts_unless_it_holds_text_or_data() {
+    let omp = peer("normal");
+    let hook = ".omp/hooks/pre/a.ts";
+    for (text, named) in [
+        ("$`go run tools/gen.go`", "tools/gen.go"),
+        ("$`fish scripts/check.fish`", "scripts/check.fish"),
+        ("$`awk -f scripts/sum.AWK in.csv`", "scripts/sum.AWK"),
+        ("$`Rscript report/run.R`", "report/run.R"),
+        ("$`make -f build/rules.mk`", "build/rules.mk"),
+        ("$`. config/prod.env`", "config/prod.env"),
+        ("$`. config/.env`", "config/.env"),
+        ("$`tools/odd.v2 --now`", "tools/odd.v2"),
+        ("spawn('deno', ['task/one.unknown'])", "task/one.unknown"),
+        // Without a folder, what is called like a program.
+        ("$`go run gen.go`", "gen.go"),
+        ("$`java Check.java`", "Check.java"),
+        // Loaded as a part of the program, whatever it is called.
+        ("import a from '../../../data/a.json'", "data/a.json"),
+    ] {
+        counts(&omp, &[(hook, text)], named);
+    }
+    // What such a file names counts too.
+    let more = [
+        (hook, "$`fish scripts/a.fish`"),
+        ("scripts/a.fish", "source scripts/b.fish"),
+    ];
+    counts(&omp, &more, "scripts/b.fish");
+    let text = "$`tool docs/a.md data/b.CSV data/c.json img/d.png out/e.tar.gz odd.ending`";
+    write(&omp.workspace, hook, text);
+    omp.decide(true);
+    for path in [
+        "docs/a.md",
+        "data/b.CSV",
+        "data/c.json",
+        "img/d.png",
+        "out/e.tar.gz",
+        "odd.ending",
+    ] {
+        write(&omp.workspace, path, "x");
+        assert_eq!(omp.trust().state, TrustState::Trusted, "{path}");
+    }
+}
+#[test]
 fn a_decision_is_for_one_workspace_and_moves_with_the_drive() {
     let omp = peer("normal");
     project(&omp.workspace);

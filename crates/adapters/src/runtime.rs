@@ -894,7 +894,8 @@ impl ExternalRuntime {
             let home = omp::Home::of(&self.state.root, &self.config.id);
             let workspace = &r.workspace.as_ref().unwrap().workspace_id;
             // A list of models needs nothing a project brings.
-            let trusted = begin && omp::trusted(&self.state, self.config.driver, workspace, &cwd)?;
+            let trusted =
+                begin && omp::trusted(&self.state, self.config.driver, workspace, &cwd, cancel)?;
             scope.trusted = trusted;
             scope.script_cells = omp::script_cells(&cwd, trusted);
             omp = Some(omp::launch(
@@ -1202,7 +1203,7 @@ impl ExternalRuntime {
         let Some(mut rest) = turn.conversation().take() else {
             return Err(turn);
         };
-        let Some(request) = self.continues(&rest, r) else {
+        let Some(request) = self.continues(&rest, r, cancel) else {
             abandon(&mut rest.live);
             return Err(turn);
         };
@@ -1233,7 +1234,12 @@ impl ExternalRuntime {
         }
     }
     /// The request for a process that rests, `None` when it does not fit.
-    fn continues(&self, rest: &omp::Rest, r: &RuntimeRequest) -> Option<RuntimeRequest> {
+    fn continues(
+        &self,
+        rest: &omp::Rest,
+        r: &RuntimeRequest,
+        cancel: &CancelToken,
+    ) -> Option<RuntimeRequest> {
         let live = &rest.live;
         let reference = r.runtime_ref.as_ref()?;
         let workspace = r.workspace.as_ref()?;
@@ -1257,6 +1263,7 @@ impl ExternalRuntime {
                 self.config.driver,
                 &workspace.workspace_id,
                 &root,
+                cancel,
             );
             trust.is_ok_and(|trusted| {
                 trusted == live.scope.trusted
