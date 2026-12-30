@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AsyncView, Notice, SectionHeader } from "@aidex/ui/components";
+import { Notice, SectionHeader } from "@aidex/ui/components";
 import { LockIcon, PlusIcon, RefreshIcon } from "@aidex/ui/icons";
 import { Button, Split, Stack, Text } from "@aidex/ui/primitives";
 import { ErrorKind, toAidexError } from "@aidex/client/errors";
@@ -8,6 +8,7 @@ import { useProviderCatalog } from "./catalog/ProviderCatalog";
 import { AddProviderWizard } from "./providers/AddProviderWizard";
 import { ProviderEditor } from "./providers/ProviderEditor";
 import { ProviderList } from "./providers/ProviderList";
+import { Read } from "../settings/Read";
 import { buildProviderItems, lastCheckedAt, relativeTime } from "./providers/providerItems";
 import { parseProviderSelection } from "./providers/selection";
 
@@ -51,6 +52,8 @@ export function ProvidersPanel() {
   };
 
   const runtimesNotice = runtimeNotice(catalog.runtimesError);
+  // A failed accounts read is said once, in the accounts list.
+  const listError = catalog.error === catalog.accountsError?.message ? null : catalog.error;
 
   return (
     <Stack gap={5}>
@@ -74,38 +77,42 @@ export function ProvidersPanel() {
           </Stack>
         }
       />
-      {(catalog.error || refreshError) && (
+      {(refreshError || listError) && (
         <Notice tone="danger" role="alert">
-          {refreshError ?? catalog.error}
+          {refreshError ?? listError}
         </Notice>
       )}
-      <AsyncView
-        data={catalog.read.accounts ? true : undefined}
-        loading={catalog.loading}
-        error={catalog.read.accounts ? null : catalog.error}
-        onRetry={catalog.reload}
-        empty={null}
-      >
-        {() => (
-          <Split emphasis="end" divided>
-            <ProviderList
-              accounts={items.accounts}
-              runtimes={items.runtimes}
-              read={catalog.read}
-              selectedId={selected?.selectionId ?? null}
-              onSelect={select}
-              onAdd={() => setAdding(true)}
-              runtimesNotice={runtimesNotice}
-            />
-            {/* "No providers yet" is only true once the lists were read. */}
-            {selected || (catalog.read.accounts && (catalog.read.runtimes || catalog.runtimesError)) ? (
-              <ProviderEditor item={selected} onAdd={() => setAdding(true)} />
-            ) : (
-              <Text tone="muted">{catalog.loading ? "Loading providers…" : ""}</Text>
-            )}
-          </Split>
+      <Split emphasis="end" divided>
+        <ProviderList
+          accounts={items.accounts}
+          runtimes={items.runtimes}
+          read={catalog.read}
+          selectedId={selected?.selectionId ?? null}
+          onSelect={select}
+          onAdd={() => setAdding(true)}
+          // Only the accounts wait for their read: the runtimes are a read of their own.
+          accountsUnread={
+            <Read
+              query={{
+                data: undefined,
+                error: catalog.accountsError,
+                loading: !catalog.accountsError,
+                refetch: catalog.reload,
+              }}
+              what="model providers"
+            >
+              {() => null}
+            </Read>
+          }
+          runtimesNotice={runtimesNotice}
+        />
+        {/* "No providers yet" is only true once the lists were read. */}
+        {selected || (catalog.read.accounts && (catalog.read.runtimes || catalog.runtimesError)) ? (
+          <ProviderEditor item={selected} onAdd={() => setAdding(true)} />
+        ) : (
+          <Text tone="muted">{catalog.loading ? "Loading providers…" : ""}</Text>
         )}
-      </AsyncView>
+      </Split>
       <Stack direction="row" gap={2} align="center">
         <LockIcon size={16} />
         <Text tone="muted">Credentials are encrypted in the drive vault and excluded from model prompts.</Text>
