@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
 import { Notice } from "@aidex/ui/components";
-import { DownloadIcon } from "@aidex/ui/icons";
+import { DownloadIcon, ShieldCheckIcon } from "@aidex/ui/icons";
 import {
   Button,
   PasswordField,
@@ -203,7 +203,7 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
           <Stack direction="row">
             <Button
               variant="ghost"
-              icon={<DownloadIcon />}
+              icon={omp ? <ShieldCheckIcon /> : <DownloadIcon />}
               disabled={busy !== null}
               onClick={() => void install()}
             >

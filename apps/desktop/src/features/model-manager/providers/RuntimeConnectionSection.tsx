@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { InlineCode, KeyValueList, Notice, SettingsSection } from "@aidex/ui/components";
-import { DownloadIcon, RefreshIcon, TerminalIcon } from "@aidex/ui/icons";
+import { DownloadIcon, RefreshIcon, TerminalIcon, ShieldCheckIcon } from "@aidex/ui/icons";
 import { Button, Stack, Text, TextArea, TextField } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import { useProviderCatalog } from "../catalog/ProviderCatalog";
@@ -141,7 +141,7 @@ export function RuntimeConnectionSection({ item, accountBusy = false }: { item: 
             </Button>
             <Button
               variant="ghost"
-              icon={<DownloadIcon />}
+              icon={omp ? <ShieldCheckIcon /> : <DownloadIcon />}
               disabled={actions.busy !== null}
               onClick={() => void install()}
             >
