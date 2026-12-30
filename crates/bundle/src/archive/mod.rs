@@ -383,11 +383,13 @@ impl Extractor<'_> {
             .write(true)
             .create_new(true)
             .open(&path)
-            .map_err(|error| match error.kind() {
-                ErrorKind::AlreadyExists => {
+            .map_err(|error| {
+                // Windows refuses access to a folder that is opened as a file.
+                if error.kind() == ErrorKind::AlreadyExists || path.is_dir() {
                     unsafe_entry(raw, "is a file where the archive has a folder")
+                } else {
+                    BundleError::io(format!("cannot create `{}`", path.display()), error)
                 }
-                _ => BundleError::io(format!("cannot create `{}`", path.display()), error),
             })?;
         let written = copy_metered(
             &mut reader.take(declared_size + 1),
