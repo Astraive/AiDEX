@@ -19,8 +19,10 @@ export function fullAccessText(policy: PolicyStatus | undefined): string {
   if (!policy)
     return "Full access runs commands as your user account. The drive's profile, this computer's trust level and offline mode can still confine them.";
   const reason = fullAccessHeldBy(policy);
-  if (reason)
-    return `Here, commands in Full access are still confined to the project, because ${reason}. A computer that cannot confine them refuses them.`;
+  if (reason) {
+    const asks = policy.effective_profile === "safe" || policy.effective_profile === "offline_secure";
+    return `Here, commands in Full access are still confined to the project, because ${reason}. A computer that cannot confine them refuses them.${asks ? " AiDEX also asks before commands it does not rate low risk." : ""}`;
+  }
   return `Full access runs commands as your user account, without confining them to the project or keeping them off the network. High-risk commands are confined, and refused on a computer that cannot do that. ${offline}`;
 }
 

@@ -30,6 +30,12 @@ describe("what Full access means", () => {
     assert.equal(fullAccessHeldBy(policy("safe", "restricted")), "this computer is marked restricted");
   });
 
+  it("says that AiDEX asks first where the safe rules apply", () => {
+    for (const asking of [policy("safe"), policy("offline_secure"), policy("safe", "untrusted")])
+      assert.match(fullAccessText(asking), /asks before commands/);
+    assert.doesNotMatch(fullAccessText(policy("balanced", "restricted")), /asks before/);
+  });
+
   it("claims nothing before the policy is read", () => {
     assert.doesNotMatch(fullAccessText(undefined), /without confining/);
   });
