@@ -34,7 +34,7 @@ Picker status: a disabled account is `disabled`; a listing failure is `error`, o
 
 ## Models and providers tab (`providers/`)
 
-Mirrors t3code's Settings → Providers. The selected row lives in the route id (`provider:<id>` or `runtime:<id>`), so it survives refetches and other screens can link to an account.
+Settings → Models and providers, laid out like t3code's providers page. The selected row lives in the route id (`provider:<id>` or `runtime:<id>`), so it survives refetches and other screens can link to an account.
 
 | File | Responsibility |
 | --- | --- |
