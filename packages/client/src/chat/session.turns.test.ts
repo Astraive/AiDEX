@@ -37,6 +37,26 @@ const sendElsewhere = ({ daemon }: Pick<Chats, "daemon">) =>
   daemon.call("message.send", { session_id: ID, command_id: "elsewhere", content: "And this?" });
 
 describe("one message after another in the same chat", () => {
+  it("says when the daemon has a message, and does not when it was refused", async () => {
+    const heard: string[] = [];
+    let isRefused = false;
+    const chats = interposed((method) => {
+      if (method === "message.send" && isRefused) throw new Error("no");
+    });
+    const session = await opened(chats);
+    const answered = session.send("Taken", {}, () => heard.push(session.chat.status));
+    await until(() => heard.length > 0);
+    // Long before the answer is there.
+    assert.notEqual(session.chat.status, "ready");
+    await until(() => session.chat.lastMessage?.role === "assistant");
+    chats.script.finish(session.chat.lastMessage?.id as string, { status: "completed" });
+    await answered;
+    isRefused = true;
+    await session.send("Refused", {}, () => heard.push("refused"));
+    assert.equal(textOf(session.state.unsent), "Refused");
+    assert.equal(heard.length, 1);
+  });
+
   it("each says why it failed, for as long as nothing else happens", async () => {
     const chats = openChats();
     const session = await opened(chats);

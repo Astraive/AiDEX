@@ -248,21 +248,22 @@ export class ChatSession {
   /**
    * Send a new message. Resolves when its answer ended; `chat.status` and `chat.error` tell how.
    * Throws, and sends nothing, while the last message is unsent or still being answered, or when
-   * what happened meanwhile cannot be read.
+   * what happened meanwhile cannot be read. `onAccepted`: the daemon has the message.
    */
-  async send(text: string, sent: SentWith = {}): Promise<void> {
+  async send(text: string, sent: SentWith = {}, onAccepted?: () => void): Promise<void> {
     // Whatever happened meanwhile comes before a new message.
     if (this.#isBehind) await this.load();
     else if (this.#loading) await this.#loading;
     this.#requireIdle();
     if (this.#state.unsent)
       throw new Error("The last message was not sent. Send it again or take it back first.");
-    await this.#sending({
+    const message: AidexMessage = {
       id: crypto.randomUUID(),
       role: "user",
       parts: text ? [{ type: "text", text }] : [],
       metadata: { sent },
-    });
+    };
+    await this.#sending(message, onAccepted);
   }
 
   /** Send the unsent message once more. The daemon answers one message once. */
@@ -294,7 +295,7 @@ export class ChatSession {
     if (this.#isBusy) throw new Error("This conversation is still working on the last message.");
   }
 
-  async #sending(message: AidexMessage): Promise<void> {
+  async #sending(message: AidexMessage, onAccepted?: () => void): Promise<void> {
     // A read that began earlier does not know this message.
     this.#reads += 1;
     this.#unsentAfter = this.#state.conversation?.total_messages ?? 0;
@@ -303,6 +304,7 @@ export class ChatSession {
     const accepted = this.#transport.runOf(this.id);
     void accepted.then((run) => {
       if (run?.message_index !== undefined) this.#sentIds.set(run.message_index, message.id);
+      if (run) onAccepted?.();
     });
     await answered;
     // The list holds what the daemon has. What it does not have is kept next to it.

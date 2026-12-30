@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Message, SessionDetail } from "../dto/sessions";
 import { approval, call, conversation, message, run } from "../testing/desktop/nativeView";
-import { toMessages } from "./history";
+import { savedItems, toMessages } from "./history";
 import { approvalOf, savedText, toolDetails, UNKNOWN_TOOL } from "./messages";
 import { openChats, outline, textOf, toolsOf, until } from "./openChats";
 
@@ -162,6 +162,22 @@ describe("a saved conversation", () => {
     );
     assert.deepEqual(outline(answer), ["text: Looking.", "bash: approval-requested"]);
     assert.deepEqual(approvalOf(toolsOf(answer)[0]), pending);
+  });
+
+  it("never gives a request the result of a call that does something else", () => {
+    const request = { ...approval("ap1", "run_1", "shell_exec", { command: "rm -rf build" }, null), status: "approved" as const };
+    // Its call was not among those shown while it was open, so the next result can be what came of it.
+    const asked = new Map([["ap1", { after: 1 }]]);
+    const requestOf = (command: string) => {
+      const messages = [
+        message(2, "assistant", "", { calls: [call("t1", "shell_exec", { command })] }),
+        message(3, "tool", "ok", { answers: "t1" }),
+      ];
+      const [item] = savedItems(messages, [request], asked);
+      return item.kind === "call" ? item.saved.approval?.id : undefined;
+    };
+    assert.equal(requestOf("rm -rf build"), "ap1");
+    assert.equal(requestOf("ls"), undefined);
   });
 
   it("says where the rest of a cut text is", () => {
