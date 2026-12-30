@@ -16,24 +16,30 @@ describe("what Full access means", () => {
     }
   });
 
-  it("is confined on a safe or offline-secure drive and on a restricted or untrusted computer", () => {
+  it("is confined, and asked about, on the safe and offline-secure rules", () => {
+    // An untrusted computer always has at least the safe profile in effect.
     for (const held of [
       policy("safe"),
       policy("offline_secure"),
       policy("safe", "restricted"),
       policy("offline_secure", "untrusted"),
+      policy("safe", "untrusted"),
     ]) {
       const text = fullAccessText(held);
       assert.match(text, /still confined to the project/);
-      assert.doesNotMatch(text, /without confining/);
+      assert.match(text, /asks before commands it does not rate low risk/);
+      assert.doesNotMatch(text, /without confin/);
     }
     assert.equal(fullAccessHeldBy(policy("safe", "restricted")), "this computer is marked restricted");
   });
 
-  it("says that AiDEX asks first where the safe rules apply", () => {
-    for (const asking of [policy("safe"), policy("offline_secure"), policy("safe", "untrusted")])
-      assert.match(fullAccessText(asking), /asks before commands/);
-    assert.doesNotMatch(fullAccessText(policy("balanced", "restricted")), /asks before/);
+  it("leaves low-risk commands unconfined on a restricted computer with balanced rules", () => {
+    const text = fullAccessText(policy("balanced", "restricted"));
+    assert.match(text, /because this computer is marked restricted/);
+    assert.match(text, /low-risk commands run as your user account without confinement/);
+    assert.match(text, /Other commands are confined to the project/);
+    assert.match(text, /asks before high-risk ones/);
+    assert.doesNotMatch(text, /still confined/);
   });
 
   it("claims nothing before the policy is read", () => {
