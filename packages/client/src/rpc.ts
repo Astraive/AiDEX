@@ -11,12 +11,12 @@ export type RpcParams<M extends RpcMethod> = RpcMethods[M]["params"];
 export type RpcResult<M extends RpcMethod> = RpcMethods[M]["result"];
 
 /**
- * Daemon methods that can run for minutes: they copy, hash, or self-test whole models or bundles, on a
- * USB drive, wait for an MCP server to start (its first run may download packages), or fetch and push
- * commits. `call` sends each through `rpc_call_long`, on a connection of its own with a longer limit
- * (`LONG_CALLS` in apps/desktop/src-tauri/src/bridge/connection.rs, which lists the same methods), so
- * it neither times out at the shared connection's 60 s nor holds up other calls, such as the one that
- * cancels it.
+ * Daemon methods that can run for minutes, or must not wait: they copy, hash, or self-test whole models
+ * or bundles, on a USB drive, wait for an MCP server to start (its first run may download packages),
+ * fetch and push commits, or stop everything in an emergency. `call` sends each through `rpc_call_long`,
+ * on a connection of its own with that method's limit (`LONG_CALLS` in
+ * apps/desktop/src-tauri/src/bridge/connection.rs, which lists the same methods), so it neither waits
+ * behind the shared connection nor holds up other calls, such as the one that cancels it.
  */
 export const LONG_RPC_METHODS = [
   "update.check",
@@ -32,6 +32,7 @@ export const LONG_RPC_METHODS = [
   "mcp.tools",
   "scm.fetch",
   "scm.push",
+  "emergency.stop",
 ] as const satisfies readonly RpcMethod[];
 
 /**

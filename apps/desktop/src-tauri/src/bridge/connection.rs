@@ -7,7 +7,7 @@
 //! connection level drops the connection, and the next call reconnects. A failed call
 //! is never re-sent, so no request can run twice.
 //!
-//! The methods in [`LONG_CALLS`] can run for minutes. [`call_long`] sends each on a
+//! The methods in [`LONG_CALLS`] can run for minutes, or must not wait. [`call_long`] sends each on a
 //! connection of its own with that method's limit, so they never hold the shared slot
 //! (every other screen, and the call that cancels them, would wait behind them) and never
 //! hit its 60 s limit, which would drop the shared connection and report a failure for an
@@ -42,10 +42,13 @@ const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Time a fetch or push is given. The daemon ends the transfer itself after 10 minutes and
 /// runs a few short checks around it.
 const TRANSFER_CALL_TIMEOUT: Duration = Duration::from_secs(12 * 60);
+/// Time an emergency stop is given, on a connection of its own so it never waits behind the
+/// call the shared connection is busy with.
+const STOP_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Methods [`call_long`] accepts, each with the time it is given. The updates verify, stage,
 /// hash, and self-test a whole bundle; the inference methods copy or hash whole models; the
 /// MCP methods start a server and list its tools before they answer; a fetch or push sends
-/// or receives commits over the network.
+/// or receives commits over the network; an emergency stop must not queue.
 /// `LONG_RPC_METHODS` in `packages/client/src/rpc.ts` lists the same methods.
 const LONG_CALLS: &[(&str, Duration)] = &[
     ("update.check", UPDATE_CALL_TIMEOUT),
@@ -61,6 +64,7 @@ const LONG_CALLS: &[(&str, Duration)] = &[
     ("mcp.tools", MCP_CALL_TIMEOUT),
     ("scm.fetch", TRANSFER_CALL_TIMEOUT),
     ("scm.push", TRANSFER_CALL_TIMEOUT),
+    ("emergency.stop", STOP_CALL_TIMEOUT),
 ];
 
 struct Live {
@@ -280,6 +284,7 @@ mod tests {
             "mcp.start",
             "mcp.restart",
             "mcp.tools",
+            "emergency.stop",
         ] {
             let error = call_long(root.path(), method, Value::Null).unwrap_err();
             assert_eq!(error.kind, kind::DAEMON_UNAVAILABLE, "{method}");
