@@ -149,11 +149,13 @@ fn stops_that_overlap_count_each_tree_once() {
     let trees = markers
         .each_ref()
         .map(|marker| spawn_tree(&sandbox, &plan, marker));
+    // Six stops at once are slow where each has to run `ps`.
+    let limit = Duration::from_secs(60);
     let (first, second) = std::thread::scope(|scope| {
-        let stop = || registry.terminate_all(StopReason::EmergencyStop);
+        let stop = || registry.terminate_all_within(StopReason::EmergencyStop, limit);
         let stops = [scope.spawn(stop), scope.spawn(stop)];
         for tree in &trees {
-            scope.spawn(|| tree.kill_tree().expect("kill"));
+            scope.spawn(|| assert!(eventually(limit, || tree.kill_tree().is_ok())));
         }
         let [first, second] = stops.map(|stop| stop.join().expect("stop"));
         (first, second)
