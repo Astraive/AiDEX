@@ -1,5 +1,6 @@
 //! `aidex approvals`, `aidex approve`, `aidex deny`: review and decide the
-//! execution broker's approval requests through the daemon's `approval.*` methods.
+//! execution broker's approval requests, those of AiDEX's own agent included, through
+//! the daemon's `broker.approval.*` methods.
 //!
 //! Approving always shows the card first and asks for confirmation unless `--yes`
 //! is given; the default answer denies the request. Without a terminal (or with
@@ -190,7 +191,7 @@ pub fn approve(args: ApproveArgs, output: Output) -> Result<Exit, CliError> {
     output.emit(&record, || {
         if approved {
             println!(
-                "Approved {} {} ({}); the requester can now continue it",
+                "Approved {} {} ({}); it can run now",
                 record.approval_id,
                 if args.session {
                     "for this session"

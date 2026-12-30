@@ -83,6 +83,9 @@ fn lines(record: &ApprovalRecord) -> Vec<String> {
     if let Some(command) = &card.command {
         out.push(format!("Command:    {command}"));
     }
+    if let Some(arguments) = &card.arguments {
+        out.push(format!("Arguments:  {arguments}"));
+    }
     if !card.targets.is_empty() {
         out.push(format!("Targets:    {}", card.targets.join(", ")));
     }

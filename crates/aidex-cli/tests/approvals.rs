@@ -189,6 +189,86 @@ fn approval_commands_list_show_approve_and_deny() {
     assert!(text(&tools).contains("git.push"), "{}", text(&tools));
 }
 
+/// The agent's own requests are listed, shown, and answered like any other, and its run
+/// goes on by itself.
+#[test]
+fn a_request_of_the_native_agent_is_answered_from_the_cli() {
+    use aidex_providers::{
+        CapabilitySource, FakeProvider, FakeScript, FakeTurn, Locality, ModelDescriptor, ModelId,
+        ModelRef, ProviderId, ToolCallSupport,
+    };
+    let root = temp_drive();
+    let drive = root.path();
+    let id = ProviderId::new("local").unwrap();
+    let model = ModelDescriptor::new(
+        ModelRef::new(id.clone(), ModelId::new("coder").unwrap()),
+        Locality::Local,
+        65_536,
+    )
+    .with_tool_calls(ToolCallSupport::Native)
+    .with_source(CapabilitySource::Configured);
+    let write = |name: &str| {
+        let input = json!({"path": name, "content": "written by the agent"});
+        FakeTurn::tool_call("fs_write", input.to_string())
+    };
+    let turns = [write("a.txt"), write("b.txt"), FakeTurn::text("done")];
+    let provider = FakeProvider::new(id, Locality::Local)
+        .with_model(model)
+        .with_script(turns.into_iter().collect::<FakeScript>());
+    let daemon = Daemon::new(drive).unwrap();
+    let models = daemon.services().models();
+    models.registry().register(Box::new(provider)).unwrap();
+    let _daemon = daemon.start().unwrap();
+    let mut client = Client::connect(drive, "test-cli-approvals").unwrap();
+    client
+        .call("vault.init", json!({"passphrase": "fixture passphrase"}))
+        .unwrap();
+    let workspace: Workspace = client
+        .call_as(CREATE_DRIVE, json!({"name": "project"}))
+        .unwrap();
+    let configuration = json!({
+        "title": "fixture", "workspace_id": workspace.id.as_str(), "mode": "agent",
+        "provider_id": "local", "model_id": "coder", "permission_mode": "supervised",
+    });
+    let created = client.call("conversation.create", configuration).unwrap();
+    let message = json!({
+        "session_id": created["id"], "content": "write them", "command_id": "write",
+    });
+    let run = client.call("message.send", message).unwrap()["id"].clone();
+    let asked = || -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let listed = json_of(&aidex(&["--json", "approvals", "--pending"], drive));
+            if let Some(id) = listed["approvals"][0]["approval_id"].as_str() {
+                return id.to_owned();
+            }
+            assert!(std::time::Instant::now() < deadline, "nothing was asked");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+
+    let first = asked();
+    let card = text(&aidex(&["approvals", "show", &first], drive));
+    for expected in ["Creates a.txt", "Targets:    a.txt", "written by the agent"] {
+        assert!(card.contains(expected), "{expected} missing:\n{card}");
+    }
+    let approved = aidex(&["approve", &first, "--yes"], drive);
+    assert_eq!(code(&approved), 0, "{}", text(&approved));
+    // The run went on to its next call.
+    let second = asked();
+    assert_ne!(second, first);
+    let denied = aidex(&["deny", &second], drive);
+    assert_eq!(code(&denied), 0, "{}", text(&denied));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while client.call("run.get", json!({"id": run})).unwrap()["status"] != "completed" {
+        assert!(std::time::Instant::now() < deadline, "the run did not end");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let written = |name: &str| PathBuf::from(&workspace.path).join(name).exists();
+    assert!(written("a.txt"));
+    assert!(!written("b.txt"));
+}
+
 #[test]
 fn emergency_stop_and_resume_from_the_cli() {
     let root = temp_drive();
