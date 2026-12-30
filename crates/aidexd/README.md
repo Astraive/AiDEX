@@ -126,7 +126,8 @@ handlers without sockets.
 - `Services::broker()` returns the `Arc<aidex_broker::Broker>` composed over the drive
   (approvals in `private_sessions/approvals.sqlite3`, settings in
   `private_config/policy.toml`, documents in `policies/`, sandbox scratch in
-  `tmp/broker/`, the helper `aidex-sandbox-exec` next to the daemon, the drive vault).
+  `tmp/broker/`: one folder per process call, its `HOME` and temporary files, removed
+  when the call ends; the helper `aidex-sandbox-exec` next to the daemon, the drive vault).
   The native engine submits every tool call of its runs to it, so `broker.approval.*`
   shows and answers their requests too (`methods/approvals.rs`).
   A background thread expires due approvals every 500 ms; `session.cancel` also
