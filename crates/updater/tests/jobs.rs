@@ -660,8 +660,10 @@ fn a_job_cancelled_while_another_program_has_the_drive_ends_as_cancelled() {
         .find_map(|_| cancel_at_once(&jobs, &v2, fixture.root()))
         .unwrap();
     assert_eq!((&ended.report, &ended.error), (&None, &None));
+    // Jobs that start in the same millisecond have no fixed order.
     let history = self::jobs(&fixture).history(fixture.root()).unwrap();
-    assert_eq!(history.last().unwrap().state, JobState::Cancelled);
+    let saved = history.iter().find(|job| job.id == ended.id).unwrap();
+    assert_eq!(saved.state, JobState::Cancelled);
     assert_eq!(other.finish(&id).state, JobState::Completed);
     assert_eq!(fixture.active_version().as_deref(), Some("0.2.0"));
 }
