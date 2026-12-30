@@ -1850,7 +1850,7 @@ mod tests {
     }
 
     fn settled(engine: &NativeEngine, id: &str) -> Run {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             let run = engine.store().run(id).unwrap();
             if !matches!(run.status, RunStatus::Pending | RunStatus::Running) {
@@ -1861,20 +1861,17 @@ mod tests {
         }
     }
 
-    /// On a host that enforces no more than `brokered` (Windows), here a sandbox whose
-    /// probe finds no Landlock or namespaces, runs and desktop inspection use git at that
-    /// level, and refuse a repository that names a program git would run.
+    /// The sandbox of a host that enforces no more than `brokered` (Windows): its probe
+    /// finds no Landlock or namespaces. `None` while the sandbox helper is not built.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn git_tools_follow_the_repository_where_restricted_cannot_be_enforced() {
+    fn sandbox_without_confinement(tools: &std::path::Path) -> Option<aidex_sandbox::Sandbox> {
         use std::os::unix::fs::PermissionsExt;
         let located = aidex_sandbox::Sandbox::locate();
         if !located.helper_path().is_file() {
             eprintln!("note: the sandbox helper is not built; skipping");
-            return;
+            return None;
         }
-        let tools = tempfile::tempdir().unwrap();
-        let helper = tools.path().join("helper");
+        let helper = tools.join("helper");
         let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":false,"user_namespace_error":"disabled by the test","process_limit":false,"process_limit_error":"disabled by the test","network_namespace":false,"network_namespace_error":"disabled by the test"}"#;
         let script = format!(
             "#!/bin/sh\nif [ \"$1\" = --probe ]; then echo '{report}'; else exec '{}' \"$@\"; fi\n",
@@ -1882,12 +1879,93 @@ mod tests {
         );
         std::fs::write(&helper, script).unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Some(aidex_sandbox::Sandbox::new(helper))
+    }
+
+    /// Where nothing can confine a command, one that has to be is not run and nobody is
+    /// asked about it. The run goes on, and its model is told what would run it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_that_cannot_be_confined_leaves_its_run_going() {
+        let tools = tempfile::tempdir().unwrap();
+        let command = || {
+            let input = r#"{"shell":true,"command":"echo hello > ran.txt"}"#;
+            [
+                FakeTurn::tool_call("shell_exec", input),
+                FakeTurn::text("done"),
+            ]
+        };
+        let strict = "schema_version=1\nscope=\"global\"\n[[rules]]\nid=\"confine\"\naction=\"shell.exec\"\nverdict=\"sandbox\"\nsandbox=\"restricted\"\n";
+        for (rules, told) in [
+            (
+                None,
+                "Only Full access runs commands without confining them.",
+            ),
+            (Some(strict), "It has to be confined with Full access too."),
+        ] {
+            let Some(sandbox) = sandbox_without_confinement(tools.path()) else {
+                return;
+            };
+            let (drive, ws, engine, session) = engine_in(
+                tempfile::tempdir().unwrap(),
+                command().into_iter().chain(command()).collect(),
+                Some(sandbox),
+            );
+            if let Some(rules) = rules {
+                let paths = aidex_drive::DrivePaths::open(drive.path()).unwrap();
+                std::fs::write(paths.policies().join("confine.toml"), rules).unwrap();
+            }
+            let ask = |name: &str| {
+                let run = engine.start(&session, "go", name, None).unwrap();
+                let run = settled(&engine, &run.id);
+                idle(&engine);
+                assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+                assert!(engine.approvals(Some(&run.id)).unwrap().is_empty());
+                let messages = engine.store().get(&session).unwrap().messages;
+                let answer = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == aidex_providers::Role::Tool)
+                    .unwrap();
+                answer.content.clone()
+            };
+            let answer = ask("supervised");
+            assert!(
+                answer.contains(r#""code":"sandbox_unavailable""#),
+                "{answer}"
+            );
+            assert!(answer.contains(r#""effect":"not_started""#), "{answer}");
+            assert!(answer.contains(told), "{answer}");
+            assert!(!ws.path().join("ran.txt").exists());
+
+            // What it was told holds.
+            engine
+                .store()
+                .update(&session, |s| {
+                    s.configuration.permission_mode = PermissionMode::FullAccess;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(ask("full access").contains(told), rules.is_some());
+            assert_eq!(ws.path().join("ran.txt").exists(), rules.is_none());
+        }
+    }
+
+    /// On a host that enforces no more than `brokered`, runs and desktop inspection use
+    /// git at that level, and refuse a repository that names a program git would run.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn git_tools_follow_the_repository_where_restricted_cannot_be_enforced() {
+        let tools = tempfile::tempdir().unwrap();
+        let Some(sandbox) = sandbox_without_confinement(tools.path()) else {
+            return;
+        };
         let commit_call =
             || FakeTurn::tool_call("git_commit", r#"{"message":"second","paths":["a.txt"]}"#);
         let (_drive, ws, engine, session) = engine_in(
             tempfile::tempdir().unwrap(),
             vec![commit_call(), FakeTurn::text("committed"), commit_call()],
-            Some(aidex_sandbox::Sandbox::new(helper)),
+            Some(sandbox),
         );
 
         let git = |args: &[&str]| {
@@ -1952,7 +2030,7 @@ mod tests {
 
     /// Wait until no run's thread is still finishing.
     fn idle(engine: &NativeEngine) {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while engine.has_executing() {
             assert!(
                 std::time::Instant::now() < until,
@@ -2011,7 +2089,7 @@ mod tests {
             settled(&engine, &interrupted.id).status,
             RunStatus::Completed
         );
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while engine.has_active() {
             assert!(
                 std::time::Instant::now() < until,

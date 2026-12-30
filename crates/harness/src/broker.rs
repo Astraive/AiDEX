@@ -457,8 +457,8 @@ impl NativeEngine {
                 "This computer cannot confine commands, so this one was not run. Only Full \
                  access runs commands without confining them."
             } else {
-                "This computer cannot confine commands, and the settings or rules for this \
-                 drive or workspace require it, so this one was not run."
+                "This computer cannot confine commands, so this one was not run. It has to be \
+                 confined with Full access too."
             }
             .into(),
         )
