@@ -37,8 +37,9 @@ export function AgentCenterPage() {
   const omp = catalog.runtimes.find((runtime) => runtime.driver === "omp" && runtime.id === defaultRuntimeId)
     ?? catalog.runtimes.find((runtime) => runtime.driver === "omp");
   const others = catalog.runtimes.filter((runtime) => runtime !== omp);
-  // Why the settings could not be read is said by the reads below; here only a change that failed.
-  const failure = error ?? (preferences.loaded ? preferences.error : null);
+  // A locked drive and a stopped Core are said by the runtimes read below; any other reason here.
+  const saidBelow = !daemonRunning || catalog.runtimesError?.kind === ErrorKind.vaultLocked;
+  const failure = error ?? (saidBelow && !preferences.loaded ? null : preferences.error);
   const runtimeList = {
     data: catalog.read.runtimes ? catalog.runtimes : undefined,
     error: catalog.runtimesError,
@@ -154,10 +155,12 @@ export function AgentCenterPage() {
             <Text tone="secondary">AiDEX's own agent, and agents such as Codex and Claude Code that you add.</Text>
           </Stack>
           <EntityCard
-            media={<IconBadge icon={<BotIcon />} tone={defaultRuntimeId ? "neutral" : "accent"} />}
+            media={<IconBadge icon={<BotIcon />} tone={preferences.loaded && !defaultRuntimeId ? "accent" : "neutral"} />}
             title="AiDEX Native"
             subtitle="Built in"
-            badges={defaultRuntimeId ? undefined : <Badge icon={<CheckCircleIcon />}>Default</Badge>}
+            badges={
+              preferences.loaded && !defaultRuntimeId ? <Badge icon={<CheckCircleIcon />}>Default</Badge> : undefined
+            }
             description="Runs your connected and local models with AiDEX's own tools, approvals, and checkpoints. Configure its default model, permission, instructions, and limits."
             footer={
               <Stack direction="row" gap={2} wrap>
@@ -169,7 +172,7 @@ export function AgentCenterPage() {
                 >
                   Configure
                 </Button>
-                {defaultRuntimeId ? (
+                {defaultRuntimeId || !preferences.loaded ? (
                   <Button
                     variant="ghost"
                     size="md"
