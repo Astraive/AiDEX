@@ -58,6 +58,9 @@ type Stamp = (PathBuf, Vec<String>, u64, Option<SystemTime>);
 /// How long OMP may take to say its version: it is read from the drive first.
 const VERSION_LIMIT: Duration = Duration::from_secs(45);
 const CONFIG_RECORD: &str = "runtime-config.sealed";
+/// What a person reads when the OMP on the drive is one of a newer AiDEX.
+const UPDATED: &str =
+    "AiDEX was updated while it was open. Restart it to go on with the OMP it comes with now.";
 /// The sealed runtime configuration list. Account logins switch a runtime to
 /// its profile through it once they connect, outside any manager call.
 pub(crate) struct Configs {
@@ -306,10 +309,17 @@ impl RuntimeManager {
             omp::check_arguments(&config.argv)?;
         }
         let executable = PathBuf::from(&config.executable);
-        if executable.is_absolute()
-            && let Ok(relative) = executable.strip_prefix(&self.root)
-        {
-            config.executable = portable(relative)?;
+        if executable.is_absolute() {
+            // The drive can be written in more than one way, but a link on it
+            // stays what the runtime names.
+            let folder = executable.parent().map(omp::real);
+            let real = folder.zip(executable.file_name()).map(|(f, n)| f.join(n));
+            let mut spellings = [Some(executable), real].into_iter().flatten();
+            let relative =
+                spellings.find_map(|p| Some(p.strip_prefix(&self.root).ok()?.to_owned()));
+            if let Some(relative) = relative {
+                config.executable = portable(&relative)?;
+            }
         }
         if config.driver == Driver::Omp
             && let Some(bundle) = &self.bundle
@@ -591,14 +601,21 @@ impl RuntimeManager {
             .as_ref()
             .filter(|_| omp && usable && config.enabled)
             .and_then(|(program, _)| self.omp_version(&config, program));
+        let compatibility = version.as_deref().map(OmpCompatibility::of);
+        let source = executable.map(|(_, source)| source);
+        // AiDEX comes with the OMP it is tested with, so this one is of another
+        // version of AiDEX.
+        let updated = source == Some(ExecutableSource::Bundle)
+            && compatibility == Some(OmpCompatibility::Untested);
+        let problem = problem.or_else(|| updated.then(|| UPDATED.to_owned()));
         Ok(RuntimeHealth {
             id: id.into(),
             installed,
             protocol_ready,
             authenticated,
             status,
-            executable_source: executable.map(|(_, source)| source),
-            compatibility: version.as_deref().map(OmpCompatibility::of),
+            executable_source: source,
+            compatibility,
             version,
             tested_version: omp.then(|| TESTED_OMP.to_owned()),
             problem,

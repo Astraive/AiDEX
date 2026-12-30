@@ -22,7 +22,7 @@ pub(crate) use home::{Home, Opening, Session};
 pub(crate) use launch::{launch, script_cells};
 pub(crate) use protocol::{Rpc, dismissal, outside_workspace};
 pub use resolve::{BUNDLED_OMP, BundledOmp, CheckedOmp, ExecutableSource, default_omp};
-pub(crate) use resolve::{came_with_aidex, find_omp};
+pub(crate) use resolve::{came_with_aidex, find_omp, real};
 pub(crate) use session::{Conversation, OpenSession, Pool, Rest, Step, Turn, capabilities};
 pub use trust::{TrustItem, TrustKind, TrustState, WorkspaceTrust};
 pub(crate) use trust::{get as trust, set as decide_trust, trusted};

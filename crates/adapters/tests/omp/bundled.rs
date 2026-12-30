@@ -49,7 +49,8 @@ fn bundled(scenario: &str) -> (Fixture, Arc<Bundle>) {
 fn the_omp_of_aidex_runs_turns_and_says_what_it_is() {
     for (scenario, version, compatibility) in [
         ("normal", "18.8.7", OmpCompatibility::Tested),
-        // Not the one AiDEX is tested with, and still started.
+        // That of another AiDEX, which replaced this one while it runs. It is
+        // still started.
         ("newer", "19.0.0", OmpCompatibility::Untested),
     ] {
         let (omp, _) = bundled(scenario);
@@ -59,7 +60,9 @@ fn the_omp_of_aidex_runs_turns_and_says_what_it_is() {
         assert_eq!(health.version.as_deref(), Some(version));
         assert_eq!(health.compatibility, Some(compatibility));
         assert_eq!(health.tested_version.as_deref(), Some("18.8.7"));
-        assert!(health.protocol_ready && health.problem.is_none());
+        assert!(health.protocol_ready);
+        let restart = health.problem.is_some_and(|text| text.contains("Restart"));
+        assert_eq!(restart, compatibility == OmpCompatibility::Untested);
         // Going offline starts nothing, and what is known stays known.
         omp.open.store(false, Ordering::SeqCst);
         let health = omp.manager.health("omp").unwrap();
@@ -137,5 +140,50 @@ fn the_omp_of_aidex_is_stored_by_its_name() {
             ..config.clone()
         };
         assert_eq!(omp.manager.save(config).unwrap().executable, stored);
+    }
+}
+/// The drive has another spelling through a link, and on Windows as people
+/// write it.
+#[test]
+fn a_program_on_the_drive_is_stored_the_same_however_its_path_is_written() {
+    let mut omp = peer("normal");
+    let of = |version: &str| format!("app/versions/{version}/runtime/omp/omp");
+    let (current, former) = (of("0.2.0-b"), of("0.1.0-a"));
+    for program in [current.as_str(), "tools/omp"] {
+        crate::trust::write(&omp.drive, program, "");
+    }
+    omp.manager = omp.manager.with_bundled_omp(Arc::new(Bundle {
+        program: omp.drive.canonicalize().unwrap().join(&current),
+        intact: AtomicBool::new(true),
+    }));
+    let mut drives = vec![omp.drive.clone()];
+    #[cfg(unix)]
+    let elsewhere = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        let link = elsewhere.path().join("drive");
+        std::os::unix::fs::symlink(&omp.drive, &link).unwrap();
+        drives.push(link);
+    }
+    // Without the prefix `canonicalize` puts before it.
+    let real = omp.drive.canonicalize().unwrap();
+    let typed = real.to_str().unwrap().trim_start_matches(r"\\?\");
+    drives.push(typed.into());
+    let config = omp.manager.get("omp").unwrap();
+    for drive in drives {
+        for (program, stored) in [
+            (current.as_str(), "bundle:omp"),
+            // The update removed it.
+            (&former, "bundle:omp"),
+            ("tools/omp", "tools/omp"),
+            ("tools/gone", "tools/gone"),
+        ] {
+            let config = RuntimeConfig {
+                executable: drive.join(program).to_str().unwrap().into(),
+                ..config.clone()
+            };
+            let saved = omp.manager.save(config.clone()).unwrap().executable;
+            assert_eq!(saved, stored, "{}", config.executable);
+        }
     }
 }

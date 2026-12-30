@@ -95,12 +95,31 @@ pub fn default_omp(
     let program = PathBuf::from(format!("{FIND}{}", std::env::consts::EXE_SUFFIX));
     on_path(&program).map(|found| (found, ExecutableSource::Path))
 }
-/// Whether `program` is the OMP of some version of AiDEX on the drive. The
-/// folder of a version goes once updates replaced it, so no runtime names it.
+/// `path` in the one spelling the system has for it: without links, and on
+/// Windows with the letters and the prefix it uses itself. What is missing at
+/// its end stays as it is.
+pub(crate) fn real(path: &Path) -> PathBuf {
+    let mut missing = vec![];
+    for place in path.ancestors() {
+        if let Ok(mut real) = place.canonicalize() {
+            real.extend(missing.iter().rev());
+            return real;
+        }
+        let Some(name) = place.file_name() else {
+            break;
+        };
+        missing.push(name);
+    }
+    path.to_owned()
+}
+/// Whether `program` is the OMP of some version of AiDEX on the drive, however
+/// its path is written. The folder of a version goes once updates replaced it,
+/// so no runtime names it.
 pub(crate) fn came_with_aidex(program: &Path, bundle: &dyn BundledOmp) -> bool {
     let Some(current) = bundle.find() else {
         return false;
     };
+    let (program, current) = (real(program), real(&current));
     // <versions>/<version>/runtime/omp/omp
     let Some(versions) = current.ancestors().nth(4) else {
         return false;
@@ -109,7 +128,7 @@ pub(crate) fn came_with_aidex(program: &Path, bundle: &dyn BundledOmp) -> bool {
         let of_any = omp.strip_prefix(versions).ok()?;
         Some(of_any.components().skip(1).collect::<PathBuf>())
     };
-    in_version(program).is_some_and(|omp| Some(omp) == in_version(&current))
+    in_version(&program).is_some_and(|omp| Some(omp) == in_version(&current))
 }
 #[cfg(test)]
 mod tests {
