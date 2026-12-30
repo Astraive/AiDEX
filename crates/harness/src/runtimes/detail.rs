@@ -1,6 +1,6 @@
 //! Live details an external runtime reports about its turn, as the events
 //! clients see. They are bounded and redacted here and by the event log, and
-//! never reach the stored history.
+//! are never stored; `tools` keeps the calls themselves in the history.
 use super::event_id;
 use aidex_core::EntityId;
 use aidex_events::{

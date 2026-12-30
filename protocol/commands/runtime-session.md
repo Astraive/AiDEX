@@ -11,6 +11,7 @@ Transport, error codes and the other domains are in [README.md](README.md).
 | Method | Params | Result |
 | --- | --- | --- |
 | `runtime.session.get` | `{session_id}` | `RuntimeSession`; works for every conversation |
+| `runtime.session.commands` | `{session_id}` | `{commands: [RuntimeCommand]}`; the commands a message can start with |
 | `runtime.session.send` | `{session_id, content, command_id}` | `Run`; starts a turn, as `message.send` does |
 | `runtime.session.steer` | `{session_id, content, command_id}` | `Run`; the running turn gets the message at its next step |
 | `runtime.session.queue` | `{session_id, content, command_id}` | `Run`; the message follows once the running turn has nothing more to do |
@@ -29,6 +30,7 @@ Transport, error codes and the other domains are in [README.md](README.md).
   - `steering` and `queued` are the messages that wait, in their order.
   - `questions` are the ones nobody answered yet: `[{request_id, questions}]`, with `questions` as in the event `agent.question`.
 - `reply` is `{type: "answers", answers: [{id, selected: [label], text?}]}` with one answer for each question of the request, or `{type: "cancelled"}`. An answer selects offered options (at most one unless the question is `multiple`), or has `text`, or both.
+- `RuntimeCommand` is `{name, aliases?, description?, input_hint?}`. `name` is without the slash, `aliases` are other names for it, and `input_hint` says what to write after it. A field without a value is left out.
 - `Run` is described in [conversation.md](conversation.md).
 
 ## Messages during a turn
@@ -63,6 +65,23 @@ and the next turn opens the same conversation in a new one. With `run_id` it end
 only that run. `run.cancel` also ends a turn, but it ends the process and returns
 no messages.
 
+## Commands
+
+A message given with `runtime.session.send` that starts with `/` and the name of a
+listed command runs it, and what it prints is the reply. A message with any other
+name is a text for the agent. A command is a turn of its own: do not steer with one
+or queue it, because the runtime takes it for a text or refuses it. If the runtime
+had to read what was said without it first, it does not run the command, and an
+`agent.notice` asks to send it again.
+
+A runtime tells its commands when it starts. Before the first turn of a
+conversation the list is the one the runtime had last, in any conversation, and it
+is empty when it has not run since the daemon started. OMP lists its own commands
+and those of its skills, the user and a trusted project. The ones that change the
+model or the effort are missing, because the methods above do that, and so are
+those that would move the conversation to another folder or delete it (`move`,
+`wt`, `session`).
+
 ## Approvals and questions
 
 Before a tool runs, the runtime asks as the conversation's permission mode says
@@ -75,6 +94,14 @@ answers for edits of ordinary files in the workspace. A person still decides abo
 deletions, files that decide what runs later (such as `.git` or `.vscode`), and
 every edit AiDEX is not certain about. The agents OMP starts itself (subagents)
 run their tools without asking.
+
+A question comes from the agent, or from the runtime or one of its extensions. It
+is announced as `agent.question`, and the run stays `running` while it is open. An
+answer that does not fit is refused, and the question stays open. OMP's agent
+cannot go on without an answer: when its question is dismissed, the turn ends as
+`cancelled`, and the messages that waited are dropped with a notice. A dismissed
+question of an extension does not end the turn. When nobody answers for ten
+minutes, OMP is stopped and the run fails.
 
 A question is closed once it is answered, once the runtime withdraws it, and at
 the latest when its run ends, which sends `agent.question` with `cancelled`.

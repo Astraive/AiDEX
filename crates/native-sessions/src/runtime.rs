@@ -106,7 +106,8 @@ pub enum RuntimeEvent {
     },
     // The rest is live detail of the turn. The harness passes it on as the
     // `agent.*` or `tool.detail` event of the same name (`aidex-events`) and
-    // stores none of it. Report values as the runtime gave them: what it did not
+    // stores none of these events; only the tool calls with their arguments and
+    // results are kept in the history. Report values as the runtime gave them: what it did not
     // report is `None`.
     /// Incremental reasoning text.
     ThinkingDelta {

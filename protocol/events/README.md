@@ -52,8 +52,10 @@ request, or part of a call it names) and replaces the one before it, so a client
 that missed some is right again with the next one.
 
 External runtimes report live details to the daemon as `RuntimeEvent`s
-(`crates/native-sessions/README.md`). OMP reports `agent.queue` and
-`agent.notice` so far, and no other adapter reports any.
+(`crates/native-sessions/README.md`). OMP reports all of them, and no other
+adapter reports any. Its todo list is `agent.todos`; compaction, retries, a change
+of the model and messages of its extensions are `agent.notice`, whose `source` is
+`compaction`, `retry` or the part of OMP that sent it.
 
 `run.interrupted` is sent when a run stops while the daemon runs: its runtime
 cannot go on with the saved conversation, the runtime's process ended while the run
@@ -109,7 +111,7 @@ durable unless marked *ephemeral* or *live detail*.
 Every `tool.*` and `approval.*` event may also have `stored_call_id: text`: the id
 of the tool call in the conversation's stored messages (`ToolCall.id`), chosen by
 the provider or runtime. It is left out when the emitter does not know it or the
-call has none, as for the tools of an external runtime, whose calls are not stored.
+call is not stored.
 `call_id` joins the events of one call either way.
 
 `token usage` is `{input_tokens, output_tokens, cache_read_tokens,
