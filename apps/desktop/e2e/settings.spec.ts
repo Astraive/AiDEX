@@ -225,6 +225,10 @@ for (const theme of ["dark", "light"] as const)
       ["drive", { page: "settings", tab: "drive" }],
       ["updates", { page: "settings", tab: "updates" }],
       ["appearance", { page: "settings", tab: "appearance" }],
+      ["shortcuts", { page: "settings", tab: "shortcuts" }],
+      ["diagnostics", { page: "settings", tab: "diagnostics" }],
+      ["approvals", { page: "security", tab: "approvals" }],
+      ["agent-config", { page: "agent-config", id: "native" }],
     ] as const) {
       await openRoute(page, route);
       await shot(name);
