@@ -272,6 +272,27 @@ impl Conversation {
             conversation: self.clone(),
         })
     }
+    /// End the process that rests here and keep the next turn waiting until
+    /// the result is dropped, so that nobody writes to the saved conversation.
+    pub fn hold(self: &Arc<Self>) -> Result<Closing, RuntimeError> {
+        let mut state = self.state();
+        if state.phase != Phase::Idle || state.closing {
+            return Err(error(
+                "runtime_busy",
+                "This conversation already has a running turn",
+            ));
+        }
+        state.closing = true;
+        let mut held = Closing {
+            rest: state.rest.take(),
+            conversation: self.clone(),
+        };
+        drop(state);
+        if let Some(mut rest) = held.rest.take() {
+            abandon(&mut rest.live);
+        }
+        Ok(held)
+    }
     /// The process that rests here, for the turn that has begun.
     pub fn take(&self) -> Option<Rest> {
         self.state().rest.take()
@@ -899,6 +920,7 @@ pub(crate) fn capabilities(commands: &[RuntimeCommand]) -> RuntimeCapabilities {
         commands: true,
         compact: commands::compact(commands),
         images: true,
+        fork: true,
         ..Default::default()
     }
 }

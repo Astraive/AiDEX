@@ -1,5 +1,6 @@
 //! Injected external execution with the same encrypted history and approvals.
 mod detail;
+mod fork;
 mod images;
 mod live;
 mod tools;

@@ -1617,7 +1617,9 @@ pub(crate) fn resume_messages(
 /// names): the user message of that run when it did not complete (its
 /// checkpoint was taken before its turn was sent), otherwise of the first
 /// root run after it, or, when there is none yet, the end of the
-/// conversation (where a new message goes). `None` when `run` itself saved
+/// conversation (where a new message goes). In a fork whose runtime copied its
+/// conversation too, that run is one of the source, and everything after the
+/// copied messages is unseen. `None` when `run` itself saved
 /// `reference` (a recovery resume of that run), or when it names no known
 /// root run with a message index: only the newest user message is sent.
 pub(crate) fn first_unseen(
@@ -1629,10 +1631,15 @@ pub(crate) fn first_unseen(
     if run == Some(saved_by) {
         return None;
     }
-    let position = s
-        .runs
-        .iter()
-        .position(|r| r.id == saved_by && r.parent_run_id.is_none())?;
+    let root = |r: &&Run| r.parent_run_id.is_none();
+    let position = s.runs.iter().position(|r| r.id == saved_by && root(&r));
+    let Some(position) = position else {
+        s.forked_from.as_ref()?;
+        return match s.runs.iter().find(root) {
+            Some(first) => first.message_index,
+            None => Some(s.messages.len()),
+        };
+    };
     let saver = &s.runs[position];
     if saver.status != RunStatus::Completed {
         return saver.message_index;

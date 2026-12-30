@@ -235,7 +235,8 @@ export type ForkOrigin = { session_id: string; message_count: number };
  * Params of `conversation.fork`: a new conversation with `configuration` (validated like
  * `conversation.create`; `title` replaces its title) whose history and sent attachments are
  * copies of `source_id`'s. Runs, approvals, checkpoints, artifacts and staged attachments are
- * not copied. Refused (`conflict`) while the source has an active run; `command_id` makes a
+ * not copied. An external runtime with the capability `fork` copies its own part too when runtime,
+ * project, mode and instructions stay the same. Refused (`conflict`) while the source has an active run; `command_id` makes a
  * retry return the conversation the first call created.
  */
 export type ConversationForkParams = {

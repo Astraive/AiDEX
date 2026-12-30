@@ -1,6 +1,6 @@
 //! A process of OMP that stays open: what it is told while it works, how it is
 //! stopped, and what it may do only after a person allowed it.
-use crate::{Fixture, details::next, peer};
+use crate::{Fixture, details::next, drive::files, peer};
 use aidex_core::CancelToken;
 use aidex_native_sessions::*;
 use aidex_providers::{ChatMessage, ContentPart};
@@ -563,6 +563,79 @@ fn images_reach_a_model_that_reads_them() {
     // With another model it is not known again.
     session.set_model("fixture-provider/fixture").unwrap();
     assert!(session.capabilities().images);
+}
+#[test]
+fn a_copy_of_a_conversation_goes_on_by_itself() {
+    let omp = peer("live");
+    let runtime = omp.manager.executors().unwrap().remove(0);
+    assert!(runtime.capabilities().fork);
+    let request = omp.request("first");
+    let session = omp.session(&request);
+    let first = Turn::start(&session, &request).end();
+    let reference = first.0.as_ref().unwrap().runtime_ref.clone().unwrap();
+    let sessions = omp.root.path().join("drive/private/runtimes");
+    let conversations = || {
+        let mut found = files(&sessions);
+        found.retain(|file| file.ends_with("aidex.jsonl"));
+        found.sort();
+        found
+    };
+    let saved = conversations();
+    assert_eq!(saved.len(), 1);
+    // OMP keeps long outputs beside the conversation.
+    std::fs::create_dir(saved[0].with_extension("")).unwrap();
+    std::fs::write(saved[0].with_file_name("aidex/1.bash.log"), "long").unwrap();
+
+    // A turn that runs still changes the conversation.
+    let request = next(&omp, "run-2", "work", &first);
+    let mut turn = Turn::start(&session, &request);
+    turn.until("the command", started);
+    let refused = runtime.fork(&reference, "copy").unwrap_err();
+    assert_eq!(refused.code, "runtime_busy");
+    std::fs::write(omp.workspace.join("go.txt"), "").unwrap();
+    let second = turn.end();
+    let latest = second.0.as_ref().unwrap().runtime_ref.clone().unwrap();
+    assert_eq!(omp.manager.resting_sessions(), 1);
+
+    let copy = runtime.fork(&latest, "copy").unwrap();
+    // Its process would write to the conversation.
+    assert_eq!(omp.manager.resting_sessions(), 0);
+    assert!(is_resumable_reference(&copy));
+    assert_ne!(copy["native_session_id"], latest["native_session_id"]);
+    let both = conversations();
+    assert_eq!(both.len(), 2);
+    let copied = both.iter().find(|file| **file != saved[0]).unwrap();
+    let output = std::fs::read(copied.with_file_name("aidex/1.bash.log"));
+    assert_eq!(output.unwrap(), b"long");
+
+    let mut request = omp.next("run-3", "third", &copy);
+    request.session_id = "copy".into();
+    let other = runtime.open_session(&request).unwrap();
+    let before = std::fs::read(&saved[0]).unwrap();
+    let done = Turn::start(&other, &request).end().0.unwrap();
+    assert_eq!(done.message.unwrap().content, "did third");
+    let text = std::fs::read_to_string(copied).unwrap();
+    for message in ["first", "work", "third"] {
+        assert!(text.contains(message), "{message}: {text}");
+    }
+    // The first conversation has nothing of it, and goes on.
+    assert_eq!(std::fs::read(&saved[0]).unwrap(), before);
+    let request = next(&omp, "run-4", "fourth", &second);
+    Turn::start(&session, &request).end().0.unwrap();
+    // Without the copy it still has its own.
+    assert!(omp.manager.forget_snapshot(&copy));
+    assert_eq!(conversations(), saved);
+
+    // What the reference names has to be there.
+    let refused = |reference: &Value| runtime.fork(reference, "new").unwrap_err().code;
+    assert_eq!(refused(&copy), "resume_unavailable");
+    let mut foreign = latest.clone();
+    foreign["session_id"] = json!("another");
+    assert_eq!(refused(&foreign), "resume_unavailable");
+    let mut other = latest.clone();
+    other["snapshot_digest"] = json!("0".repeat(64));
+    assert_eq!(refused(&other), "resume_unavailable");
+    assert_eq!(conversations(), saved);
 }
 #[test]
 fn an_effort_the_model_does_not_have_is_not_dropped_silently() {

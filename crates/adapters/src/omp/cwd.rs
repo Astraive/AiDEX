@@ -184,6 +184,32 @@ pub(super) fn reopen(
     })?;
     Ok(id)
 }
+/// Write a copy of the conversation in `file` as it was at `digest` to `to`,
+/// with an id of its own, and return that id. Its header is one OMP writes for
+/// a copy: a provider can still use what it cached of the first conversation.
+pub(super) fn fork(file: &Path, digest: &str, to: &Path) -> Result<String, RuntimeError> {
+    let kept = saved(file, digest)?.kept;
+    let mut conversation = Conversation::read(file)?;
+    let id = uuid();
+    let mut header = conversation.header.clone();
+    header["id"] = json!(id);
+    header["timestamp"] = json!(Timestamp::now());
+    header["parentSession"] = json!(conversation.id);
+    if !header["providerPromptCacheKey"].is_string() {
+        header["providerPromptCacheKey"] = json!(conversation.id);
+    }
+    let mut out = BufWriter::new(fs::File::create(to).map_err(unavailable)?);
+    out.write_all(conversation.title.as_deref().unwrap_or_default())
+        .and_then(|()| writeln!(out, "{header}"))
+        .map_err(unavailable)?;
+    for _ in 0..kept {
+        let entry = conversation.next()?.ok_or_else(unreadable)?;
+        out.write_all(&entry).map_err(unavailable)?;
+    }
+    let out = out.into_inner().map_err(|e| unavailable(e.into_error()))?;
+    out.sync_all().map_err(unavailable)?;
+    Ok(id)
+}
 /// Put a file in the place of `file` that has `header` and the entries
 /// `write` takes over.
 fn replace(
@@ -322,6 +348,10 @@ mod tests {
         assert!(text.ends_with('\n'));
         text.lines().map(str::to_owned).collect()
     }
+    fn lines_of(text: &[u8]) -> Vec<String> {
+        let text = String::from_utf8_lossy(text);
+        text.lines().map(str::to_owned).collect()
+    }
     /// Whether this process has `file` open.
     #[cfg(target_os = "linux")]
     pub(super) fn open(file: &Path) -> bool {
@@ -400,6 +430,40 @@ mod tests {
         reopen(&file, &saved, false, "/w").unwrap();
         assert_eq!(lines(&file)[2..], ENTRIES[..1]);
         assert_eq!(digest(&file).unwrap(), saved);
+    }
+    #[test]
+    fn a_copy_has_what_was_saved_and_an_id_of_its_own() {
+        let folder = tempfile::tempdir().unwrap();
+        let saved = digest(&conversation(folder.path(), &header("/w"), 2, "")).unwrap();
+        let file = conversation(folder.path(), &header("/w"), 3, r#"{"type":"mess"#);
+        let before = fs::read(&file).unwrap();
+        let copy = folder.path().join("copy.jsonl");
+        let id = fork(&file, &saved, &copy).unwrap();
+        let written = lines(&copy);
+        assert_eq!(written[0], lines_of(&before)[0]);
+        assert_eq!(written[2..], ENTRIES[..2]);
+        let mut head: Value = serde_json::from_str(&written[1]).unwrap();
+        assert!(head.as_object_mut().unwrap().remove("timestamp").is_some());
+        let mut expected = header("/w");
+        expected["id"] = json!(id);
+        expected["parentSession"] = json!("id-1");
+        expected["providerPromptCacheKey"] = json!("id-1");
+        assert_eq!(head, expected);
+        assert_ne!(id, "id-1");
+        // It is continued like any other, and the first one is as it was.
+        let copied = digest(&copy).unwrap();
+        assert_ne!(copied, saved);
+        assert_eq!(reopen(&copy, &copied, false, "/w").unwrap(), id);
+        assert_eq!(fs::read(&file).unwrap(), before);
+        // A copy of a copy keeps the first one's cache.
+        let third = folder.path().join("third.jsonl");
+        fork(&copy, &copied, &third).unwrap();
+        let head: Value = serde_json::from_str(&lines(&third)[1]).unwrap();
+        assert_eq!(head["parentSession"], id);
+        assert_eq!(head["providerPromptCacheKey"], "id-1");
+        // One that never was at that point has nothing to copy.
+        let refused = fork(&file, "other", &third).unwrap_err();
+        assert_eq!(refused.code, "resume_unavailable");
     }
     #[test]
     fn a_conversation_that_is_not_the_saved_one_is_refused_and_left_alone() {

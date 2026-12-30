@@ -64,6 +64,10 @@ File-tool writes record encrypted before-content and expected after-digests. Res
 
 The desktop's typed conversation/run/approval/checkpoint contracts are in `packages/client/src/dto/sessions.ts`, with RPC bindings in `packages/client/src/rpc.ts`. Tests use deterministic FakeProvider turns through the real service, plus real processes started through the sandbox helper. Cargo does not build another package's binary, so run `cargo build -p aidex-sandbox` before testing this crate on its own. Resuming an interrupted root appends matching tool results to both the run transcript and conversation history; later turns therefore retain complete tool-call pairs without repeating effects.
 
+## Forks of a runtime's conversation
+
+`NativeEngine::fork_runtime(source, fork)` follows `SessionStore::fork`: a runtime with the capability `fork` copies its own conversation, and the fork's first run continues that copy with `Resume`. It does so only when the runtime has every message of the source and the fork keeps the runtime, project, mode and instructions. Otherwise, and when the copy fails, the first run is a `Start` with the text of the conversation.
+
 ## Attachments
 
 `RunOptions.attachments` names staged attachments of the conversation (`aidex-native-sessions` stores them sealed; the attachments table, not the run, records which user message each belongs to). Refusals start with a reason, which `start_refusal` splits for the daemon's `data.reason`; nothing is stored when a check fails:

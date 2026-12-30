@@ -1118,6 +1118,31 @@ fn real_omp_gives_an_image_to_a_model_that_reads_them() {
         2
     );
 }
+/// The copy has what was said, and what is said in it stays there.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_goes_on_from_a_copy_of_a_conversation() {
+    let server = serve(vec![]);
+    let omp = real(&server);
+    let runtime = omp.manager.executors().unwrap().remove(0);
+    let request = with_model(omp.request("the first question"));
+    let session = omp.session(&request);
+    let done = Turn::start(&session, &request).end().0.unwrap();
+    let reference = done.runtime_ref.unwrap();
+    let copy = runtime.fork(&reference, "copy").unwrap();
+    let seen = |request: &RuntimeRequest, session: &SharedRuntimeSession| {
+        let done = Turn::start(session, request).end().0.unwrap();
+        assert_eq!(done.message.unwrap().content, "Answer 2.");
+        server.requests.lock().unwrap().last().unwrap().1["messages"].to_string()
+    };
+    let mut request = with_model(omp.next("run-2", "in the copy", &copy));
+    request.session_id = "copy".into();
+    let text = seen(&request, &runtime.open_session(&request).unwrap());
+    assert!(text.contains("the first question") && text.contains("Answer 1."));
+    let request = with_model(omp.next("run-3", "in the original", &reference));
+    let text = seen(&request, &session);
+    assert!(text.contains("the first question") && !text.contains("in the copy"));
+}
 /// Its task list, its question to the person, its usage and its commands.
 #[test]
 #[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]

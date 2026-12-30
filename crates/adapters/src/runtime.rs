@@ -449,6 +449,15 @@ fn config_digest(config: &RuntimeConfig) -> String {
             .as_bytes(),
     )
 }
+/// The name of the snapshot of a session's native branch, and of its
+/// conversation when OMP keeps it.
+fn branch_snapshot(runtime: &str, session: &str, branch: &str) -> String {
+    format!(
+        "runtime-{}-{}.sealed",
+        digest(runtime.as_bytes()),
+        digest(format!("{session}:{branch}").as_bytes())
+    )
+}
 fn resume_unavailable(message: &str) -> RuntimeError {
     error("resume_unavailable", message)
 }
@@ -790,11 +799,7 @@ impl ExternalRuntime {
             .transpose()?
             .flatten();
         let mut evidence = Evidence {
-            snapshot: format!(
-                "runtime-{}-{}.sealed",
-                digest(self.config.id.as_bytes()),
-                digest(format!("{}:{}", r.session_id, native_branch_id).as_bytes())
-            ),
+            snapshot: branch_snapshot(&self.config.id, &r.session_id, &native_branch_id),
             snapshot_digest: None,
             snapshot_error: None,
             run_id: r.run_id.clone(),
@@ -2039,6 +2044,38 @@ impl RuntimeExecutor for ExternalRuntime {
     }
     fn commands(&self) -> Vec<RuntimeCommand> {
         self.sessions.commands(&self.config.id)
+    }
+    fn fork(&self, runtime_ref: &Value, session_id: &str) -> Result<Value, RuntimeError> {
+        if self.config.driver != Driver::Omp {
+            return Err(RuntimeError::unsupported("copying a conversation"));
+        }
+        let given = |key: &str| runtime_ref[key].as_str().filter(|text| !text.is_empty());
+        let (Some(source), Some(branch), Some(saved)) = (
+            given("session_id"),
+            given("native_branch_id").filter(|branch| branch.len() <= 128),
+            given("snapshot_digest"),
+        ) else {
+            return Err(resume_unavailable("A native session reference is required"));
+        };
+        let snapshot = |session: &str| branch_snapshot(&self.config.id, session, branch);
+        let (from, to) = (snapshot(source), snapshot(session_id));
+        if runtime_ref["runtime_id"] != self.config.id || runtime_ref["snapshot_id"] != from {
+            return Err(resume_unavailable(
+                "Native reference does not match this runtime or session",
+            ));
+        }
+        let conversation = self.sessions.conversation(&self.config.id, source);
+        let _held = conversation.hold()?;
+        let home = omp::Home::of(&self.state.root, &self.config.id);
+        let (id, digest) = home.fork(&from, saved, &to)?;
+        // The credential and the account are checked when it is continued.
+        let mut reference = runtime_ref.clone();
+        reference["session_id"] = json!(session_id);
+        reference["snapshot_id"] = json!(to);
+        reference["snapshot_digest"] = json!(digest);
+        reference["native_session_id"] = json!(id);
+        reference["native_turn_id"] = Value::Null;
+        Ok(reference)
     }
     fn open_session(&self, r: &RuntimeRequest) -> Result<SharedRuntimeSession, RuntimeError> {
         if self.config.driver != Driver::Omp {

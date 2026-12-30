@@ -71,6 +71,12 @@ fn folder(path: &Path) -> Result<(), RuntimeError> {
     }
     Ok(())
 }
+fn missing() -> RuntimeError {
+    error(
+        "resume_unavailable",
+        "The saved OMP conversation is not on the drive",
+    )
+}
 /// The folder of one runtime.
 #[derive(Clone)]
 pub(crate) struct Home {
@@ -142,6 +148,47 @@ impl Home {
             return false;
         };
         lock(&folder).is_ok_and(|lock| self.delete(&folder, Some(lock)))
+    }
+    /// Copy the conversation `from` names, as it was at `digest`, for the one
+    /// `to` will name, and return the id and the digest the copy has. It has
+    /// its own copy of the outputs OMP saved, so either can be deleted.
+    pub fn fork(
+        &self,
+        from: &str,
+        digest: &str,
+        to: &str,
+    ) -> Result<(String, String), RuntimeError> {
+        let source = self.conversation(from).ok_or_else(missing)?;
+        let target = self.conversation(to).ok_or_else(missing)?;
+        if source == target || !source.join(CONVERSATION).is_file() {
+            return Err(missing());
+        }
+        let held = lock_soon(&source)?;
+        if held.metadata().map_err(unavailable)?.len() > 0 {
+            // It is cleaned when it is opened the next time.
+            return Err(error(
+                "resume_unavailable",
+                "The saved OMP conversation was not closed properly",
+            ));
+        }
+        let lock = lock_soon(&target)?;
+        let copied = (|| {
+            empty(&target).map_err(unavailable)?;
+            for file in files(&source).map_err(unavailable)? {
+                let name = file.strip_prefix(&source).unwrap_or(&file);
+                let staged = name.extension().is_some_and(|kind| kind == "new");
+                if !staged && name != Path::new(LOCK) && name != Path::new(CONVERSATION) {
+                    copy(&file, &target.join(name)).map_err(unavailable)?;
+                }
+            }
+            let file = target.join(CONVERSATION);
+            let id = cwd::fork(&source.join(CONVERSATION), digest, &file)?;
+            Ok((id, cwd::digest(&file)?))
+        })();
+        if copied.is_err() {
+            self.delete(&target, Some(lock));
+        }
+        copied
     }
     /// Delete the folder of a conversation this process holds the `lock` of,
     /// and the images only it uses, which OMP keeps in one place for all
@@ -289,6 +336,16 @@ fn exists(path: &Path) -> io::Result<bool> {
         Err(e) => Err(e),
     }
 }
+/// Remove everything from the folder of a conversation but its lock.
+fn empty(conversation: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(conversation)? {
+        let entry = entry?;
+        if entry.file_name() != LOCK {
+            remove(&entry.path())?;
+        }
+    }
+    Ok(())
+}
 /// Take `secrets` out of the files of a conversation this process holds, all
 /// but its lock: Windows lets nobody read a locked file.
 fn clean(conversation: &Path, secrets: &[Zeroizing<String>]) -> bool {
@@ -374,12 +431,6 @@ impl Session {
         workspace: &str,
         opening: &Opening,
     ) -> Result<Self, RuntimeError> {
-        let missing = || {
-            error(
-                "resume_unavailable",
-                "The saved OMP conversation is not on the drive",
-            )
-        };
         let (path, saved) = match opening {
             Opening::New(None) => (Some(temporary.join("session")), false),
             Opening::New(Some(snapshot)) => (home.conversation(snapshot), false),
@@ -396,11 +447,7 @@ impl Session {
         let id = match opening {
             Opening::New(_) => {
                 // What an earlier start of the same run left.
-                for entry in fs::read_dir(&path).map_err(unavailable)?.flatten() {
-                    if entry.file_name() != LOCK {
-                        remove(&entry.path()).map_err(unavailable)?;
-                    }
-                }
+                empty(&path).map_err(unavailable)?;
                 cwd::seed(&file, workspace)?
             }
             Opening::Saved {

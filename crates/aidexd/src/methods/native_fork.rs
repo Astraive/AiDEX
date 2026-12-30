@@ -55,7 +55,7 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         validate_workspace(&s, &configuration)?;
         let _ = super::runtime::ensure_session_runtime(&s, &configuration);
         let store = s.native().store();
-        let detail = store
+        let mut detail = store
             .fork(
                 &p.source_id,
                 ForkRequest {
@@ -65,6 +65,10 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
                 },
             )
             .map_err(attachment_error)?;
+        let copied = s.native().fork_runtime(&p.source_id, &detail.id);
+        if copied.map_err(native_error)? {
+            detail = store.get(&detail.id).map_err(native_error)?;
+        }
         let workspace = detail.configuration.workspace_id.as_deref();
         conversation_changed(&s, &detail.id, workspace);
         let attachments = store

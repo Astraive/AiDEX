@@ -5,6 +5,8 @@ use aidex_harness::{CompactError, Delivery};
 use std::collections::VecDeque;
 #[path = "calls.rs"]
 mod calls;
+#[path = "forks.rs"]
+mod forks;
 
 enum Say {
     Event(RuntimeEvent),
@@ -23,6 +25,11 @@ struct Session {
     asked: Mutex<Vec<String>>,
     requests: Mutex<Vec<RuntimeRequest>>,
     model: Mutex<Option<String>>,
+    /// Whether it copies no conversation.
+    refuses: std::sync::atomic::AtomicBool,
+}
+fn text(reference: &Value, key: &str) -> String {
+    reference[key].as_str().unwrap().into()
 }
 impl Session {
     fn ask(&self, what: String) {
@@ -191,11 +198,29 @@ impl RuntimeExecutor for Runtime {
         RuntimeCapabilities {
             live_session: true,
             commands: true,
+            fork: true,
             ..Default::default()
         }
     }
     fn commands(&self) -> Vec<RuntimeCommand> {
         vec![command("known")]
+    }
+    fn forget(&self, reference: &Value) {
+        self.0
+            .ask(format!("forget {}", text(reference, "session_id")));
+    }
+    fn fork(&self, reference: &Value, session: &str) -> Result<Value, RuntimeError> {
+        self.0
+            .ask(format!("fork {}", text(reference, "session_id")));
+        if self.0.refuses.load(Ordering::SeqCst) {
+            return Err(refusal("resume_unavailable"));
+        }
+        let mut copy = reference.clone();
+        copy["session_id"] = json!(session);
+        copy["snapshot_id"] = json!("runtime-fixture-copy.sealed");
+        copy["snapshot_digest"] = json!("digest-copy");
+        copy["native_session_id"] = json!("thread-copy");
+        Ok(copy)
     }
     fn open_session(&self, _: &RuntimeRequest) -> Result<SharedRuntimeSession, RuntimeError> {
         self.0.opened.fetch_add(1, Ordering::SeqCst);

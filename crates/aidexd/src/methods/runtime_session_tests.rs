@@ -473,6 +473,40 @@ fn commands_are_listed_and_a_message_runs_one() {
 }
 
 #[test]
+fn a_fork_goes_on_with_what_the_runtime_knows() {
+    let f = fixture();
+    let session = f.conversation("full_access");
+    f.wait(&f.send(&session, "first"), "completed");
+    assert_eq!(f.state(&session)["capabilities"]["fork"], true);
+    let store = f.services.native().store();
+    let configuration = store.get(&session).unwrap().configuration;
+    let request =
+        json!({"source_id": session, "configuration": configuration, "command_id": "copy"});
+    let fork = f.ok("conversation.fork", request.clone());
+    assert_eq!(fork["runtime_ref_omitted"], true);
+    let fork = fork["id"].as_str().unwrap();
+    // Asked again, it is the same one with the same copy.
+    let copied = store.get(fork).unwrap().runtime_ref;
+    assert_eq!(f.ok("conversation.fork", request)["id"], *fork);
+    assert_eq!(store.get(fork).unwrap().runtime_ref, copied);
+
+    let received = || std::fs::read_to_string(f.file("omp-received.jsonl")).unwrap();
+    f.wait(&f.send(fork, "second"), "completed");
+    // It gets no text of what it has already.
+    assert!(!received().contains("user: second"));
+    assert_eq!(
+        f.messages(fork),
+        ["first", "did first", "second", "did second"]
+    );
+    assert_eq!(f.messages(&session), ["first", "did first"]);
+    f.wait(&f.send(&session, "elsewhere"), "completed");
+    // Deleting one leaves the other.
+    f.ok("conversation.delete", json!({"id": session}));
+    f.wait(&f.send(fork, "third"), "completed");
+    assert!(!received().contains("user: third"));
+}
+
+#[test]
 fn a_client_sees_what_the_agent_does_and_the_run_keeps_its_tools() {
     let f = fixture();
     let session = f.conversation("full_access");

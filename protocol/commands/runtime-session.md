@@ -29,6 +29,7 @@ Transport, error codes and the other domains are in [README.md](README.md).
   - `capabilities` is `{live_session, steer, queue, questions, interrupt, set_model, efforts, commands, compact, images, fork}`. Everything is a boolean but `efforts`, which lists what `set_effort` takes, lowest first. The list is that of the model in use, and it is empty until the runtime has run for this conversation.
   - `compact` is `true` once the runtime has listed that command, so not before it has run since the daemon started.
   - `images` says that `message.send` takes images (see below), and turns `false` when the model in use does not read them.
+  - `fork` says that `conversation.fork` also copies what the runtime itself knows of the conversation, such as the outputs it saved.
   - `effort` is the one in use, or the one chosen for the next turn, or `null`.
   - `steering` and `queued` are the messages that wait, in their order.
   - `questions` are the ones nobody answered yet: `[{request_id, questions}]`, with `questions` as in the event `agent.question`.
