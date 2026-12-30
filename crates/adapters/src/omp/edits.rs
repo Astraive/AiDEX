@@ -38,6 +38,20 @@ const GUARDED: [&str; 17] = [
     "bunfig.toml",
 ];
 
+/// Whether a disk may take `name` for one of [`GUARDED`]. Disks compare letters
+/// without their case, also some outside ASCII with one in it, and some leave
+/// out characters nobody sees. So everything else outside ASCII is left out
+/// here: a person is asked once more for a name such as `é.git`.
+fn guarded(name: &str) -> bool {
+    let folded = name.chars().flat_map(|c| {
+        let upper = c.to_uppercase();
+        upper.flat_map(char::to_lowercase)
+    });
+    let folded: String = folded.filter(char::is_ascii).collect();
+    // Windows ignores dots and spaces at the end of a name.
+    GUARDED.contains(&folded.trim_end_matches(['.', ' ']))
+}
+
 /// Whether the call of `tool` with `arguments`, which OMP asks about with
 /// `text`, only edits ordinary files of the project in `workspace`.
 pub(super) fn ordinary(tool: &str, text: &str, arguments: &Value, workspace: &Path) -> bool {
@@ -245,10 +259,7 @@ fn exists(path: &str, workspace: &Path) -> Option<bool> {
         // Windows ignores dots and spaces at the end of a name, and knows a
         // long name by a short one with a `~` in it too. The name of the
         // workspace itself can have one.
-        if text.contains('~')
-            || text.ends_with(['.', ' '])
-            || GUARDED.iter().any(|g| text.eq_ignore_ascii_case(g))
-        {
+        if text.contains('~') || text.ends_with(['.', ' ']) || guarded(&text) {
             return None;
         }
         place.push(name);
@@ -307,6 +318,8 @@ mod tests {
             "new folder/b.txt",
             "app/[id]/$x.ts",
             "Don't.md",
+            "größe/übersicht.md",
+            "設定/日本.git.md",
             absolute.to_str().unwrap(),
         ] {
             assert!(write(path, root), "{path}");
@@ -332,6 +345,14 @@ mod tests {
             ".omp/config.yml",
             "bunfig.toml",
             "packages/one/Bunfig.toml",
+            ".v\u{17f}code/tasks.json",
+            ".hu\u{17f}\u{212a}y/pre-commit",
+            ".vs\u{200c}code/tasks.json",
+            "\u{feff}.git/config",
+            ".git\u{200d}/config",
+            ".git.\u{200d}/config",
+            "sub/.G\u{131}thub/workflows/a.yml",
+            "bun\u{fb01}g.toml",
             "LONGNA~1.TXT",
             "a.txt\nContent:\n/../../outside.txt",
             "a\u{a0}b",
