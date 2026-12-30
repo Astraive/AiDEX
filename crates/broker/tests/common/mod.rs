@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use aidex_broker::{
@@ -14,7 +14,7 @@ use aidex_broker::{
 };
 use aidex_core::{EntityId, Timestamp};
 use aidex_events::{EventEnvelope, MemoryEventSink};
-use aidex_policy::Profile;
+use aidex_policy::{EvaluationContext, Profile};
 use aidex_sandbox::Sandbox;
 use aidex_tools::{Tool, ToolId};
 use aidex_vault::VaultService;
@@ -51,6 +51,8 @@ pub struct Options {
     pub sandbox: Sandbox,
     /// Tools only a conversation can call.
     pub conversation_tools: Vec<Box<dyn Tool>>,
+    /// The drive's settings, kept by the embedder, that conversations are judged by.
+    pub conversation_settings: Option<Arc<Mutex<EvaluationContext>>>,
 }
 
 impl Default for Options {
@@ -62,6 +64,7 @@ impl Default for Options {
             protected: Vec::new(),
             sandbox: Sandbox::new(HELPER),
             conversation_tools: Vec::new(),
+            conversation_settings: None,
         }
     }
 }
@@ -136,6 +139,9 @@ impl Fixture {
             .sandbox(options.sandbox)
             .conversation_tools(options.conversation_tools)
             .clock(clock.clone());
+        if let Some(settings) = options.conversation_settings {
+            builder = builder.conversation_settings(move || settings.lock().unwrap().clone());
+        }
         if let Some(vault) = options.vault {
             builder = builder.vault(vault);
         }

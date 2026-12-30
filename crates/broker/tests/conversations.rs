@@ -681,6 +681,13 @@ fn a_conversation_can_ask_before_one_of_its_own_tools() {
     let f = with_extensions(Options::default());
     let host = Arc::new(Host::default());
     let asked = f.broker.submit(chat(&host, "mcp.call", true)).unwrap();
+    // Nothing else says what the server is sent, so the card does, and its record does not.
+    assert_eq!(
+        host.cards.lock().unwrap()[0].arguments.as_deref(),
+        Some(r#"{"topic":"rust"}"#)
+    );
+    let record = f.broker.approval(&pending(&asked)).unwrap();
+    assert_eq!(record.card.arguments, None);
     assert_completed(&approve(&f, &asked));
 }
 
@@ -808,6 +815,33 @@ fn looking_at_a_workspace_changes_and_records_nothing() {
     assert_eq!(refused.reason(), "permit_rejected");
     assert_eq!(fs::read_to_string(f.path("notes.txt")).unwrap(), "hello\n");
     assert!(f.names().is_empty());
+}
+
+#[test]
+fn a_workspace_can_still_be_looked_at_after_an_emergency_stop() {
+    let f = Fixture::new(Options::default());
+    f.git_repository();
+    let look = || {
+        let status = ToolId::new("git.status").unwrap();
+        f.broker.inspect(&id(WORKSPACE), &status, json!({}))
+    };
+    look().unwrap();
+    f.broker
+        .emergency_stop("fixture", &Principal::LocalUser)
+        .unwrap();
+    // The user sees what the agent did; no call runs.
+    look().unwrap();
+    let host = Arc::new(Host::default());
+    let refused = f
+        .broker
+        .submit(call(&host, Autonomy::FullAccess, "git.status", json!({})));
+    assert!(
+        matches!(refused, Err(BrokerError::Stopped { .. })),
+        "{refused:?}"
+    );
+    // The end of the daemon ends this too.
+    f.broker.shutdown_processes(false);
+    look().unwrap_err();
 }
 
 #[test]

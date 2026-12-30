@@ -289,7 +289,13 @@ impl Broker {
             scope_options,
             expires_in,
         } = request;
-        let approval_id = generate("apr")?;
+        // Lists sort requests by id, and a conversation's other requests (those of an
+        // external runtime) have this prefix.
+        let approval_id = generate(if invocation.conversation.is_some() {
+            "approval"
+        } else {
+            "apr"
+        })?;
         let created_at = self.clock.now();
         let expires_ms = created_at
             .unix_millis()

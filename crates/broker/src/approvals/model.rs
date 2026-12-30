@@ -285,6 +285,10 @@ pub struct ApprovalCard {
     /// The redacted command line for process-running tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The redacted arguments, as JSON of at most 4 KiB, of a call nothing else on the
+    /// card describes: one to an MCP server, for example.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<SecretNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -307,6 +311,7 @@ impl ApprovalCard {
             reason: String::new(),
             targets: Vec::new(),
             command: None,
+            arguments: None,
             secrets: Vec::new(),
             diff_preview: None,
             session_grant: None,
