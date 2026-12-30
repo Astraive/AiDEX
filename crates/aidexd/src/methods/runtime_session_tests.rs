@@ -586,3 +586,150 @@ fn a_refusal_says_why() {
     let (code, _) = f.refused("runtime.session.get", json!({"session_id": session}));
     assert_eq!(code, Some(ErrorCode::VaultLocked));
 }
+
+/// A model on this computer that has the agent do `calls`, one after the
+/// other, and then answers. Every reply took 1,200 tokens.
+fn model_server(calls: Vec<(&'static str, Value)>) -> u16 {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut line, mut length) = (String::new(), 0);
+            while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                let header = line.to_lowercase();
+                if let Some(value) = header.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let messages = body["messages"].as_array().into_iter().flatten();
+            let done = messages.filter(|message| message["role"] == "tool").count();
+            let (delta, finish) = match calls.get(done) {
+                Some((name, arguments)) => (
+                    json!({"role": "assistant", "reasoning_content": "A plan.", "tool_calls": [{
+                        "index": 0, "id": format!("call_{done}"), "type": "function",
+                        "function": {"name": name, "arguments": arguments.to_string()},
+                    }]}),
+                    "tool_calls",
+                ),
+                None => (json!({"role": "assistant", "content": "All done."}), "stop"),
+            };
+            let chunk = json!({
+                "id": "c", "object": "chat.completion.chunk", "created": 1, "model": "local-1",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+                "usage": {"prompt_tokens": 1180, "completion_tokens": 20, "total_tokens": 1200},
+            });
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {chunk}\n\ndata: [DONE]\n\n"
+            );
+        }
+    });
+    port
+}
+/// A client of the daemon sees what a real OMP does, and reads all of it later.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, the executable of OMP 18.8.7"]
+fn a_client_sees_the_work_of_a_real_omp() {
+    let port = model_server(vec![
+        (
+            "todo",
+            json!({"op": "init", "list": [{"phase": "Build", "items": ["Compile", "Test"]}], "i": "Plan"}),
+        ),
+        // Longer than an event or a message of the history.
+        (
+            "bash",
+            json!({"command": "echo first; sleep 1; seq 9000; echo last", "i": "Count"}),
+        ),
+    ]);
+    let f = start(Folders {
+        drive: crate::services::testing::temp_drive(),
+        workspace: tempfile::tempdir().unwrap(),
+    });
+    f.ok("vault.init", json!({"passphrase": PASSPHRASE}));
+    let extension = f.folders.drive.path().join("model.js");
+    let provider = json!({
+        "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+        "apiKey": "none",
+        "api": "openai-completions",
+        "models": [{
+            "id": "local-1", "name": "Local", "reasoning": false, "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "contextWindow": 128_000, "maxTokens": 16_384,
+        }],
+    });
+    let extends = format!("export default pi => pi.registerProvider(\"local\", {provider});\n");
+    std::fs::write(&extension, extends).unwrap();
+    let omp = std::env::var("AIDEX_TEST_OMP").expect("AIDEX_TEST_OMP names OMP 18.8.7");
+    f.ok(
+        "runtime.add",
+        json!({"id": "omp", "driver": "omp", "executable": omp, "argv": ["--extension", extension]}),
+    );
+    let session = f.conversation("full_access");
+    let model = json!({"session_id": session, "model_id": "local/local-1"});
+    f.ok("runtime.session.set_model", model);
+    let events = f.services.events();
+    let after = events.latest_cursor().unwrap();
+    let mut shown = events
+        .subscribe(Default::default(), after)
+        .unwrap()
+        .with_live_details(|| true);
+    let run = f.send(&session, "begin");
+    f.wait(&run, "completed");
+
+    let mut seen = vec![];
+    while let Some(item) = shown.next_timeout(Duration::from_millis(200)).unwrap() {
+        seen.extend(item.event.map(|e| serde_json::to_value(&e.event).unwrap()));
+    }
+    let of = |kind: &str| -> Vec<&Value> {
+        let of = seen.iter().filter(|event| event["type"] == kind);
+        of.map(|event| &event["data"]).collect()
+    };
+    let parts = |part: &str| -> Vec<&str> {
+        let parts = of("tool.detail").into_iter();
+        let parts = parts.filter(|detail| detail["part"] == part);
+        parts
+            .map(|detail| detail["text"].as_str().unwrap())
+            .collect()
+    };
+    assert!(parts("arguments")[1].contains("echo first"), "{seen:?}");
+    assert!(parts("output")[0].starts_with("first"), "{seen:?}");
+    assert_eq!(parts("result").len(), 2);
+    let todos = of("agent.todos");
+    assert_eq!(todos[0]["phases"][0]["items"][0]["text"], "Compile");
+    assert_eq!(todos[0]["phases"][0]["items"][0]["status"], "in_progress");
+    let usage = &of("agent.usage").pop().unwrap()["usage"];
+    println!("{usage}");
+    // What OMP asks the model on its own counts too.
+    assert!(usage["output_tokens"].as_u64().unwrap() >= 60);
+    assert_eq!(usage["context_tokens"], 1200);
+    assert_eq!(usage["context_window"], 128_000);
+    assert!(!of("agent.thinking_delta").is_empty());
+
+    // The conversation has the calls themselves, and no text about them.
+    let said = f.messages(&session);
+    assert_eq!(said[..2], ["begin", "calls todo"]);
+    assert!(
+        !said.iter().any(|text| text.contains("Runtime tool")),
+        "{said:?}"
+    );
+    let view = f.ok("conversation.get", json!({"id": session}));
+    let mut results = view["messages"].as_array().unwrap().iter();
+    let at = results
+        .rposition(|message| message["role"] == "tool")
+        .unwrap();
+    let call = view["messages"][at]["tool_call_id"].clone();
+    let output = f.ok(
+        "run.tool_output",
+        json!({"run_id": run, "call_id": call, "message_index": at}),
+    );
+    println!("{}", output.to_string().len());
+    for text in ["first", "8999", "last"] {
+        assert!(output["content"].as_str().unwrap().contains(text), "{text}");
+    }
+}
