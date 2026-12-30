@@ -487,6 +487,7 @@ fn shell_requires_approval() {
         let answer = p.requests()[1].messages.last().unwrap().content.clone();
         assert!(answer.contains("sandbox_unavailable"), "{answer}");
         assert!(answer.contains("not_started"), "{answer}");
+        assert!(answer.contains("Only Full access runs"), "{answer}");
     }
     assert!(!ws.path().join("ran.txt").exists());
 }

@@ -96,6 +96,7 @@ pub(crate) struct RunCall {
     session: String,
     run: String,
     call: ToolCall,
+    tool_id: ToolId,
     call_id: EntityId,
     /// Ends the call; shared with the run's thread.
     pub(crate) cancel: CancelToken,
@@ -404,6 +405,7 @@ impl NativeEngine {
             session: s.id.clone(),
             run: run.id.clone(),
             call: call.clone(),
+            tool_id: tool_id.clone(),
             call_id: call_id.clone(),
             cancel: cancel.clone(),
             resolved,
@@ -440,6 +442,41 @@ impl NativeEngine {
             self.broker.continue_in_conversation(approval)
         };
         self.record_result(held, result).map(|_| ())
+    }
+
+    /// Why the command of `held` was not run on a computer that cannot confine it, for
+    /// the user as much as for the model. `None` for a tool that starts no process.
+    fn not_confined(&self, held: &RunCall) -> Option<String> {
+        let tools = self.broker.tools();
+        let tool = tools.iter().find(|tool| tool.id == held.tool_id)?;
+        if !tool.risk.spawns_process {
+            return None;
+        }
+        Some(
+            if self.runs_in_full_access(held) {
+                "This computer cannot confine commands, so this one was not run. Only Full \
+                 access runs commands without confining them."
+            } else {
+                "This computer cannot confine commands, and the settings or rules for this \
+                 drive or workspace require it, so this one was not run."
+            }
+            .into(),
+        )
+    }
+
+    /// Whether the call would run, with or without asking, if its conversation had Full
+    /// access.
+    fn runs_in_full_access(&self, held: &RunCall) -> bool {
+        let explained = || -> Result<_, String> {
+            let mut s = self.store.get(&held.session)?;
+            s.configuration.permission_mode = PermissionMode::FullAccess;
+            let input = serde_json::from_str(&held.call.arguments).map_err(|e| e.to_string())?;
+            let call = self.own_call(&s, held.tool_id.as_str(), input, Origin::Agent)?;
+            self.broker.explain(&call).map_err(|e| e.to_string())
+        };
+        explained().is_ok_and(|explained| {
+            !explained.decision.verdict.is_deny() && explained.sandbox_unavailable.is_none()
+        })
     }
 
     /// Store what came of a call in its run. An `Err` ends the run.
@@ -499,7 +536,8 @@ impl NativeEngine {
             }
             // Nothing ran and nobody was asked: the model can go on without it.
             BrokerOutcome::Denied { reason, rule, .. } if rule == rules::SANDBOX_UNAVAILABLE => {
-                answer(not_started("sandbox_unavailable", &reason))
+                let message = self.not_confined(held).unwrap_or(reason);
+                answer(not_started("sandbox_unavailable", &message))
             }
             BrokerOutcome::Denied { reason, rule, .. } if of_policy(&rule) => {
                 Err(format!("policy denied: {reason}"))
