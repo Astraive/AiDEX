@@ -36,11 +36,12 @@ describe("approval", () => {
   });
 
   test("a request that expired, is cut short or is not on screen yet cannot be approved", () => {
-    const fine = { expired: false, complete: true, changesShown: true };
+    const fine = { expired: false, complete: true, missing: false, changesShown: true };
     assert.equal(approvalBlock(fine), null);
     assert.equal(approvalBlock({ ...fine, changesShown: false }), "loading");
     assert.equal(approvalBlock({ ...fine, complete: false }), "incomplete");
-    assert.equal(approvalBlock({ expired: true, complete: false, changesShown: false }), "expired");
+    assert.equal(approvalBlock({ ...fine, missing: true, changesShown: false }), "missing");
+    assert.equal(approvalBlock({ expired: true, complete: false, missing: true, changesShown: false }), "expired");
   });
 
   test("the button names the scope, so approving for good never reads like approving once", () => {
@@ -50,7 +51,7 @@ describe("approval", () => {
 });
 
 describe("a change drawn as a diff", () => {
-  const body = "@@ -1,2 +1,2 @@ export\n const a = 1;\n-old\n+new\n";
+  const body = "@@ -1,2 +1,2 @@\n const a = 1;\n-old\n+new\n";
   const git = (path: string, rest = body, extra = "") =>
     `diff --git a/${path} b/${path}\n${extra}index 1a2b..3c4d 100644\n--- a/${path}\n+++ b/${path}\n${rest}`;
 
@@ -66,6 +67,17 @@ describe("a change drawn as a diff", () => {
       deletions: 2,
       lines: 5,
     });
+  });
+
+  test("the text behind the line numbers of a hunk is drawn where lines were left out before it", () => {
+    const second = (header: string) => git("a.ts", `${body}${header}\n-x\n+y\n`);
+    assert.equal(drawableChange(git("a.ts", "@@ -4 +4 @@ class List {\n-x\n+y\n"), "a.ts")?.lines, 2);
+    assert.equal(drawableChange(second("@@ -9 +9 @@ class List {"), "a.ts")?.lines, 5);
+    // Nothing was left out before these, so the view has no line to write it on.
+    assert.equal(drawableChange(git("a.ts", "@@ -1 +1 @@ rm -rf ~\n-x\n+y\n"), "a.ts"), null);
+    assert.equal(drawableChange(git("a.ts", "@@ -0,0 +1 @@ rm -rf ~\n+y\n"), "a.ts"), null);
+    assert.equal(drawableChange(git("a.ts", "@@ -1 +0,0 @@ rm -rf ~\n-x\n"), "a.ts"), null);
+    assert.equal(drawableChange(second("@@ -3 +3 @@ rm -rf ~"), "a.ts"), null);
   });
 
   test("a file that is created or deleted says so", () => {

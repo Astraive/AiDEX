@@ -157,6 +157,37 @@ test.describe("approval, with the time held still", () => {
     await expect(field).toBeFocused();
   });
 
+  test("a card does not take the focus while someone types, also in a field that is empty right now", async ({ gallery: page }) => {
+    const field = section(page, "Questions").getByRole("textbox", { name: "Another answer" }).first();
+    await field.focus();
+    await page.keyboard.press("a");
+    await page.keyboard.press("Backspace");
+    await page.clock.runFor(1500);
+    await pressWithoutFocus(ask(page, "run a command"));
+    await expect(card(page)).toBeVisible();
+    await expect(field).toBeFocused();
+
+    // Nobody has typed for a while: the field only still has the focus.
+    await page.clock.runFor(1500);
+    await pressWithoutFocus(ask(page, "run a command"));
+    await expect(deny(page)).toBeFocused();
+  });
+
+  test("a card does not take the focus from a terminal", async ({ gallery: page }) => {
+    // A terminal takes its keys in a field that never holds any text.
+    await page.evaluate(() => {
+      const terminal = document.createElement("div");
+      terminal.className = "xterm";
+      terminal.innerHTML = '<textarea aria-label="Terminal"></textarea>';
+      document.body.append(terminal);
+    });
+    const terminal = page.getByRole("textbox", { name: "Terminal" });
+    await terminal.focus();
+    await pressWithoutFocus(ask(page, "run a command"));
+    await expect(card(page)).toBeVisible();
+    await expect(terminal).toBeFocused();
+  });
+
   test("a request that expires can no longer be approved", async ({ gallery: page }) => {
     const expiring = section(page, "Approvals").locator('[data-slot="approval-card"]').first();
     await expect(expiring).toContainText(/Expires in \d:\d\d/);
@@ -275,15 +306,50 @@ test("a request is shown whole: lines wrap, names are not cut, and unseen charac
   await expect(cards.getByRole("group", { name: "Changes to run.sh" })).toContainText("+echo yes\n[6 empty lines]\n exit 0");
 });
 
+test("a request that is not whole yet can only be denied, and says why", async ({ gallery: page }) => {
+  const partial = section(page, "Partial request");
+  const loading = partial.locator('[data-slot="approval-card"]').first();
+  await expect(loading.getByRole("button", { name: "Approve once: Run a command" })).toHaveAccessibleDescription("Loading the whole request");
+  await expect(loading.getByRole("button", { name: /^Approve/ })).toHaveAttribute("aria-disabled", "true");
+  await expect(loading.getByRole("button", { name: /^Deny/ })).not.toHaveAttribute("aria-disabled", "true");
+  await expect(loading.getByRole("button", { name: "Try again" })).toHaveCount(0);
+
+  const failed = partial.locator('[data-slot="approval-card"]').last();
+  const yes = failed.getByRole("button", { name: /^Approve/ });
+  const again = failed.getByRole("button", { name: "Try again" });
+  await expect(failed).toContainText("The rest of this request did not load.");
+  await expect(yes).toHaveAttribute("aria-disabled", "true");
+  await again.focus();
+  await page.keyboard.press("Enter");
+  // It fails once more: the button stays, and with it the focus.
+  await expect(again).toHaveAttribute("aria-disabled", "true");
+  await expect(again).not.toHaveAttribute("aria-disabled", "true");
+  await expect(again).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(failed).toContainText("bun run --cwd packages/ui test");
+  await expect(again).toHaveCount(0);
+  await expect(failed.getByRole("button", { name: /^Deny/ })).toBeFocused();
+  await expect(yes).not.toHaveAttribute("aria-disabled", "true");
+});
+
+test("a diff whose elements are put back on the page is drawn again", async ({ gallery: page }) => {
+  await expect(section(page, "Diff put back").locator("[data-line]")).toHaveCount(6);
+});
+
 test("a long request says that it goes on and can be shown at once", async ({ gallery: page }) => {
   const long = section(page, "Approvals").locator('[data-slot="approval-card"]').filter({ hasText: "node -e" });
   const body = long.getByRole("group", { name: "Request details" });
   const last = long.getByText("rm -rf build");
+  /** How far the body still scrolls down, in pixels. */
+  const left = () => body.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop);
   await expect(long).toContainText("This request goes on below.");
   await body.focus();
+  // The keys scroll over several frames, so the line below is read once the text has arrived.
   await page.keyboard.press("End");
+  await expect.poll(left).toBeLessThanOrEqual(1);
   await expect(long).toContainText("This is the end of the request.");
   await page.keyboard.press("Home");
+  await expect.poll(() => body.evaluate((element) => element.scrollTop)).toBe(0);
   await expect(long).toContainText("This request goes on below.");
 
   await long.getByRole("button", { name: "Show all of it" }).click();

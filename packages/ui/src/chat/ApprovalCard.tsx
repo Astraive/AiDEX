@@ -6,6 +6,7 @@ import { Button } from "#components/ui/button";
 import { AlertTriangleIcon, CheckIcon, HistoryIcon, LoaderIcon, ShieldIcon, XCircleIcon } from "../icons";
 import { builtInColors } from "../themes/builtInColors";
 import { formatDateTime, toDate } from "../utils/format";
+import { isWriting } from "../utils/writing";
 import { approvalBlock, pressCounts, pressStart, sameContent, SCOPE, type ApprovalScope, type ApprovalStatus } from "./approval";
 import { ApprovalFiles, type ApprovalFile } from "./ApprovalFiles";
 import { ExactText, RequestBody, shownName, shownText } from "./ApprovalText";
@@ -56,6 +57,11 @@ export type ApprovalCardProps = {
   raw?: { text: string; open?: boolean };
   /** False when a part of the request is missing here. It can then be denied, not approved. */
   complete?: boolean;
+  /**
+   * Set while a part of the request is still to come, with the reason in plain words. It can then be denied,
+   * not approved. `onRetry` offers to ask for the rest again.
+   */
+  missing?: { reason: string; onRetry?: () => void; retrying?: boolean };
   status?: ApprovalStatus;
   /** Why nobody can answer any more, e.g. "The agent stopped, so this request is no longer valid." */
   unavailable?: string;
@@ -122,12 +128,6 @@ function usePause(usable: boolean, version: number): (startedAt: number) => bool
   };
 }
 
-/** Whether moving the focus would interrupt a text the reader is writing. */
-function isWriting(): boolean {
-  const field = document.activeElement;
-  return (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) && field.value !== "";
-}
-
 /**
  * A request that needs a person's decision: what would happen, where, how far the approval reaches and
  * until when, with the command and the changes in full and the warnings above the buttons. Deny comes first and takes the focus. Presses that
@@ -151,6 +151,7 @@ function Request({
   warnings = [],
   raw,
   complete = true,
+  missing,
   status = "pending",
   unavailable,
   busy = false,
@@ -173,7 +174,7 @@ function Request({
   const end = toDate(expiresAt)?.getTime();
   const left = useTimeLeft(status === "pending" ? end : undefined);
   const expired = status === "expired" || (left !== null && left <= 0);
-  const block = approvalBlock({ expired, complete, changesShown });
+  const block = approvalBlock({ expired, complete, missing: missing !== undefined, changesShown });
   const open = status === "pending" && unavailable === undefined;
 
   const canDeny = open && !busy;
@@ -199,6 +200,14 @@ function Request({
     if (focusFirst.current && !isWriting()) denyRef.current?.focus({ preventScroll: true });
     focusFirst.current = false;
   }, []);
+
+  // Getting the rest takes "Try again" away, and the focus with it.
+  const retried = useRef(false);
+  useEffect(() => {
+    if (missing?.onRetry) return;
+    if (retried.current && document.activeElement === document.body) denyRef.current?.focus({ preventScroll: true });
+    retried.current = false;
+  }, [missing?.onRetry]);
 
   const startKeyPress = (event: KeyboardEvent) => {
     if (event.key !== "Enter" && event.key !== " ") return;
@@ -288,7 +297,10 @@ function Request({
       ? "This request expired. Ask again if you still want it."
       : block === "incomplete"
         ? "This request is too large to show completely. Deny it, or ask for a smaller action."
-        : null;
+        : block === "missing"
+          ? shownText(missing!.reason)
+          : null;
+  const waiting = block === "missing" && !missing!.onRetry;
 
   return (
     <div
@@ -335,9 +347,28 @@ function Request({
           onKeyDownCapture={startKeyPress}
         >
           {blockText ? (
-            <p id={blockId} className="mr-auto min-w-0 flex-1 basis-60 text-warning">
+            <p
+              id={blockId}
+              role={block === "missing" ? "status" : undefined}
+              className={cn("mr-auto min-w-0 flex-1 basis-60 wrap-anywhere", waiting ? "text-muted-foreground" : "text-warning")}
+            >
               {blockText}
             </p>
+          ) : null}
+          {block === "missing" && missing!.onRetry ? (
+            <Button
+              variant="ghost"
+              disabled={missing!.retrying}
+              focusableWhenDisabled
+              className="aria-disabled:opacity-50"
+              onClick={() => {
+                retried.current = true;
+                missing!.onRetry!();
+              }}
+            >
+              {missing!.retrying ? <LoaderIcon className="animate-spin motion-reduce:animate-none" /> : null}
+              Try again
+            </Button>
           ) : null}
           <Button
             ref={denyRef}

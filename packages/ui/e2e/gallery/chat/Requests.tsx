@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Activity, Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { ApprovalCard, PlanCard, QuestionCard, type ApprovalCardProps, type ApprovalFile, type Question, type QuestionAnswers } from "../../../src/chat";
 import { Button, Stack, Text } from "../../../src/primitives";
 import { Section } from "./Section";
@@ -98,6 +98,71 @@ function LiveRequest() {
     </Section>
   );
 }
+
+/**
+ * A request of which only the start has arrived. The rest can be asked for again: that fails first, and then
+ * works.
+ */
+function PartialRequest() {
+  const [tries, setTries] = useState(0);
+  const [isRetrying, setIsRetrying] = useState(false);
+  const retry = () => {
+    setIsRetrying(true);
+    window.setTimeout(() => {
+      setTries((current) => current + 1);
+      setIsRetrying(false);
+    }, 200);
+  };
+  return (
+    <Section title="Partial request">
+      <ApprovalCard {...run} requestId="loading" sections={[]} missing={{ reason: "Loading the whole request" }} />
+      <ApprovalCard
+        {...run}
+        requestId="partial"
+        action="Run another command"
+        sections={tries < 2 ? [] : run.sections}
+        missing={
+          tries < 2
+            ? { reason: "The rest of this request did not load. You can approve it once all of it is shown.", onRetry: retry, retrying: isRetrying }
+            : undefined
+        }
+      />
+    </Section>
+  );
+}
+
+/** Takes its content off the page and puts the same elements back, as React's Strict Mode does with new ones. */
+function PutBack({ children }: { children: ReactNode }) {
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    if (step < 2) setStep(step + 1);
+  }, [step]);
+  return <Activity mode={step === 1 ? "hidden" : "visible"}>{children}</Activity>;
+}
+
+/** Tests break the diff view on purpose. That is not to take the rest of the page away. */
+class NothingOnError extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+const DiffPutBack = lazy(async () => {
+  const { default: ApprovalDiff } = await import("../../../src/chat/ApprovalDiff");
+  return {
+    default: () => (
+      <PutBack>
+        <ApprovalDiff patch={PATCH} lines={6} onShown={nothing} />
+      </PutBack>
+    ),
+  };
+});
 
 function Questions() {
   const [answers, setAnswers] = useState<QuestionAnswers>();
@@ -201,6 +266,14 @@ export function Requests() {
           <ApprovalCard {...edit} requestId="denied" status="denied" />
           <ApprovalCard {...run} requestId="expired" status="expired" />
         </Stack>
+      </Section>
+      <PartialRequest />
+      <Section title="Diff put back">
+        <NothingOnError>
+          <Suspense>
+            <DiffPutBack />
+          </Suspense>
+        </NothingOnError>
       </Section>
       <Questions />
       <SentQuestion />

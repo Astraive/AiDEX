@@ -47,10 +47,12 @@ export function sameContent(a: unknown, b: unknown): boolean {
 export function approvalBlock(state: {
   expired: boolean;
   complete: boolean;
+  missing: boolean;
   changesShown: boolean;
-}): "expired" | "incomplete" | "loading" | null {
+}): "expired" | "incomplete" | "missing" | "loading" | null {
   if (state.expired) return "expired";
   if (!state.complete) return "incomplete";
+  if (state.missing) return "missing";
   if (!state.changesShown) return "loading";
   return null;
 }
@@ -63,7 +65,7 @@ export type DrawableChange = {
   lines: number;
 };
 
-const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 
 /**
  * What a patch does to `path`, when a diff view shows all of it. A diff view draws the changed lines and
@@ -100,11 +102,16 @@ export function drawableChange(patch: string, path: string): DrawableChange | nu
   let additions = 0;
   let deletions = 0;
   let context = 0;
+  let end = 0;
   while (at < lines.length) {
     const hunk = take(HUNK);
     if (!hunk) return null;
     let oldLines = Number(hunk[1] ?? 1);
-    let newLines = Number(hunk[2] ?? 1);
+    let newLines = Number(hunk[3] ?? 1);
+    // The line of a hunk is drawn where it stands for lines that were left out, and nowhere else.
+    const before = Number(hunk[2]) - (newLines === 0 ? 0 : 1);
+    if (hunk[4].trim() !== "" && before <= end) return null;
+    end = before + newLines;
     while (oldLines > 0 || newLines > 0) {
       const sign = lines[at]?.[0];
       if (sign === "+") additions += 1;
