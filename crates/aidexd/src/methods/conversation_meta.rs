@@ -28,6 +28,13 @@ struct Rename {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Pin {
+    id: String,
+    command_id: String,
+    pinned: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Snooze {
     id: String,
     command_id: String,
@@ -95,6 +102,9 @@ fn change<P: DeserializeOwned + 'static>(
 pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<(), RouterError> {
     change(router, services, "conversation.rename", |p: Rename| {
         (p.id, p.command_id, MetaChange::Rename(p.title))
+    })?;
+    change(router, services, "conversation.pin", |p: Pin| {
+        (p.id, p.command_id, MetaChange::Pin(p.pinned))
     })?;
     change(router, services, "conversation.archive", |p: Command| {
         (p.id, p.command_id, MetaChange::Archive)
@@ -386,7 +396,10 @@ mod tests {
             ),
             ("conversation.settle", json!({"id":id,"command_id":"c5"})),
             ("conversation.mark_read", json!({"id":id,"command_id":"c6"})),
-            ("conversation.pin", json!({"id":id,"pinned":true})),
+            (
+                "conversation.pin",
+                json!({"id":id,"pinned":true,"command_id":"c9"}),
+            ),
             ("space.add_conversation", member.clone()),
             ("space.remove_conversation", member),
         ] {

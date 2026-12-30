@@ -37,6 +37,10 @@ export type ConversationMetaMethods = {
     params: ConversationCommand & { title: string };
     result: SessionSummary;
   };
+  "conversation.pin": {
+    params: ConversationCommand & { pinned: boolean };
+    result: SessionSummary;
+  };
   "conversation.archive": { params: ConversationCommand; result: SessionSummary };
   "conversation.unarchive": { params: ConversationCommand; result: SessionSummary };
   /** `until` is Unix milliseconds in the future, or `null` to wake the conversation. */

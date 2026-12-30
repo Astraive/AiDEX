@@ -53,7 +53,8 @@ export function useThreadActions(onRemoved: (id: string) => void): ThreadActions
           await call("conversation.delete", { id: thread.id });
           onRemoved(thread.id);
         }),
-      pin: ({ id }, pinned) => void quietly(() => call("conversation.pin", { id, pinned })),
+      pin: (thread, pinned) =>
+        void quietly(() => call("conversation.pin", { ...command(thread), pinned })),
       markUnread: (thread, unread) => {
         if (unread) keepUnread(thread.id);
         void quietly(() => call("conversation.mark_read", { ...command(thread), unread }));

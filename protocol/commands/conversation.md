@@ -12,7 +12,7 @@ Transport, error codes and the other domains are in [README.md](README.md).
 | `conversation.list` | `{offset?, limit?, archived?, snoozed?, settled?, unread?, workspace_id?, space_id?}` or none (`limit` 1-100, default 100) | `{sessions: [ConversationSummary...], total_sessions, offset, next_offset, truncated}`, newest first; see below |
 | `conversation.create` | `SessionConfig` | `Conversation`; a blank title becomes "New conversation" |
 | `conversation.get` | `{id, message_offset?, message_limit?}` (`message_limit` 1-100, default 100; default: the newest messages) | `Conversation` |
-| `conversation.pin` | `{id, pinned}` | `ConversationSummary` |
+| `conversation.pin` | `{id, pinned, command_id}` | `ConversationSummary` |
 | `conversation.rename` | `{id, title, command_id}` | `ConversationSummary`; `title` is one line of 1-512 bytes |
 | `conversation.archive`, `conversation.unarchive` | `{id, command_id}` | `ConversationSummary` |
 | `conversation.snooze` | `{id, until, command_id}`; `until` is a later time in Unix milliseconds, or `null` to wake | `ConversationSummary` |
@@ -59,7 +59,7 @@ Results are cut to fit one message: whole entries are left out, and `truncated` 
 
 `conversation.list` filters keep a conversation that passes all of those given: `archived`, `snoozed` (a snooze that has not passed), `settled`, `unread`, `workspace_id` and `space_id`. `total_sessions` and the offsets count what passed. A filter needs an unlocked vault (`vault_locked`). Listing reads one small record per conversation and decrypts no history; a conversation saved by an older daemon is read once to make that record.
 
-`conversation.rename`, `archive`, `unarchive`, `snooze`, `settle` and `mark_read` apply once per `command_id` (1-128 bytes, per conversation; the last 64 are remembered). Sending a command again changes nothing, even after later changes, and returns the conversation as it is now; the same id with other arguments is `conflict`. Snoozing ends a settled state, and settling ends a snooze and marks the conversation read.
+`conversation.rename`, `pin`, `archive`, `unarchive`, `snooze`, `settle` and `mark_read` apply once per `command_id` (1-128 bytes, per conversation; the last 64 are remembered). Sending a command again changes nothing, even after later changes, and returns the conversation as it is now; the same id with other arguments is `conflict`. Snoozing ends a settled state, and settling ends a snooze and marks the conversation read.
 
 These changes, `conversation.create`, `fork`, `pin` and `delete`, `agent.configuration.set`, `space.add_conversation` and `space.remove_conversation` publish `conversation.changed` with the conversation in its scope, so every open window can read it again. The event says nothing else about the conversation, because the event log is not encrypted. Failing to store it does not fail the change.
 

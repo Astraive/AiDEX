@@ -131,6 +131,19 @@ fn commands_apply_once() {
             .is_none()
     );
     // The first command again, after it was undone.
+    assert_eq!(
+        change("p", MetaChange::Pin(true)).unwrap().pinned,
+        Some(true)
+    );
+    assert_eq!(
+        change("q", MetaChange::Pin(false)).unwrap().pinned,
+        Some(false)
+    );
+    assert_eq!(
+        change("p", MetaChange::Pin(true)).unwrap().pinned,
+        Some(false)
+    );
+    assert!(change("p", MetaChange::Pin(false)).is_err());
     assert!(
         change("a", MetaChange::Archive)
             .unwrap()

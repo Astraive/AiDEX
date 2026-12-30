@@ -111,12 +111,6 @@ fn check_send_attachments(p: &SendParams) -> Result<Vec<String>, RpcError> {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PinParams {
-    pub id: String,
-    pub pinned: bool,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ConfigurationParams {
     pub session_id: String,
     pub configuration: SessionConfig,
@@ -412,27 +406,6 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
             super::conversation_changed(&s, &detail.id, workspace);
         }
         to_result(&json!({"deleted":deleted}))
-    })?;
-    let s = services.clone();
-    router.register("conversation.pin", move |_, p| {
-        let p: PinParams = parse_params(p)?;
-        let workspace = s
-            .native()
-            .store()
-            .update(&p.id, |detail| {
-                detail.pinned = p.pinned;
-                Ok(detail.configuration.workspace_id.clone())
-            })
-            .map_err(native_error)?;
-        super::conversation_changed(&s, &p.id, workspace.as_deref());
-        to_result(
-            &s.native()
-                .store()
-                .list()
-                .map_err(native_error)?
-                .into_iter()
-                .find(|s| s.id == p.id),
-        )
     })?;
     for method in ["message.send", "agent.start"] {
         let s = services.clone();
