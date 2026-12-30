@@ -11,6 +11,7 @@ use std::{
     path::Path,
     process::Command,
     sync::atomic::{AtomicU32, Ordering},
+    thread,
     time::Duration,
 };
 
@@ -257,6 +258,44 @@ fn a_stop_knows_what_a_program_left_that_ended_by_itself() {
         assert!(left.iter().all(|pid| message.contains(pid)), "{message}");
         stubborn.end();
         process.kill_tree().expect("nothing is left");
+    });
+}
+
+#[test]
+fn a_program_that_cannot_be_stopped_does_not_hold_up_the_others() {
+    let name = "a_program_that_cannot_be_stopped_does_not_hold_up_the_others";
+    with_other_user(name, |sandbox, user| {
+        let workspace = workspace();
+        let plan = sandbox
+            .negotiate(&request(SandboxLevel::Brokered, &workspace))
+            .expect("plan");
+        let stubborn = Stubborn::start(sandbox, &plan, user);
+        let others = [(); 3].map(|()| {
+            let marker = marker();
+            let script = format!("sleep {marker} & sleep {marker}; wait");
+            let process = sandbox.spawn(&plan, shell(&plan, &script)).expect("spawn");
+            (process, marker)
+        });
+        let registry = sandbox.registry();
+        // The first one to be stopped is the one that cannot be.
+        assert_eq!(registry.len(), 4);
+        assert_eq!(&registry.live_ids()[0], stubborn.process.id());
+
+        thread::scope(|scope| {
+            let stop =
+                scope.spawn(|| registry.terminate_all_within(StopReason::EmergencyStop, LIMIT * 5));
+            for (_, marker) in &others {
+                assert!(
+                    eventually(LIMIT, || processes_with_marker(marker).is_empty()),
+                    "{marker} waits for the first"
+                );
+            }
+            assert!(!stop.is_finished(), "it does not wait for the first");
+            stubborn.end();
+            let report = stop.join().expect("stop");
+            assert!(report.is_clean(), "{report:?}");
+            assert_eq!(report.terminated.len(), 4, "{report:?}");
+        });
     });
 }
 

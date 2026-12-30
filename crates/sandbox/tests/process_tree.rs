@@ -136,6 +136,44 @@ fn registry_terminate_all_stops_every_tree() {
     assert!(registry.is_empty());
 }
 
+/// A cancelled call and an emergency stop end the same programs at the same moment.
+#[test]
+fn stops_that_overlap_count_each_tree_once() {
+    let workspace = workspace();
+    let registry = ProcessRegistry::new();
+    let sandbox = Sandbox::with_registry(HELPER, registry.clone());
+    let plan = sandbox
+        .negotiate(&request(SandboxLevel::Brokered, &workspace))
+        .expect("plan");
+    let markers = [16, 17, 18, 19].map(marker);
+    let trees = markers
+        .each_ref()
+        .map(|marker| spawn_tree(&sandbox, &plan, marker));
+    let (first, second) = std::thread::scope(|scope| {
+        let stop = || registry.terminate_all(StopReason::EmergencyStop);
+        let stops = [scope.spawn(stop), scope.spawn(stop)];
+        for tree in &trees {
+            scope.spawn(|| tree.kill_tree().expect("kill"));
+        }
+        let [first, second] = stops.map(|stop| stop.join().expect("stop"));
+        (first, second)
+    });
+    for report in [first, second] {
+        // One that a call ended before the stop began is not in its report.
+        assert!(report.is_clean(), "{report:?}");
+        assert!(report.already_exited.is_empty(), "{report:?}");
+        let mut counted = report.terminated.clone();
+        counted.sort();
+        counted.dedup();
+        assert_eq!(counted.len(), report.terminated.len(), "{report:?}");
+    }
+    for (tree, marker) in trees.iter().zip(&markers) {
+        assert!(finish(tree).killed_by.is_some());
+        assert!(marker_gone(marker));
+    }
+    assert!(registry.is_empty());
+}
+
 #[test]
 fn shutdown_closes_the_registry_until_reopened() {
     let workspace = workspace();

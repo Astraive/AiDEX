@@ -30,6 +30,8 @@ use std::{
 
 use aidex_core::EntityId;
 pub(crate) use platform::{TreeHandle, Watchdog};
+#[cfg(all(unix, test))]
+pub(crate) use platform::{configure, contain};
 
 use crate::{
     BackendCapabilities, CommandSpec, Enforcement, EnforcementPlan, HelperStatus, Mount,

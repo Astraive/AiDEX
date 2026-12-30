@@ -36,7 +36,7 @@ sandbox.registry().shutdown(StopReason::EmergencyStop); // every tree, with a re
 | `Sandbox::spawn(&plan, CommandSpec { program, args, stdin })` | Returns a `ManagedProcess` only after the helper confirmed every planned restriction; otherwise `SandboxError::EnforcementFailed { stage, message }` and the target never ran. |
 | `ManagedProcess` | `id()` (`proc_<ULID>`), `pid()`, `plan()`, `wait()`, `wait_timeout()`, `try_wait()`, `is_running()`, `kill_tree()` (on Unix returns once the whole tree has ended, or `NotStopped`), `output_so_far()`, `take_output()`, `member_pids()` (the process group on Unix), `tree_pids()` (also the programs that left the group). Dropping it kills the tree. |
 | `ExitStatusInfo` | `code`, `signal` (Unix), `killed_by: Option<KillReason>` (`Requested`, `Dropped`, `WallTimeout`, `LimitExceeded(Requirement)`, `Stopped(StopReason)`, `HandshakeFailed`), `elapsed`, `output_complete`. |
-| `ProcessRegistry` | Clone-shared registry of live trees: `terminate_all(StopReason)` / `terminate_all_within(reason, grace)` return a `TerminationReport { terminated, already_exited, failed }`; `shutdown(reason)` also closes the registry (`RegistryClosed` for new spawns) until `reopen()`. `StopReason`: `Cancelled`, `DaemonShutdown`, `EmergencyStop`, `DriveRemoved`. |
+| `ProcessRegistry` | Clone-shared registry of live trees: `terminate_all(StopReason)` / `terminate_all_within(reason, grace)` stop all trees at the same time and return a `TerminationReport { terminated, already_exited, failed }` with each tree in one list; `shutdown(reason)` also closes the registry (`RegistryClosed` for new spawns) until `reopen()`. `StopReason`: `Cancelled`, `DaemonShutdown`, `EmergencyStop`, `DriveRemoved`. |
 | `resolve_program`, `is_secret_like`, `DEFAULT_ENV_ALLOWLIST`, `MANAGED_ENV_VARS` | Environment helpers. |
 | `SandboxError::code()` / `kind()` | Stable `aidex_core::ServiceErrorCode` and a finer `sandbox.*` identifier. |
 
@@ -73,7 +73,7 @@ On Windows no process can leave the Job Object, so every end is the end of the w
 
 A stop does not take a sent signal for an end. On Unix it goes on looking until nothing of the tree runs, and ends what it still finds. When something runs after the grace period (5 seconds, or what `terminate_all_within()` was given), or the system does not list its processes, `kill_tree()` returns `SandboxError::NotStopped` with a plain message that names the processes, and the registry files the tree under `failed`. AiDEX remembers the programs it saw in a tree by id and start time, so a later `kill_tree()` on the same handle reports one that still runs again, also after the target has ended. Two stops do not tell the caller: dropping the handle does not wait for the end, and after a limit `ExitStatusInfo` says only which limit it was.
 
-The registry forgets a tree once its target has ended, so a later `terminate_all()` does not name what a failed one left; `kill_tree()` on the handle does.
+`terminate_all()` stops all trees at the same time, and its grace period starts with the first kill, so a tree that cannot be stopped does not delay the others. Each tree is in one list of the report, also when a cancelled call ends it at the same moment. The registry forgets a tree once its target has ended, so a later `terminate_all()` does not name what a failed one left; `kill_tree()` on the handle does.
 
 What a stop cannot end, and reports as failed:
 

@@ -3,7 +3,9 @@
 
 use std::{
     collections::BTreeMap,
+    panic,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -15,7 +17,7 @@ use crate::{
     process::{ExitStatusInfo, KillReason, ProcessShared, StopReason},
 };
 
-/// Default time `terminate_all` waits for each tree to be confirmed dead.
+/// Default time a stop has, from its first kill until every program is confirmed dead.
 pub const DEFAULT_TERMINATION_GRACE: Duration = Duration::from_secs(5);
 
 /// A process that could not be confirmed terminated.
@@ -29,11 +31,11 @@ pub struct TerminationFailure {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct TerminationReport {
     pub reason: StopReason,
-    /// Killed by this call, or by another stop while it ran, and confirmed exited.
+    /// Killed by this call, or by another stop while it ran, and nothing of it still runs.
     pub terminated: Vec<EntityId>,
     /// Already finished (or finishing on its own) before this call.
     pub already_exited: Vec<EntityId>,
-    /// Kill failed or exit was not confirmed within the grace period.
+    /// A program of it still runs after the grace period, or that could not be checked.
     pub failed: Vec<TerminationFailure>,
 }
 
@@ -146,7 +148,8 @@ impl ProcessRegistry {
         self.terminate_all_within(reason, DEFAULT_TERMINATION_GRACE)
     }
 
-    /// Kill every live tree and confirm each exit within `grace`.
+    /// Kill every live tree at the same time and confirm each exit within `grace`, which
+    /// starts with the first kill.
     pub fn terminate_all_within(&self, reason: StopReason, grace: Duration) -> TerminationReport {
         let mut report = TerminationReport {
             reason,
@@ -154,26 +157,11 @@ impl ProcessRegistry {
             already_exited: Vec::new(),
             failed: Vec::new(),
         };
-        let mut killed = Vec::new();
-        for process in self.live() {
-            // Another stop may have ended it while the ones before it were killed.
-            let ended = process.wait_finished(Some(Duration::ZERO));
-            if ended.is_some() {
-                report.add(&process.id, ended, grace);
-                continue;
-            }
-            match process.kill(KillReason::Stopped(reason), Instant::now() + grace) {
-                Ok(()) => killed.push(process),
-                Err(error) => report.failed.push(TerminationFailure {
-                    id: process.id.clone(),
-                    message: error.to_string(),
-                }),
-            }
-        }
         let deadline = Instant::now() + grace;
-        for process in killed {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            report.add(&process.id, process.wait_finished(Some(remaining)), grace);
+        let live = self.live();
+        let ends = side_by_side(&live, |process| stop(process, reason, deadline));
+        for (process, ended) in live.iter().zip(ends) {
+            report.add(&process.id, ended, grace);
         }
         report
     }
@@ -184,6 +172,50 @@ impl ProcessRegistry {
         self.close();
         self.terminate_all(reason)
     }
+}
+
+/// Stop one tree. Tells how it ended, or nothing if it has not by `deadline`.
+fn stop(
+    process: &ProcessShared,
+    reason: StopReason,
+    deadline: Instant,
+) -> Option<Result<ExitStatusInfo, SandboxError>> {
+    let ended = process.wait_finished(Some(Duration::ZERO));
+    // Another stop may have ended it, and have left something running: that goes on
+    // below, like a tree that still runs. One that ended by itself was not stopped.
+    if matches!(&ended, Some(Ok(status)) if status.killed_by.is_none()) {
+        return ended;
+    }
+    if let Err(error) = process.kill(KillReason::Stopped(reason), deadline) {
+        return Some(Err(error));
+    }
+    process.wait_finished(Some(deadline.saturating_duration_since(Instant::now())))
+}
+
+/// Do `work` for every item at the same time. The results have the order of the items.
+fn side_by_side<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let work = &work;
+    thread::scope(|scope| {
+        let started: Vec<_> = items
+            .iter()
+            .map(|item| thread::Builder::new().spawn_scoped(scope, move || work(item)))
+            .collect();
+        // A program that is to be stopped may have used up the threads of this user.
+        let results: Vec<_> = started
+            .into_iter()
+            .zip(items)
+            .map(|(thread, item)| thread.map_err(|_| work(item)))
+            .collect();
+        results
+            .into_iter()
+            .map(|result| match result {
+                Ok(thread) => thread
+                    .join()
+                    .unwrap_or_else(|cause| panic::resume_unwind(cause)),
+                Err(result) => result,
+            })
+            .collect()
+    })
 }
 
 impl std::fmt::Debug for ProcessRegistry {
@@ -198,7 +230,73 @@ impl std::fmt::Debug for ProcessRegistry {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::process::Command;
+    use std::sync::mpsc;
+
     use super::*;
+    #[cfg(unix)]
+    use crate::{Mount, NetworkMode, Sandbox, SandboxLevel, SandboxRequest, backend};
+
+    #[test]
+    fn all_work_starts_before_any_of_it_ends() {
+        let (started, starts) = mpsc::channel();
+        let starts = Mutex::new(starts);
+        let results = side_by_side(&[1, 2, 3, 4], |item| {
+            started.send(()).unwrap();
+            if *item == 1 {
+                // As a tree that cannot be stopped: it ends after all have started.
+                let starts = starts.lock().unwrap();
+                for _ in 0..4 {
+                    starts
+                        .recv_timeout(Duration::from_secs(60))
+                        .expect("the others wait for the first");
+                }
+            }
+            item * 10
+        });
+        assert_eq!(results, [10, 20, 30, 40]);
+        assert!(side_by_side(&[], |item: &i32| *item).is_empty());
+    }
+
+    /// Such a tree is no longer running, but the other stop may have left a part of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_that_another_stop_ended_is_checked_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox::new("/bin/sh");
+        let request = SandboxRequest::new(SandboxLevel::Direct, folder.path(), folder.path())
+            .with_mount(Mount::read_write(folder.path()))
+            .with_network(NetworkMode::Normal)
+            .allow_direct();
+        let plan = Arc::new(sandbox.negotiate(&request).unwrap());
+        for (killed_by, goes_on) in [(Some(KillReason::Requested), false), (None, true)] {
+            let id = EntityId::generate("proc").unwrap();
+            let mut command = Command::new("/bin/sleep");
+            command.arg("600");
+            backend::configure(&mut command, &id);
+            let mut left = command.spawn().unwrap();
+            let tree = backend::contain(&left, &id).unwrap();
+            assert_eq!(tree.tree().unwrap(), [left.id()]);
+
+            let process = ProcessShared::new(id, Arc::clone(&plan), ProcessRegistry::new());
+            assert!(process.tree.set(tree).is_ok());
+            let ended = ExitStatusInfo {
+                code: Some(0),
+                signal: None,
+                killed_by,
+                elapsed: Duration::ZERO,
+                output_complete: true,
+            };
+            process.finish(Ok(ended.clone()));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let result = stop(&process, StopReason::EmergencyStop, deadline);
+            assert_eq!(result, Some(Ok(ended)));
+            assert_eq!(left.try_wait().unwrap().is_none(), goes_on);
+            let _ = left.kill();
+            left.wait().unwrap();
+        }
+    }
 
     #[test]
     fn a_program_another_stop_ended_first_counts_as_stopped() {
