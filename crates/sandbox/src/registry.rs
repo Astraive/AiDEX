@@ -351,10 +351,11 @@ mod tests {
             process.finish(Ok(ended.clone()));
             let deadline = Instant::now() + Duration::from_secs(60);
             let result = stop(&process, StopReason::EmergencyStop, deadline);
-            assert_eq!(result, Some(Ok(ended)));
-            assert_eq!(left.try_wait().unwrap().is_none(), goes_on);
+            let runs = left.try_wait().unwrap().is_none();
             let _ = left.kill();
             left.wait().unwrap();
+            assert_eq!(result, Some(Ok(ended)));
+            assert_eq!(runs, goes_on);
         }
     }
 

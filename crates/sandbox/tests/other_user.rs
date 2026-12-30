@@ -284,15 +284,14 @@ fn a_program_that_cannot_be_stopped_does_not_hold_up_the_others() {
         thread::scope(|scope| {
             let stop =
                 scope.spawn(|| registry.terminate_all_within(StopReason::EmergencyStop, LIMIT * 5));
-            for (_, marker) in &others {
-                assert!(
-                    eventually(LIMIT, || processes_with_marker(marker).is_empty()),
-                    "{marker} waits for the first"
-                );
-            }
-            assert!(!stop.is_finished(), "it does not wait for the first");
+            let ended = others
+                .each_ref()
+                .map(|(_, marker)| eventually(LIMIT, || processes_with_marker(marker).is_empty()));
+            let waits = !stop.is_finished();
             stubborn.end();
             let report = stop.join().expect("stop");
+            assert_eq!(ended, [true; 3], "they wait for the first");
+            assert!(waits, "the stop does not wait for the first");
             assert!(report.is_clean(), "{report:?}");
             assert_eq!(report.terminated.len(), 4, "{report:?}");
         });
