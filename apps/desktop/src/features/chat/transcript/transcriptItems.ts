@@ -68,6 +68,10 @@ const phaseOf = ({ run }: AidexMetadata): RunPhase => (run ? (isBusy(run) ? "act
 const isOpen = ({ status }: Approval, phase: RunPhase): boolean =>
   status === "pending" || (status === "expired" && phase === "over");
 
+/** One key wherever the request is known from first, so its card stays and does not load it again. */
+const approvalItem = (approval: Approval, isLapsed: boolean): TranscriptItem =>
+  ({ key: `approval:${approval.id}`, type: "approval", approval, isLapsed });
+
 /** The rows of an answer, without what depends on the rest of the conversation. */
 function answerItems(message: AidexMessage): TranscriptItem[] {
   const metadata = message.metadata ?? {};
@@ -88,7 +92,7 @@ function answerItems(message: AidexMessage): TranscriptItem[] {
     } else if (part.type === "dynamic-tool") {
       const approval = approvalOf(part);
       if (approval && isOpen(approval, phase)) {
-        add(`approval:${approval.id}`, { type: "approval", approval, isLapsed: phase === "over" });
+        items.push(approvalItem(approval, phase === "over"));
         isWaiting = phase === "active";
         return;
       }
@@ -200,7 +204,7 @@ function build({ messages, approvals = [], dividers = [] }: TranscriptInput): Tr
   const shown = new Set(items.flatMap((item) => (item.type === "approval" ? [item.approval.id] : [])));
   for (const approval of approvals)
     if (approval.status === "pending" && !shown.has(approval.id))
-      items.push({ key: `approval:${approval.id}`, type: "approval", approval, isLapsed: false });
+      items.push(approvalItem(approval, false));
   if (messages.length) addDividers(Infinity);
   return items;
 }

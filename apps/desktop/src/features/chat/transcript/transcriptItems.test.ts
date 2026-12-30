@@ -73,6 +73,9 @@ test("a request that belongs to no call shown has its own row, once", () => {
     approvals: [request("ap1"), request("ap_CHILD"), request("ap_DONE", "approved")],
   });
   assert.deepEqual(only(items, "approval").map(({ approval }) => approval.id), ["ap1", "ap_CHILD"]);
+  // The list knows a request before its call is shown: the same row then, not a new one.
+  const early = transcriptItems({ messages: [question], approvals: [request("ap1")] });
+  assert.equal(only(early, "approval")[0].key, only(items, "approval")[0].key);
 });
 
 test("what a command prints shows at the command until its result is there", () => {
