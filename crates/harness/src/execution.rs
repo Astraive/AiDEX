@@ -1,28 +1,17 @@
 //! Provider turns and scoped tool exchange; no blind retry of side effects.
 use crate::{
     NativeEngine,
-    broker::PrepareError,
-    engine::{PendingPlan, relock},
     inference::Turn,
     native_tools::{AGENT_ORCHESTRATE, AGENT_RESULT, AGENT_SPAWN},
 };
-use aidex_core::{CancelToken, EntityId, WorkspacePath};
+use aidex_core::{CancelToken, EntityId};
 use aidex_events::{EventKind, Outcome};
 use aidex_native_sessions::*;
 use aidex_providers::{
     ChatMessage, ChatRequest, ModelId, Role, ToolCallSupport, ToolChoice, ToolSpec,
 };
-use aidex_tools::PermitIssuer;
+use aidex_tools::ToolId;
 use std::sync::Arc;
-
-/// What an approval shows the user and binds to.
-pub(crate) struct ApprovalRequest {
-    pub pending: PendingPlan,
-    pub arguments: serde_json::Value,
-    pub fingerprint: String,
-    pub preview: Option<serde_json::Value>,
-    pub intent_id: EntityId,
-}
 
 /// One stored tool result, as [`NativeEngine::tool_output`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,7 +53,7 @@ impl NativeEngine {
     /// [`append_result`](Self::append_result) of a result stored as its model
     /// view, with the complete output it was made from (`full`), which goes
     /// to the run's [`Run::tool_outputs`].
-    fn append_output(
+    pub(crate) fn append_output(
         &self,
         id: &str,
         call: &str,
@@ -238,77 +227,6 @@ impl NativeEngine {
             _ => Ok(None),
         }
     }
-    /// Park the run until the user decides on `request`.
-    ///
-    /// The run keeps its live entry until its thread ends, marked no longer
-    /// executing before the pause is saved: reconciliation never finds the
-    /// running run without an entry, and an approval answered as soon as it
-    /// is saved relaunches the run (taking the entry over) instead of finding
-    /// it still executing. The plan is held before the approval can be read,
-    /// and the pause is saved only for a run that is still running and not
-    /// stopped, so a run cancelled or interrupted meanwhile keeps that state
-    /// (or, when its stop could not be saved, settles as stopped) and its
-    /// plan is dropped.
-    fn request_approval(
-        &self,
-        id: &str,
-        run: &Run,
-        call: &aidex_providers::ToolCall,
-        request: ApprovalRequest,
-    ) -> Result<(), String> {
-        let approval = Approval {
-            id: aidex_native_sessions::id("approval")?,
-            run_id: id.into(),
-            tool_name: call.name.clone(),
-            arguments: request.arguments,
-            fingerprint: request.fingerprint,
-            status: "pending".into(),
-            runtime_id: None,
-            runtime_request_id: None,
-            runtime_ref: None,
-            preview: request.preview,
-        };
-        relock(&self.pending).insert(approval.id.clone(), request.pending);
-        let tokens = relock(&self.live).get_mut(id).map(|live| {
-            live.executing = false;
-            (live.provider.clone(), live.tool.clone())
-        });
-        let saved = self.store.update(&run.session_id, |s| {
-            let r = s
-                .runs
-                .iter_mut()
-                .find(|r| r.id == id)
-                .ok_or("run not found")?;
-            // A stop whose state could not be saved (the vault locked and
-            // was unlocked again) leaves the run running with its tokens
-            // cancelled; it is not paused either.
-            let stopped = tokens
-                .as_ref()
-                .is_some_and(|(provider, tool)| provider.is_stopped() || tool.is_cancelled());
-            if r.status != RunStatus::Running || stopped {
-                return Err("run stopped before its approval was requested".into());
-            }
-            r.status = RunStatus::WaitingApproval;
-            s.approvals.push(approval.clone());
-            Ok(())
-        });
-        if let Err(error) = saved {
-            relock(&self.pending).remove(&approval.id);
-            return Err(error);
-        }
-        self.emit(
-            &run.session_id,
-            EventKind::ApprovalCreated {
-                approval_id: EntityId::new(&approval.id).map_err(|e| e.to_string())?,
-                intent_id: request.intent_id,
-                summary: "review native tool arguments".into(),
-                scope: aidex_events::ApprovalScope::Once,
-                expires_at: None,
-                stored_call_id: Some(call.id.clone()),
-            },
-        );
-        Ok(())
-    }
     /// Handle the first pending call of `run`. `Ok(true)` when the run now
     /// waits for an approval.
     fn handle_call(
@@ -393,8 +311,9 @@ impl NativeEngine {
             return Ok(false);
         }
         if let Some(resolved) = self.resolve_tool(s, run, &call.name, tool_cancel) {
-            let plan = match resolved.and_then(|tool| self.plan_extension(s, run, call, tool)) {
-                Ok(plan) => plan,
+            let resolved = match resolved {
+                Ok(resolved) => resolved,
+                // Not offered here, so there is no call to submit.
                 Err(refusal) => {
                     self.emit(
                         &run.session_id,
@@ -408,92 +327,24 @@ impl NativeEngine {
                     return Ok(false);
                 }
             };
-            self.emit(
-                &run.session_id,
-                EventKind::ToolRequested {
-                    call_id: plan.call_id.clone(),
-                    tool_id: EntityId::new(plan.tool.tool_id()).map_err(|e| e.to_string())?,
-                    summary: "native tool arguments stored in encrypted history".into(),
-                    risk: plan.tool.risk(),
-                    stored_call_id: Some(call.id.clone()),
-                },
-            );
-            if plan.needs_approval {
-                let request = ApprovalRequest {
-                    arguments: plan.input.clone(),
-                    fingerprint: plan.fingerprint.clone(),
-                    preview: plan.preview.clone(),
-                    intent_id: plan.call_id.clone(),
-                    pending: PendingPlan::Extension(Box::new(plan)),
-                };
-                self.request_approval(id, run, call, request)?;
-                return Ok(true);
-            }
-            self.execute_extension(id, call, &plan, tool_cancel)?;
-            return Ok(false);
+            let tool = ToolId::new(resolved.tool.tool_id()).map_err(|e| e.to_string())?;
+            return self.submit_call(s, run, call, tool, Some(resolved), tool_cancel);
         }
         if s.configuration.mode != Mode::Agent {
             return Err("tools are unavailable in chat and plan modes".into());
         }
-        let mut prepared = match self.broker.prepare(s, call) {
-            Ok(prepared) => prepared,
+        let Some(tool) = self.workspace_tool(&call.name) else {
             // Nothing started: the model reads why and can correct the call.
-            Err(PrepareError::Repairable { code, message }) => {
-                let result = serde_json::json!({
-                    "is_error": true,
-                    "code": code,
-                    "message": aidex_events::redact_text(&message),
-                    "effect": "not_started",
-                });
-                self.append_result(id, &call.id, result.to_string())?;
-                return Ok(false);
-            }
-            Err(PrepareError::Fatal(error)) => return Err(error),
+            let result = serde_json::json!({
+                "is_error": true,
+                "code": "unknown_tool",
+                "message": "unknown native tool; call one of the offered tools",
+                "effect": "not_started",
+            });
+            self.append_result(id, &call.id, result.to_string())?;
+            return Ok(false);
         };
-        prepared.context.cancel = tool_cancel.clone();
-        let call_id = prepared.plan.call_id().clone();
-        self.emit(
-            &run.session_id,
-            EventKind::ToolRequested {
-                call_id: call_id.clone(),
-                tool_id: prepared.plan.tool_id().entity_id().clone(),
-                summary: "native tool arguments stored in encrypted history".into(),
-                risk: prepared.plan.risk(),
-                stored_call_id: Some(call.id.clone()),
-            },
-        );
-        if prepared.needs_approval {
-            let request = ApprovalRequest {
-                arguments: prepared.plan.input().clone(),
-                fingerprint: prepared.plan.fingerprint().to_string(),
-                preview: match &prepared.plan.facts().push {
-                    // The call names only a remote; show where it leads.
-                    Some(push) => Some(serde_json::json!({
-                        "tool": "git.push",
-                        "destination": push,
-                    })),
-                    None => prepared
-                        .plan
-                        .preview()
-                        .map(serde_json::to_value)
-                        .transpose()
-                        .map_err(|e| e.to_string())?,
-                },
-                intent_id: call_id,
-                pending: PendingPlan::Tool(Box::new(prepared)),
-            };
-            self.request_approval(id, run, call, request)?;
-            return Ok(true);
-        }
-        self.execute(
-            id,
-            call,
-            &prepared,
-            PermitIssuer::Policy {
-                rule: "native evaluated policy".into(),
-            },
-        )?;
-        Ok(false)
+        self.submit_call(s, run, call, tool, None, tool_cancel)
     }
     pub(crate) fn pump(
         self: &Arc<Self>,
@@ -558,17 +409,7 @@ impl NativeEngine {
             )
             .with_max_tokens(s.configuration.max_tokens);
             if offer.builtin {
-                request.tools = self
-                    .broker
-                    .tools
-                    .specs()
-                    .into_iter()
-                    .map(|spec| ToolSpec {
-                        name: spec.name,
-                        description: spec.description,
-                        parameters: spec.parameters,
-                    })
-                    .collect();
+                request.tools = self.workspace_tools.clone();
                 if run.task_graph_id.is_none() {
                     request.tools.push(ToolSpec{name:AGENT_SPAWN.into(),description:"Start a bounded child sharing this workspace and permission mode. Its status never completes the parent.".into(),parameters:serde_json::json!({"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"],"additionalProperties":false})});
                     request.tools.push(ToolSpec{name:AGENT_RESULT.into(),description:"Read the persisted status and final result of an immediate child run belonging to this parent. Poll again in a later turn if it is still active.".into(),parameters:serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"}},"required":["run_id"],"additionalProperties":false})});
@@ -653,59 +494,6 @@ impl NativeEngine {
                 }
                 return Ok(());
             }
-        }
-    }
-    pub(crate) fn execute(
-        &self,
-        id: &str,
-        call: &aidex_providers::ToolCall,
-        p: &crate::broker::Prepared,
-        issuer: PermitIssuer,
-    ) -> Result<(), String> {
-        let run = self.store.run(id)?;
-        if run.status == RunStatus::Cancelled {
-            return Err("run cancelled".into());
-        }
-        // The registry publishes `tool.started`, `file.changed`,
-        // `diff.created`, and `tool.completed` or `tool.failed`, and the
-        // launcher `process.*`, all as metadata.
-        let output = self
-            .broker
-            .execute_observed(p, issuer, Arc::clone(&self.events))?;
-        let mut checkpoints = vec![];
-        for (path, before) in &p.before {
-            let relative = WorkspacePath::new(path).map_err(|e| e.to_string())?;
-            let absolute = p
-                .context
-                .root
-                .resolve(&relative, aidex_workspace::Access::Create)
-                .map_err(|e| e.to_string())?;
-            let after_digest = if absolute.exists() {
-                digest(&std::fs::read(absolute).map_err(|e| e.to_string())?)
-            } else {
-                "absent".into()
-            };
-            checkpoints.push(Checkpoint {
-                id: aidex_native_sessions::id("checkpoint")?,
-                run_id: id.into(),
-                path: path.clone(),
-                before: before.clone(),
-                after_digest,
-            });
-        }
-        self.store.update(&run.session_id, |s| {
-            s.checkpoints.extend(checkpoints);
-            Ok(())
-        })?;
-        // History holds the output as a model reads it, with diff statistics
-        // in place of an applied diff (`crate::tool_view`): any daemon may
-        // send stored results to a model as they are, an older one too. The
-        // complete output (the applied diff with the file's earlier lines)
-        // stays with the run, in encrypted history, for clients.
-        let full = serde_json::to_string(&output).map_err(|e| e.to_string())?;
-        match crate::tool_view::model_tool_result(&full) {
-            Some(view) => self.append_output(id, &call.id, view, Some(full)),
-            None => self.append_result(id, &call.id, full),
         }
     }
 }

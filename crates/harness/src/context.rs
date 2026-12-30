@@ -8,10 +8,10 @@ use crate::{
     NativeEngine,
     untrusted::{quote, wrap},
 };
+use aidex_broker::Origin;
 use aidex_core::{EntityId, WorkspacePath};
 use aidex_native_sessions::SessionDetail;
 use aidex_providers::{CapabilitySource, ModelDescriptor};
-use aidex_tools::PermitIssuer;
 use serde_json::{Value, json};
 
 /// Instruction files read from the workspace root, in this order (the files
@@ -54,7 +54,7 @@ fn budget_text(budget: usize) -> String {
 }
 
 impl NativeEngine {
-    /// Run the read-only workspace tool `tool` (its model-facing name) for
+    /// Run the read-only workspace tool `tool` (its id) for
     /// prompt assembly. The call is planned like a model's call, and refused
     /// when policy denies it, asks for an approval, or the tool is not
     /// read-only; it publishes no events and adds nothing to the transcript.
@@ -64,32 +64,10 @@ impl NativeEngine {
         tool: &str,
         arguments: Value,
     ) -> Result<Value, String> {
-        let call = aidex_providers::ToolCall {
-            id: aidex_native_sessions::id("context")?,
-            name: tool.into(),
-            arguments: arguments.to_string(),
-            provider_metadata: None,
-        };
-        let prepared = self.broker.prepare(s, &call)?;
-        if prepared.needs_approval {
-            return Err("automatic context read requires an approval".into());
-        }
-        let read_only = self
-            .broker
-            .tools
-            .descriptor(prepared.plan.tool_id())
-            .is_some_and(|descriptor| descriptor.risk.is_read_only());
-        if !read_only {
-            return Err("automatic context accepts read-only tools only".into());
-        }
         self.broker
-            .execute(
-                &prepared,
-                PermitIssuer::Policy {
-                    rule: "native prompt context policy".into(),
-                },
-            )
+            .read_for_conversation(&self.own_call(s, tool, arguments, Origin::Agent)?)
             .map(|output| output.content)
+            .map_err(|error| error.to_string())
     }
 
     /// The selected workspace's file index (200 entries, three levels), or
@@ -99,7 +77,7 @@ impl NativeEngine {
         s.configuration.workspace_id.as_ref()?;
         self.read_context(
             s,
-            "fs_list",
+            "fs.list",
             json!({"recursive":true,"max_entries":200,"max_depth":3}),
         )
         .ok()
@@ -119,7 +97,6 @@ impl NativeEngine {
             return Ok(None);
         };
         let handle = self
-            .broker
             .workspaces
             .handle(&EntityId::new(workspace).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
@@ -137,7 +114,7 @@ impl NativeEngine {
                 continue;
             }
             let Ok(read) =
-                self.read_context(s, "fs_read", json!({"path":name,"max_bytes":remaining}))
+                self.read_context(s, "fs.read", json!({"path":name,"max_bytes":remaining}))
             else {
                 continue;
             };

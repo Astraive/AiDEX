@@ -279,7 +279,8 @@ fn fixture(turns: Vec<FakeTurn>, mode: Mode, workspace: bool, fake: Fake) -> Fix
         events.clone(),
         drive.path().join("scratch"),
         fake.clone(),
-    );
+    )
+    .unwrap();
     let session = store
         .create(
             serde_json::from_value(json!({
@@ -1242,6 +1243,23 @@ fn offline_switch_refuses_networked_workspace_tools_before_they_run() {
 fn approved_networked_workspace_tools_recheck_the_offline_switch_and_settings() {
     use aidex_policy::{EvaluationContext, HostTrust, NetworkMode, PrivacyMode, Profile};
     let f = fixture(vec![], Mode::Agent, true, Fake::default());
+    if f.engine.capabilities()["filesystem_confinement"] != true {
+        // Only full access runs a command on a host that cannot confine it (Windows), and
+        // it asks where a policy document says so.
+        f.engine
+            .store()
+            .update(&f.session, |s| {
+                s.configuration.permission_mode = PermissionMode::FullAccess;
+                Ok(())
+            })
+            .unwrap();
+        let paths = aidex_drive::DrivePaths::open(f._drive.path()).unwrap();
+        std::fs::write(
+            paths.policies().join("ask.toml"),
+            "schema_version=1\nscope=\"global\"\n[[rules]]\nid=\"ask\"\naction=\"shell.exec\"\nverdict=\"require_approval\"\n",
+        )
+        .unwrap();
+    }
     let approve_after = |change: &dyn Fn(), command: &str| {
         f.provider.push_turn(FakeTurn::tool_call(
             "shell_exec",

@@ -136,7 +136,7 @@ impl NativeEngine {
         let s = self.store.get(&run.session_id)?;
         // An SDK may route to a cloud model whatever the session names, so
         // every launch is evaluated as a remote model invocation.
-        self.broker.authorize_native(
+        self.authorize(
             &run.session_id,
             &s.configuration,
             aidex_policy::Action::ModelInvoke,
@@ -148,7 +148,6 @@ impl NativeEngine {
             .as_ref()
             .map(|id| {
                 let h = self
-                    .broker
                     .workspaces
                     .handle(&EntityId::new(id).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;

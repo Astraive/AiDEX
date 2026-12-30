@@ -203,7 +203,8 @@ fn fixture_models(
         events.clone(),
         drive.path().join("scratch"),
         extensions,
-    );
+    )
+    .unwrap();
     let session=store.create(serde_json::from_value(serde_json::json!({"title":"fixture","workspace_id":workspace.id,"mode":mode,"provider_id":"fixture","model_id":"small","permission_mode":"supervised"})).unwrap()).unwrap();
     (drive, ws, engine, session.id, provider, events)
 }
@@ -455,27 +456,39 @@ fn path_escape_is_never_executed() {
 }
 #[test]
 fn shell_requires_approval() {
-    let (_drive, _ws, e, s, _provider, _events) = fixture(
+    let (_drive, ws, e, s, p, _events) = fixture(
         vec![
-            FakeTurn::tool_call("shell_exec", r#"{"shell":true,"command":"echo hello"}"#),
+            FakeTurn::tool_call(
+                "shell_exec",
+                r#"{"shell":true,"command":"echo hello > ran.txt"}"#,
+            ),
             FakeTurn::text("denied"),
         ],
         Mode::Agent,
     );
     let r = e.start(&s, "shell", "once", None).unwrap();
-    {
-        let stopped = wait(&e, &r.id);
+    let stopped = wait(&e, &r.id);
+    if e.capabilities()["filesystem_confinement"] == true {
         assert_eq!(
             stopped.status,
             RunStatus::WaitingApproval,
             "{:?}",
             stopped.error
         );
-    };
-    let a = e.approvals(Some(&r.id)).unwrap().remove(0);
-    assert_eq!(a.tool_name, "shell_exec");
-    e.respond(&a.id, &a.fingerprint, false, "deny").unwrap();
-    assert_eq!(wait(&e, &r.id).status, RunStatus::Completed);
+        let a = e.approvals(Some(&r.id)).unwrap().remove(0);
+        assert_eq!(a.tool_name, "shell_exec");
+        e.respond(&a.id, &a.fingerprint, false, "deny").unwrap();
+        assert_eq!(wait(&e, &r.id).status, RunStatus::Completed);
+    } else {
+        // A host that cannot confine the command (Windows) refuses it: nobody is asked
+        // to approve what could not run, and the model is told why.
+        assert_eq!(stopped.status, RunStatus::Completed, "{:?}", stopped.error);
+        assert!(e.approvals(Some(&r.id)).unwrap().is_empty());
+        let answer = p.requests()[1].messages.last().unwrap().content.clone();
+        assert!(answer.contains("sandbox_unavailable"), "{answer}");
+        assert!(answer.contains("not_started"), "{answer}");
+    }
+    assert!(!ws.path().join("ran.txt").exists());
 }
 #[test]
 fn child_completion_never_completes_root_and_cancel_cascades() {
@@ -571,7 +584,8 @@ fn waiting_approval_restart_requires_explicit_resume_without_repeating_effect() 
         Arc::new(aidex_workspace::WorkspaceRegistry::open(&paths).unwrap()),
         _events.clone(),
         _drive.path().join("restart-scratch"),
-    );
+    )
+    .unwrap();
     assert!(e.respond(&a.id, &a.fingerprint, true, "approve").is_err());
     e.resume(&run.id).unwrap();
     assert_eq!(wait(&e, &run.id).status, RunStatus::Completed);
@@ -2233,7 +2247,8 @@ fn public_events_never_contain_tool_arguments_or_results() {
             assert!(matches!(event.event, EventKind::ProcessOutput { .. }));
         }
     }
-    // The failure is announced with fixed text.
+    // The failures (the patch that matches nothing, which never starts, and the missing
+    // program) are announced with fixed text.
     let failures: Vec<_> = all
         .iter()
         .filter_map(|e| match &e.event {
@@ -2243,7 +2258,7 @@ fn public_events_never_contain_tool_arguments_or_results() {
         .collect();
     assert_eq!(
         failures,
-        ["native tool failed; details in encrypted history"]
+        ["native tool failed; details in encrypted history"; 2]
     );
     // Encrypted history keeps arguments and results.
     let history = serde_json::to_string(&done.transcript).unwrap();
@@ -2262,7 +2277,7 @@ fn public_events_never_contain_tool_arguments_or_results() {
     );
     assert_eq!(count(&events, "tool.started"), 4);
     assert_eq!(count(&events, "tool.completed"), 3);
-    assert_eq!(count(&events, "tool.failed"), 1);
+    assert_eq!(count(&events, "tool.failed"), 2);
     assert_eq!(count(&events, "diff.created"), 1);
     assert_eq!(count(&events, "process.started"), 1);
     assert_eq!(count(&events, "process.exited"), 1);

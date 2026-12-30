@@ -102,7 +102,8 @@ fn fixture_with_vault(
         workspaces,
         events,
         drive.path().join("scratch"),
-    );
+    )
+    .unwrap();
     (drive, ws, engine, session.id, vault)
 }
 

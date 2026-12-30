@@ -1,29 +1,21 @@
-//! Running a planned harness-level call and recording its result.
+//! Running a planned harness-level call.
 //!
 //! Results are stored as produced (JSON for web search and fetch and for
 //! artifacts, so the desktop can render them); untrusted results are wrapped
 //! when the next prompt is assembled.
 use super::{
-    ExtTool, ExtensionPlan,
-    plan::{CreateArgs, FetchArgs, PlanArgs, SearchArgs, SkillArgs, UpdateArgs},
+    ExtTool,
+    plan::{CreateArgs, FetchArgs, McpArgs, PlanArgs, SearchArgs, SkillArgs, UpdateArgs},
 };
 use crate::{NativeEngine, extensions::WebHit, untrusted::bounded};
 use aidex_core::CancelToken;
-use aidex_events::EventKind;
-use aidex_native_sessions::{ArtifactKind, ArtifactMeta, NewArtifact, Run, RunStatus};
+use aidex_native_sessions::{ArtifactKind, ArtifactMeta, NewArtifact, Run};
 use serde::Serialize;
-use std::{
-    panic::{AssertUnwindSafe, catch_unwind},
-    time::Instant,
-};
+use serde_json::Value;
 
 /// Page text returned inline by `web_fetch`; longer pages are saved as a
 /// `web_page` artifact and only this much is returned.
 pub(crate) const FETCH_INLINE_BYTES: usize = 64 * 1024;
-/// The failure the model receives when a tool panicked. An MCP call may have
-/// reached its server first, so effects are not ruled out.
-const TOOL_CRASHED: &str =
-    "the tool crashed before returning a result; any effects it had are unknown";
 /// Largest MCP result passed back to the model.
 const MAX_MCP_TEXT: usize = 256 * 1024;
 const MAX_TITLE: usize = 160;
@@ -90,8 +82,8 @@ fn to_json<T: Serialize>(value: &T) -> Result<String, String> {
     serde_json::to_string(value).map_err(|e| e.to_string())
 }
 
-fn args<T: for<'de> serde::Deserialize<'de>>(plan: &ExtensionPlan) -> Result<T, String> {
-    serde_json::from_value(plan.input.clone()).map_err(|_| "Invalid tool arguments.".to_string())
+fn args<T: for<'de> serde::Deserialize<'de>>(input: &Value) -> Result<T, String> {
+    serde_json::from_value(input.clone()).map_err(|_| "Invalid tool arguments.".to_string())
 }
 
 /// A page name for a saved web page: its title, else its host.
@@ -110,90 +102,21 @@ fn page_name(title: Option<&str>, url: &str) -> String {
 }
 
 impl NativeEngine {
-    /// Run `plan` (approved or not needing approval) and append its result to
-    /// the run. Tool failures, panics included, become results; only store
-    /// errors and cancellation are `Err`.
-    pub(crate) fn execute_extension(
-        &self,
-        id: &str,
-        call: &aidex_providers::ToolCall,
-        plan: &ExtensionPlan,
-        cancel: &CancelToken,
-    ) -> Result<(), String> {
-        let run = self.store.run(id)?;
-        if run.status == RunStatus::Cancelled {
-            return Err("run cancelled".into());
-        }
-        self.emit(
-            &run.session_id,
-            EventKind::ToolStarted {
-                call_id: plan.call_id.clone(),
-                stored_call_id: Some(plan.stored_call_id.clone()),
-            },
-        );
-        let started = Instant::now();
-        // A panicking extension (an HTML extractor, an MCP client, a skill
-        // loader) fails this call only; no engine lock is held while it runs.
-        let outcome = catch_unwind(AssertUnwindSafe(|| self.run_extension(&run, plan, cancel)))
-            .unwrap_or_else(|_| Err(TOOL_CRASHED.into()));
-        if cancel.is_cancelled() {
-            return Err("run cancelled".into());
-        }
-        let content = match outcome {
-            Ok(content) => {
-                self.emit(
-                    &run.session_id,
-                    EventKind::ToolCompleted {
-                        call_id: plan.call_id.clone(),
-                        duration_ms: started.elapsed().as_millis() as u64,
-                        summary: "native tool completed; output in encrypted history".into(),
-                        stored_call_id: Some(plan.stored_call_id.clone()),
-                    },
-                );
-                content
-            }
-            Err(message) => {
-                self.emit(
-                    &run.session_id,
-                    EventKind::ToolFailed {
-                        call_id: plan.call_id.clone(),
-                        code: "extension_tool_failed".into(),
-                        message: "native tool failed; details in encrypted run history".into(),
-                        stored_call_id: Some(plan.stored_call_id.clone()),
-                    },
-                );
-                format!(
-                    "Tool failed: {}",
-                    aidex_events::redact_text(bounded(&message, 4096))
-                )
-            }
-        };
-        self.append_result(id, &call.id, content)
-    }
-
-    fn run_extension(
+    /// Do what the checked call of `tool` in `run` asks for; the text of its
+    /// result. The broker calls it, holding no lock, and turns a panic into a
+    /// failure.
+    pub(super) fn run_extension(
         &self,
         run: &Run,
-        plan: &ExtensionPlan,
+        tool: ExtTool,
+        input: &Value,
         cancel: &CancelToken,
     ) -> Result<String, String> {
         let s = self.store.get(&run.session_id)?;
         let workspace = s.configuration.workspace_id.as_deref();
-        match &plan.tool {
+        match tool {
             ExtTool::WebSearch => {
-                let args: SearchArgs = args(plan)?;
-                // The settings or policy may have changed while waiting.
-                let web = self.extensions.web();
-                let (host, port) = web
-                    .search_target
-                    .clone()
-                    .ok_or_else(|| "Web search is not configured.".to_string())?;
-                self.network_gate(
-                    &s,
-                    &host,
-                    port,
-                    &format!("search the web with {}", web.provider),
-                )?;
+                let args: SearchArgs = args(input)?;
                 let query = args.query.trim();
                 let (provider, hits) = self
                     .extensions
@@ -216,9 +139,7 @@ impl NativeEngine {
                 })
             }
             ExtTool::WebFetch => {
-                let args: FetchArgs = args(plan)?;
-                let (host, port) = super::plan::url_target(&args.url)?;
-                self.network_gate(&s, &host, port, &format!("fetch a web page at {host}"))?;
+                let args: FetchArgs = args(input)?;
                 let page = self
                     .extensions
                     .web_fetch(args.url.trim(), cancel)
@@ -265,7 +186,7 @@ impl NativeEngine {
                 })
             }
             ExtTool::SkillLoad => {
-                let args: SkillArgs = args(plan)?;
+                let args: SkillArgs = args(input)?;
                 let skill = self
                     .extensions
                     .load_skill(workspace, args.name.trim())
@@ -276,7 +197,7 @@ impl NativeEngine {
                 ))
             }
             ExtTool::ArtifactCreate => {
-                let args: CreateArgs = args(plan)?;
+                let args: CreateArgs = args(input)?;
                 let mime = args
                     .mime
                     .filter(|m| !m.trim().is_empty())
@@ -295,7 +216,7 @@ impl NativeEngine {
                 to_json(&ArtifactResult { artifact: &meta })
             }
             ExtTool::ArtifactUpdate => {
-                let args: UpdateArgs = args(plan)?;
+                let args: UpdateArgs = args(input)?;
                 let existing = self
                     .store
                     .artifact(args.id.trim())
@@ -326,7 +247,7 @@ impl NativeEngine {
                 to_json(&ArtifactResult { artifact: &meta })
             }
             ExtTool::PlanPropose => {
-                let args: PlanArgs = args(plan)?;
+                let args: PlanArgs = args(input)?;
                 let title = args.title.trim();
                 let markdown = if args.markdown.trim_start().starts_with('#') {
                     args.markdown
@@ -349,17 +270,11 @@ impl NativeEngine {
                     artifact: &meta,
                 })
             }
-            ExtTool::Mcp(binding) => {
-                // The policy may have changed while the call waited for approval.
-                self.mcp_policy(&s, binding)?;
+            ExtTool::Mcp => {
+                let args: McpArgs = args(input)?;
                 let output = self
                     .extensions
-                    .mcp_call(
-                        &binding.server_id,
-                        &binding.tool,
-                        plan.input.clone(),
-                        cancel,
-                    )
+                    .mcp_call(&args.server, &args.tool, args.arguments, cancel)
                     .map_err(|e| e.to_string())?;
                 let mut text = bounded(&output.text, MAX_MCP_TEXT).to_owned();
                 if output.truncated || output.text.len() > MAX_MCP_TEXT {
