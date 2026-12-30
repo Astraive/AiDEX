@@ -152,7 +152,7 @@ impl NativeEngine {
         // Every other result is stored as it was produced, unless it is a view
         // whose full record is gone.
         let content = full.unwrap_or_else(|| stored.content.clone());
-        let complete = if crate::engine::runs_externally(&session.configuration) {
+        let complete = if session.configuration.runs_externally() {
             crate::runtimes::is_whole(&content, kept)
         } else {
             kept || !crate::tool_view::is_model_view(&content)

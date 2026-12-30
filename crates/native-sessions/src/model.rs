@@ -83,6 +83,10 @@ impl SessionConfig {
         }
         Ok(())
     }
+    /// Whether another program answers the conversation.
+    pub fn runs_externally(&self) -> bool {
+        self.runtime_id.as_deref().is_some_and(|id| id != "native")
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {

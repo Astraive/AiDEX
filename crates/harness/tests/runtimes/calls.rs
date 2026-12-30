@@ -298,6 +298,41 @@ fn a_call_that_never_ended_has_a_result_that_says_so() {
     }
 }
 
+/// A daemon that ends says nothing about its runs any more. The next one reads
+/// them as interrupted, with their calls as they were.
+#[test]
+fn a_call_a_daemon_left_open_ends_before_the_next_message() {
+    let c = Conversation::new();
+    let left = c.begin("begin");
+    c.session.call("one", Started);
+    c.session.arguments("one", r#"{"command":"make"}"#);
+    let store = c.engine.store();
+    until("no call", || c.story().iter().any(|m| m.contains("make")));
+    let as_loaded = |session: &mut SessionDetail| {
+        let run = session.runs.iter_mut().find(|run| run.id == left.id);
+        run.unwrap().status = RunStatus::Interrupted;
+        Ok(())
+    };
+    store.update(&c.id, as_loaded).unwrap();
+    c.session.say(Say::End(Err("cancelled")));
+    until("the run is still active", || !c.engine.has_active());
+    assert_eq!(c.story().len(), 2);
+
+    let run = c.begin("next");
+    let asks = |run: &Run| {
+        let session = store.get(&c.id).unwrap();
+        let run = session.runs.iter().find(|r| r.id == run.id).unwrap();
+        session.messages[run.message_index.unwrap()].content.clone()
+    };
+    assert_eq!(asks(&run), "next");
+    c.end(&run, "Done.");
+    assert_eq!(asks(&run), "next");
+    assert_eq!(asks(&left), "begin");
+    let story = c.story();
+    assert!(story[2].contains("did not complete"), "{story:?}");
+    assert_eq!(story[3..], ["user: next", "assistant: Done."]);
+}
+
 #[test]
 fn a_message_of_the_user_comes_after_the_calls_before_it() {
     let c = Conversation::new();

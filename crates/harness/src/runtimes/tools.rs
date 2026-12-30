@@ -6,7 +6,9 @@ use super::{Turn, event_id};
 use crate::{NativeEngine, untrusted::bounded};
 use aidex_core::EntityId;
 use aidex_events::{EventKind, RiskLevel, ToolDetailPart, redact::redact_text};
-use aidex_native_sessions::{Mode, RuntimeToolStatus, ToolOutputRecord};
+use aidex_native_sessions::{
+    Mode, RuntimeToolStatus, ToolOutputRecord, add_call_result, call_holder,
+};
 use aidex_providers::{ChatMessage, Role, ToolCall};
 use serde_json::{Value, json};
 use std::{
@@ -37,10 +39,6 @@ const FAILED: &str = "Tool failed: ";
 const DENIED: &str = "Tool execution denied by user.";
 /// The end of a result the runtime did not report completely.
 const CUT: &str = "\n[The runtime left out the rest of this result.]";
-/// The result of a call whose end the runtime never reported.
-const UNFINISHED: &str = "Tool execution did not complete successfully. Inspect the \
-                                     workspace before retrying; effects may be unknown.";
-
 /// A call that has no result yet.
 #[derive(Clone, Debug)]
 pub(crate) struct OpenCall {
@@ -201,36 +199,6 @@ fn add_call(messages: &mut Vec<ChatMessage>, call: ToolCall, text: &str) -> usiz
     }
     reply.tool_calls.push(call);
     at
-}
-/// Where the reply with the call `id` is.
-fn holder(messages: &[ChatMessage], id: &str) -> Option<usize> {
-    let calls = |message: &ChatMessage| message.tool_calls.iter().any(|call| call.id == id);
-    messages.iter().rposition(calls)
-}
-/// Put the result of the call `id` after its reply and the results that reply
-/// has already. Returns where it is.
-fn add_result(messages: &mut Vec<ChatMessage>, id: &str, result: &str) -> usize {
-    let after = holder(messages, id).map_or(messages.len(), |at| {
-        let results = messages[at + 1..].iter();
-        at + 1 + results.take_while(|m| m.role == Role::Tool).count()
-    });
-    messages.insert(after, ChatMessage::tool_result(id, result));
-    after
-}
-/// Give every call in `messages` that has no result one that says so.
-pub(crate) fn end_open(messages: &mut Vec<ChatMessage>) {
-    let answered: HashSet<_> = messages
-        .iter()
-        .filter_map(|message| message.tool_call_id.clone())
-        .collect();
-    let calls = messages.iter().flat_map(|message| &message.tool_calls);
-    let open: Vec<_> = calls
-        .filter(|call| !answered.contains(&call.id))
-        .map(|call| call.id.clone())
-        .collect();
-    for id in open {
-        add_result(messages, &id, UNFINISHED);
-    }
 }
 /// What a completed turn said after its last call. `whole` is all of its text
 /// or only that of its last message, `turn` its messages so far, and `streamed`
@@ -441,9 +409,9 @@ impl NativeEngine {
                 });
             }
             let stored = short.as_deref().unwrap_or(whole);
-            add_result(&mut run.transcript, id, stored);
+            add_call_result(&mut run.transcript, id, stored);
             if turn.is_root() {
-                let at = add_result(&mut s.messages, id, stored);
+                let at = add_call_result(&mut s.messages, id, stored);
                 turn.index = turn.index.map(|index| index + usize::from(index >= at));
             }
             Ok(())
@@ -492,7 +460,7 @@ impl NativeEngine {
     }
 }
 fn set_arguments(messages: &mut [ChatMessage], id: &str, arguments: &str) {
-    let holder = holder(messages, id).map(|at| &mut messages[at].tool_calls);
+    let holder = call_holder(messages, id).map(|at| &mut messages[at].tool_calls);
     for call in holder.into_iter().flatten().filter(|call| call.id == id) {
         call.arguments = arguments.into();
     }
@@ -525,11 +493,11 @@ mod tests {
         assert_eq!(add_call(&mut messages, call("a"), "I look."), 1);
         assert_eq!(add_call(&mut messages, call("b"), ""), 1);
         // The second one ends first, and more text came before the first ended.
-        assert_eq!(add_result(&mut messages, "b", "2"), 2);
+        assert_eq!(add_call_result(&mut messages, "b", "2"), 2);
         messages.push(ChatMessage::assistant("Meanwhile."));
-        assert_eq!(add_result(&mut messages, "a", "1"), 3);
+        assert_eq!(add_call_result(&mut messages, "a", "1"), 3);
         assert_eq!(add_call(&mut messages, call("c"), "Meanwhile."), 4);
-        assert_eq!(add_result(&mut messages, "c", "3"), 5);
+        assert_eq!(add_call_result(&mut messages, "c", "3"), 5);
         // Nothing was said before the next one, and something before the last.
         assert_eq!(add_call(&mut messages, call("d"), ""), 6);
         assert_eq!(add_call(&mut messages, call("e"), "And"), 7);
@@ -590,26 +558,6 @@ mod tests {
         assert!(huge.len() < KEPT_BYTES + 100 && !is_whole(&huge, true));
     }
     #[test]
-    fn calls_that_never_ended_get_a_result_that_says_so() {
-        let mut messages = vec![ChatMessage::user("go")];
-        add_call(&mut messages, call("a"), "");
-        add_call(&mut messages, call("b"), "");
-        add_result(&mut messages, "b", "2");
-        messages.push(ChatMessage::assistant("Then"));
-        end_open(&mut messages);
-        end_open(&mut messages);
-        assert_eq!(
-            shape(&messages),
-            [
-                "user go[]".into(),
-                r#"assistant ["a", "b"]"#.into(),
-                "b=2".into(),
-                format!("a={UNFINISHED}"),
-                "assistant Then[]".to_owned(),
-            ]
-        );
-    }
-    #[test]
     fn arguments_stay_json_without_their_credentials() {
         // Assembled here so that no credential-shaped literal is in the source.
         let secret = format!("ghp_{}", "FAKE0fake1".repeat(4));
@@ -651,7 +599,7 @@ mod tests {
             call.arguments = json!({"command": format!("make {index}")}).to_string();
             add_call(&mut messages, call, "Next.");
             let output = format!("{index} {}", "x".repeat(8 * 1024));
-            add_result(&mut messages, &format!("c{index}"), &output);
+            add_call_result(&mut messages, &format!("c{index}"), &output);
         }
         as_text(&mut messages);
         let bytes: usize = messages.iter().map(|m| m.content.len()).sum();

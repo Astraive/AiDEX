@@ -355,6 +355,12 @@ impl SessionStore {
                 return Err(AttachmentReason::AttachmentUnavailable
                     .error("attachments can only be sent with a conversation message"));
             }
+            // A daemon that ended while an external runtime worked left calls
+            // without a result. They get it before the new message has its
+            // place, which runs and attachments name by its index.
+            if parent.is_none() && s.configuration.runs_externally() {
+                end_open_calls(&mut s.messages);
+            }
             // Checked where the child is recorded: a parent cancelled or
             // settled since its caller looked never gains a child.
             if let Some(parent) = &parent

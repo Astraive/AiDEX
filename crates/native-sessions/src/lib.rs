@@ -1,6 +1,7 @@
 //! Durable encrypted conversations and native execution state.
 mod artifacts;
 mod attachments;
+mod calls;
 mod catalog;
 mod fork;
 mod listing;
@@ -33,6 +34,7 @@ pub use attachments::{
     STAGED_EXPIRY_INTERVAL, STAGED_TTL, Sniffed, UPLOAD_CHUNK_BYTES, UPLOAD_IDLE_TIMEOUT,
     UploadTicket, attachment_name, sniff_attachment,
 };
+pub use calls::{add_call_result, call_holder, end_open_calls};
 pub use catalog::{Session, SessionCatalog, SessionError};
 pub use meta::{MetaCommand, SessionMeta, SessionUsage, SessionWorktree, VerificationCommand};
 pub use metadata::{MAX_TITLE_BYTES, MetaChange};

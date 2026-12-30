@@ -226,7 +226,7 @@ impl NativeEngine {
         if s.configuration.mode == Mode::Agent && s.configuration.workspace_id.is_none() {
             return Err("agent mode requires a selected workspace".into());
         }
-        let external = runs_externally(&s.configuration);
+        let external = s.configuration.runs_externally();
         // A retried command returns its run from `begin_with`: its ids are
         // already sent and the conversation already holds its message.
         let retry = s.commands.contains_key(command);
@@ -553,7 +553,7 @@ impl NativeEngine {
                     None => {}
                 }
                 let session = engine.store.get(&run.session_id)?;
-                if runs_externally(&session.configuration) {
+                if session.configuration.runs_externally() {
                     engine.execute_runtime(&run.id, launch, &token)
                 } else {
                     engine.pump(&run.id, &token, &tool).map(|()| false)
@@ -737,10 +737,10 @@ impl NativeEngine {
                 }
                 // The calls of an external runtime are not pending: it makes
                 // them itself.
-                if runs_externally(&s.configuration) {
-                    crate::runtimes::end_open(&mut r.transcript);
+                if s.configuration.runs_externally() {
+                    end_open_calls(&mut r.transcript);
                     if r.parent_run_id.is_none() {
-                        crate::runtimes::end_open(&mut s.messages);
+                        end_open_calls(&mut s.messages);
                     }
                 }
             }
@@ -1053,7 +1053,7 @@ impl NativeEngine {
         let _guard = relock(&self.operations);
         let r = self.store.run(id)?;
         let configuration = self.store.get(&r.session_id)?.configuration;
-        let external = runs_externally(&configuration);
+        let external = configuration.runs_externally();
         let runtime = if external {
             // Resuming continues this run's own native thread; replaying its
             // conversation instead could repeat effects.
@@ -1504,7 +1504,7 @@ fn attachment_model_key(
     child: bool,
     options: &RunOptions,
 ) -> Option<ModelKey> {
-    let external = runs_externally(&s.configuration);
+    let external = s.configuration.runs_externally();
     let checked =
         !options.attachments.is_empty() && !child && !external && !s.commands.contains_key(command);
     checked.then(|| {
@@ -1551,13 +1551,6 @@ impl ArgvPlatform {
     };
 }
 
-/// Whether another program answers a conversation with `config`.
-pub(crate) fn runs_externally(config: &SessionConfig) -> bool {
-    config
-        .runtime_id
-        .as_deref()
-        .is_some_and(|id| id != "native")
-}
 /// Refuse (`context_too_large_for_runtime`) `messages` that exceed what the
 /// runtime named `runtime` can receive with `instructions`: more than 1 MiB
 /// of message text, a prompt frame over 1 MiB, or, for runtimes that take the

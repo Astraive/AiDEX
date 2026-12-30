@@ -5,7 +5,7 @@ mod tools;
 
 pub(crate) use live::TurnState;
 pub use live::{Delivery, OpenQuestions, RuntimeSessionState};
-pub(crate) use tools::{as_text, end_open, is_whole, shortened_result};
+pub(crate) use tools::{as_text, is_whole, shortened_result};
 
 use crate::{
     NativeEngine,
@@ -600,14 +600,14 @@ impl NativeEngine {
                 if is_said {
                     r.transcript.push(message.clone());
                 }
-                end_open(&mut r.transcript);
+                end_open_calls(&mut r.transcript);
                 if r.parent_run_id.is_none() {
                     match attempt.index.and_then(|index| s.messages.get_mut(index)) {
                         Some(slot) => *slot = message,
                         None if is_said => s.messages.push(message),
                         None => {}
                     }
-                    end_open(&mut s.messages);
+                    end_open_calls(&mut s.messages);
                 }
             }
             Ok(())
