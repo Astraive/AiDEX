@@ -1026,6 +1026,7 @@ impl ExternalRuntime {
             protocol.omp.session = session.id.clone();
             protocol.omp.continued = session.continued;
             protocol.omp.live = turn.is_some();
+            protocol.omp.trusted = scope.trusted;
             protocol.omp.effort = turn.as_ref().and_then(|turn| turn.wanted_effort());
             session
         });

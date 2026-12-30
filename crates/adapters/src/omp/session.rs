@@ -7,6 +7,7 @@
 //! rests in the pool: nothing reads it, and its watcher ends it when it rests
 //! too long, or at once when external runtimes have to stop.
 use super::{
+    commands,
     protocol::{Rpc, Waiting, dismissal, model_choice, response},
     questions::Dialog,
 };
@@ -62,7 +63,7 @@ fn warning(message: String) -> RuntimeEvent {
 #[derive(Default)]
 pub(crate) struct Pool {
     conversations: Mutex<BTreeMap<(String, String), Arc<Conversation>>>,
-    /// The commands each runtime offered last, for a conversation of it that
+    /// The commands each runtime has everywhere, for a conversation of it that
     /// had no turn yet.
     commands: Mutex<BTreeMap<String, Vec<RuntimeCommand>>>,
 }
@@ -86,7 +87,7 @@ impl Pool {
     fn known(&self) -> MutexGuard<'_, BTreeMap<String, Vec<RuntimeCommand>>> {
         self.commands.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    /// The commands `runtime` offered last.
+    /// The commands `runtime` has everywhere, as far as they are known.
     pub fn commands(&self, runtime: &str) -> Vec<RuntimeCommand> {
         self.known().get(runtime).cloned().unwrap_or_default()
     }
@@ -869,6 +870,7 @@ impl LiveRuntimeSession for OpenSession {
             .run(request, on_event, cancel, Some(&self.conversation));
         if let Some(commands) = self.conversation.state().commands.clone() {
             let id = self.runtime.config.id.clone();
+            let commands = commands::everywhere(commands);
             self.runtime.sessions.known().insert(id, commands);
         }
         ended
@@ -903,7 +905,7 @@ impl LiveRuntimeSession for OpenSession {
         Ok(())
     }
     /// Those of the conversation's last process, or, before it had one, those
-    /// this runtime offered last. None are known before its first turn.
+    /// this runtime has everywhere. None are known before its first turn.
     fn commands(&self) -> Result<Vec<RuntimeCommand>, RuntimeError> {
         if let Some(commands) = self.conversation.state().commands.clone() {
             return Ok(commands);

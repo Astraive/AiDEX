@@ -56,6 +56,8 @@ pub(crate) struct Rpc {
     pub live: bool,
     pub efforts: Vec<String>,
     pub effort: Option<String>,
+    /// The workspace is trusted, so commands that are programs count.
+    pub trusted: bool,
     /// The commands it offers. OMP lists them when it starts and when they
     /// change; `None` before that.
     pub commands: Option<Vec<RuntimeCommand>>,
@@ -207,7 +209,7 @@ impl Rpc {
     fn note(&mut self, frame: &Value) {
         match frame["type"].as_str() {
             Some("available_commands_update") => {
-                self.commands = commands::read(frame).or(self.commands.take());
+                self.commands = commands::read(frame, self.trusted).or(self.commands.take());
             }
             Some("config_update" | "thinking_level_changed") if self.live => {
                 let level = frame["thinkingLevel"].as_str();

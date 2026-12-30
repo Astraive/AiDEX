@@ -6,18 +6,25 @@ use aidex_native_sessions::RuntimeCommand;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-/// What AiDEX has controls of its own for (the model and the thinking level,
-/// which it sets again for the next turn), and what would take the conversation
-/// out of its workspace or delete it. They are not offered, and a message that
-/// starts with one is a text for the agent.
-const NOT_OFFERED: [&str; 7] = [
-    "model",
-    "switch",
-    "modelpreset",
-    "effort",
-    "move",
-    "wt",
-    "session",
+/// OMP's own commands a person can run here. Each was read in OMP 18.8.7: it
+/// shows something, or it changes the conversation or how the model works on
+/// it. A command that is not on the list is not offered, and a message that
+/// starts with it is a text for the agent. So are those AiDEX has controls of
+/// its own for, such as the model, and any a later OMP adds.
+const OWN: [&str; 13] = [
+    "compact",
+    "context",
+    "extended-context",
+    "fast",
+    "force",
+    "handoff",
+    "jobs",
+    "retry",
+    "shake",
+    "skillful",
+    "slow",
+    "tools",
+    "usage",
 ];
 /// Most commands, and most bytes of a name, a description and a hint.
 const MOST: usize = 512;
@@ -25,15 +32,39 @@ const NAME_BYTES: usize = 128;
 const DESCRIPTION_BYTES: usize = 512;
 const HINT_BYTES: usize = 256;
 
-/// The commands in an `available_commands_update`; `None` when it has no list.
-pub(super) fn read(frame: &Value) -> Option<Vec<RuntimeCommand>> {
+/// The commands in an `available_commands_update` a person can run; `None`
+/// when it has no list. Those that are programs count only in a `trusted`
+/// workspace.
+pub(super) fn read(frame: &Value, trusted: bool) -> Option<Vec<RuntimeCommand>> {
+    let listed = frame["commands"].as_array()?;
+    let own: BTreeSet<_> = listed
+        .iter()
+        .filter(|command| is_own(command))
+        .flat_map(|command| {
+            command["name"]
+                .as_str()
+                .into_iter()
+                .chain(texts(&command["aliases"]))
+        })
+        .collect();
     let mut names = BTreeSet::new();
-    let commands = frame["commands"].as_array()?.iter().filter_map(|command| {
-        let name = command["name"].as_str().filter(|name| offered(name))?;
-        names.insert(name.to_owned()).then(|| RuntimeCommand {
+    let commands = listed.iter().filter_map(|command| {
+        let name = command["name"].as_str().filter(|name| well_formed(name))?;
+        let offered = match command["source"].as_str() {
+            _ if is_own(command) => OWN.contains(&name),
+            // OMP takes `model:mine` for its own command `model`.
+            _ if own.contains(name.split(':').next().unwrap_or_default()) => false,
+            // A text for the agent.
+            Some("skill" | "file") => true,
+            _ => trusted,
+        };
+        if !offered || !names.insert(name.to_owned()) {
+            return None;
+        }
+        Some(RuntimeCommand {
             name: name.into(),
             aliases: texts(&command["aliases"])
-                .filter(|alias| offered(alias))
+                .filter(|alias| well_formed(alias) && !alias.contains(':'))
                 .map(str::to_owned)
                 .collect(),
             description: command["description"]
@@ -44,6 +75,18 @@ pub(super) fn read(frame: &Value) -> Option<Vec<RuntimeCommand>> {
         })
     });
     Some(commands.take(MOST).collect())
+}
+/// Those of `commands` that every conversation has.
+pub(super) fn everywhere(commands: Vec<RuntimeCommand>) -> Vec<RuntimeCommand> {
+    let own = |command: &RuntimeCommand| OWN.contains(&command.name.as_str());
+    commands.into_iter().filter(own).collect()
+}
+/// Whether a listed command is OMP's own. One that does not say where it comes
+/// from is treated as one.
+fn is_own(command: &Value) -> bool {
+    command["source"]
+        .as_str()
+        .is_none_or(|source| source == "builtin")
 }
 /// Whether `message` starts with one of `commands`. OMP also takes what follows
 /// a name after a colon.
@@ -84,14 +127,11 @@ pub(super) fn plain(text: &str) -> String {
     }
     plain
 }
-fn offered(name: &str) -> bool {
-    // OMP takes `model:mine` for the command `model`.
-    let first = name.split(':').next().unwrap_or_default();
-    !first.is_empty()
+fn well_formed(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with([':', '/'])
         && name.len() <= NAME_BYTES
-        && !name.starts_with('/')
         && !name.contains(|c: char| c.is_whitespace() || c.is_control())
-        && !NOT_OFFERED.contains(&first)
         && redact_text(name) == name
 }
 /// What to type after the name: OMP's own words, or the names of its parts.
@@ -116,28 +156,43 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn listed() -> Vec<RuntimeCommand> {
+    fn listed(trusted: bool) -> Vec<RuntimeCommand> {
         let commands = json!({"commands":[
-            {"name":"compact","aliases":["shorten","model"],"description":"Compact","input":{"hint":"[focus]"}},
-            {"name":"jobs","description":" ","subcommands":[{"name":"list"},{"name":"cancel"}]},
-            {"name":"jobs","description":"Again"},
-            {"name":"skill:review"},
-            {"name":"model"}, {"name":"model:mine"}, {"name":"move"}, {"name":"session"},
-            {"name":"two words"}, {"name":"/slash"}, {"name":""}, {"name":7}, {}, "odd",
+            {"name":"compact","aliases":["shorten","short:"],"description":"Compact","input":{"hint":"[focus]"},"source":"builtin"},
+            {"name":"jobs","description":" ","subcommands":[{"name":"list"},{"name":"cancel"}],"source":"builtin"},
+            {"name":"jobs","description":"Again","source":"file"},
+            {"name":"model","aliases":["models"],"source":"builtin"},
+            {"name":"move","source":"builtin"}, {"name":"new-in-omp","source":"builtin"}, {"name":"unsaid"},
+            {"name":"skill:review","source":"skill"}, {"name":"ui:page","source":"file"},
+            {"name":"model:mine","source":"file"}, {"name":"models:mine","source":"skill"}, {"name":"unsaid:mine","source":"file"},
+            {"name":"check","source":"custom"}, {"name":"deploy","source":"extension"}, {"name":"server:ask","source":"mcp_prompt"}, {"name":"odd","source":"later"},
+            {"name":"two words","source":"file"}, {"name":"/slash","source":"file"}, {"name":":colon","source":"file"}, {"name":"","source":"file"}, {"name":7}, {}, "odd",
         ]});
-        read(&commands).unwrap()
+        read(&commands, trusted).unwrap()
+    }
+    fn names(commands: &[RuntimeCommand]) -> Vec<&str> {
+        commands.iter().map(|c| c.name.as_str()).collect()
     }
     #[test]
     fn only_what_can_be_run_here_is_listed() {
-        let commands = listed();
-        let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["compact", "jobs", "skill:review"]);
+        let commands = listed(false);
+        assert_eq!(
+            names(&commands),
+            ["compact", "jobs", "skill:review", "ui:page"]
+        );
         assert_eq!(commands[0].aliases, ["shorten"]);
         assert_eq!(commands[0].input_hint.as_deref(), Some("[focus]"));
         assert_eq!(commands[1].description, None);
         assert_eq!(commands[1].input_hint.as_deref(), Some("[list|cancel]"));
+        // Programs too, once a person trusted them.
+        let trusted = listed(true);
+        assert_eq!(
+            names(&trusted)[4..],
+            ["check", "deploy", "server:ask", "odd"]
+        );
+        assert_eq!(names(&everywhere(trusted)), ["compact", "jobs"]);
         for odd in [json!({}), json!({"commands":{}}), json!(null)] {
-            assert_eq!(read(&odd), None);
+            assert_eq!(read(&odd, true), None);
         }
     }
     #[test]
@@ -156,7 +211,7 @@ mod tests {
     }
     #[test]
     fn a_message_runs_a_command_only_when_it_starts_with_one() {
-        let commands = listed();
+        let commands = listed(true);
         for message in [
             "/compact",
             "/compact the start",
@@ -173,6 +228,9 @@ mod tests {
             "/compacted",
             "/usr/bin/env",
             "/model small",
+            "/model:mine",
+            "/models:mine",
+            "/new-in-omp",
             "/skill",
             "/",
             "",
