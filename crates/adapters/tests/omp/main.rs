@@ -89,17 +89,19 @@ fn start(root: tempfile::TempDir, drive: PathBuf) -> Fixture {
         manager,
     }
 }
-fn peer(scenario: &str) -> Fixture {
-    let python = std::env::var("AIDEX_TEST_PYTHON").unwrap_or_else(|_| {
+fn python() -> String {
+    std::env::var("AIDEX_TEST_PYTHON").unwrap_or_else(|_| {
         if cfg!(windows) {
             "python.exe".into()
         } else {
             "/usr/bin/python3".into()
         }
-    });
+    })
+}
+fn peer(scenario: &str) -> Fixture {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/peer.py");
     runtime(
-        python,
+        python(),
         vec![
             "-u".into(),
             script.to_string_lossy().into_owned(),

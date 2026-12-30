@@ -26,6 +26,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
+mod commands;
 const KEY: &str = "opaqueModelServerCredential_5512";
 /// OpenAI's streaming chat completions. Every turn says "Working." with each
 /// tool call and then answers with the number of messages the user sent.
@@ -1066,8 +1067,6 @@ fn asked_for(body: &Value) -> String {
         }
     }
 }
-/// A message given as the turn ends is taken up in it, or refused and never seen
-/// by the model.
 /// Its task list, its question to the person, its usage and its commands.
 #[test]
 #[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
@@ -1197,6 +1196,8 @@ fn a_real_omp_whose_question_is_dismissed_stops_and_goes_on_later() {
     ];
     Turn::start(&session, &next).end().0.unwrap();
 }
+/// A message given as the turn ends is taken up in it, or refused and never seen
+/// by the model.
 #[test]
 #[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
 fn real_omp_takes_up_a_late_message_or_never_gets_it() {
