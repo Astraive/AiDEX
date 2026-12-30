@@ -378,8 +378,13 @@ fn commands_reach_no_network_while_networking_is_off() {
 fn process_scratch_is_removed_after_success_and_failure() {
     let d = Drive::new();
     d.set(Profile::Autonomous, HostTrust::Known);
-    let leftovers =
-        || std::fs::read_dir(&d.f.broker.config().scratch_dir).map_or(0, |entries| entries.count());
+    // The fixture keeps the broker's own files there too.
+    let leftovers = || {
+        std::fs::read_dir(&d.f.broker.config().scratch_dir)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().path().is_dir())
+            .count()
+    };
     let run = |input: Value| {
         let call = d.call(Autonomy::FullAccess, "shell.exec", input);
         let outcome = d.f.broker.submit(call).unwrap();
