@@ -159,7 +159,9 @@ impl ProcessRegistry {
         };
         let deadline = Instant::now() + grace;
         let live = self.live();
-        let ends = side_by_side(&live, |process| stop(process, reason, deadline));
+        let ends = side_by_side(&live, thread::Builder::new, |process| {
+            stop(process, reason, deadline)
+        });
         for (process, ended) in live.iter().zip(ends) {
             report.add(&process.id, ended, grace);
         }
@@ -192,13 +194,18 @@ fn stop(
     process.wait_finished(Some(deadline.saturating_duration_since(Instant::now())))
 }
 
-/// Do `work` for every item at the same time. The results have the order of the items.
-fn side_by_side<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+/// Do `work` for every item at the same time, each on a `thread` of its own. The results
+/// have the order of the items.
+fn side_by_side<T: Sync, R: Send>(
+    items: &[T],
+    thread: impl Fn() -> thread::Builder,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     let work = &work;
     thread::scope(|scope| {
         let started: Vec<_> = items
             .iter()
-            .map(|item| thread::Builder::new().spawn_scoped(scope, move || work(item)))
+            .map(|item| thread().spawn_scoped(scope, move || work(item)))
             .collect();
         // A program that is to be stopped may have used up the threads of this user.
         let results: Vec<_> = started
@@ -242,7 +249,7 @@ mod tests {
     fn all_work_starts_before_any_of_it_ends() {
         let (started, starts) = mpsc::channel();
         let starts = Mutex::new(starts);
-        let results = side_by_side(&[1, 2, 3, 4], |item| {
+        let results = side_by_side(&[1, 2, 3, 4], thread::Builder::new, |item| {
             started.send(()).unwrap();
             if *item == 1 {
                 // As a tree that cannot be stopped: it ends after all have started.
@@ -256,7 +263,18 @@ mod tests {
             item * 10
         });
         assert_eq!(results, [10, 20, 30, 40]);
-        assert!(side_by_side(&[], |item: &i32| *item).is_empty());
+        assert!(side_by_side(&[], thread::Builder::new, |item: &i32| *item).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn work_without_a_thread_is_done_all_the_same() {
+        // No thread can have such a stack.
+        let refused = || thread::Builder::new().stack_size(usize::MAX / 4);
+        assert!(refused().spawn(|| ()).is_err());
+        let caller = thread::current().id();
+        let results = side_by_side(&[1, 2], refused, |item| (*item, thread::current().id()));
+        assert_eq!(results, [(1, caller), (2, caller)]);
     }
 
     /// Such a tree is no longer running, but the other stop may have left a part of it.
