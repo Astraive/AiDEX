@@ -117,6 +117,32 @@ test("the emergency stop does not depend on a read", async ({ page, open }) => {
   await expect(main(page)).toContainText("Stopped 2 processes");
 });
 
+for (const read of ["unanswered", "failing"] as const)
+  test(`a stop shows and can be resumed while the status read is ${read}`, async ({ page, open }) => {
+    await openSettings(page, open);
+    await openRoute(page, { page: "security" });
+    await settled(page);
+    // Only the connection of the long calls answers, or the status cannot be read at all.
+    await page.evaluate((read) => {
+      const host = (window as HostWindow).__AIDEX_MOCK_HOST__!;
+      if (read === "failing") return host.fail("policy.show", { times: 10_000 });
+      const invoke = host.invoke;
+      host.invoke = (command, args) =>
+        command === "rpc_call" && args?.method !== "emergency.resume"
+          ? new Promise(() => undefined)
+          : invoke(command, args);
+    }, read);
+    await main(page).getByRole("button", { name: "Emergency stop" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Stop everything" }).click();
+    await expect(main(page)).toContainText("Emergency stop is on");
+    await expect(main(page)).toContainText("Stopped 2 processes");
+    await expect(main(page).getByRole("button", { name: "Emergency stop" })).toHaveCount(0);
+    await main(page).getByRole("button", { name: "Resume" }).click();
+    await expect(main(page)).not.toContainText("Emergency stop is on");
+    await expect(main(page)).not.toContainText("Stopped 2 processes");
+    await expect(main(page).getByRole("button", { name: "Emergency stop" })).toBeFocused();
+  });
+
 test("a stop lifted elsewhere takes its report with it", async ({ page, open }) => {
   await openSettings(page, open);
   await openRoute(page, { page: "security" });

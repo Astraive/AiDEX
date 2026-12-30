@@ -7,6 +7,7 @@ import { toAidexError } from "@aidex/client/errors";
 import type { RunSummary } from "@aidex/client/dto/execution";
 import type { RunStatus } from "@aidex/client/dto/sessions";
 import { useNavigation } from "../../app/providers/navigation";
+import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { levelLabel } from "../system/labels";
 import { Read } from "../settings/Read";
 import { EmergencyStop } from "./EmergencyStop";
@@ -33,6 +34,7 @@ const vaultLabels = { unlocked: "Unlocked", locked: "Locked", missing: "Not set 
  */
 export function OverviewPanel({ status, onOpenTab }: Props) {
   const { navigate } = useNavigation();
+  const { connectionKey } = useAidexStatus();
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
   const vault = status.vault.data;
@@ -71,7 +73,8 @@ export function OverviewPanel({ status, onOpenTab }: Props) {
         </Notice>
       ) : null}
 
-      <EmergencyStop policy={status.policy} onChanged={status.refresh} />
+      {/* What it knows about a stop belongs to one drive and daemon. */}
+      <EmergencyStop key={connectionKey} policy={status.policy} onChanged={status.refresh} />
 
       <Grid columns={4} gap={4}>
         <StatTile

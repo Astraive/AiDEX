@@ -6,7 +6,9 @@ import type { NetworkStatus } from "@aidex/client/dto/models";
 import type { PolicyStatus } from "@aidex/client/dto/policy";
 import type { ApprovalList } from "@aidex/client/dto/sessions";
 import type { VaultStatus } from "@aidex/client/dto/vault";
-import type { BridgeQuery } from "../../hooks/useBridgeQuery";
+import { call } from "@aidex/client/rpc";
+import { useAidexStatus } from "../../hooks/useAidexStatus";
+import { useBridgeQuery, type BridgeQuery } from "../../hooks/useBridgeQuery";
 import { usePoll } from "../../hooks/usePoll";
 import { useRpc } from "../../hooks/useRpc";
 
@@ -22,13 +24,21 @@ export const activeRun = (run: { status: string }): boolean => ACTIVE_RUN_STATUS
 export const lockedByVault = (error: Pick<AidexError, "kind"> | null | undefined): boolean =>
   error?.kind === ErrorKind.vaultLocked;
 
+/** A `policy.show` answer and when it was asked for (`performance.now()`). */
+export type PolicyRead = PolicyStatus & { began: number };
+
+async function readPolicy(): Promise<PolicyRead> {
+  const began = performance.now();
+  return { ...(await call("policy.show")), began };
+}
+
 export type SecurityStatus = {
   vault: BridgeQuery<VaultStatus>;
   /** `approval.list` filtered to pending with one item: only `total_approvals` is used. */
   pending: BridgeQuery<ApprovalList>;
   network: BridgeQuery<NetworkStatus>;
   /** The drive's profile, the computer's trust level and whether an emergency stop is in effect. */
-  policy: BridgeQuery<PolicyStatus>;
+  policy: BridgeQuery<PolicyRead>;
   execution: BridgeQuery<ExecutionStatus>;
   /** Changes on every poll and refresh; panels re-read their own queries when it does. */
   version: number;
@@ -45,7 +55,8 @@ export function useSecurityStatus(withExecution: boolean): SecurityStatus {
   const vault = useRpc("vault.status");
   const pending = useRpc("approval.list", { status: "pending", limit: 1 });
   const network = useRpc("network.status");
-  const policy = useRpc("policy.show");
+  const { connectionKey, daemonRunning } = useAidexStatus();
+  const policy = useBridgeQuery(readPolicy, `${connectionKey}|policy.show`, daemonRunning);
   const execution = useRpc("execution.status", undefined, { enabled: withExecution });
   const [version, setVersion] = useState(0);
 

@@ -4,15 +4,19 @@ import { PlayIcon, StopIcon } from "@aidex/ui/icons";
 import { Button, Checkbox, Stack, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
-import type { EmergencyReport, PolicyStatus } from "@aidex/client/dto/policy";
+import type { EmergencyReport } from "@aidex/client/dto/policy";
 import type { BridgeQuery } from "../../hooks/useBridgeQuery";
 import { firstControl } from "../../hooks/useRemovalFocus";
+import type { PolicyRead } from "./useSecurityStatus";
 
 type Props = {
-  policy: BridgeQuery<PolicyStatus>;
+  policy: BridgeQuery<PolicyRead>;
   /** Reads the page's status again after a stop or a resume. */
   onChanged: () => void;
 };
+
+/** The latest thing learned about the stop, from a call made here or a read begun after it. */
+type Known = { reason?: string; report?: EmergencyReport; at: number };
 
 /** `emergency.stop` and `emergency.resume`: end all agent work at once, and allow it again. */
 export function EmergencyStop({ policy, onChanged }: Props) {
@@ -20,17 +24,18 @@ export function EmergencyStop({ policy, onChanged }: Props) {
   const [lockVault, setLockVault] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [report, setReport] = useState<EmergencyReport>();
-  const reason = policy.data?.emergency_stop;
-  // The report belongs to the stop in effect: once that was lifted, here or elsewhere, it goes.
-  const wasStopped = useRef(false);
-  useEffect(() => {
-    if (reason) wasStopped.current = true;
-    else if (policy.data && wasStopped.current) {
-      wasStopped.current = false;
-      setReport(undefined);
-    }
-  }, [policy.data, reason]);
+  // The stop and resume answers are believed at once: `policy.show` shares its connection with
+  // other calls and may take long to answer, or fail. Only a read begun later replaces them.
+  const [known, setKnown] = useState<Known>();
+  const read = policy.data;
+  let current = known;
+  if (read && (!known || read.began > known.at)) {
+    const reason = read.emergency_stop;
+    current = { reason, report: reason ? known?.report : undefined, at: read.began };
+    setKnown(current);
+  }
+  const reason = current?.reason;
+  const report = current?.report;
   // Resume leaves with the banner, so focus goes on to the stop button that takes its place.
   const zone = useRef<HTMLDivElement>(null);
   const resumed = useRef(false);
@@ -55,13 +60,15 @@ export function EmergencyStop({ policy, onChanged }: Props) {
   };
   const stop = () =>
     act(async () => {
-      setReport(await call("emergency.stop", { lock_vault: lockVault }));
+      const report = await call("emergency.stop", { lock_vault: lockVault });
+      setKnown({ reason: report.reason, report, at: performance.now() });
       setConfirming(false);
     });
   const resume = () =>
     act(async () => {
       await call("emergency.resume");
       resumed.current = true;
+      setKnown({ at: performance.now() });
     });
   const close = () => {
     if (busy) return;
@@ -71,7 +78,7 @@ export function EmergencyStop({ policy, onChanged }: Props) {
 
   return (
     <Stack gap={3}>
-      {report && (reason || !policy.data) ? <Report report={report} /> : null}
+      {report ? <Report report={report} /> : null}
       {error && !confirming ? (
         <Notice tone="danger" role="alert">
           {error}
@@ -80,7 +87,8 @@ export function EmergencyStop({ policy, onChanged }: Props) {
       {/* The stop needs no read, so a failed one never takes the button away. */}
       {policy.error ? (
         <InlineError onRetry={policy.refetch}>
-          Could not check whether an emergency stop is on: {policy.error.message}
+          {reason ? "Could not check the emergency stop again" : "Could not check whether an emergency stop is on"}:{" "}
+          {policy.error.message}
         </InlineError>
       ) : null}
       {reason ? (
