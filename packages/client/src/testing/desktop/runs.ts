@@ -7,6 +7,8 @@ import { waitForUser } from "./meta";
 import { message } from "./nativeView";
 import type { DesktopState } from "./state";
 
+const MINUTE_MS = 60_000;
+
 /** The run with the conversation it belongs to, both as the state holds them. */
 export type RunRecord = { session: SessionDetail; run: Run };
 export type EndStatus = Extract<RunStatus, "completed" | "failed" | "cancelled" | "interrupted">;
@@ -57,6 +59,9 @@ export function requestApproval(state: DesktopState, { session, run }: RunRecord
   const [next] = state.pendingCalls.get(run.id) ?? [];
   if (!next?.approval) return;
   const { approval, call } = next;
+  // A push waits as long as its policy rule says, what only the permission mode asks for a day.
+  const waits = approval.tool_name === "git_push" ? 10 * MINUTE_MS : 24 * 60 * MINUTE_MS;
+  approval.expires_at = new Date(Date.now() + waits).toISOString();
   run.status = "waiting_approval";
   session.approvals = [...session.approvals, approval];
   session.total_approvals = session.approvals.length;
@@ -69,7 +74,7 @@ export function requestApproval(state: DesktopState, { session, run }: RunRecord
         intent_id: `call_${call.id}`,
         summary: "review native tool arguments",
         scope: "once",
-        expires_at: null,
+        expires_at: approval.expires_at,
         stored_call_id: call.id,
       },
     },

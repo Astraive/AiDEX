@@ -18,7 +18,8 @@ use aidex_broker::{
 };
 use aidex_core::{CancelToken, EntityId, WorkspacePath};
 use aidex_native_sessions::{
-    Approval, Checkpoint, PermissionMode, Run, RunStatus, SessionConfig, SessionDetail, digest,
+    Approval, ApprovalReview, Checkpoint, PermissionMode, Run, RunStatus, SessionConfig,
+    SessionDetail, digest,
 };
 use aidex_providers::ToolCall;
 use aidex_tools::{ToolContext, ToolId, ToolOutput, ToolPlan};
@@ -56,6 +57,25 @@ pub(crate) fn file_digest(path: &Path) -> Result<String, String> {
         Ok(digest(&std::fs::read(path).map_err(|e| e.to_string())?))
     } else {
         Ok("absent".into())
+    }
+}
+
+/// What the conversation keeps of `card` besides the arguments and preview.
+fn review(card: &ApprovalCard) -> ApprovalReview {
+    let workspace = (card.workspace_id.as_str() != NO_WORKSPACE).then_some(card);
+    ApprovalReview {
+        risk: card.risk,
+        effect: card.effect.clone(),
+        workspace_id: workspace.map(|card| card.workspace_id.to_string()),
+        workspace_name: workspace.map(|card| card.workspace_name.clone()),
+        scope_options: card
+            .scope_options
+            .iter()
+            .map(|scope| match scope {
+                aidex_policy::ApprovalScope::Once => aidex_events::ApprovalScope::Once,
+                aidex_policy::ApprovalScope::Session => aidex_events::ApprovalScope::Session,
+            })
+            .collect(),
     }
 }
 
@@ -186,6 +206,7 @@ impl ConversationHost for RunCall {
                 fingerprint: fingerprint.into(),
                 status: "pending".into(),
                 expires_at: Some(card.expires_at.clone()),
+                review: Some(review(card)),
                 runtime_id: None,
                 runtime_request_id: None,
                 runtime_ref: None,

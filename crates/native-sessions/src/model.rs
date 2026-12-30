@@ -1,3 +1,4 @@
+use aidex_events::{ApprovalScope, RiskLevel};
 use aidex_providers::ChatMessage;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -216,6 +217,10 @@ pub struct Approval {
     /// When a request of a native run expires; an external runtime sets no such time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<aidex_core::Timestamp>,
+    /// What the broker says of a request of a native run. Absent for external
+    /// runtimes, and for requests stored by versions that did not keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ApprovalReview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,6 +229,20 @@ pub struct Approval {
     pub runtime_request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_ref: Option<serde_json::Value>,
+}
+/// What a requested call would do, where, and what an answer can cover, from the
+/// broker's approval card.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalReview {
+    pub risk: RiskLevel,
+    /// What the call will do, in one sentence.
+    pub effect: String,
+    /// The workspace it acts in; absent for a call that works in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    pub scope_options: Vec<ApprovalScope>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommandRecord {

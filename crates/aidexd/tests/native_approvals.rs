@@ -146,9 +146,26 @@ fn both_ways_to_answer_decide_the_same_request() {
     let shown = s.record(&id);
     assert_eq!(shown["card"]["targets"], json!(["a.txt"]), "{shown}");
     assert!(shown["card"].to_string().contains(PRIVATE), "{shown}");
-    // Both say how long it waits.
-    assert!(shown["card"]["expires_at"].is_string(), "{shown}");
-    assert_eq!(s.asked(&run)["expires_at"], shown["card"]["expires_at"]);
+    // Both say how risky it is, what it does and where, what an answer can cover, and
+    // how long it waits.
+    let asked = s.asked(&run);
+    for field in [
+        "risk",
+        "effect",
+        "workspace_id",
+        "workspace_name",
+        "scope_options",
+        "expires_at",
+    ] {
+        assert!(!shown["card"][field].is_null(), "{field}: {shown}");
+        assert_eq!(asked[field], shown["card"][field], "{field}");
+    }
+    assert_eq!(asked["scope_options"], json!(["once"]));
+    assert_eq!(asked["workspace_name"], "project");
+    assert!(
+        asked["effect"].as_str().unwrap().contains("a.txt"),
+        "{asked}"
+    );
 
     // The broker's own way: the run continues by itself.
     let continued = s

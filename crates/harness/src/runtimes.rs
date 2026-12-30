@@ -951,6 +951,7 @@ impl NativeEngine {
                     fingerprint,
                     status: "pending".into(),
                     expires_at: None,
+                    review: None,
                     preview: None,
                     runtime_id: Some(turn.descriptor.id.clone()),
                     runtime_request_id: Some(request_id.clone()),

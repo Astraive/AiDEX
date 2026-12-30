@@ -3,8 +3,8 @@ use crate::errors::RpcError;
 use crate::methods::attachments::{AttachmentRef, attachment_ref};
 use aidex_core::Timestamp;
 use aidex_native_sessions::{
-    Approval, AttachmentMeta, Checkpoint, ForkOrigin, Mode, PermissionMode, Run, SessionConfig,
-    SessionDetail, TaskGraph,
+    Approval, ApprovalReview, AttachmentMeta, Checkpoint, ForkOrigin, Mode, PermissionMode, Run,
+    SessionConfig, SessionDetail, TaskGraph,
 };
 use aidex_providers::{ChatMessage, Role};
 use serde::{Deserialize, Serialize};
@@ -103,6 +103,9 @@ pub struct ApprovalView {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
+    /// `risk`, `effect`, the workspace, and `scope_options`, as on the broker's card.
+    #[serde(flatten)]
+    pub review: Option<ApprovalReview>,
     pub preview: Option<Value>,
     pub preview_truncated: bool,
     pub runtime_id: Option<String>,
@@ -388,6 +391,10 @@ pub fn approval(a: &Approval) -> ApprovalView {
         fingerprint: a.fingerprint.clone(),
         status: a.status.clone(),
         expires_at: a.expires_at.clone(),
+        review: a.review.as_ref().map(|review| ApprovalReview {
+            effect: prefix(&review.effect, 512),
+            ..review.clone()
+        }),
         preview_truncated: preview != a.preview,
         preview,
         runtime_id: a.runtime_id.clone(),
