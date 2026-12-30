@@ -903,6 +903,7 @@ impl ExternalRuntime {
                 &cwd,
                 trusted,
                 r.permission_mode,
+                turn.is_some(),
                 &opening,
             )?);
         }

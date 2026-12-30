@@ -343,6 +343,12 @@ fn a_run_without_an_open_session_asks_nothing() {
     let commands = omp.received().into_iter();
     let types: Vec<_> = commands.map(|line| line["type"].clone()).collect();
     assert!(!types.contains(&json!("set_ask_dialog")), "{types:?}");
+    // Only in the other mode the agent has a tool to ask with.
+    let args = omp.launched()["args"].to_string();
+    assert!(!args.contains("rpc-ui"), "{args}");
+    run(&omp, "hello").0.unwrap();
+    let args = omp.launched()["args"].to_string();
+    assert!(args.contains(r#""--mode","rpc-ui""#), "{args}");
 }
 #[test]
 fn commands_are_listed_and_run() {

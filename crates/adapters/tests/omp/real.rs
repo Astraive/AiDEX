@@ -943,7 +943,6 @@ fn with_model(mut request: RuntimeRequest) -> RuntimeRequest {
     request
 }
 /// How many messages the user sent, as the model sees it.
-#[cfg(unix)]
 fn users(body: &Value) -> usize {
     let messages = body["messages"].as_array().unwrap().iter();
     messages.filter(|m| m["role"] == "user").count()
@@ -1069,6 +1068,135 @@ fn asked_for(body: &Value) -> String {
 }
 /// A message given as the turn ends is taken up in it, or refused and never seen
 /// by the model.
+/// Its task list, its question to the person, its usage and its commands.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_reports_its_work_asks_the_person_and_runs_a_command() {
+    let server = serve(vec![
+        (
+            "todo",
+            json!({"op":"init","list":[{"phase":"Build","items":["Compile","Test"]}],"i":"Plan"}),
+        ),
+        ("bash", json!({"command":"echo from-omp","i":"Run"})),
+        (
+            "ask",
+            json!({"i":"Ask","questions":[
+                {"id":"size","question":"Which size?","options":[{"label":"Small"},{"label":"Large"}]},
+                {"id":"colors","question":"Which colors?","multi":true,"options":[{"label":"Red"},{"label":"Blue"}]},
+            ]}),
+        ),
+    ]);
+    let omp = real(&server);
+    let request = with_model(omp.request("begin"));
+    let session = omp.session(&request);
+    let mut turn = Turn::start(&session, &request);
+    turn.until("the question", |event| {
+        matches!(event, RuntimeEvent::Question { .. })
+    });
+    let Some(RuntimeEvent::Question {
+        request_id,
+        questions,
+        ..
+    }) = turn.last()
+    else {
+        unreachable!()
+    };
+    assert_eq!(questions[1].text, "Which colors?");
+    let answers = [
+        ("1", vec!["Large"], None),
+        ("2", vec!["Red"], Some("Green")),
+    ];
+    let answers = answers.map(|(id, selected, text)| RuntimeAnswer {
+        id: id.into(),
+        selected: selected.into_iter().map(str::to_owned).collect(),
+        text: text.map(str::to_owned),
+    });
+    let reply = RuntimeReply::Answers {
+        answers: answers.into(),
+    };
+    session.respond(request_id, &reply).unwrap();
+    let (done, events) = turn.end();
+    let done = done.unwrap();
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::ToolDetail {
+                part: aidex_events::ToolDetailPart::Result,
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    println!("{results:?}");
+    assert_eq!(results.len(), 3);
+    assert!(results[1].contains("from-omp"));
+    for answer in ["Large", "Red", "Green"] {
+        assert!(results[2].contains(answer), "{answer}");
+    }
+    let todos = events.iter().find_map(|event| match event {
+        RuntimeEvent::Todos { phases } => Some(phases),
+        _ => None,
+    });
+    let todos = todos.unwrap();
+    assert_eq!(todos[0].name, "Build");
+    assert_eq!(todos[0].items.len(), 2);
+    let usage = events.iter().rev().find_map(|event| match event {
+        RuntimeEvent::Usage { usage } => Some(usage),
+        _ => None,
+    });
+    assert_eq!(usage.unwrap().context_window, Some(128_000));
+
+    let commands = session.commands().unwrap();
+    let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+    println!("{names:?}");
+    assert!(names.contains(&"context") && names.contains(&"compact"));
+    assert!(!names.contains(&"move"));
+    let asked = server.requests.lock().unwrap().len();
+    let next = with_model(omp.next("run-2", "/context", &done.runtime_ref.unwrap()));
+    let (done, events) = Turn::start(&session, &next).end();
+    let said = done.unwrap().message.unwrap().content;
+    println!("{said}");
+    assert!(said.to_lowercase().contains("context"), "{events:?}");
+    assert!(!said.contains('\u{1b}'));
+    // OMP answered it itself.
+    assert_eq!(server.requests.lock().unwrap().len(), asked);
+    assert_eq!(omp.manager.resting_sessions(), 1);
+}
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn a_real_omp_whose_question_is_dismissed_stops_and_goes_on_later() {
+    let ask =
+        json!({"i":"Ask","questions":[{"id":"q","question":"Go on?","options":[{"label":"Yes"}]}]});
+    let server = serve_calls(move |body, called| {
+        (users(body) == 1 && called == 0).then(|| ("ask", ask.clone()))
+    });
+    let omp = real(&server);
+    let request = with_model(omp.request("begin"));
+    let session = omp.session(&request);
+    let mut turn = Turn::start(&session, &request);
+    turn.until("the question", |event| {
+        matches!(event, RuntimeEvent::Question { .. })
+    });
+    let Some(RuntimeEvent::Question { request_id, .. }) = turn.last() else {
+        unreachable!()
+    };
+    let dismissed = RuntimeReply::Cancelled {};
+    session.respond(request_id, &dismissed).unwrap();
+    let (done, events) = turn.end();
+    assert_eq!(done.unwrap_err().code, "cancelled", "{events:?}");
+    assert_eq!(omp.manager.resting_sessions(), 1);
+    let RuntimeEvent::SessionStarted { runtime_ref } = &events[0] else {
+        panic!("{events:?}");
+    };
+    let mut next = with_model(omp.next("run-2", "go on", runtime_ref));
+    next.messages = vec![
+        aidex_providers::ChatMessage::user("begin"),
+        aidex_providers::ChatMessage::assistant("Working."),
+        aidex_providers::ChatMessage::user("go on"),
+    ];
+    Turn::start(&session, &next).end().0.unwrap();
+}
 #[test]
 #[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
 fn real_omp_takes_up_a_late_message_or_never_gets_it() {

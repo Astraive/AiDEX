@@ -301,6 +301,7 @@ fn a_projects_extensions_stay_off() {
             "launch": {"enabled": false},
             "lsp": {"shared": false},
             "startup": {"setupWizard": false},
+            "ask": {"notify": "off"},
             "marketplace": {"autoUpdate": "off"},
         })
     );

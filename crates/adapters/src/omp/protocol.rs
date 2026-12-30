@@ -433,7 +433,7 @@ impl Rpc {
             }
             // The output of a slash command OMP ran itself, one part at a time.
             "command_output" => {
-                let output = frame["text"].as_str()?;
+                let output = commands::plain(frame["text"].as_str()?);
                 let earlier = std::mem::replace(&mut self.message, "command".into());
                 let gap = if earlier.is_empty() { "" } else { "\n" };
                 format!("{gap}{output}")

@@ -60,6 +60,29 @@ pub(super) fn runs(commands: &[RuntimeCommand], message: &str) -> bool {
     };
     known(word) || word.split_once(':').is_some_and(|(name, _)| known(name))
 }
+/// What a command prints without the codes that color it in a terminal.
+pub(super) fn plain(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut left = text.chars();
+    while let Some(c) = left.next() {
+        if c != '\u{1b}' {
+            plain.push(c);
+            continue;
+        }
+        match left.next() {
+            // Until the letter that names the code.
+            Some('[') => drop(left.find(|c| ('@'..='~').contains(c))),
+            // A link or a title, until the bell or `ESC \`.
+            Some(']') => {
+                if left.find(|c| matches!(c, '\u{7}' | '\u{1b}')) == Some('\u{1b}') {
+                    left.next();
+                }
+            }
+            _ => {}
+        }
+    }
+    plain
+}
 fn offered(name: &str) -> bool {
     // OMP takes `model:mine` for the command `model`.
     let first = name.split(':').next().unwrap_or_default();
@@ -114,6 +137,20 @@ mod tests {
         assert_eq!(commands[1].input_hint.as_deref(), Some("[list|cancel]"));
         for odd in [json!({}), json!({"commands":{}}), json!(null)] {
             assert_eq!(read(&odd), None);
+        }
+    }
+    #[test]
+    fn what_a_command_prints_has_no_terminal_codes() {
+        for (printed, expected) in [
+            ("a \u{1b}[38;5;243m█░\u{1b}[39m b\nc", "a █░ b\nc"),
+            (
+                "\u{1b}]8;;https://a.b\u{7}link\u{1b}]8;;\u{1b}\\ end",
+                "link end",
+            ),
+            ("[1] ok \u{1b}", "[1] ok "),
+            ("cut \u{1b}[38", "cut "),
+        ] {
+            assert_eq!(plain(printed), expected);
         }
     }
     #[test]

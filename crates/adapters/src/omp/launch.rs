@@ -63,13 +63,16 @@ pub(crate) struct Launch {
 /// Prepare a launch in `workspace` with the files of the process itself in
 /// `temporary`, the launch's private folder on the host. Only in a `trusted`
 /// workspace does OMP load what the project brings. Under every `permission`
-/// but full access it asks before it runs a tool that can change something.
+/// but full access it asks before it runs a tool that can change something. The
+/// agent can ask questions only when the process is `live`: when a person
+/// follows it, who can answer.
 pub(crate) fn launch(
     home: Home,
     temporary: &Path,
     workspace: &Path,
     trusted: bool,
     permission: PermissionMode,
+    live: bool,
     opening: &Opening,
 ) -> Result<Launch, RuntimeError> {
     let unavailable = |_| error("state_unavailable", "Runtime home unavailable");
@@ -103,6 +106,8 @@ pub(crate) fn launch(
         "lsp": {"shared": false},
         // AiDEX sets OMP up and decides what is installed.
         "startup": {"setupWizard": false},
+        // AiDEX shows the question. OMP would call the terminal it has not.
+        "ask": {"notify": "off"},
         "marketplace": {"autoUpdate": "off"},
     });
     if !trusted {
@@ -140,6 +145,10 @@ pub(crate) fn launch(
         "--approval-mode".into(),
         if asks { "always-ask" } else { "yolo" }.into(),
     ];
+    if live {
+        // The same protocol. The last mode counts.
+        args.extend(["--mode".into(), "rpc-ui".into()]);
+    }
     if !trusted {
         args.push("--no-extensions".into());
     }
