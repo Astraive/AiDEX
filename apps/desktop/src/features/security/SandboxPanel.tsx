@@ -122,7 +122,7 @@ export function SandboxPanel({ execution }: Props) {
               <Text tone="secondary">
                 This is what the computer can enforce, not the protection every process has. Isolation fails closed: if a
                 requested level cannot be enforced, the broker refuses the action instead of running it with weaker isolation.
-                External runtimes use their own tools, which are not confined, and new chats give them Full access.
+                External runtimes use their own tools, which are not confined. Most of them only run with Full access.
               </Text>
             </>
           ) : sandbox.loading ? (
