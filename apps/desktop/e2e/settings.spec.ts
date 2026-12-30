@@ -80,6 +80,22 @@ test("Oh My Pi can be added when the drive has none, and uses the one in AiDEX",
   await expect(main(page).getByRole("textbox", { name: "Executable path" })).toHaveCount(0);
 });
 
+test("the setup of Oh My Pi names the one in AiDEX in words", async ({ page, open }) => {
+  await openSettings(page, open, { scenario: "empty" });
+  await openRoute(page, { page: "models", tab: "providers" });
+  await settled(page);
+  await main(page).getByRole("button", { name: "Add provider" }).first().click();
+  const wizard = page.getByRole("dialog");
+  await wizard.getByRole("button", { name: /Oh My Pi/ }).click();
+  await expect(wizard).toContainText("This runtime uses the Oh My Pi that comes with AiDEX.");
+  await expect(wizard).not.toContainText("bundle:omp");
+  await wizard.getByRole("button", { name: "Use another program" }).click();
+  await expect(wizard.getByRole("textbox", { name: "Executable path" })).toHaveValue("");
+  await wizard.getByRole("button", { name: "Use the Oh My Pi that comes with AiDEX" }).click();
+  await expect(wizard.getByRole("textbox", { name: "Executable path" })).toHaveCount(0);
+  await wizard.screenshot({ path: path.join(shotsDir(1440, 900, "dark"), "settings", "wizard-omp.png") });
+});
+
 test("the search finds a setting and opens its section", async ({ page, open }) => {
   await openSettings(page, open);
   await openRoute(page, { page: "agents" });

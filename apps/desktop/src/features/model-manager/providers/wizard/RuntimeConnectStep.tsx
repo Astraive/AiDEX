@@ -48,6 +48,8 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
   const omp = driver.driver === "omp";
   const [id, setId] = useState(() => existing?.id ?? uniqueId(slugify(driver.driver, "runtime"), takenIds));
   const [executable, setExecutable] = useState(existing?.executable ?? (omp ? BUNDLED_OMP : ""));
+  // The one in AiDEX is named in words; its internal name is never typed or read.
+  const bundled = omp && executable === BUNDLED_OMP;
   const [argv, setArgv] = useState(existing?.argv.join("\n") ?? "");
   const [auth, setAuth] = useState<AuthChoice>(existing?.auth.kind ?? (codex ? "codex_oauth" : "none"));
   const [secretName, setSecretName] = useState(
@@ -173,19 +175,31 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
           }}
         />
         <Stack gap={2}>
-          <TextField
-            label="Executable path"
-            size="md"
-            spellCheck={false}
-            value={executable}
-            error={errors.executable}
-            hint={
-              omp
-                ? `Leave ${BUNDLED_OMP} to use the Oh My Pi that comes with AiDEX. For another one, enter an absolute path, or a path relative to the AiDEX drive.`
-                : "An absolute path, or a path relative to the AiDEX drive."
-            }
-            onChange={(event) => setExecutable(event.target.value)}
-          />
+          {bundled ? (
+            <Stack gap={2} align="start">
+              <Text>This runtime uses the Oh My Pi that comes with AiDEX.</Text>
+              <Button variant="ghost" onClick={() => setExecutable("")}>
+                Use another program
+              </Button>
+            </Stack>
+          ) : (
+            <Stack gap={2} align="start">
+              <TextField
+                label="Executable path"
+                size="md"
+                spellCheck={false}
+                value={executable}
+                error={errors.executable}
+                hint="An absolute path, or a path relative to the AiDEX drive."
+                onChange={(event) => setExecutable(event.target.value)}
+              />
+              {omp ? (
+                <Button variant="ghost" onClick={() => setExecutable(BUNDLED_OMP)}>
+                  Use the Oh My Pi that comes with AiDEX
+                </Button>
+              ) : null}
+            </Stack>
+          )}
           <Stack direction="row">
             <Button
               variant="ghost"
