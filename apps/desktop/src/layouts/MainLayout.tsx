@@ -26,7 +26,7 @@ type Props = {
 
 /** The window: one sidebar, the page with its header, and beside a thread the panel. */
 export function MainLayout({ onNewSession, children }: Props) {
-  const { route, navigate, setPanel } = useNavigation();
+  const { route, navigate, leaveSettings, setPanel } = useNavigation();
   const { appearance, ready, unsupported, update } = useAppearance();
   const { setFold } = useThreads();
   const [searching, setSearching] = useState(false);
@@ -37,8 +37,11 @@ export function MainLayout({ onNewSession, children }: Props) {
 
   const sidebar = useSidebarRegion(appearance.sidebar_width, appearance.sidebar_auto_collapse);
   const panel = usePanelRegion(view === "thread" && panelTabs.length > 0, sidebar.docked && sidebar.open ? sidebar.width : 0);
+  // The sidebar was opened to show something, so the page change behind it leaves it open.
+  const revealing = useRef(false);
   useArrival(contentRef, sidebar.covers || panel.covers, (sameScreen) => {
-    sidebar.arrived();
+    if (revealing.current) revealing.current = false;
+    else sidebar.arrived();
     if (!sameScreen) panel.arrived();
   });
 
@@ -55,6 +58,11 @@ export function MainLayout({ onNewSession, children }: Props) {
   useCommandKeys(handlers);
   const keyLabel = useCommandLabel();
   const showSpace = (id: string) => {
+    // The settings have a sidebar of their own, without the spaces.
+    if (view === "settings") {
+      revealing.current = true;
+      leaveSettings();
+    }
     setFold(id, true);
     sidebar.setOpen(true);
   };

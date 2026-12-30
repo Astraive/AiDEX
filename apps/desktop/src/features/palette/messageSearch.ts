@@ -7,7 +7,8 @@ export type ConversationSearchPage = RpcResult<"conversation.search">;
 
 export type MessageMatch = ConversationSearchPage["matches"][number];
 
-export type Progress = { matches: readonly MessageMatch[]; searching: boolean };
+/** `locked`: the drive is locked, so nothing was searched and nothing found earlier is kept. */
+export type Progress = { matches: readonly MessageMatch[]; searching: boolean; locked: boolean };
 
 export type SearchRun = {
   /** The page after `cursor`, or the first. */
@@ -26,9 +27,10 @@ export async function readMatches({ read, wanted, isCurrent, onProgress }: Searc
     if (!isCurrent()) return;
     const page = await read(cursor);
     if (!isCurrent()) return;
+    if (page.locked) return onProgress({ matches: [], searching: false, locked: true });
     matches.push(...page.matches);
     cursor = page.next_cursor;
-    onProgress({ matches: [...matches], searching: Boolean(cursor) && matches.length < wanted });
+    onProgress({ matches: [...matches], searching: Boolean(cursor) && matches.length < wanted, locked: false });
   } while (cursor && matches.length < wanted);
 }
 

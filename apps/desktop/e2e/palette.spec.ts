@@ -1,6 +1,8 @@
 import type { Page } from "@playwright/test";
 import { enterWorkspace, expect, openRoute, settled, shotsDir, test } from "./fixtures";
 
+const stopped = "Search stopped before every thread was read.";
+const locked = "The drive is locked. Unlock it to search threads.";
 const palette = (page: Page) => page.getByRole("dialog", { name: "Search" });
 const field = (page: Page) => page.getByRole("combobox", { name: "Search threads, projects and settings" });
 const title = (page: Page, name: string) => page.getByRole("heading", { level: 1, name });
@@ -167,10 +169,76 @@ test("a slow message search shows that it runs, can be stopped, and never holds 
   expect(await asked()).toEqual(["aide"]);
   await palette(page).getByRole("button", { name: "Stop" }).click();
   await expect(palette(page).getByText("Searching messages…")).toHaveCount(0);
+  await expect(palette(page).getByText(stopped).first()).toBeVisible();
   await expect(field(page)).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(palette(page)).toHaveCount(0);
 });
+
+test("a search stopped with nothing found does not say there is nothing", async ({ page, open }) => {
+  await start(page, open);
+  await stallSearch(page);
+  await page.keyboard.press("Control+K");
+  await page.keyboard.type("qqqq");
+  await palette(page).getByRole("button", { name: "Stop" }).click();
+  await expect(palette(page).getByText(stopped).first()).toBeVisible();
+  await expect(palette(page).getByRole("option")).toHaveCount(0);
+  await expect(palette(page).getByText("No results.")).toHaveCount(0);
+});
+
+for (const needle of ["rollback journal", "journal"])
+  test(`what was found by "${needle}" leaves the screen when the vault locks`, async ({ page, open }) => {
+    await start(page, open);
+    await page.keyboard.press("Control+K");
+    await page.keyboard.type(needle);
+    await expect(palette(page).getByRole("option").first()).toBeVisible();
+    await expect(palette(page).getByText("Searching messages…")).toHaveCount(0);
+    if (needle === "rollback journal")
+      await expect(palette(page).getByRole("group", { name: "Found in messages" })).toBeVisible();
+    await page.evaluate(() => (window as unknown as { __AIDEX_MOCK_HOST__: { lockVault: () => void } }).__AIDEX_MOCK_HOST__.lockVault());
+    await expect(palette(page).getByText(locked).first()).toBeVisible();
+    await expect(palette(page).getByRole("group", { name: "Found in messages" })).toHaveCount(0);
+    await expect(palette(page).getByRole("group", { name: "Threads" })).toHaveCount(0);
+  });
+
+test("a locked drive says that messages were not searched", async ({ page, open }) => {
+  await start(page, () => open({ scenario: "locked" }));
+  await page.keyboard.press("Control+K");
+  await page.keyboard.type("rollback journal");
+  await expect(palette(page).getByText(locked).first()).toBeVisible();
+  await expect(palette(page).getByText("No results.")).toHaveCount(0);
+});
+
+for (const width of [1440, 800])
+  test(`an empty space picked on a settings page is shown in the sidebar (${width}px)`, async ({ page, open }) => {
+    await start(page, open);
+    const elsewhere = (method: string, params: Record<string, unknown>) =>
+      page.evaluate(
+        ([name, value]) =>
+          (window as unknown as { __AIDEX_MOCK_HOST__: { invoke: (c: string, a: unknown) => Promise<unknown> } }).__AIDEX_MOCK_HOST__.invoke(
+            "rpc_call",
+            { method: name, params: value },
+          ),
+        [method, params] as const,
+      );
+    await elsewhere("space.create", { name: "Garden plans" });
+    // A change to a thread has the app read its lists again.
+    await openRoute(page, { page: "chat", id: "session_CHAT" });
+    await elsewhere("conversation.mark_read", { id: "session_CHAT", unread: true, command_id: "news" });
+    await settled(page);
+    await shortcuts(page);
+    // Narrower, the sidebar lies over the page and closes as pages change.
+    await page.setViewportSize({ width, height: 800 });
+    await settled(page);
+    await page.keyboard.press("Control+K");
+    await page.keyboard.type("garden");
+    await expect(palette(page).getByRole("option", { name: /Garden plans/ })).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(palette(page)).toHaveCount(0);
+    await settled(page);
+    await expect(page.getByRole("button", { name: /^Garden plans/ }).first()).toBeVisible();
+    await expect(title(page, "Shortcuts")).toHaveCount(0);
+  });
 
 test("the palette toggles the panel of a thread", async ({ page, open }) => {
   await start(page, open);

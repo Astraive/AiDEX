@@ -42,6 +42,22 @@ describe("searching messages", () => {
     });
   });
 
+  it("keeps nothing and asks for no more once the drive is locked", async () => {
+    const asked: (string | undefined)[] = [];
+    const progress: Progress[] = [];
+    await readMatches({
+      read: async (cursor) => {
+        asked.push(cursor);
+        return cursor ? { matches: [], locked: true } : { matches: [match("1")], locked: false, next_cursor: "a" };
+      },
+      wanted: 10,
+      isCurrent: () => true,
+      onProgress: (next) => progress.push(next),
+    });
+    assert.deepEqual(asked, [undefined, "a"]);
+    assert.deepEqual(progress.at(-1), { matches: [], searching: false, locked: true });
+  });
+
   it("waits for the page under way before the next search begins, also after a failure", async () => {
     const queue = oneAtATime();
     const order: string[] = [];

@@ -171,7 +171,16 @@ export function Palette({ open, onClose, inputRef, handlers, onShowSpace }: Prop
     setQuery("");
   };
   // A list that could not be read must not look like one with nothing in it.
-  const listError = sessions.error ?? workspaces.error;
+  const listError = sessions.error ?? workspaces.error ?? spaces.error;
+  // Nor must messages that were not all searched.
+  const unsearched = messages.locked
+    ? "The drive is locked. Unlock it to search threads."
+    : messages.stopped
+      ? "Search stopped before every thread was read."
+      : undefined;
+  const empty = sections.every(({ items }) => !items.length);
+  // A locked drive refuses some of the lists too; that it is locked says more than their errors.
+  const failed = messages.locked ? null : listError;
 
   return (
     <CommandPalette
@@ -184,14 +193,17 @@ export function Palette({ open, onClose, inputRef, handlers, onShowSpace }: Prop
       query={query}
       onQueryChange={setQuery}
       sections={sections}
-      emptyText={listError ? "Search is unavailable right now." : undefined}
+      emptyText={failed ? "Search is unavailable right now." : unsearched}
       loading={sessions.loading || workspaces.loading || messages.searching}
       loadingText="Searching…"
       notice={
-        listError ? (
-          <Notice tone="danger">{listError.message}</Notice>
+        failed ? (
+          <Notice tone="danger">{failed.message}</Notice>
         ) : messages.error ? (
           <Notice tone="warning">{`Messages could not be searched. ${messages.error.message}`}</Notice>
+        ) : unsearched && !empty ? (
+          // Without rows the list itself says it.
+          <Notice>{unsearched}</Notice>
         ) : undefined
       }
       footer={
