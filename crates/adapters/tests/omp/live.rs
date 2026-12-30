@@ -52,6 +52,9 @@ impl Turn {
             }
         }
     }
+    pub fn last(&self) -> Option<&RuntimeEvent> {
+        self.seen.last()
+    }
     pub fn end(mut self) -> Ended {
         let done = self.thread.join().unwrap();
         self.seen.extend(self.events.try_iter());

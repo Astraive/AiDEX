@@ -6,16 +6,20 @@
 //! sends it on and tells them what OMP answered. Between two turns the process
 //! rests in the pool: nothing reads it, and its watcher ends it when it rests
 //! too long, or at once when external runtimes have to stop.
-use super::protocol::{Rpc, Waiting, model_choice, response};
+use super::{
+    protocol::{Rpc, Waiting, dismissal, model_choice, response},
+    questions::Dialog,
+};
 use crate::{
     runtime::{ExternalRuntime, Live, abandon},
     state::error,
     transport::Transport,
 };
 use aidex_core::CancelToken;
+use aidex_events::{NoticeLevel, QuestionStatus};
 use aidex_native_sessions::{
-    LiveRuntimeSession, RUNTIME_DEFAULT_MODEL, RuntimeCapabilities, RuntimeControl, RuntimeError,
-    RuntimeEvent, RuntimeRequest, RuntimeResponse,
+    LiveRuntimeSession, RUNTIME_DEFAULT_MODEL, RuntimeCapabilities, RuntimeCommand, RuntimeControl,
+    RuntimeError, RuntimeEvent, RuntimeReply, RuntimeRequest, RuntimeResponse,
 };
 use serde_json::{Value, json};
 use std::{
@@ -43,11 +47,24 @@ const INBOX: usize = 64;
 fn no_turn() -> RuntimeError {
     error("no_running_turn", "OMP is not working on a turn now")
 }
+fn question_closed() -> RuntimeError {
+    error("question_closed", "This question is not open any more")
+}
+fn warning(message: String) -> RuntimeEvent {
+    RuntimeEvent::Notice {
+        level: NoticeLevel::Warning,
+        message,
+        source: None,
+    }
+}
 
 /// The conversations that have an open process, by runtime and session.
 #[derive(Default)]
 pub(crate) struct Pool {
     conversations: Mutex<BTreeMap<(String, String), Arc<Conversation>>>,
+    /// The commands each runtime offered last, for a conversation of it that
+    /// had no turn yet.
+    commands: Mutex<BTreeMap<String, Vec<RuntimeCommand>>>,
 }
 impl Pool {
     pub fn conversation(&self, runtime: &str, session: &str) -> Arc<Conversation> {
@@ -161,6 +178,10 @@ struct State {
     model: Option<String>,
     efforts: Vec<String>,
     effort: Option<String>,
+    /// The commands of its last process; `None` before one said so.
+    commands: Option<Vec<RuntimeCommand>>,
+    /// The questions that wait for an answer.
+    dialogs: Vec<Dialog>,
     /// The effort a later turn starts with.
     wanted: Option<String>,
     /// The messages that wait in OMP while the turn is paused.
@@ -183,6 +204,12 @@ enum Command {
     Queue(String),
     Model(String),
     Effort(String),
+    /// The answer to a dialog, which ends the turn when it dismisses a question
+    /// of the agent.
+    Answer {
+        frame: Value,
+        ends_turn: bool,
+    },
     Interrupt,
 }
 impl Command {
@@ -201,7 +228,7 @@ impl Command {
             }
             Self::Model(model) => Some(format!("OMP cannot use the model {model}.")),
             Self::Effort(effort) => Some(format!("OMP cannot use the thinking level {effort}.")),
-            Self::Interrupt => None,
+            Self::Answer { .. } | Self::Interrupt => None,
         }
     }
 }
@@ -253,12 +280,15 @@ impl Conversation {
         state.cancel = cancel.clone();
         state.inbox.clear();
         state.waiting.clear();
+        state.dialogs.clear();
         Ok(Turn {
             conversation: self.clone(),
             sent: vec![],
             next_look: None,
             stop: None,
-            refused: VecDeque::new(),
+            given_up: false,
+            ended: false,
+            events: vec![],
             message: String::new(),
         })
     }
@@ -319,9 +349,8 @@ struct Stop {
 }
 pub(crate) enum Step {
     Frame(Value),
-    /// OMP refused something that was accepted before OMP saw it. The user
-    /// reads this about it.
-    Refused(String),
+    /// What no frame reports, for the user.
+    Events(Vec<RuntimeEvent>),
     /// The turn is over and takes nothing any more.
     Settled,
 }
@@ -336,8 +365,12 @@ pub(crate) struct Turn {
     /// asking is only for the case that it reported it already.
     next_look: Option<(Instant, Duration)>,
     stop: Option<Stop>,
-    /// What OMP refused after it was accepted, for the user.
-    refused: VecDeque<String>,
+    /// A question of the agent was dismissed, so OMP stops the turn.
+    given_up: bool,
+    /// It did.
+    ended: bool,
+    /// What the user learns next.
+    events: Vec<RuntimeEvent>,
     /// The message the turn began with.
     pub message: String,
 }
@@ -349,6 +382,17 @@ impl Turn {
     pub fn wanted_effort(&self) -> Option<String> {
         self.conversation.state().wanted.clone()
     }
+    /// OMP has `message`, which begins the turn.
+    pub fn begins(&mut self, rpc: &Rpc, message: String) {
+        if rpc.unrun {
+            self.events.push(warning(format!(
+                "OMP first had to read what it missed of this conversation, so it took {message} \
+                 for a text and not for a command. Send it again to run it."
+            )));
+        }
+        self.message = message;
+        self.runs(rpc);
+    }
     /// OMP has the turn's first message, or its decision.
     pub fn runs(&self, rpc: &Rpc) {
         let mut state = self.conversation.state();
@@ -356,6 +400,20 @@ impl Turn {
         state.model.clone_from(&rpc.model);
         state.efforts.clone_from(&rpc.efforts);
         state.effort.clone_from(&rpc.effort);
+        state.commands.clone_from(&rpc.commands);
+    }
+    /// Learn what OMP changed by itself. What it does not know is kept.
+    fn learn(&self, rpc: &Rpc) {
+        let mut state = self.conversation.state();
+        if state.effort != rpc.effort {
+            state.effort.clone_from(&rpc.effort);
+        }
+        if state.model != rpc.model {
+            state.model.clone_from(&rpc.model);
+        }
+        if state.commands != rpc.commands {
+            state.commands.clone_from(&rpc.commands);
+        }
     }
     /// The turn waits for a decision, and nobody reads what OMP answers until
     /// it has one. Returns `false` when the turn was interrupted just before.
@@ -396,8 +454,64 @@ impl Turn {
         });
         false
     }
+    /// Whether a person ended the turn, by stopping it or by not answering.
     pub fn interrupted(&self) -> bool {
-        self.stop.is_some()
+        self.stop.is_some() || self.ended
+    }
+    /// Whether `frame` says that OMP stopped, because its question was
+    /// dismissed. What still waits is taken back then, as for a turn that is
+    /// interrupted.
+    pub fn gave_up(&mut self, frame: &Value) -> bool {
+        if !self.given_up || frame["type"] != "prompt_result" || frame["status"] != "aborted" {
+            return false;
+        }
+        self.ended = true;
+        let mut state = self.conversation.state();
+        state.inbox.push_back((Command::Interrupt, None));
+        true
+    }
+    /// Show the dialog in `frame`, if it is one, to the person, or close it when
+    /// nobody could answer it. Returns whether nothing else is to be done.
+    pub fn dialog(&mut self, t: &Transport, frame: &Value) -> Result<bool, RuntimeError> {
+        if frame["type"] != "extension_ui_request" {
+            return Ok(false);
+        }
+        if frame["method"] == "cancel" {
+            let mut state = self.conversation.state();
+            let withdrawn = |dialog: &Dialog| frame["targetId"] == dialog.id;
+            if let Some(at) = state.dialogs.iter().position(withdrawn) {
+                let request_id = state.dialogs.remove(at).id;
+                self.events.push(RuntimeEvent::Question {
+                    request_id,
+                    status: QuestionStatus::Cancelled,
+                    questions: vec![],
+                });
+            }
+            return Ok(true);
+        }
+        let Some(dismissal) = dismissal(frame) else {
+            return Ok(false);
+        };
+        if self.interrupted() || self.given_up {
+            t.send(dismissal)?;
+            return Ok(true);
+        }
+        let Some(dialog) = Dialog::read(frame) else {
+            t.send(dismissal)?;
+            self.events.push(warning(
+                "OMP asked something AiDEX cannot show, so it got no answer.".into(),
+            ));
+            return Ok(true);
+        };
+        self.events.push(RuntimeEvent::Question {
+            request_id: dialog.id.clone(),
+            status: QuestionStatus::Asked,
+            questions: dialog.questions.clone(),
+        });
+        let mut state = self.conversation.state();
+        state.dialogs.retain(|open| open.id != dialog.id);
+        state.dialogs.push(dialog);
+        Ok(true)
     }
     /// The turn seems over.
     pub fn settle(&mut self) {
@@ -433,8 +547,9 @@ impl Turn {
     ) -> Result<Step, RuntimeError> {
         loop {
             self.forward(rpc, t)?;
-            if let Some(refused) = self.refused.pop_front() {
-                return Ok(Step::Refused(refused));
+            self.events.extend(rpc.details.due());
+            if !self.events.is_empty() {
+                return Ok(Step::Events(std::mem::take(&mut self.events)));
             }
             if let Some(stop) = &self.stop
                 && Instant::now() >= stop.deadline
@@ -442,11 +557,13 @@ impl Turn {
                 t.stop();
                 return Err(error("cancelled", "The turn was interrupted"));
             }
-            let Some(frame) = rpc.poll(t, cancel)? else {
+            let frame = rpc.poll(t, cancel).map_err(|e| self.unanswered(e))?;
+            let Some(frame) = frame else {
                 self.look(rpc, t)?;
                 thread::sleep(Duration::from_millis(10));
                 continue;
             };
+            self.learn(rpc);
             let sent = |sent: &Sent| frame["type"] == "response" && frame["id"] == sent.id;
             match self.sent.iter().position(sent) {
                 None => return Ok(Step::Frame(frame)),
@@ -458,6 +575,16 @@ impl Turn {
                 }
             }
         }
+    }
+    /// `e`, or what it means when a person was asked meanwhile.
+    fn unanswered(&self, e: RuntimeError) -> RuntimeError {
+        if e.code != "idle_timeout" || self.conversation.state().dialogs.is_empty() {
+            return e;
+        }
+        error(
+            "idle_timeout",
+            "OMP asked a question that nobody answered in time, so it was stopped",
+        )
     }
     fn send(
         &mut self,
@@ -503,10 +630,16 @@ impl Turn {
                 Command::Model(model) => match model_choice(model) {
                     Ok(params) => ("set_model", params),
                     Err(e) => {
-                        self.refuse(&command, reply, e);
+                        self.refuse(rpc, &command, reply, e);
                         continue;
                     }
                 },
+                Command::Answer { frame, ends_turn } => {
+                    self.given_up |= ends_turn;
+                    // OMP does not confirm it.
+                    t.send(frame.clone())?;
+                    continue;
+                }
                 Command::Interrupt => unreachable!(),
             };
             self.send(rpc, t, name, params, Sending::Command(command, reply))?;
@@ -533,6 +666,12 @@ impl Turn {
                 Ok(data) => {
                     let left = Waiting::withdrawn(&data);
                     if let Some(stop) = &mut self.stop {
+                        if stop.replies.is_empty() {
+                            // Nobody asked for the end, so nobody gets them back.
+                            let texts = left.iter().cloned().map(Command::Queue);
+                            let lost = texts.filter_map(|lost| lost.refusal());
+                            self.events.extend(lost.map(warning));
+                        }
                         stop.left = left;
                     }
                     self.settle();
@@ -544,13 +683,20 @@ impl Turn {
                 }
             },
             Sending::Command(command, reply) => {
-                if let Err(e) = result {
-                    self.refuse(&command, reply, e);
-                    return Ok(false);
-                }
+                let window = match result {
+                    Ok(data) => data["contextWindow"].as_u64(),
+                    Err(e) => {
+                        self.refuse(rpc, &command, reply, e);
+                        return Ok(false);
+                    }
+                };
                 match command {
                     Command::Model(model) => {
                         self.conversation.state().model = Some(model.clone());
+                        rpc.begun_with = Some(model.clone());
+                        if let Some(window) = window {
+                            rpc.details.window = Some(window);
+                        }
                         rpc.model = Some(model);
                         let efforts = "get_available_thinking_levels";
                         self.send(rpc, t, efforts, json!({}), Sending::Efforts(reply))?;
@@ -571,10 +717,22 @@ impl Turn {
     }
     /// Tell whoever gave `command` that OMP does not take it: the thread that
     /// waits for the answer, or else the user.
-    fn refuse(&mut self, command: &Command, reply: Option<mpsc::Sender<Reply>>, e: RuntimeError) {
-        match reply {
-            Some(reply) => answer(Some(reply), Err(e)),
-            None => self.refused.extend(command.refusal()),
+    fn refuse(
+        &mut self,
+        rpc: &Rpc,
+        command: &Command,
+        reply: Option<mpsc::Sender<Reply>>,
+        e: RuntimeError,
+    ) {
+        if let Some(reply) = reply {
+            answer(Some(reply), Err(e));
+        } else if let Some(refusal) = command.refusal() {
+            self.events.push(warning(refusal));
+            // Clients may list it among the messages that wait.
+            self.events.push(RuntimeEvent::Queue {
+                steering: rpc.waiting.steering.clone(),
+                queued: rpc.waiting.queued.clone(),
+            });
         }
     }
     fn look(&mut self, rpc: &mut Rpc, t: &Transport) -> Result<(), RuntimeError> {
@@ -613,6 +771,7 @@ impl Drop for Turn {
         state.phase = Phase::Idle;
         // Those who wait for an answer learn that there is no turn.
         state.inbox.clear();
+        state.dialogs.clear();
     }
 }
 fn answer(reply: Option<mpsc::Sender<Reply>>, result: Reply) {
@@ -641,8 +800,10 @@ pub(crate) fn capabilities() -> RuntimeCapabilities {
         live_session: true,
         steer: true,
         queue: true,
+        questions: true,
         interrupt: true,
         set_model: true,
+        commands: true,
         ..Default::default()
     }
 }
@@ -696,8 +857,15 @@ impl LiveRuntimeSession for OpenSession {
                 "The request belongs to another conversation",
             ));
         }
-        self.runtime
-            .run(request, on_event, cancel, Some(&self.conversation))
+        let ended = self
+            .runtime
+            .run(request, on_event, cancel, Some(&self.conversation));
+        if let Some(commands) = self.conversation.state().commands.clone() {
+            let known = self.runtime.sessions.commands.lock();
+            let mut known = known.unwrap_or_else(PoisonError::into_inner);
+            known.insert(self.runtime.config.id.clone(), commands);
+        }
+        ended
     }
     fn steer(&self, text: &str) -> Result<(), RuntimeError> {
         self.conversation
@@ -708,6 +876,36 @@ impl LiveRuntimeSession for OpenSession {
         self.conversation
             .pass(Command::Queue(text.to_owned()))
             .map(drop)
+    }
+    /// Every answer is checked here, so what the turn's thread sends on is one
+    /// OMP takes.
+    fn respond(&self, request_id: &str, reply: &RuntimeReply) -> Result<(), RuntimeError> {
+        let mut state = self.conversation.state();
+        if matches!(state.phase, Phase::Idle | Phase::Ending) {
+            return Err(question_closed());
+        }
+        let asked = |dialog: &Dialog| dialog.id == request_id;
+        let at = state.dialogs.iter().position(asked);
+        let at = at.ok_or_else(question_closed)?;
+        let dialog = &state.dialogs[at];
+        let command = Command::Answer {
+            frame: dialog.answer(reply)?,
+            ends_turn: dialog.ends_turn() && matches!(reply, RuntimeReply::Cancelled {}),
+        };
+        state.dialogs.remove(at);
+        state.inbox.push_back((command, None));
+        Ok(())
+    }
+    /// Those of the conversation's last process, or, before it had one, those
+    /// this runtime offered last. None are known before its first turn.
+    fn commands(&self) -> Result<Vec<RuntimeCommand>, RuntimeError> {
+        if let Some(commands) = self.conversation.state().commands.clone() {
+            return Ok(commands);
+        }
+        let known = self.runtime.sessions.commands.lock();
+        let known = known.unwrap_or_else(PoisonError::into_inner);
+        let commands = known.get(&self.runtime.config.id).cloned();
+        Ok(commands.unwrap_or_default())
     }
     fn interrupt(&self) -> Result<Vec<String>, RuntimeError> {
         match self.stop_unread() {

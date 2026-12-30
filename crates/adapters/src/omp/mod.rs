@@ -2,13 +2,16 @@
 mod approvals;
 mod arguments;
 mod chunks;
+mod commands;
 mod credentials;
 mod cwd;
+mod details;
 mod edits;
 mod home;
 mod launch;
 mod protocol;
 mod python;
+mod questions;
 mod resolve;
 mod session;
 mod settings;

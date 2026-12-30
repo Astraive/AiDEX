@@ -181,7 +181,10 @@ impl Protocol {
         if self.driver == Driver::Omp {
             self.session = self.omp.open(t, r.model.as_deref(), cancel)?;
             checkpoint(self)?;
-            return self.omp.prompt(t, &prompt(r, resume && native.is_none()));
+            let handoff = resume && native.is_none();
+            let command = self.omp.command(r, handoff);
+            let message = command.unwrap_or_else(|| prompt(r, handoff));
+            return self.omp.prompt(t, &message);
         }
         if self.driver == Driver::Pi {
             if let Some(model) = &r.model {
@@ -434,9 +437,7 @@ impl Protocol {
     }
     pub fn events(&mut self, v: &Value) -> Vec<RuntimeEvent> {
         if self.driver == Driver::Omp {
-            let mut events = self.omp.queue(v);
-            events.extend(self.omp.event(v));
-            return events;
+            return self.omp.events(v);
         }
         let progress =
             |id: &str, name: &str, status: RuntimeToolStatus| RuntimeEvent::ToolProgress {

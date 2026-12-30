@@ -497,6 +497,11 @@ impl Session {
     pub fn digest(&self) -> Result<String, RuntimeError> {
         cwd::digest(&self.file)
     }
+    /// Whether the conversation has messages. One that cannot be read counts as
+    /// one that has, which OMP then has to open.
+    pub fn has_messages(&self) -> bool {
+        cwd::has_messages(&self.file).unwrap_or(true)
+    }
     /// Whether the process can stay open although its turn is over: nothing it
     /// wrote has to be cleaned of a credential now.
     pub fn clean(&self) -> bool {

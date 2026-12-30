@@ -2,21 +2,34 @@
 //! carries its `type` and an `id` its `response` repeats, OMP reports what
 //! happens in frames of its own types, and it asks for input with
 //! `extension_ui_request`, which only an `extension_ui_response` answers.
-use super::{approvals::Calls, chunks::Chunks, launch::argument, session::levels};
+use super::{
+    approvals::Calls, chunks::Chunks, commands, details::Details, launch::argument, session::levels,
+};
 use crate::{state::error, transport::Transport};
 use aidex_core::CancelToken;
-use aidex_native_sessions::{RuntimeError, RuntimeEvent, RuntimeToolStatus};
+use aidex_native_sessions::{
+    RuntimeCommand, RuntimeError, RuntimeEvent, RuntimeOperation, RuntimeRequest,
+};
+use aidex_providers::Role;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-/// The events of a turn AiDEX reads. The others repeat whole messages, and
-/// `agent_end` the whole transcript. A tool's progress is not shown, but it
-/// tells a tool that works from one that hangs.
-const EVENTS: [&str; 5] = [
+/// The events of a turn AiDEX reads (`details.rs`). `message_end` repeats a whole
+/// message, but nothing else has its usage. The others are of no use here, and
+/// `agent_end` repeats the whole transcript.
+const EVENTS: [&str; 13] = [
     "message_update",
+    "message_end",
     "tool_execution_start",
     "tool_execution_update",
     "tool_execution_end",
     "queue_update",
+    "todo_auto_clear",
+    "auto_compaction_start",
+    "auto_compaction_end",
+    "auto_retry_start",
+    "retry_fallback_applied",
+    "thinking_level_changed",
+    "notice",
 ];
 /// The state of one OMP process and of the last prompt AiDEX sent it.
 #[derive(Default)]
@@ -43,6 +56,15 @@ pub(crate) struct Rpc {
     pub live: bool,
     pub efforts: Vec<String>,
     pub effort: Option<String>,
+    /// The commands it offers. OMP lists them when it starts and when they
+    /// change; `None` before that.
+    pub commands: Option<Vec<RuntimeCommand>>,
+    /// The turn's message is a command that OMP reads as a text.
+    pub unrun: bool,
+    /// What OMP reports beside the text.
+    pub details: Details,
+    /// The model of an open conversation when the turn began, by its own name.
+    pub begun_with: Option<String>,
     /// Id of the prompt in flight; empty before one is sent.
     prompt: String,
     /// OMP answered the prompt command, so what settles now is this prompt.
@@ -118,18 +140,26 @@ impl Rpc {
     /// each time. An OMP without either refuses the command, and the turn
     /// works the same way with what it does send. Reading the state then
     /// proves the process speaks the protocol.
+    ///
+    /// Only an open conversation can answer a question, so only there OMP may
+    /// ask several in one dialog.
     pub fn start(
         &mut self,
         t: &mut Transport,
         cancel: &CancelToken,
     ) -> Result<Value, RuntimeError> {
-        for (command, params) in [
+        let commands = [
             ("negotiate_protocol", json!({"protocolVersion":2})),
             (
                 "set_event_filter",
                 json!({"events":EVENTS,"messageUpdates":"delta"}),
             ),
-        ] {
+            ("set_subagent_subscription", json!({"level":"progress"})),
+            ("set_ask_dialog", json!({"enabled":true})),
+        ];
+        let asks = self.live;
+        let wanted = |command: &&str| asks || *command != "set_ask_dialog";
+        for (command, params) in commands.into_iter().filter(|(command, _)| wanted(command)) {
             self.request(t, command, params, cancel)?;
         }
         self.call(t, "get_state", json!({}), cancel)
@@ -163,9 +193,40 @@ impl Rpc {
     fn whole(&mut self, t: &Transport, frame: Value) -> Result<Option<Value>, RuntimeError> {
         if frame["type"] != "rpc_chunk" {
             self.chunks.idle()?;
+            self.note(&frame);
             return Ok(Some(frame));
         }
-        Ok(self.chunks.push(&frame)?.map(|frame| t.scrub_frame(frame)))
+        let frame = self.chunks.push(&frame)?.map(|frame| t.scrub_frame(frame));
+        if let Some(frame) = &frame {
+            self.note(frame);
+        }
+        Ok(frame)
+    }
+    /// Learn what OMP says about itself at any time: its commands, and a model
+    /// or a thinking level it changed without AiDEX.
+    fn note(&mut self, frame: &Value) {
+        match frame["type"].as_str() {
+            Some("available_commands_update") => {
+                self.commands = commands::read(frame).or(self.commands.take());
+            }
+            Some("config_update" | "thinking_level_changed") if self.live => {
+                let level = frame["thinkingLevel"].as_str();
+                if let Some(level) = level.filter(|level| *level != "inherit") {
+                    self.effort = Some(level.to_owned());
+                }
+                // The next turn then selects its own model again.
+                if let Some(model) = model_name(&frame["model"])
+                    && self
+                        .begun_with
+                        .as_ref()
+                        .is_some_and(|begun| *begun != model)
+                {
+                    self.begun_with = Some(model.clone());
+                    self.model = Some(model);
+                }
+            }
+            _ => {}
+        }
     }
     /// Make sure OMP works in the workspace, select the model, if one was
     /// chosen, and return the native session id.
@@ -210,7 +271,14 @@ impl Rpc {
             ));
         }
         self.opened = true;
+        self.details.window = [
+            &state["contextUsage"]["contextWindow"],
+            &state["model"]["contextWindow"],
+        ]
+        .into_iter()
+        .find_map(Value::as_u64);
         if self.live {
+            self.begun_with = model_name(&state["model"]);
             self.choose_effort(t, &state, cancel)?;
         }
         Ok(self.session.clone())
@@ -238,11 +306,29 @@ impl Rpc {
         }
         Ok(())
     }
+    /// The request's message, when it is a command and all there is to say.
+    /// OMP has to read the conversation before it otherwise, as one text, in
+    /// which it runs nothing. AiDEX's instructions are not part of a command.
+    pub fn command(&mut self, r: &RuntimeRequest, handoff: bool) -> Option<String> {
+        self.unrun = false;
+        let last = r.messages.last().filter(|m| m.role == Role::User)?;
+        let commands = self.commands.as_deref().unwrap_or_default();
+        let recovers = r.operation == RuntimeOperation::Resume
+            && r.runtime_ref
+                .as_ref()
+                .is_some_and(|saved| saved["run_id"] == r.run_id);
+        if !self.live || recovers || !commands::runs(commands, &last.content) {
+            return None;
+        }
+        self.unrun = handoff || r.messages.len() > 1;
+        (!self.unrun).then(|| last.content.clone())
+    }
     /// Send a message that starts a turn. What came before it belongs to no turn.
     pub fn prompt(&mut self, t: &mut Transport, message: &str) -> Result<(), RuntimeError> {
         self.waiting = Waiting::default();
         self.stopping = false;
         self.calls.clear();
+        self.details.begin();
         self.message.clear();
         self.prompt = self.id();
         self.accepted = false;
@@ -331,9 +417,9 @@ impl Rpc {
         });
         events
     }
-    /// What a frame of the turn shows the user. A reply is one text, so each
-    /// message after its first starts a paragraph of its own.
-    pub fn event(&mut self, frame: &Value) -> Option<RuntimeEvent> {
+    /// The text a frame adds to the reply. A reply is one text, so each message
+    /// after its first starts a paragraph of its own.
+    pub fn text(&mut self, frame: &Value) -> Option<RuntimeEvent> {
         let text = match frame["type"].as_str()? {
             "message_update" if frame["assistantMessageEvent"]["type"] == "text_delta" => {
                 let delta = frame["assistantMessageEvent"]["delta"].as_str()?;
@@ -345,30 +431,25 @@ impl Rpc {
                     format!("\n\n{delta}")
                 }
             }
-            // The output of a slash command OMP ran itself.
-            "command_output" => frame["text"].as_str()?.to_owned(),
-            kind @ ("tool_execution_start" | "tool_execution_end") => {
-                return Some(RuntimeEvent::ToolProgress {
-                    call_id: frame["toolCallId"].as_str()?.into(),
-                    tool_name: aidex_events::redact_text(
-                        frame["toolName"].as_str().unwrap_or("external_tool"),
-                    )
-                    .into_owned(),
-                    status: if kind == "tool_execution_start" {
-                        RuntimeToolStatus::Started
-                    } else if frame["isError"] == true {
-                        RuntimeToolStatus::Failed
-                    } else {
-                        RuntimeToolStatus::Completed
-                    },
-                    summary: "Vendor-owned tool activity".into(),
-                });
+            // The output of a slash command OMP ran itself, one part at a time.
+            "command_output" => {
+                let output = frame["text"].as_str()?;
+                let earlier = std::mem::replace(&mut self.message, "command".into());
+                let gap = if earlier.is_empty() { "" } else { "\n" };
+                format!("{gap}{output}")
             }
             _ => return None,
         };
         Some(RuntimeEvent::TextDelta {
             text: aidex_events::redact_text(&text).into_owned(),
         })
+    }
+    /// What a frame of the turn shows the user.
+    pub fn events(&mut self, frame: &Value) -> Vec<RuntimeEvent> {
+        let mut events = self.queue(frame);
+        events.extend(self.text(frame));
+        events.extend(self.details.read(frame));
+        events
     }
     /// Whether this frame ends the turn. Only the outcome of AiDEX's own
     /// prompt does: other frames may report errors (an extension that failed,
@@ -411,6 +492,11 @@ pub(crate) fn model_choice(model: &str) -> Result<Value, RuntimeError> {
         .ok_or_else(|| error("model_invalid", "OMP model must be provider/model"))?;
     Ok(json!({"provider":provider,"modelId":id}))
 }
+/// The name AiDEX has for a model OMP describes.
+fn model_name(model: &Value) -> Option<String> {
+    let (provider, id) = model["provider"].as_str().zip(model["id"].as_str())?;
+    Some(format!("{provider}/{id}"))
+}
 /// What `frame` answers to the command `id`; `None` when it is something else.
 pub(crate) fn response(frame: &Value, id: &str) -> Option<Result<Value, RuntimeError>> {
     (frame["type"] == "response" && frame["id"] == id).then(|| {
@@ -420,6 +506,10 @@ pub(crate) fn response(frame: &Value, id: &str) -> Option<Result<Value, RuntimeE
             Err(failure(&frame["error"]))
         }
     })
+}
+/// The answer to the dialog `id` that chooses nothing.
+pub(crate) fn dismissed(id: &Value) -> Value {
+    json!({"type":"extension_ui_response","id":id,"cancelled":true})
 }
 /// The answer that closes a dialog OMP opened without choosing anything: a
 /// question stays unanswered and a confirmation is not given. `None` for every
@@ -441,7 +531,7 @@ pub(crate) fn dismissal(frame: &Value) -> Option<Value> {
     ) {
         return None;
     }
-    Some(json!({"type":"extension_ui_response","id":frame["id"],"cancelled":true}))
+    Some(dismissed(&frame["id"]))
 }
 /// The error behind the one thing OMP says in plain text: it stays out of the
 /// workspace, because it could not take over the project's settings.
@@ -576,7 +666,7 @@ mod tests {
             json!({"type":"response","id":"aidex-1","success":true,"data":{"agentInvoked":false}});
         assert!(prompted().completed(&done).unwrap());
         assert!(matches!(
-            prompted().event(&json!({"type":"command_output","text":"Session"})),
+            prompted().text(&json!({"type":"command_output","text":"Session"})),
             Some(RuntimeEvent::TextDelta { text }) if text == "Session"
         ));
     }

@@ -1183,8 +1183,7 @@ impl ExternalRuntime {
         })?;
         if let Some(turn) = &mut live.turn {
             let message = r.messages.last().map(|m| m.content.clone());
-            turn.message = message.unwrap_or_default();
-            turn.runs(&live.protocol.omp);
+            turn.begins(&live.protocol.omp, message.unwrap_or_default());
         }
         Ok(())
     }
@@ -1214,7 +1213,8 @@ impl ExternalRuntime {
         live.checkpointed = false;
         live.text.clear();
         live.tools.clear();
-        live.protocol.omp.continued = true;
+        // A command OMP ran itself leaves no message.
+        live.protocol.omp.continued = live.omp.as_ref().is_none_or(omp::Session::has_messages);
         live.protocol.omp.effort = turn.wanted_effort();
         live.turn = Some(turn);
         match self.start_turn(&mut live, &request, cancel, true, Some(on_event)) {
@@ -1416,7 +1416,16 @@ impl ExternalRuntime {
         let calls = &mut live.protocol.omp.calls;
         calls.observe(v);
         let Some(ask) = calls.ask(v) else {
-            return Ok(Requested::Nothing);
+            // Without an open conversation nobody could answer it.
+            let asked = match &mut live.turn {
+                Some(turn) => turn.dialog(&live.transport, v)?,
+                None => false,
+            };
+            return Ok(if asked {
+                Requested::Answered
+            } else {
+                Requested::Nothing
+            });
         };
         let interrupted = live.turn.as_ref().is_some_and(|turn| turn.interrupted());
         let edits = live.scope.permission == PermissionMode::AutoAcceptEdits;
@@ -1546,20 +1555,8 @@ impl ExternalRuntime {
                 }
                 Ok(omp::Step::Settled) if interrupted => return Ok(End::Interrupted),
                 Ok(omp::Step::Settled) => return Ok(End::Completed),
-                Ok(omp::Step::Refused(message)) => {
-                    // Clients may list it among the messages that wait.
-                    let waiting = live.protocol.omp.waiting.clone();
-                    for event in [
-                        RuntimeEvent::Notice {
-                            level: aidex_events::NoticeLevel::Warning,
-                            message,
-                            source: None,
-                        },
-                        RuntimeEvent::Queue {
-                            steering: waiting.steering,
-                            queued: waiting.queued,
-                        },
-                    ] {
+                Ok(omp::Step::Events(events)) => {
+                    for event in events {
                         if on_event(&event) == RuntimeControl::Pause {
                             live.transport.stop();
                             return Err(error("interrupted", "Runtime stopped by event consumer"));
@@ -1677,6 +1674,8 @@ impl ExternalRuntime {
             let completed = match live.protocol.completed(&v) {
                 // OMP reports a turn that was stopped as one that failed.
                 Err(_) if interrupted => true,
+                // Or one whose question the person dismissed.
+                Err(_) if live.turn.as_mut().is_some_and(|turn| turn.gave_up(&v)) => true,
                 completed => completed?,
             };
             if completed {

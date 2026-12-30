@@ -1,6 +1,7 @@
 //! OMP through its own RPC protocol, against `peer.py` replaying the start of
 //! a recorded session, and (ignored by default) against a real OMP.
 mod bundled;
+mod details;
 mod drive;
 mod live;
 mod real;
@@ -250,6 +251,7 @@ fn a_recorded_start_and_a_turn_get_only_omp_commands() {
                 Some(
                     "negotiate_protocol"
                         | "set_event_filter"
+                        | "set_subagent_subscription"
                         | "get_state"
                         | "switch_session"
                         | "prompt"
@@ -419,7 +421,7 @@ fn a_model_omp_does_not_know_is_named_as_the_problem() {
     assert_eq!(omp.run(&request).unwrap().0, "hello world");
     assert_eq!(
         omp.received().last().unwrap(),
-        &json!({"type":"prompt","id":"aidex-7","message":"\nuser: hello"})
+        &json!({"type":"prompt","id":"aidex-8","message":"\nuser: hello"})
     );
 }
 #[test]
