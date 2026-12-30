@@ -5,6 +5,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } 
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "#components/ui/command";
 import { Dialog, DialogContent, DialogTitle } from "#components/ui/dialog";
 import { LoaderIcon } from "../../../icons/interface";
+import { isInputMethodKey } from "../../../primitives/inputMethod";
 import { Kbd } from "../../../primitives/Kbd";
 import { useModalProps } from "../modalFocus";
 import {
@@ -78,7 +79,8 @@ export function CommandPalette({
     if (next !== activeId) setActiveId(next);
   }, [open, query, items, activeId]);
 
-  const highlight = query.trim();
+  // A leading ">" narrows a search to actions; it is not text to mark in their names.
+  const highlight = query.replace(/^\s*>/, "").trim();
   const modalProps = useModalProps(open);
 
   return (
@@ -122,8 +124,10 @@ export function CommandPalette({
               autoCorrect="off"
               spellCheck={false}
               // With a modifier held, Enter is another shortcut, such as the composer's, not a pick.
+              // Nor is the Enter that confirms an input method's word.
               onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)) {
+                const other = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+                if (event.key === "Enter" && (other || isInputMethodKey(event.nativeEvent))) {
                   event.preventDefault();
                 }
               }}

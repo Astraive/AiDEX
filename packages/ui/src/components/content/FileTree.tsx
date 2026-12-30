@@ -15,6 +15,7 @@ import { ChevronRightIcon, FileIcon, FolderIcon } from "../../icons";
 import { cx } from "../../utils/cx";
 import { flattenVisibleTree, isTypeaheadKey, nextTreeFocus, type FlatTreeNode } from "./fileTreeKeys";
 import styles from "./FileTree.module.css";
+import { isInputMethodKey } from "../../primitives/inputMethod";
 
 export type TreeNode = {
   id: string;
@@ -193,7 +194,7 @@ export function FileTree({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     onKeyDown?.(event);
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || isInputMethodKey(event.nativeEvent)) return;
     const item = (event.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
     // Only keys on a row itself, not on something focusable a row might contain.
     if (!item || item !== event.target) return;

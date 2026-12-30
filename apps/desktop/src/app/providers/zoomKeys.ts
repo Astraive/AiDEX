@@ -5,7 +5,7 @@ import { zoomKeyAction, type ZoomAction } from "./appearanceState";
 /**
  * Calls `onZoom` for Mod+= / Mod++ (in), Mod+- (out) and Mod+0 (reset) anywhere in the window, and
  * stops the webview's own handling of those keys. Matching is by the produced key (see
- * `zoomKeyAction`), so it works on layouts where `+` needs no Shift. `useKeyChord` cannot express
+ * `zoomKeyAction`), so it works on layouts where `+` needs no Shift. A chord cannot express
  * these chords ("Mod++" splits on "+"), and they must not be added to `AppPreferences.shortcuts`.
  * The handler may change between renders without rebinding.
  */

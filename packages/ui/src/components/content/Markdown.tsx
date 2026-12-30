@@ -15,6 +15,7 @@ import { InlineCode } from "./InlineCode";
 import { parseMarkdown, type MarkdownBlock, type MarkdownInline, type MarkdownTableAlign } from "./parseMarkdown";
 import a11y from "./a11y.module.css";
 import styles from "./Markdown.module.css";
+import { isInputMethodKey } from "../../primitives/inputMethod";
 
 export type MarkdownCodeBlock = { code: string; language: string | null; closed: boolean };
 
@@ -193,7 +194,7 @@ function linkHandlers(url: string, onOpenLink: (url: string) => void) {
       onOpenLink(url);
     },
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
-      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+      if (event.key !== "Enter" || isInputMethodKey(event.nativeEvent)) return;
       event.preventDefault();
       onOpenLink(url);
     },

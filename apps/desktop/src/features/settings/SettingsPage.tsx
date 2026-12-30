@@ -6,7 +6,7 @@ import { tabOf } from "../../lib/routes";
 import { AppearancePanel } from "./AppearancePanel";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { DrivePanel } from "./DrivePanel";
-import { ShortcutsPanel } from "./ShortcutsPanel";
+import { ShortcutsPanel } from "../palette/ShortcutsPanel";
 import { settingsTabs, type SettingsTab } from "./tabs";
 import { UpdatesPanel } from "./UpdatesPanel";
 
