@@ -33,6 +33,8 @@ pub enum SandboxError {
     EnforcementFailed { stage: String, message: String },
     /// The operation is not available on this platform.
     NotSupported(&'static str),
+    /// A stop ended while a program of the tree still ran, or without a way to tell.
+    NotStopped(String),
     /// Any other operating-system failure while managing a process.
     Io(String),
 }
@@ -49,7 +51,7 @@ impl SandboxError {
             | Self::RegistryClosed
             | Self::EnforcementFailed { .. }
             | Self::NotSupported(_) => ServiceErrorCode::Unavailable,
-            Self::Spawn(_) | Self::Io(_) => ServiceErrorCode::Internal,
+            Self::Spawn(_) | Self::NotStopped(_) | Self::Io(_) => ServiceErrorCode::Internal,
         }
     }
 
@@ -66,6 +68,7 @@ impl SandboxError {
             Self::Spawn(_) => "sandbox.spawn_failed",
             Self::EnforcementFailed { .. } => "sandbox.enforcement_failed",
             Self::NotSupported(_) => "sandbox.not_supported",
+            Self::NotStopped(_) => "sandbox.not_stopped",
             Self::Io(_) => "sandbox.io",
         }
     }
@@ -114,6 +117,7 @@ impl fmt::Display for SandboxError {
             Self::NotSupported(operation) => {
                 write!(f, "{operation} is not supported on this platform")
             }
+            Self::NotStopped(message) => f.write_str(message),
             Self::Io(message) => write!(f, "sandbox I/O error: {message}"),
         }
     }

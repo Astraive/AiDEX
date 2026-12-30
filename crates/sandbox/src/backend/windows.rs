@@ -10,6 +10,7 @@ use std::{
     path::Path,
     process::{Child, Command},
     sync::{Mutex, PoisonError},
+    time::Instant,
 };
 
 use aidex_core::EntityId;
@@ -145,7 +146,7 @@ pub(crate) struct TreeHandle {
 impl TreeHandle {
     /// Terminate every job member by closing the job (KILL_ON_JOB_CLOSE). No process can
     /// leave the job, so every reach is the whole tree.
-    pub(crate) fn kill(&self, _reach: Reach) -> Result<(), SandboxError> {
+    pub(crate) fn kill(&self, _reach: Reach, _deadline: Instant) -> Result<(), SandboxError> {
         let job = self
             .job
             .lock()

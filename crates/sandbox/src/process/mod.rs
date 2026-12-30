@@ -17,7 +17,7 @@ pub use output::{CapturedOutput, StreamCapture};
 pub(crate) use output::{Stream, StreamBuffer};
 
 use crate::{
-    EnforcementPlan, ProcessRegistry, Requirement, SandboxError,
+    DEFAULT_TERMINATION_GRACE, EnforcementPlan, ProcessRegistry, Requirement, SandboxError,
     backend::{Reach, TreeHandle},
     request::serialize_duration_ms,
 };
@@ -131,7 +131,8 @@ impl ProcessShared {
 
     /// Record `reason` (the first reason wins) and kill the tree if it exists yet. Once
     /// the target has ended, this stops the descendants it left outside its container.
-    pub(crate) fn kill(&self, reason: KillReason) -> Result<(), SandboxError> {
+    /// Fails when a part of the tree is not known to have ended by `deadline`.
+    pub(crate) fn kill(&self, reason: KillReason, deadline: Instant) -> Result<(), SandboxError> {
         let reach = {
             let mut state = lock(&self.state);
             if state.finished.is_some() {
@@ -141,12 +142,12 @@ impl ProcessShared {
                 Reach::Tree
             }
         };
-        self.kill_now(reach)
+        self.kill_now(reach, deadline)
     }
 
-    pub(crate) fn kill_now(&self, reach: Reach) -> Result<(), SandboxError> {
+    pub(crate) fn kill_now(&self, reach: Reach, deadline: Instant) -> Result<(), SandboxError> {
         match self.tree.get() {
-            Some(tree) => tree.kill(reach),
+            Some(tree) => tree.kill(reach, deadline),
             // Still launching: the monitor kills the tree as soon as it exists.
             None => Ok(()),
         }
@@ -328,8 +329,15 @@ impl ManagedProcess {
     /// Kill the process and every descendant, also one that left the process group on
     /// Unix (see the crate's README for the few that cannot be found). After the process
     /// ended by itself, this stops what it left running outside the group.
+    ///
+    /// On Unix this returns once all of them have ended. It fails with
+    /// [`SandboxError::NotStopped`] when one still runs after
+    /// [`DEFAULT_TERMINATION_GRACE`], for example because it belongs to another user.
     pub fn kill_tree(&self) -> Result<(), SandboxError> {
-        self.shared.kill(KillReason::Requested)
+        self.shared.kill(
+            KillReason::Requested,
+            Instant::now() + DEFAULT_TERMINATION_GRACE,
+        )
     }
 
     /// Copy of the output captured so far.
@@ -374,7 +382,8 @@ impl std::fmt::Debug for ManagedProcess {
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
         if !self.shared.is_finished() {
-            let _ = self.shared.kill(KillReason::Dropped);
+            // Nobody is told how this ends, so it does not wait for it.
+            let _ = self.shared.kill(KillReason::Dropped, Instant::now());
         }
     }
 }

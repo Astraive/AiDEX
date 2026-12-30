@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::seatbelt::{self, SANDBOX_EXEC};
-use super::unix::Listed;
+use super::unix::{Listed, parse_ps};
 pub(crate) use super::unix::{TreeHandle, Watchdog, configure, contain};
 use crate::{
     BackendCapabilities, BackendKind, Capability, Enforcement, EnforcementPlan, HelperStatus,
@@ -41,6 +41,7 @@ pub(crate) fn probe(helper: HelperStatus) -> BackendCapabilities {
         )
         .limited("a descendant outside the group outlives a target that ends by itself")
         .limited("a descendant outside the group is not found once the process that started it has ended")
+        .limited("a program that runs as another user cannot be ended; the stop fails then")
         .limited("there is no parent-death signal: if the daemon crashes, the tree keeps running"),
         Capability::new(
             Requirement::ProcessCountLimit,
@@ -138,43 +139,37 @@ pub(crate) fn check_program(_plan: &EnforcementPlan, _program: &Path) -> Result<
     Ok(())
 }
 
-/// Every live process, as `ps` lists them: macOS has no `/proc`.
-pub(crate) fn processes() -> Result<Vec<Listed>, SandboxError> {
-    let failed = |reason: &str| SandboxError::Io(format!("listing processes: {reason}"));
+/// Every process, as `ps` lists them: macOS has no `/proc`.
+pub(crate) fn processes() -> Result<Vec<Listed>, String> {
     // On a thread of its own, so a `ps` that hangs cannot hold up a stop.
     let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = sender.send(
-            Command::new("/bin/ps")
-                .env_clear()
-                .stdin(Stdio::null())
-                .args([
-                    "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
-                ])
-                .output(),
-        );
-    });
+    thread::Builder::new()
+        .spawn(move || {
+            let _ = sender.send(
+                Command::new("/bin/ps")
+                    .env_clear()
+                    .stdin(Stdio::null())
+                    .args([
+                        "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=", "-o",
+                        "lstart=",
+                    ])
+                    .output(),
+            );
+        })
+        .map_err(|error| format!("starting ps: {error}"))?;
     let output = receiver
         .recv_timeout(LIST_TIMEOUT)
-        .map_err(|_| failed("ps did not answer"))?
-        .map_err(|error| failed(&error.to_string()))?;
+        .map_err(|_| "ps did not answer")?
+        .map_err(|error| format!("starting ps: {error}"))?;
     if !output.status.success() {
-        return Err(failed("ps failed"));
+        return Err("ps failed".into());
     }
-    let listed: Vec<Listed> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let (pid, parent, group) = (fields.next()?, fields.next()?, fields.next()?);
-            Listed::parse(pid, parent, group, fields.next()?)
-        })
-        .collect();
-    // `ps` can fail, print nothing and still report success. A true list has this process.
-    let own = i32::try_from(std::process::id()).ok();
-    if !listed.iter().any(|process| Some(process.pid) == own) {
-        return Err(failed("ps left out this process"));
-    }
-    Ok(listed)
+    parse_ps(&String::from_utf8_lossy(&output.stdout), std::process::id())
+}
+
+/// `ps` lists the programs of every user.
+pub(crate) fn lists_everyone() -> bool {
+    true
 }
 
 /// macOS hides the environment of its own programs, so descendants are told only by the

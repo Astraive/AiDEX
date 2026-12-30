@@ -34,7 +34,7 @@ sandbox.registry().shutdown(StopReason::EmergencyStop); // every tree, with a re
 | `Sandbox::negotiate` | Returns `EnforcementPlan` or fails with `SandboxError::Unsupported { level, missing }`, `DirectNotAllowed`, `InvalidRequest`, or `HelperUnavailable`. Never downgrades. |
 | `EnforcementPlan` | Serializable audit record (for a later `sandbox.negotiated` event): `plan_id`, `negotiated_at`, `backend`, `level`, `direct_mode`, one `PlannedControl { requirement, required, enforcement, limitations }` per requirement, canonical `mounts` (including the implicit read-write scratch mount), `cwd`, `temp_dir`, `home_dir`, `network`, `limits`, and environment variable **names** only. |
 | `Sandbox::spawn(&plan, CommandSpec { program, args, stdin })` | Returns a `ManagedProcess` only after the helper confirmed every planned restriction; otherwise `SandboxError::EnforcementFailed { stage, message }` and the target never ran. |
-| `ManagedProcess` | `id()` (`proc_<ULID>`), `pid()`, `plan()`, `wait()`, `wait_timeout()`, `try_wait()`, `is_running()`, `kill_tree()`, `output_so_far()`, `take_output()`, `member_pids()` (the process group on Unix), `tree_pids()` (also the programs that left the group). Dropping it kills the tree. |
+| `ManagedProcess` | `id()` (`proc_<ULID>`), `pid()`, `plan()`, `wait()`, `wait_timeout()`, `try_wait()`, `is_running()`, `kill_tree()` (on Unix returns once the whole tree has ended, or `NotStopped`), `output_so_far()`, `take_output()`, `member_pids()` (the process group on Unix), `tree_pids()` (also the programs that left the group). Dropping it kills the tree. |
 | `ExitStatusInfo` | `code`, `signal` (Unix), `killed_by: Option<KillReason>` (`Requested`, `Dropped`, `WallTimeout`, `LimitExceeded(Requirement)`, `Stopped(StopReason)`, `HandshakeFailed`), `elapsed`, `output_complete`. |
 | `ProcessRegistry` | Clone-shared registry of live trees: `terminate_all(StopReason)` / `terminate_all_within(reason, grace)` return a `TerminationReport { terminated, already_exited, failed }`; `shutdown(reason)` also closes the registry (`RegistryClosed` for new spawns) until `reopen()`. `StopReason`: `Cancelled`, `DaemonShutdown`, `EmergencyStop`, `DriveRemoved`. |
 | `resolve_program`, `is_secret_like`, `DEFAULT_ENV_ALLOWLIST`, `MANAGED_ENV_VARS` | Environment helpers. |
@@ -69,11 +69,21 @@ Windows note: Level 1 on Windows contains runaway and accidental behaviour, not 
 
 ## Stopping a tree
 
-On Windows no process can leave the Job Object, so every end is the end of the whole tree. On Unix a program leaves the process group when it gets a session or group of its own, as some agent CLIs give every command they run. A stop (`kill_tree()`, dropping the handle, a limit, `terminate_all()`) therefore pauses the group, looks for its descendants outside it, pauses those too until it finds no more, and kills them all. Descendants are told by the process that started them and, on Linux, by the variable `AIDEX_PROCESS` that each tree has in its environment. On Linux a program whose starter ended goes to the target (`PR_SET_CHILD_SUBREAPER`), so the first way finds it for as long as the target runs. What a stop does not find or end:
+On Windows no process can leave the Job Object, so every end is the end of the whole tree. On Unix a program leaves the process group when it gets a session or group of its own, as some agent CLIs give every command they run. A stop (`kill_tree()`, dropping the handle, a limit, `terminate_all()`) therefore pauses the group, looks for its descendants outside it, pauses those too until it finds no more, and kills them all. Descendants are told by the process that started them and, on Linux, by the variable `AIDEX_PROCESS` that each tree has in its environment. On Linux a program whose starter ended goes to the target (`PR_SET_CHILD_SUBREAPER`), so the first way finds it for as long as the target runs.
 
-- Linux: once the target has ended, a program outside the group that has the variable no more. That is one that cleared its environment, and also a service that detaches itself and then writes its own title over it, as some databases and web servers do. Such a service goes on after a stop.
+A stop does not take a sent signal for an end. On Unix it goes on looking until nothing of the tree runs, and ends what it still finds. When something runs after the grace period (5 seconds, or what `terminate_all_within()` was given), or the system does not list its processes, `kill_tree()` returns `SandboxError::NotStopped` with a plain message that names the processes, and the registry files the tree under `failed`. AiDEX remembers the programs it saw in a tree by id and start time, so a later `kill_tree()` on the same handle reports one that still runs again, also after the target has ended. Two stops do not tell the caller: dropping the handle does not wait for the end, and after a limit `ExitStatusInfo` says only which limit it was.
+
+The registry forgets a tree once its target has ended, so a later `terminate_all()` does not name what a failed one left; `kill_tree()` on the handle does.
+
+What a stop cannot end, and reports as failed:
+
+- Linux and macOS: a program that runs as another user, for example through `sudo`. It is found in the group and among the descendants, like any other.
+- Linux where `/proc` is mounted with `hidepid`: such a program is not listed. While the target runs, a stop then succeeds only once the process group is empty, so one in the group is still reported, without its id. One outside the group is not detected, and neither is one that is left after the target has ended, also not by a second stop.
+
+What a stop does not find, and so does not report:
+
+- Linux: once the target has ended, a program outside the group that has the variable no more. That is one that cleared its environment, and also a service that detaches itself and then writes its own title over it, as some databases and web servers do. Such a service goes on after a stop. So does a program of another user there, whose environment cannot be read, unless an earlier stop saw it.
 - macOS: every program outside the group whose starter has ended. The system hides the environment of its own programs, so the variable does not help there.
-- Both: it cannot end a program that runs as another user, for example through `sudo`, and returns an error then.
 
 When the target ends by itself, only its group is killed: a program that detached itself on purpose goes on, unlike on Windows. `kill_tree()` stops that one as well on Linux, unless it is one of those above.
 
@@ -90,6 +100,7 @@ The child starts from an empty environment. The default allowlist copies only `P
 ## Limitations and follow-ups
 
 - Windows: no filesystem or network confinement; limits are watchdog-enforced (overshoot up to one 25 ms interval). AppContainer/restricted-token support needs a vetted safe binding.
+- Unix: a stop only reports a program of another user, it cannot end one.
 - Linux: a service that detached itself can still outlive a stop (see "Stopping a tree"); a PID namespace or delegated cgroup would close that. `RLIMIT_AS` bounds address space, not RSS. Network denial and the process-count limit need unprivileged user namespaces (often restricted by AppArmor on Ubuntu 24.04 hosts, where they fail closed). Signal and abstract-socket scoping require Landlock ABI 6.
 - macOS: `sandbox-exec` is deprecated by Apple but still shipped; reads are not confined; no process-count or memory limit.
 - No network allowlist proxy and no ephemeral (container/VM/overlay) backend yet; copy-on-write workspaces live in `aidex-workspace`.

@@ -114,7 +114,8 @@ pub(crate) fn probe(helper: HelperStatus) -> BackendCapabilities {
             Enforcement::enforced("SIGKILL to the process group led by the target and, on a stop, to its descendants outside the group; the target dies with its parent thread (PR_SET_PDEATHSIG)"),
         )
         .limited("a descendant outside the group outlives a target that ends by itself")
-        .limited("a descendant outside the group that cleared or overwrote its environment is not found once the target has ended"),
+        .limited("a descendant outside the group that cleared or overwrote its environment is not found once the target has ended")
+        .limited("a program that runs as another user cannot be ended; the stop fails then"),
         if report.process_limit {
             Capability::new(
                 Requirement::ProcessCountLimit,
@@ -236,10 +237,9 @@ pub(crate) fn check_program(plan: &EnforcementPlan, program: &Path) -> Result<()
     }
 }
 
-/// Every live process, from `/proc`.
-pub(crate) fn processes() -> Result<Vec<Listed>, SandboxError> {
-    let entries =
-        fs::read_dir("/proc").map_err(|error| SandboxError::io("reading /proc", &error))?;
+/// Every process that `/proc` shows.
+pub(crate) fn processes() -> Result<Vec<Listed>, String> {
+    let entries = fs::read_dir("/proc").map_err(|error| format!("reading /proc: {error}"))?;
     Ok(entries
         .flatten()
         .filter_map(|entry| {
@@ -247,12 +247,29 @@ pub(crate) fn processes() -> Result<Vec<Listed>, SandboxError> {
             let pid = name.to_str().filter(|name| name.parse::<u32>().is_ok())?;
             let stat = fs::read(entry.path().join("stat")).ok()?;
             let stat = String::from_utf8_lossy(&stat);
-            // Fields after the parenthesised command: state ppid pgrp ...
+            // Fields after the parenthesised command: state ppid pgrp, and as the 20th
+            // the start in clock ticks since the system started.
             let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
             let (state, parent, group) = (fields.next()?, fields.next()?, fields.next()?);
-            Listed::parse(pid, parent, group, state)
+            let started = fields.nth(16)?.to_owned();
+            Listed::parse(pid, parent, group, state, started)
         })
         .collect())
+}
+
+/// Whether [`processes`] has the programs of other users too: the `hidepid` option of
+/// `/proc` can hide them.
+pub(crate) fn lists_everyone() -> bool {
+    fs::read_to_string("/proc/self/mounts").is_ok_and(|mounts| shows_everyone(&mounts))
+}
+
+fn shows_everyone(mounts: &str) -> bool {
+    let options = mounts.lines().rev().find_map(|line| {
+        let mut fields = line.split_whitespace().skip(1);
+        (fields.next() == Some("/proc")).then(|| fields.nth(1))?
+    });
+    // The kernel leaves the option out when it hides nothing.
+    options.is_some_and(|options| !options.split(',').any(|o| o.starts_with("hidepid=")))
 }
 
 /// Whether `pid` started with `entry` in its environment. False for a process of
@@ -263,4 +280,31 @@ pub(crate) fn carries(pid: i32, entry: &str) -> bool {
             .split(|byte| *byte == 0)
             .any(|found| found == entry.as_bytes())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_programs_are_told_by_the_mount_of_proc() {
+        let open = "proc /proc proc rw,relatime 0 0\nproc /srv/proc proc rw,hidepid=2 0 0\n";
+        assert!(shows_everyone(open));
+        // The last mount is the one in use. Kernels before 5.8 write a number.
+        for hidden in ["hidepid=invisible", "gid=4,hidepid=2"] {
+            let mounts = format!("{open}proc /proc proc rw,relatime,{hidden} 0 0\n");
+            assert!(!shows_everyone(&mounts), "{hidden}");
+        }
+        assert!(!shows_everyone("tmpfs /tmp tmpfs rw 0 0\n"));
+    }
+
+    #[test]
+    fn this_process_is_listed_with_its_start() {
+        let own = i32::try_from(std::process::id()).unwrap();
+        let find = || processes().unwrap().into_iter().find(|p| p.pid == own);
+        let listed = find().unwrap();
+        assert!(!listed.ended);
+        assert!(listed.started.parse::<u64>().unwrap() > 0);
+        assert_eq!(find(), Some(listed));
+    }
 }

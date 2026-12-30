@@ -162,7 +162,7 @@ impl ProcessRegistry {
                 report.add(&process.id, ended, grace);
                 continue;
             }
-            match process.kill(KillReason::Stopped(reason)) {
+            match process.kill(KillReason::Stopped(reason), Instant::now() + grace) {
                 Ok(()) => killed.push(process),
                 Err(error) => report.failed.push(TerminationFailure {
                     id: process.id.clone(),
