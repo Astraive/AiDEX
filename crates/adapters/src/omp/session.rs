@@ -292,7 +292,9 @@ impl Conversation {
         Ok(Turn {
             conversation: self.clone(),
             sent: vec![],
+            held: vec![],
             next_look: None,
+            was_quiet: false,
             stop: None,
             given_up: false,
             ended: false,
@@ -368,10 +370,15 @@ pub(crate) enum Step {
 pub(crate) struct Turn {
     conversation: Arc<Conversation>,
     sent: Vec<Sent>,
+    /// The messages that came while OMP works on a command. It would say nothing
+    /// about them then, so they are sent once it is done.
+    held: Vec<Command>,
     /// Set once the turn seems over: when to ask OMP, and how long to wait
     /// before asking again. OMP reports the end of later work itself, so
     /// asking is only for the case that it reported it already.
     next_look: Option<(Instant, Duration)>,
+    /// OMP did nothing when it was last asked, but owes what a command prints.
+    was_quiet: bool,
     stop: Option<Stop>,
     /// A question of the agent was dismissed, so OMP stops the turn.
     given_up: bool,
@@ -607,6 +614,12 @@ impl Turn {
         Ok(())
     }
     fn forward(&mut self, rpc: &mut Rpc, t: &Transport) -> Result<(), RuntimeError> {
+        if self.stop.is_none() && !rpc.owes_output() && !self.held.is_empty() {
+            let held = self.held.drain(..).map(|command| (command, None));
+            let mut state = self.conversation.state();
+            let later = std::mem::take(&mut state.inbox);
+            state.inbox = held.chain(later).collect();
+        }
         loop {
             let Some((command, reply)) = self.conversation.state().inbox.pop_front() else {
                 return Ok(());
@@ -616,7 +629,7 @@ impl Turn {
                 let stop = self.stop.get_or_insert_with(|| Stop {
                     deadline: Instant::now() + INTERRUPT,
                     replies: vec![],
-                    left: rpc.waiting.all(),
+                    left: [rpc.waiting.all(), texts(&self.held)].concat(),
                 });
                 stop.replies.extend(reply);
                 if first {
@@ -629,6 +642,11 @@ impl Turn {
             }
             if self.stop.is_some() {
                 answer(reply, Err(no_turn()));
+                continue;
+            }
+            if rpc.owes_output() && command.text().is_some() {
+                self.hold(command);
+                answer(reply, Ok(vec![]));
                 continue;
             }
             let (name, params) = match &command {
@@ -653,6 +671,20 @@ impl Turn {
             self.send(rpc, t, name, params, Sending::Command(command, reply))?;
         }
     }
+    /// Keep a message for later, those that steer before the others, and show
+    /// that it waits.
+    fn hold(&mut self, command: Command) {
+        let steers = |held: &Command| matches!(held, Command::Steer(_));
+        let queued = self.held.iter().position(|held| !steers(held));
+        let at = queued.filter(|_| steers(&command));
+        self.held.insert(at.unwrap_or(self.held.len()), command);
+        let (steering, queued): (Vec<_>, Vec<_>) = self.held.iter().cloned().partition(steers);
+        let waiting = Waiting {
+            steering: texts(&steering),
+            queued: texts(&queued),
+        };
+        self.events.push(waiting.event());
+    }
     /// Take OMP's response to what was sent. Returns whether the turn is over.
     fn answered(
         &mut self,
@@ -663,7 +695,7 @@ impl Turn {
     ) -> Result<bool, RuntimeError> {
         let result = response(frame, &sent.id).unwrap_or_else(|| Ok(json!({})));
         match sent.what {
-            Sending::Look => return Ok(self.over(&result?)),
+            Sending::Look => return Ok(self.over(rpc, &result?)),
             Sending::Abort => {}
             Sending::Efforts(reply) => {
                 rpc.efforts = result.map(|data| levels(&data)).unwrap_or_default();
@@ -672,7 +704,7 @@ impl Turn {
             }
             Sending::Command(Command::Interrupt, _) => match result {
                 Ok(data) => {
-                    let left = Waiting::withdrawn(&data);
+                    let left = [Waiting::withdrawn(&data), texts(&self.held)].concat();
                     if let Some(stop) = &mut self.stop {
                         if stop.replies.is_empty() {
                             // Nobody asked for the end, so nobody gets them back.
@@ -737,10 +769,7 @@ impl Turn {
         } else if let Some(refusal) = command.refusal() {
             self.events.push(warning(refusal));
             // Clients may list it among the messages that wait.
-            self.events.push(RuntimeEvent::Queue {
-                steering: rpc.waiting.steering.clone(),
-                queued: rpc.waiting.queued.clone(),
-            });
+            self.events.push(rpc.waiting.event());
         }
     }
     fn look(&mut self, rpc: &mut Rpc, t: &Transport) -> Result<(), RuntimeError> {
@@ -755,7 +784,7 @@ impl Turn {
     }
     /// Whether `state` says that nothing runs or waits in OMP, and nobody has
     /// anything more for this turn. It then takes nothing more.
-    fn over(&self, state: &Value) -> bool {
+    fn over(&mut self, rpc: &mut Rpc, state: &Value) -> bool {
         // OMP got this after it was asked how things are, and a message among
         // it is about to start more work.
         if !self.sent.is_empty() {
@@ -764,6 +793,22 @@ impl Turn {
         let waits = !Waiting::of(&state["queuedMessages"]).all().is_empty();
         if state["isSettled"] == false || state["isStreaming"] == true || waits {
             return false;
+        }
+        // OMP does not count this as work, although it asks the model for it.
+        if state["isCompacting"] == true {
+            self.was_quiet = false;
+            return false;
+        }
+        // What a command prints follows a moment after its work.
+        if rpc.owes_output() && !self.interrupted() {
+            if !std::mem::replace(&mut self.was_quiet, true) {
+                return false;
+            }
+            // Nothing comes any more.
+            rpc.printed = true;
+            if !self.held.is_empty() {
+                return false;
+            }
         }
         let mut state = self.conversation.state();
         if state.inbox.is_empty() {
@@ -781,6 +826,11 @@ impl Drop for Turn {
         state.inbox.clear();
         state.dialogs.clear();
     }
+}
+/// The messages among `commands`.
+fn texts(commands: &[Command]) -> Vec<String> {
+    let texts = commands.iter().filter_map(Command::text);
+    texts.map(str::to_owned).collect()
 }
 fn answer(reply: Option<mpsc::Sender<Reply>>, result: Reply) {
     if let Some(reply) = reply {

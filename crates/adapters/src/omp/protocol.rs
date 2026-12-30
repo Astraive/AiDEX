@@ -42,6 +42,13 @@ pub(crate) struct Rpc {
     pub continued: bool,
     /// The messages of the user that wait in OMP.
     pub waiting: Waiting,
+    /// Those that wait no longer. OMP can still put them back, until it says
+    /// anything else.
+    taken: Vec<String>,
+    /// Those the agent has already, although OMP still lists them.
+    listed: Vec<String>,
+    /// The turn's own message is still to come.
+    begins: bool,
     /// The turn is being interrupted, so a message that no longer waits was
     /// withdrawn.
     pub stopping: bool,
@@ -74,6 +81,10 @@ pub(crate) struct Rpc {
     /// OMP completed the prompt, but work it runs in the background may still
     /// add to the reply.
     pub answered: bool,
+    /// The prompt was a command OMP ran itself.
+    handled: bool,
+    /// What it had to say came, or nothing will.
+    pub printed: bool,
     /// Id of the message the last text belonged to.
     message: String,
     chunks: Chunks,
@@ -108,6 +119,21 @@ impl Waiting {
         Self {
             steering: texts("steering"),
             queued: texts("followUp"),
+        }
+    }
+    /// Take out one message with `text`. Returns whether there was one.
+    fn remove(&mut self, text: &str) -> bool {
+        [&mut self.steering, &mut self.queued]
+            .into_iter()
+            .any(|texts| {
+                let at = texts.iter().position(|waits| waits == text);
+                at.map(|at| texts.remove(at)).is_some()
+            })
+    }
+    pub fn event(&self) -> RuntimeEvent {
+        RuntimeEvent::Queue {
+            steering: self.steering.clone(),
+            queued: self.queued.clone(),
         }
     }
     /// What `later` does not have any more, in the order it was taken up.
@@ -328,6 +354,9 @@ impl Rpc {
     /// Send a message that starts a turn. What came before it belongs to no turn.
     pub fn prompt(&mut self, t: &mut Transport, message: &str) -> Result<(), RuntimeError> {
         self.waiting = Waiting::default();
+        self.taken.clear();
+        self.listed.clear();
+        self.begins = true;
         self.stopping = false;
         self.calls.clear();
         self.details.begin();
@@ -335,6 +364,8 @@ impl Rpc {
         self.prompt = self.id();
         self.accepted = false;
         self.answered = false;
+        self.handled = false;
+        self.printed = false;
         t.send(json!({"type":"prompt","id":self.prompt,"message":message}))
     }
     /// Send a command without waiting for its response, which will have the id
@@ -393,31 +424,49 @@ impl Rpc {
     /// What changed in the messages that wait: those the agent took up, each of
     /// which starts a reply of its own, and what waits now.
     pub fn queue(&mut self, frame: &Value) -> Vec<RuntimeEvent> {
-        if frame["type"] != "queue_update" {
-            return vec![];
+        if frame["type"] == "queue_update" {
+            return self.lists(Waiting::of(frame)).into_iter().collect();
         }
-        let now = Waiting::of(frame);
-        if now == self.waiting {
-            return vec![];
+        let mut taken = std::mem::take(&mut self.taken);
+        let message = &frame["message"];
+        let mut still_listed = false;
+        if frame["type"] == "message_end" && message["role"] == "user" {
+            let begins = std::mem::take(&mut self.begins) && !self.handled;
+            let text = message["content"][0]["text"].as_str().unwrap_or_default();
+            if !begins && taken.is_empty() && self.waiting.remove(text) {
+                still_listed = true;
+                self.listed.push(text.into());
+                taken.push(text.into());
+            }
         }
-        let before = std::mem::replace(&mut self.waiting, now);
-        let taken = if self.stopping {
-            vec![]
-        } else {
-            before.gone(&self.waiting)
-        };
-        let mut events: Vec<_> = taken
-            .into_iter()
-            .map(|text| RuntimeEvent::UserMessage { text })
-            .collect();
-        if !events.is_empty() {
+        if !taken.is_empty() {
             self.message.clear();
         }
-        events.push(RuntimeEvent::Queue {
-            steering: self.waiting.steering.clone(),
-            queued: self.waiting.queued.clone(),
-        });
+        let messages = taken.into_iter();
+        let mut events: Vec<_> = messages
+            .map(|text| RuntimeEvent::UserMessage { text })
+            .collect();
+        if still_listed {
+            events.push(self.waiting.event());
+        }
         events
+    }
+    /// OMP lists the messages that wait.
+    fn lists(&mut self, mut now: Waiting) -> Option<RuntimeEvent> {
+        self.listed.retain(|text| now.remove(text));
+        if now == self.waiting {
+            return None;
+        }
+        let before = std::mem::replace(&mut self.waiting, now);
+        for text in self.waiting.gone(&before) {
+            if let Some(at) = self.taken.iter().position(|taken| *taken == text) {
+                self.taken.remove(at);
+            }
+        }
+        if !self.stopping {
+            self.taken.extend(before.gone(&self.waiting));
+        }
+        Some(self.waiting.event())
     }
     /// The text a frame adds to the reply. A reply is one text, so each message
     /// after its first starts a paragraph of its own.
@@ -453,6 +502,10 @@ impl Rpc {
         events.extend(self.details.read(frame));
         events
     }
+    /// Whether the prompt was a command that has printed nothing yet.
+    pub fn owes_output(&self) -> bool {
+        self.handled && !self.printed
+    }
     /// Whether this frame ends the turn. Only the outcome of AiDEX's own
     /// prompt does: other frames may report errors (an extension that failed,
     /// a request OMP tries again) while the turn goes on.
@@ -465,8 +518,16 @@ impl Rpc {
                 self.accepted = true;
                 // OMP handled the message itself and starts no agent turn, so
                 // nothing else reports its end.
-                Ok(frame["data"]["agentInvoked"] == false)
+                self.handled = frame["data"]["agentInvoked"] == false;
+                Ok(self.handled)
             }
+            // It answers `compact` and `handoff` at once and works on them
+            // afterwards. What they print then is the end of that.
+            Some("command_output") => {
+                self.printed = true;
+                Ok(self.handled)
+            }
+            Some("auto_compaction_end") => Ok(self.answered || self.handled),
             Some("prompt_result") if frame["id"] == self.prompt => {
                 match frame["status"].as_str() {
                     Some("completed") => {}
@@ -671,6 +732,66 @@ mod tests {
             prompted().text(&json!({"type":"command_output","text":"Session"})),
             Some(RuntimeEvent::TextDelta { text }) if text == "Session"
         ));
+    }
+    /// As OMP 18.8.7 reports two messages that waited while it compacted.
+    #[test]
+    fn a_message_omp_puts_back_or_lists_too_long_is_taken_up_once() {
+        let mut rpc = Rpc {
+            handled: true,
+            ..accepted()
+        };
+        let mut told = vec![];
+        let mut read = |frame: Value| {
+            for event in rpc.events(&frame) {
+                match event {
+                    RuntimeEvent::UserMessage { text } => told.push(text),
+                    RuntimeEvent::Queue { steering, queued } => {
+                        told.push(format!("{steering:?} {queued:?}"));
+                    }
+                    RuntimeEvent::TextDelta { text } => told.push(text),
+                    _ => {}
+                }
+            }
+        };
+        let lists = |steering: &[&str], queued: &[&str]| json!({"type":"queue_update","steering":steering,"followUp":queued});
+        let user = |text: &str| json!({"type":"message_end","message":{"role":"user","content":[{"type":"text","text":text}]}});
+        let says = |text: &str| json!({"type":"message_update","messageId":text,"assistantMessageEvent":{"type":"text_delta","delta":text}});
+        read(lists(&["a"], &[]));
+        read(lists(&[], &[]));
+        read(lists(&["a"], &["b"]));
+        read(user("a"));
+        read(says("A"));
+        read(lists(&[], &[]));
+        read(user("b"));
+        read(says("B"));
+        assert_eq!(
+            told,
+            [
+                r#"["a"] []"#,
+                "[] []",
+                r#"["a"] ["b"]"#,
+                "a",
+                r#"[] ["b"]"#,
+                "A",
+                "[] []",
+                "b",
+                "B"
+            ]
+        );
+    }
+    #[test]
+    fn a_command_omp_goes_on_with_ends_with_what_it_prints() {
+        let answer =
+            json!({"type":"response","id":"aidex-1","success":true,"data":{"agentInvoked":false}});
+        let output = json!({"type":"command_output","text":"Done"});
+        let mut rpc = prompted();
+        assert!(!rpc.owes_output());
+        assert!(rpc.completed(&answer).unwrap() && rpc.owes_output());
+        assert!(rpc.completed(&output).unwrap() && !rpc.owes_output());
+        // One that prints before it answers owes nothing.
+        let mut rpc = prompted();
+        assert!(!rpc.completed(&output).unwrap());
+        assert!(rpc.completed(&answer).unwrap() && !rpc.owes_output());
     }
     #[test]
     fn failures_are_read_from_strings_and_objects_and_never_quoted() {

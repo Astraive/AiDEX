@@ -144,7 +144,7 @@ fn waits(tool: &'static str) -> impl Fn(&RuntimeEvent) -> bool {
             if tool_name == tool)
     }
 }
-fn wait_until(what: &str, is: impl Fn() -> bool) {
+pub fn wait_until(what: &str, is: impl Fn() -> bool) {
     let until = Instant::now() + Duration::from_secs(60);
     while !is() {
         assert!(Instant::now() < until, "{what}");

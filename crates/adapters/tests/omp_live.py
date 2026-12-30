@@ -4,7 +4,7 @@ command that runs until `go.txt` exists), `ask`, `select`, `confirm`, `input`,
 `editor` (a dialog; it says what came back), `takes back` (a dialog OMP closes
 itself), `rich` (everything it can report), `strange` (things nobody knows), or
 anything else, which it answers. A message that starts with one of COMMANDS is a
-command. What it sends has the shape OMP 18.8.7 gives it.
+command; `compact` is answered at once and runs until `go.txt` exists. What it sends has the shape OMP 18.8.7 gives it.
 Asked to go on with an interrupted run, it does what the user wanted then.
 In the scenario `live-late` a message that comes while OMP says that nothing
 runs is taken up a moment later."""
@@ -12,7 +12,8 @@ import json, os, queue, re, subprocess, sys, threading, time
 
 EFFORTS={'fixture':['off','low','high'],'small':['off']}
 
-# OMP does `context` itself, and `review` is a text it gives the agent.
+# OMP does `context` and `compact` itself, `review` is a text it gives the agent,
+# and `check` is a program.
 COMMANDS=[
     {'name':'context','description':'Show context usage','source':'builtin'},
     {'name':'compact','aliases':['shorten'],'description':'Compact the conversation','input':{'hint':'[focus]'},'source':'builtin'},
@@ -21,6 +22,7 @@ COMMANDS=[
     {'name':'model','description':'Show current model selection','source':'builtin'},
     {'name':'model:mine','description':'Shadowed by the builtin','source':'file'},
     {'name':'review','description':'Review the changes','input':{'hint':'arguments'},'source':'file'},
+    {'name':'check','description':'Check the project','source':'custom'},
     {'name':'two words','source':'file'},
     {'description':'no name'},
 ]
@@ -48,7 +50,7 @@ def serve(peer):
         for line in sys.stdin: lines.put(line)
         os._exit(0)
     threading.Thread(target=reader,daemon=True).start()
-    now={'steering':[],'followUp':[],'effort':'low','model':'fixture','busy':False,'aborts':[],'turns':0,'todos':[]}
+    now={'steering':[],'followUp':[],'effort':'low','model':'fixture','busy':False,'compacting':False,'looks':0,'aborts':[],'turns':0,'todos':[]}
     decisions={}
     calls,messages=iter(range(1,10**6)),iter(range(1,10**6))
     def respond(r,**fields): send({'type':'response','id':r['id'],'command':r['type'],'success':True,**fields})
@@ -67,8 +69,9 @@ def serve(peer):
                 waiting(); respond(r)
         elif kind=='abort_and_restore_queue': now['aborts'].append(r)
         elif kind=='get_state':
+            now['looks']+=1
             with open(flag('--resume'),encoding='utf-8') as f: count=sum(json.loads(line)['type']=='message' for line in f)
-            respond(r,data={'sessionId':peer['session'],'messageCount':count,'thinkingLevel':now['effort'],'isSettled':not now['busy'],'isStreaming':now['busy'],'model':{'id':now['model'],'contextWindow':128000},'todoPhases':now['todos'],'queuedMessages':{'steering':now['steering'],'followUp':now['followUp']}})
+            respond(r,data={'sessionId':peer['session'],'messageCount':count,'thinkingLevel':now['effort'],'isSettled':not now['busy'],'isStreaming':now['busy'],'isCompacting':now['compacting'],'model':{'id':now['model'],'contextWindow':128000},'todoPhases':now['todos'],'queuedMessages':{'steering':now['steering'],'followUp':now['followUp']}})
         elif kind=='switch_session': respond(r,data={'cancelled':False})
         elif kind=='get_available_thinking_levels': respond(r,data={'levels':EFFORTS[now['model']]})
         elif kind=='set_thinking_level':
@@ -192,10 +195,29 @@ def serve(peer):
         elif words[0]=='strange': strange()
         text('did '+words[0],id)
         save('assistant','did '+words[0])
+    def compact(r):
+        """OMP does not call this work: it is settled and does not stream."""
+        respond(r,data={'agentInvoked':False})
+        now['compacting']=True
+        try:
+            while not os.path.exists(os.path.join(workspace,'go.txt')):
+                pump(); time.sleep(.005)
+            save('assistant','summary')
+            now['compacting']=False
+            # Someone looks between the end of the work and what it prints.
+            looks=now['looks']
+            while now['looks']==looks:
+                pump(); time.sleep(.005)
+            send({'type':'command_output','text':'Compaction complete.'})
+        except Aborted:
+            now['compacting']=False
+            for abort in now['aborts']: respond(abort,data={'steering':[],'followUp':[]})
+            now['aborts']=[]
     def turn(r):
         name=r and r['message'].startswith('/') and r['message'][1:].split()[0]
         # What OMP does itself is no part of the conversation.
-        if name in('context','compact','shorten'):
+        if name in('compact','shorten'): return compact(r)
+        if name=='context':
             for part in('Context: 12%','of 128000'): send({'type':'command_output','text':part})
             return respond(r,data={'agentInvoked':False})
         now['busy']=True

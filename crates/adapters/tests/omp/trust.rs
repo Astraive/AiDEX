@@ -6,7 +6,7 @@ use aidex_core::CancelToken;
 use serde_json::json;
 use std::{fs, path::Path};
 /// The fixture's workspace.
-const WORKSPACE: &str = "workspace-1";
+pub const WORKSPACE: &str = "workspace-1";
 pub fn write(folder: &Path, path: &str, text: &str) {
     let path = folder.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();

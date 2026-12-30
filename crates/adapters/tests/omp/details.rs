@@ -1,8 +1,9 @@
 //! What OMP reports beside its text, what it asks the person, and its commands.
 use crate::{
     Fixture,
-    live::{Ended, Turn, talk},
+    live::{Ended, Turn, talk, wait_until},
     peer,
+    trust::WORKSPACE,
 };
 use aidex_events::{NoticeLevel, QuestionStatus, SubagentStatus, TodoStatus, ToolDetailPart};
 use aidex_native_sessions::*;
@@ -13,6 +14,11 @@ use std::time::Duration;
 fn run(omp: &Fixture, message: &str) -> Ended {
     let request = omp.request(message);
     Turn::start(&omp.session(&request), &request).end()
+}
+/// A request in the workspace a person decides about.
+fn decided(mut request: RuntimeRequest) -> RuntimeRequest {
+    request.workspace.as_mut().unwrap().workspace_id = WORKSPACE.into();
+    request
 }
 /// The request for the conversation's next message.
 fn next(omp: &Fixture, run: &str, message: &str, ended: &Ended) -> RuntimeRequest {
@@ -353,7 +359,8 @@ fn a_run_without_an_open_session_asks_nothing() {
 #[test]
 fn commands_are_listed_and_run() {
     let omp = peer("live");
-    let request = omp.request("hello");
+    omp.decide(true);
+    let request = decided(omp.request("hello"));
     let session = omp.session(&request);
     assert!(session.capabilities().commands);
     // Nothing is known of them before a first turn.
@@ -361,16 +368,23 @@ fn commands_are_listed_and_run() {
     let first = Turn::start(&session, &request).end();
     let commands = session.commands().unwrap();
     let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["context", "compact", "jobs", "review"]);
+    assert_eq!(names, ["context", "compact", "jobs", "review", "check"]);
     assert_eq!(commands[1].aliases, ["shorten"]);
     assert_eq!(commands[1].input_hint.as_deref(), Some("[focus]"));
-    // Another conversation shows the same until it has its own.
+    // Another conversation shows OMP's own until it has a turn. Its workspace is
+    // not trusted, so it gets no programs.
     let mut other = omp.request("hello");
     other.session_id = "session-2".into();
-    assert_eq!(omp.session(&other).commands().unwrap(), commands);
-    assert_eq!(omp.manager.executors().unwrap()[0].commands(), commands);
+    let another = omp.session(&other);
+    assert_eq!(another.commands().unwrap(), commands[..3]);
+    assert_eq!(
+        omp.manager.executors().unwrap()[0].commands(),
+        commands[..3]
+    );
+    Turn::start(&another, &other).end().0.unwrap();
+    assert_eq!(another.commands().unwrap(), commands[..4]);
 
-    let mut command = next(&omp, "run-2", "/context all", &first);
+    let mut command = decided(next(&omp, "run-2", "/context all", &first));
     command.instructions = "Be brief.".into();
     let second = Turn::start(&session, &command).end();
     assert_eq!(talk(&second.1), ["Context: 12%\nof 128000"]);
@@ -379,16 +393,17 @@ fn commands_are_listed_and_run() {
             .iter()
             .filter(|l| l["type"] == "prompt")
             .count(),
-        2
+        3
     );
     let sent = omp.received().into_iter().rfind(|l| l["type"] == "prompt");
     assert_eq!(sent.unwrap()["message"], "/context all");
     // One that is a text for the agent.
-    let third = Turn::start(&session, &next(&omp, "run-3", "/review now", &second)).end();
+    let review = decided(next(&omp, "run-3", "/review now", &second));
+    let third = Turn::start(&session, &review).end();
     assert_eq!(talk(&third.1), ["did /review"]);
     // One AiDEX has a control for, and no command at all.
     for (run, message) in [("run-4", "/model small"), ("run-5", "/home/me")] {
-        let mut text = next(&omp, run, message, &third);
+        let mut text = decided(next(&omp, run, message, &third));
         text.instructions = "Be brief.".into();
         text.runtime_ref = third.0.as_ref().unwrap().runtime_ref.clone();
         Turn::start(&session, &text).end().0.unwrap();
@@ -400,12 +415,81 @@ fn commands_are_listed_and_run() {
 #[test]
 fn a_conversation_can_begin_with_a_command() {
     let omp = peer("live");
+    std::fs::write(omp.workspace.join("go.txt"), "").unwrap();
     let request = omp.request("/compact it");
     let session = omp.session(&request);
     let first = Turn::start(&session, &request).end();
-    assert_eq!(talk(&first.1), ["Context: 12%\nof 128000"]);
+    assert_eq!(talk(&first.1), ["Compaction complete."]);
     let second = Turn::start(&session, &next(&omp, "run-2", "hello", &first)).end();
     assert_eq!(talk(&second.1), ["did hello"]);
+}
+/// Begin `/compact`, and go on while OMP is at it.
+fn compacting(omp: &Fixture, session: &SharedRuntimeSession) -> Turn {
+    let first = run(omp, "hello");
+    let looks = || {
+        let received = omp.received().into_iter();
+        received.filter(|line| line["type"] == "get_state").count()
+    };
+    let before = looks();
+    let turn = Turn::start(session, &next(omp, "run-2", "/compact", &first));
+    // AiDEX looks once as the turn begins.
+    wait_until("AiDEX asked twice whether it is over", || {
+        looks() >= before + 3
+    });
+    turn
+}
+#[test]
+fn a_command_omp_goes_on_with_keeps_its_turn_open() {
+    let omp = peer("live");
+    let session = omp.session(&omp.request("hello"));
+    let turn = compacting(&omp, &session);
+    std::fs::write(omp.workspace.join("go.txt"), "").unwrap();
+    let second = turn.end();
+    assert_eq!(talk(&second.1), ["Compaction complete."]);
+    // The next reply is its own, and another process goes on after the work.
+    let mut third = next(&omp, "run-3", "again", &second);
+    third.permission_mode = PermissionMode::Supervised;
+    let process = omp.launched()["pid"].clone();
+    let third = Turn::start(&session, &third).end();
+    assert_eq!(talk(&third.1), ["did again"]);
+    let launched = omp.launched();
+    assert_ne!(launched["pid"], process);
+    let last = launched["entries"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["message"]["content"], "summary");
+}
+/// OMP would not say that it takes a message up while it is at it.
+#[test]
+fn a_message_waits_until_omp_is_done_with_a_command() {
+    let omp = peer("live");
+    let session = omp.session(&omp.request("hello"));
+    let mut turn = compacting(&omp, &session);
+    session.queue("later").unwrap();
+    session.steer("now").unwrap();
+    turn.until("both messages wait", |event| {
+        matches!(event, RuntimeEvent::Queue { steering, queued }
+            if steering == &["now"] && queued == &["later"])
+    });
+    let types: Vec<_> = omp.received().iter().map(|l| l["type"].clone()).collect();
+    assert!(!types.contains(&json!("steer")), "{types:?}");
+    std::fs::write(omp.workspace.join("go.txt"), "").unwrap();
+    let (done, events) = turn.end();
+    assert_eq!(
+        talk(&events),
+        ["Compaction complete.", "[now]did now", "[later]did later"]
+    );
+    done.unwrap();
+}
+#[test]
+fn a_command_omp_goes_on_with_can_be_stopped() {
+    let omp = peer("live");
+    let session = omp.session(&omp.request("hello"));
+    let turn = compacting(&omp, &session);
+    session.queue("later").unwrap();
+    assert_eq!(session.interrupt().unwrap(), ["later"]);
+    let (done, events) = turn.end();
+    assert_eq!(done.unwrap_err().code, "cancelled");
+    assert_eq!(talk(&events), [""]);
+    assert_eq!(omp.manager.resting_sessions(), 1);
 }
 /// OMP runs nothing in a text that also tells it what it missed.
 #[test]
