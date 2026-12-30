@@ -2,7 +2,7 @@
 
 Typed, workspace-scoped tools with a two-phase **plan → execute** contract (issue #16; spec §12.2-12.4, §13, §56, §78-79, §91). Every tool validates its input against a closed schema, resolves every path through `aidex_workspace::ConfinedRoot`, reports facts and risk for policy evaluation, previews writes as reviewable diffs, and executes only with a permit bound to the exact plan. Processes (git, shell) run only through a `ProcessLauncher` that the execution broker implements over `aidex-sandbox`.
 
-Depends on `aidex-core`, `aidex-events` (`EventSink`, `redact_text`), `aidex-policy` (`Action`, `ShellCommand`/`classify_shell`, `Intent`), `aidex-sandbox` (launch/exit/output types), and `aidex-workspace` (`ConfinedRoot`). The execution broker (`aidex-broker`) exposes tools through the daemon (`tool.*`); the native harness (`aidex-harness`) currently holds its own registry.
+Depends on `aidex-core`, `aidex-events` (`EventSink`, `redact_text`), `aidex-policy` (`Action`, `ShellCommand`/`classify_shell`, `Intent`), `aidex-sandbox` (launch/exit/output types), and `aidex-workspace` (`ConfinedRoot`). The execution broker (`aidex-broker`) holds the registry behind the daemon's `tool.*` methods and every run of the native harness (`aidex-harness`).
 
 ## Flow
 
@@ -61,7 +61,7 @@ pub trait ProcessLauncher: Send + Sync {
 | `LaunchRequest` | Built only from a plan plus its permit (`LaunchRequest::new(ctx, plan, permit, program, args)`): fixed argv, cwd, workspace root and `MountAccess`, fixed non-secret env, stdin, network flag, `minimum_level()` (launchers must not run weaker), `private_output()` (launchers must not publish the output), timeout, output bound, plan fingerprint, issuer, redacted display. |
 | `LaunchOutcome` | `process_id`, `sandbox_level`, `status: aidex_sandbox::ExitStatusInfo`, `output: aidex_sandbox::CapturedOutput`. |
 | `DirectLauncher` | **Tests and development only** (feature `direct-launcher`): runs processes unsandboxed as the current user. |
-| `ToolError` | `code() -> ServiceErrorCode` and stable `reason()`: `invalid_input` (with `field` like `edits[1].old` and `InputError`: `not_an_object`, `unknown_field`, `missing_field`, `invalid_type`, `invalid_value`, `invalid_path`, `invalid_pattern`, `out_of_range`, `conflicting_fields`), `escapes_root`, `symlink_leaf`, `not_found`, `wrong_kind`, `forbidden_path`, `too_large`, `conflict`, `patch_failed`, `plan_mismatch`, `permit_rejected`, `already_executed`, `cancelled`, `launcher_unavailable`, `launch_failed`, `process_failed`, `timed_out`, `not_a_repository`, `sandbox_required`, `git_refused`, the reasons of `ScmProblem` (source control), `events`, `crashed`, `invalid_output`, `io`, plus workspace reasons. |
+| `ToolError` | `code() -> ServiceErrorCode` and stable `reason()`: `invalid_input` (with `field` like `edits[1].old` and `InputError`: `not_an_object`, `unknown_field`, `missing_field`, `invalid_type`, `invalid_value`, `invalid_path`, `invalid_pattern`, `out_of_range`, `conflicting_fields`), `escapes_root`, `symlink_leaf`, `not_found`, `wrong_kind`, `forbidden_path`, `too_large`, `conflict`, `patch_failed`, `plan_mismatch`, `permit_rejected`, `already_executed`, `cancelled`, `launcher_unavailable`, `launch_failed`, `process_failed`, `timed_out`, `not_a_repository`, `sandbox_required`, `git_refused`, the reasons of `ScmProblem` (source control), `events`, `crashed`, `invalid_output`, `extension_tool_failed` (a tool the embedder registered), `io`, plus workspace reasons. |
 
 ## Built-in tools
 

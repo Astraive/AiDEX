@@ -127,6 +127,8 @@ handlers without sockets.
   (approvals in `private_sessions/approvals.sqlite3`, settings in
   `private_config/policy.toml`, documents in `policies/`, sandbox scratch in
   `tmp/broker/`, the helper `aidex-sandbox-exec` next to the daemon, the drive vault).
+  The native engine submits every tool call of its runs to it, so `broker.approval.*`
+  shows and answers their requests too (`methods/approvals.rs`).
   A background thread expires due approvals every 500 ms; `session.cancel` also
   cancels the session's calls and approvals; daemon stop and drive removal terminate
   every managed process. Every IPC client acts as the local user. Remote provider
