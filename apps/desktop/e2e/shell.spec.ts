@@ -226,6 +226,26 @@ for (const { item, toast, method } of [
     await expect(row).toHaveCount(0);
   });
 
+test("a thread is pinned from the sidebar and unpinned among all threads", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  const title = "Summarize sprint notes";
+  const pinned = mainNavigation(page).getByRole("button", { name: new RegExp(`^Pinned ${title}`) });
+  await expect(thread(page, title)).toBeVisible();
+  await expect(pinned).toHaveCount(0);
+
+  await thread(page, title).hover();
+  await page.getByRole("button", { name: `Options for ${title}` }).click();
+  await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
+  await expect(pinned).toBeVisible();
+
+  await openRoute(page, { page: "history" });
+  const row = page.getByRole("main").getByRole("listitem").filter({ hasText: title });
+  await row.getByRole("button", { name: "Unpin", exact: true }).click();
+  await expect(row.getByRole("button", { name: "Pin", exact: true })).toBeVisible();
+  await expect(pinned).toHaveCount(0);
+});
+
 for (const { size, thread: title, card } of [
   { size: { width: 1440, height: 900 }, thread: AGENT, card: false },
   { size: { width: 1024, height: 700 }, thread: AGENT, card: false },
