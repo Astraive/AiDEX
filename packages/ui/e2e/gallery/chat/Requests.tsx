@@ -1,5 +1,5 @@
 import { Activity, Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
-import { ApprovalCard, PlanCard, QuestionCard, type ApprovalCardProps, type ApprovalFile, type Question, type QuestionAnswers } from "../../../src/chat";
+import { ApprovalCard, PlanCard, ProgramList, QuestionCard, type ApprovalCardProps, type ApprovalFile, type Question, type QuestionAnswers } from "../../../src/chat";
 import { Button, Stack, Text } from "../../../src/primitives";
 import { Section } from "./Section";
 
@@ -233,6 +233,16 @@ export function Requests() {
   return (
     <>
       <LiveRequest />
+      <Section title="Programs">
+        <ProgramList
+          label="Files that would run"
+          programs={[
+            { kind: "Hook", path: ".omp/hooks/pre/bash.ts" },
+            { kind: "Extension", path: ".omp/extensions/lint", note: "12 files" },
+            { kind: "MCP server", path: ".mcp.json", name: "notes", command: "python3 server/notes.py \u202Eyp.txt" },
+          ]}
+        />
+      </Section>
       <Section title="Approvals">
         <ApprovalCard {...run} expiresAt={Date.now() + 4 * 60_000} />
         <ApprovalCard {...edit} />

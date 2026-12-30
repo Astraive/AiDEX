@@ -25,9 +25,9 @@ export type ProgramListProps = {
 export function ProgramList({ label, programs }: ProgramListProps) {
   return (
     <ul role="list" aria-label={label} className="min-w-0 divide-y divide-(--aidex-color-border-subtle) rounded-lg border bg-popover">
-      {programs.map(({ kind, path, name, command, note }) => (
+      {programs.map(({ kind, path, name, command, note }, index) => (
         <li
-          key={`${kind} ${path} ${name ?? ""} ${command ?? ""}`}
+          key={index}
           className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2 text-sm"
         >
           <span className="w-24 shrink-0 text-xs font-medium text-muted-foreground">{kind}</span>

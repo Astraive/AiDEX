@@ -571,3 +571,10 @@ for (const theme of THEMES) {
     await page.screenshot({ path: path.join(__dirname, "..", "dist", "e2e", "shots", `chat-${theme}.png`), fullPage: true });
   });
 }
+
+test("a list of programs shows names, commands and unseen characters exactly", async ({ gallery: page }) => {
+  const programs = section(page, "Programs").getByRole("list", { name: "Files that would run" }).getByRole("listitem");
+  await expect(programs).toHaveCount(3);
+  await expect(programs.nth(1)).toHaveText("Extension.omp/extensions/lint 12 files");
+  await expect(programs.nth(2)).toContainText("notes runs python3 server/notes.py [U+202E]yp.txt");
+});
