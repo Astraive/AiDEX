@@ -18,7 +18,7 @@ use crate::{
 impl Broker {
     /// Run the read-only tool `tool` for the local user looking at `workspace_id`. It is
     /// no call of an agent: nothing is recorded, and a tool that could change something
-    /// or reach the network is refused.
+    /// or reach the network is refused. It works during an emergency stop.
     pub fn inspect(
         &self,
         workspace_id: &EntityId,
@@ -47,7 +47,7 @@ impl Broker {
             result.map_err(|error| unavailable(error.to_string()))
         };
         let events: Arc<dyn EventSink> = Arc::new(NullEventSink);
-        let launcher: Arc<dyn ProcessLauncher> = self.launcher.clone();
+        let launcher: Arc<dyn ProcessLauncher> = self.views.clone();
         let ctx = ToolContext::new(
             id(EntityId::new("desktop_inspection"))?,
             workspace.id.clone(),
@@ -57,7 +57,7 @@ impl Broker {
         )
         .with_launcher(launcher);
         let plan = self.registry.plan(&ctx, tool, input)?;
-        let _permit = self.launcher.permit(
+        let _permit = self.views.permit(
             plan.fingerprint(),
             LaunchGrant {
                 session_id: plan.session_id().clone(),

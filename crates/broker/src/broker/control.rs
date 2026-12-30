@@ -166,6 +166,10 @@ impl Broker {
             .registry()
             .shutdown(StopReason::EmergencyStop);
         self.launcher.withdraw_all();
+        self.views
+            .sandbox()
+            .registry()
+            .terminate_all(StopReason::EmergencyStop);
         let revoked_handles = self
             .secrets
             .vault()
@@ -212,6 +216,8 @@ impl Broker {
             call.cancel.cancel();
         }
         self.launcher.withdraw_all();
+        self.views.withdraw_all();
+        self.views.sandbox().registry().shutdown(reason);
         self.sandbox().registry().shutdown(reason).terminated.len()
     }
 

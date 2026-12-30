@@ -232,11 +232,16 @@ impl BrokerBuilder {
         let documents = load_documents(self.config.policies_dir.as_deref());
         let secrets = Secrets::new(self.vault);
         let audit = Audit::new(self.events);
-        let launcher = Arc::new(SandboxLauncher::new(
-            self.sandbox.unwrap_or_else(Sandbox::locate),
-            self.config.scratch_dir.clone(),
-            secrets.clone(),
-        ));
+        let sandbox = self.sandbox.unwrap_or_else(Sandbox::locate);
+        let launch_in = |sandbox: Sandbox| {
+            Arc::new(SandboxLauncher::new(
+                sandbox,
+                self.config.scratch_dir.clone(),
+                secrets.clone(),
+            ))
+        };
+        let views = launch_in(Sandbox::new(sandbox.helper_path()));
+        let launcher = launch_in(sandbox);
         let mut registry = self
             .registry
             .unwrap_or_else(ToolRegistry::with_builtin_tools);
@@ -256,6 +261,7 @@ impl BrokerBuilder {
             audit,
             store,
             launcher,
+            views,
             secrets,
             clock: self.clock,
             policy: RwLock::new(PolicyState {
@@ -340,6 +346,9 @@ pub struct Broker {
     audit: Audit,
     store: ApprovalStore,
     launcher: Arc<SandboxLauncher>,
+    /// Runs what shows a workspace to the local user. Its processes are apart from
+    /// those of calls: an emergency stop does not keep the user from looking.
+    views: Arc<SandboxLauncher>,
     secrets: Secrets,
     clock: Arc<dyn Clock>,
     policy: RwLock<PolicyState>,
