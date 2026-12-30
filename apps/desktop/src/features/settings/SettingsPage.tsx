@@ -1,14 +1,13 @@
 import type { ReactNode } from "react";
-import { AsyncView, PageHeader } from "@aidex/ui/components";
+import { PageHeader } from "@aidex/ui/components";
 import { PageFrame } from "@aidex/ui/desktop";
 import { useNavigation } from "../../app/providers/navigation";
-import { usePreferences } from "../../app/providers/preferences";
-import { useAidexStatus } from "../../hooks/useAidexStatus";
+import { useRpc } from "../../hooks/useRpc";
 import { tabOf } from "../../lib/routes";
-import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { AppearancePanel } from "./AppearancePanel";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { DrivePanel } from "./DrivePanel";
+import { Read } from "./Read";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 import { settingsTabs, type SettingsTab } from "./tabs";
 import { UpdatesPanel } from "./UpdatesPanel";
@@ -35,17 +34,10 @@ export function SettingsPage() {
 
 /** The appearance is saved on the drive, so its rows wait for the saved settings. */
 function SavedAppearance() {
-  const { loaded, error } = usePreferences();
-  const { daemonRunning, loading } = useAidexStatus();
+  const saved = useRpc("settings.get");
   return (
-    <AsyncView
-      data={loaded ? true : undefined}
-      error={loaded ? null : error}
-      offline={!daemonRunning && !loading}
-      offlineView={<CoreStatusNotice requires="daemon" />}
-      empty={null}
-    >
+    <Read query={saved} what="the appearance settings">
       {() => <AppearancePanel />}
-    </AsyncView>
+    </Read>
   );
 }

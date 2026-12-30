@@ -37,6 +37,8 @@ export function AgentCenterPage() {
   const omp = catalog.runtimes.find((runtime) => runtime.driver === "omp" && runtime.id === defaultRuntimeId)
     ?? catalog.runtimes.find((runtime) => runtime.driver === "omp");
   const others = catalog.runtimes.filter((runtime) => runtime !== omp);
+  // Why the settings could not be read is said by the reads below; here only a change that failed.
+  const failure = error ?? (preferences.loaded ? preferences.error : null);
   const runtimeList = {
     data: catalog.read.runtimes ? catalog.runtimes : undefined,
     error: catalog.runtimesError,
@@ -123,9 +125,9 @@ export function AgentCenterPage() {
           </Button>
         }
       />
-      {(error || preferences.error) && (
+      {failure && (
         <Notice tone="danger" role="alert">
-          {error ?? preferences.error}
+          {failure}
         </Notice>
       )}
       {catalog.runtimesError?.kind === ErrorKind.methodNotFound ? (

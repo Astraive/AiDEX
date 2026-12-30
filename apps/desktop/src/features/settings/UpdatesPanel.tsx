@@ -15,7 +15,6 @@ import type {
 import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { usePoll } from "../../hooks/usePoll";
 import { useRpc } from "../../hooks/useRpc";
-import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { Read } from "./Read";
 import { mayStillRun } from "./updateCalls";
 import {
@@ -238,7 +237,6 @@ export function UpdatesPanel() {
 
   return (
     <Stack gap={10}>
-      <CoreStatusNotice requires="daemon" />
       {error && review === undefined ? (
         <Notice tone="danger" role="alert">
           {error}
