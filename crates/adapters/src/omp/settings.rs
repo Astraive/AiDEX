@@ -196,7 +196,8 @@ fn alone(rest: &str) -> bool {
     rest.is_empty() || rest.starts_with(BLANK)
 }
 /// Whether a line has a `wanted` key anywhere but at its start, or one that does
-/// not show what it is called.
+/// not show what it is called. A line is as long as a project makes it, so each
+/// colon looks back only to the sign before its name.
 fn hides(content: &str, wanted: impl Fn(&str) -> bool) -> bool {
     // A key or its value on a line of its own.
     if content.starts_with(':') || content.strip_prefix('?').is_some_and(alone) {
@@ -213,10 +214,13 @@ fn hides(content: &str, wanted: impl Fn(&str) -> bool) -> bool {
             let plain = name.replace(r"\\", "").replace(r"\/", "");
             return quote == '"' && plain.contains('\\') || start > 1 && wanted(name);
         }
+        // Another colon is a part of the name, which can be the whole line.
+        if !content[at + 1..].chars().next().is_none_or(edge) {
+            return false;
+        }
         let start = key.rfind(edge).map_or(0, |at| at + 1);
         let name = &key[start..];
-        content[at + 1..].chars().next().is_none_or(edge)
-            && (name.starts_with('*') || start > 0 && wanted(name))
+        name.starts_with('*') || start > 0 && wanted(name)
     })
 }
 /// The key a line starts with, and what follows its colon.
@@ -539,6 +543,24 @@ extensions:\r
         ] {
             assert_eq!(yaml_named(text, &PROGRAMS), Err(Unclear), "{text}");
         }
+    }
+    /// A line that took time for each pair of its signs would take minutes.
+    #[test]
+    fn a_long_line_is_read_in_one_go() {
+        const LONG: usize = 1 << 20;
+        let started = std::time::Instant::now();
+        for part in [
+            "a:", ":", "a: ", ": ", "'a':", "\"a':", "\" :", "\\:", "[:", "- ",
+        ] {
+            for before in ["", "a: b", "\"", "'"] {
+                let line = before.to_owned() + &part.repeat(LONG / part.len());
+                for text in [line.clone(), line + "\nshellPath: a"] {
+                    let _ = yaml_named(&text, &PROGRAMS);
+                    let _ = yaml_extensions(&(text + "\nextensions: []"));
+                }
+            }
+        }
+        assert!(started.elapsed().as_secs() < 120);
     }
     #[test]
     fn json_only_omp_can_read_is_not_taken_for_none() {
