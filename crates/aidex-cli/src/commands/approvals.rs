@@ -119,7 +119,11 @@ pub fn run(args: ApprovalsArgs, output: Output) -> Result<Exit, CliError> {
         Some(ApprovalsCommand::Revoke { id, reason }) => {
             let record: ApprovalRecord = call(drive, REVOKE, json!({"id": id, "reason": reason}))?;
             output.emit(&record, || {
-                println!("Revoked {} ({})", record.approval_id, record.card.summary);
+                println!(
+                    "Revoked {} ({})",
+                    record.approval_id,
+                    render::summary(&record)
+                );
             })?;
             Ok(Exit::Success)
         }
@@ -198,10 +202,14 @@ pub fn approve(args: ApproveArgs, output: Output) -> Result<Exit, CliError> {
                 } else {
                     "once"
                 },
-                record.card.summary
+                render::summary(&record)
             );
         } else {
-            println!("Denied {} ({})", record.approval_id, record.card.summary);
+            println!(
+                "Denied {} ({})",
+                record.approval_id,
+                render::summary(&record)
+            );
         }
     })?;
     Ok(Exit::Success)
@@ -214,7 +222,11 @@ pub fn deny(args: DenyArgs, output: Output) -> Result<Exit, CliError> {
         json!({"id": args.id, "decision": "deny"}),
     )?;
     output.emit(&record, || {
-        println!("Denied {} ({})", record.approval_id, record.card.summary);
+        println!(
+            "Denied {} ({})",
+            record.approval_id,
+            render::summary(&record)
+        );
     })?;
     Ok(Exit::Success)
 }

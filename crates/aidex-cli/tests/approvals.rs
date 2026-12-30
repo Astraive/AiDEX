@@ -1,6 +1,10 @@
 //! `aidex approvals|approve|deny|policy|tools|stop|resume` end to end against an
 //! in-process daemon.
 
+use aidex_providers::{
+    CapabilitySource, FakeProvider, FakeScript, FakeTurn, Locality, ModelDescriptor, ModelId,
+    ModelRef, ProviderId, ToolCallSupport,
+};
 use aidex_sessions::Session;
 use aidex_workspace::Workspace;
 use aidexd::{
@@ -11,6 +15,7 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    time::{Duration, Instant},
 };
 
 fn aidex(args: &[&str], root: &Path) -> Output {
@@ -189,16 +194,16 @@ fn approval_commands_list_show_approve_and_deny() {
     assert!(text(&tools).contains("git.push"), "{}", text(&tools));
 }
 
-/// The agent's own requests are listed, shown, and answered like any other, and its run
-/// goes on by itself.
-#[test]
-fn a_request_of_the_native_agent_is_answered_from_the_cli() {
-    use aidex_providers::{
-        CapabilitySource, FakeProvider, FakeScript, FakeTurn, Locality, ModelDescriptor, ModelId,
-        ModelRef, ProviderId, ToolCallSupport,
-    };
-    let root = temp_drive();
-    let drive = root.path();
+/// A daemon whose native agent works on a run.
+struct AgentRun {
+    _daemon: DaemonHandle,
+    client: Client,
+    run: Value,
+    workspace: PathBuf,
+}
+
+/// Start a supervised run whose model writes `files` (name, content) one by one.
+fn agent_writes(drive: &Path, files: &[(&str, &str)]) -> AgentRun {
     let id = ProviderId::new("local").unwrap();
     let model = ModelDescriptor::new(
         ModelRef::new(id.clone(), ModelId::new("coder").unwrap()),
@@ -207,18 +212,18 @@ fn a_request_of_the_native_agent_is_answered_from_the_cli() {
     )
     .with_tool_calls(ToolCallSupport::Native)
     .with_source(CapabilitySource::Configured);
-    let write = |name: &str| {
-        let input = json!({"path": name, "content": "written by the agent"});
+    let writes = files.iter().map(|(name, content)| {
+        let input = json!({"path": name, "content": content});
         FakeTurn::tool_call("fs_write", input.to_string())
-    };
-    let turns = [write("a.txt"), write("b.txt"), FakeTurn::text("done")];
+    });
+    let turns = writes.chain([FakeTurn::text("done")]);
     let provider = FakeProvider::new(id, Locality::Local)
         .with_model(model)
-        .with_script(turns.into_iter().collect::<FakeScript>());
+        .with_script(turns.collect::<FakeScript>());
     let daemon = Daemon::new(drive).unwrap();
     let models = daemon.services().models();
     models.registry().register(Box::new(provider)).unwrap();
-    let _daemon = daemon.start().unwrap();
+    let daemon = daemon.start().unwrap();
     let mut client = Client::connect(drive, "test-cli-approvals").unwrap();
     client
         .call("vault.init", json!({"passphrase": "fixture passphrase"}))
@@ -235,19 +240,37 @@ fn a_request_of_the_native_agent_is_answered_from_the_cli() {
         "session_id": created["id"], "content": "write them", "command_id": "write",
     });
     let run = client.call("message.send", message).unwrap()["id"].clone();
-    let asked = || -> String {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            let listed = json_of(&aidex(&["--json", "approvals", "--pending"], drive));
-            if let Some(id) = listed["approvals"][0]["approval_id"].as_str() {
-                return id.to_owned();
-            }
-            assert!(std::time::Instant::now() < deadline, "nothing was asked");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    };
+    AgentRun {
+        _daemon: daemon,
+        client,
+        run,
+        workspace: PathBuf::from(&workspace.path),
+    }
+}
 
-    let first = asked();
+/// The id of the request that waits for an answer, once there is one.
+fn asked(drive: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let listed = json_of(&aidex(&["--json", "approvals", "--pending"], drive));
+        if let Some(id) = listed["approvals"][0]["approval_id"].as_str() {
+            return id.to_owned();
+        }
+        assert!(Instant::now() < deadline, "nothing was asked");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The agent's own requests are listed, shown, and answered like any other, and its run
+/// goes on by itself.
+#[test]
+fn a_request_of_the_native_agent_is_answered_from_the_cli() {
+    let root = temp_drive();
+    let drive = root.path();
+    let content = "written by the agent";
+    let mut agent = agent_writes(drive, &[("a.txt", content), ("b.txt", content)]);
+
+    let first = asked(drive);
     let card = text(&aidex(&["approvals", "show", &first], drive));
     for expected in ["Creates a.txt", "Targets:    a.txt", "written by the agent"] {
         assert!(card.contains(expected), "{expected} missing:\n{card}");
@@ -255,18 +278,37 @@ fn a_request_of_the_native_agent_is_answered_from_the_cli() {
     let approved = aidex(&["approve", &first, "--yes"], drive);
     assert_eq!(code(&approved), 0, "{}", text(&approved));
     // The run went on to its next call.
-    let second = asked();
+    let second = asked(drive);
     assert_ne!(second, first);
     let denied = aidex(&["deny", &second], drive);
     assert_eq!(code(&denied), 0, "{}", text(&denied));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while client.call("run.get", json!({"id": run})).unwrap()["status"] != "completed" {
-        assert!(std::time::Instant::now() < deadline, "the run did not end");
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let run = json!({"id": agent.run});
+    while agent.client.call("run.get", run.clone()).unwrap()["status"] != "completed" {
+        assert!(Instant::now() < deadline, "the run did not end");
+        std::thread::sleep(Duration::from_millis(50));
     }
-    let written = |name: &str| PathBuf::from(&workspace.path).join(name).exists();
-    assert!(written("a.txt"));
-    assert!(!written("b.txt"));
+    assert!(agent.workspace.join("a.txt").exists());
+    assert!(!agent.workspace.join("b.txt").exists());
+}
+
+#[test]
+fn what_the_agent_writes_is_shown_as_plain_text() {
+    let root = temp_drive();
+    let drive = root.path();
+    let content = "one\u{1b}[8A\u{1b}[J\u{9b}2J\u{202e}two\n\tthree\n";
+    let _agent = agent_writes(drive, &[("a.txt", content)]);
+
+    let id = asked(drive);
+    let mut shown = text(&aidex(&["approvals", "show", &id], drive));
+    let line = "+one[U+001B][8A[U+001B][J[U+009B]2J[U+202E]two";
+    assert!(shown.contains(line), "{shown:?}");
+    assert!(shown.contains("+\tthree"), "{shown:?}");
+    for args in [&["approvals"][..], &["deny", &id]] {
+        shown += &text(&aidex(args, drive));
+    }
+    let raw = |ch: char| ch == '\u{202e}' || (ch.is_control() && !"\r\n\t".contains(ch));
+    assert!(!shown.contains(raw), "{shown:?}");
 }
 
 #[test]
