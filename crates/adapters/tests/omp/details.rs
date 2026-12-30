@@ -1,6 +1,7 @@
 //! What OMP reports beside its text, what it asks the person, and its commands.
 use crate::{
     Fixture,
+    drive::{KEY, keyed},
     live::{Ended, Turn, talk, wait_until},
     peer,
     trust::WORKSPACE,
@@ -179,6 +180,19 @@ fn a_turn_reports_all_that_omp_does() {
     assert!(notices[2].1.contains("2 s (attempt 1 of 3)"));
     assert!(notices[3].1.contains("fixture-provider/small"));
     assert!(!notices.iter().any(|(_, text)| text.contains("private")));
+}
+/// A command can print the key OMP has from the vault.
+#[test]
+fn a_key_from_the_vault_is_in_nothing_a_turn_reports() {
+    let omp = keyed("live");
+    let (done, events) = run(&omp, "tells");
+    let shown = "the key is [REDACTED]";
+    let said = format!("{shown}did tells");
+    assert_eq!(done.unwrap().message.unwrap().content, said);
+    let told = serde_json::to_string(&events).unwrap();
+    assert!(!told.contains(KEY), "{told}");
+    // Reasoning, arguments, output, result, a notice and the text.
+    assert_eq!(told.matches(shown).count(), 6, "{told}");
 }
 /// OMP is updated on its own, and a part of it can be somebody else's.
 #[test]

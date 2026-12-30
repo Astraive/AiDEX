@@ -4,7 +4,8 @@ command that runs until `go.txt` exists), `ask`, `select`, `confirm`, `input`,
 `editor` (a dialog; it says what came back), `takes back` (a dialog OMP closes
 itself), `rich` (everything it can report), `strange` (things nobody knows),
 `fails` (the model gives no reply), `recovers` (nor does it at first), `images`
-(it says how many it got, and how many bytes), or
+(it says how many it got, and how many bytes), `tells` (it shows the key it has
+in all it does), or
 anything else, which it answers. A message that starts with one of COMMANDS is a
 command; `compact` is answered at once and runs until `go.txt` exists. What it
 sends has the shape OMP 18.8.7 gives it.
@@ -206,6 +207,15 @@ def serve(peer):
             ask('cancel',targetId=open_one)
         elif words[0]=='rich': rich(id)
         elif words[0]=='strange': strange()
+        elif words[0]=='tells':
+            shown='the key is '+os.environ['FIXTURE_API_KEY']
+            content={'content':[{'type':'text','text':shown}],'details':{}}
+            send({'type':'message_update','assistantMessageEvent':{'type':'thinking_delta','contentIndex':0,'delta':shown},'message':{'role':'assistant'},'messageId':id})
+            call=start('bash',{'command':shown})
+            send({'type':'tool_execution_update','toolCallId':call,'toolName':'bash','args':{},'partialResult':content})
+            send({'type':'tool_execution_end','toolCallId':call,'toolName':'bash','result':content,'isError':False})
+            send({'type':'notice','level':'info','message':shown})
+            text(shown,id)
         elif words[0]=='images':
             assert all(image['type']=='image' and image['mimeType']=='image/png' for image in now['images'])
             text('%s images, %s bytes'%(len(now['images']),[len(base64.b64decode(image['data'])) for image in now['images']]),id)

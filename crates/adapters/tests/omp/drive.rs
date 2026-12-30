@@ -418,9 +418,9 @@ fn a_start_that_fails_and_a_list_of_models_leave_no_conversation() {
     omp.manager.models("omp").unwrap();
     assert_eq!(omp.conversations().len(), 0);
 }
-const KEY: &str = "opaqueProviderCredential_7719";
+pub const KEY: &str = "opaqueProviderCredential_7719";
 /// An OMP that gets a key from the vault.
-fn keyed(scenario: &str) -> Fixture {
+pub fn keyed(scenario: &str) -> Fixture {
     let omp = peer(scenario);
     let name = aidex_vault::SecretName::new("fixture-key").unwrap();
     let consumer = aidex_vault::ConsumerScope::process("runtime-omp").unwrap();
