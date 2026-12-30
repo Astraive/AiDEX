@@ -9,9 +9,9 @@ use aidex_harness::{
 };
 use aidex_native_sessions::{
     ATTACHMENT_ONLY_CONTENT, AttachmentSource, AttachmentState, ForkRequest, Mode, NewUpload,
-    PermissionMode, Run, RunStatus, RuntimeControl, RuntimeDescriptor, RuntimeError, RuntimeEvent,
-    RuntimeExecutor, RuntimeRequest, RuntimeResponse, RuntimeStatus, SessionConfig, SessionStore,
-    digest,
+    PermissionMode, Run, RunStatus, RuntimeCapabilities, RuntimeControl, RuntimeDescriptor,
+    RuntimeError, RuntimeEvent, RuntimeExecutor, RuntimeRequest, RuntimeResponse, RuntimeStatus,
+    SessionConfig, SessionStore, digest,
 };
 use aidex_providers::{
     ChatMessage, ChatRequest, ChatResponse, ContentPart, FakeProvider, FakeScript, FakeTurn,
@@ -787,6 +787,7 @@ fn unanswered_tool_calls_and_forks_keep_attachments_on_their_messages() {
 /// An external runtime that records what it receives.
 struct Probe {
     name: &'static str,
+    images: bool,
     received: Mutex<Vec<Vec<ChatMessage>>>,
 }
 
@@ -804,6 +805,12 @@ impl RuntimeExecutor for Probe {
     fn validate(&self, _: &RuntimeRequest) -> Result<(), RuntimeError> {
         Ok(())
     }
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities {
+            images: self.images,
+            ..Default::default()
+        }
+    }
     fn execute(
         &self,
         r: &RuntimeRequest,
@@ -820,8 +827,13 @@ impl RuntimeExecutor for Probe {
 }
 
 fn probe(f: &Fixture, name: &'static str) -> Arc<Probe> {
+    register_probe(f, name, false)
+}
+
+fn register_probe(f: &Fixture, name: &'static str, images: bool) -> Arc<Probe> {
     let probe = Arc::new(Probe {
         name,
+        images,
         received: Mutex::new(Vec::new()),
     });
     f.engine.register_runtime("probe", probe.clone()).unwrap();
@@ -860,6 +872,36 @@ fn runtimes_refuse_new_attachments_and_see_placeholders_for_old_ones() {
     );
     // The stored history is unchanged.
     assert_eq!(f.store.get(&s).unwrap().messages[0].content, "native turn");
+}
+
+#[test]
+fn a_runtime_that_reads_images_gets_them_and_no_other_files() {
+    let f = fixture(ProviderKind::Fake, vec![FakeTurn::text("native reply")]);
+    let probe = register_probe(&f, "Probe", true);
+    let s = f.session("eyes", None);
+    let (old, new) = (png(10, 10, 100), png(20, 20, 200));
+    let first = f.attach(&s, "a.png", &old, None);
+    completed(&f, f.send(&s, "native turn", "send-1", &[&first]).unwrap());
+    use_runtime(&f, &s);
+    let paper = f.attach(&s, "c.pdf", &pdf(1), None);
+    let image = f.attach(&s, "b.png", &new, None);
+    let error = f.send(&s, "look", "send-2", &[&image, &paper]).unwrap_err();
+    assert_eq!(reason(&error), ATTACHMENTS_UNSUPPORTED);
+    assert!(error.contains("images, but no other files"), "{error}");
+    assert_eq!(f.store.get(&s).unwrap().messages.len(), 2);
+    let run = f.send(&s, "", "send-3", &[&image]).unwrap();
+    // The same command again is the same run.
+    assert_eq!(f.send(&s, "", "send-3", &[&image]).unwrap().id, run.id);
+    completed(&f, run);
+    let received = probe.received.lock().unwrap();
+    let request = &received[0];
+    assert_eq!(
+        request[0].content,
+        "native turn\n\n[Attachment 1: image \"a.png\"]"
+    );
+    assert_eq!(request[0].parts, [ContentPart::image("image/png", old)]);
+    assert_eq!(request[2].content, "[Attachment 1: image \"b.png\"]");
+    assert_eq!(request[2].parts, [ContentPart::image("image/png", new)]);
 }
 
 #[test]

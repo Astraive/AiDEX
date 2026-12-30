@@ -12,6 +12,18 @@ export type RuntimeCapabilities = {
   /** What `runtime.session.set_effort` takes, lowest first; empty until the runtime has run. */
   efforts: string[];
   commands: boolean;
+  /** `runtime.session.compact` works. `false` until the runtime has run and said so. */
+  compact: boolean;
+  /**
+   * `message.send` takes images, but no other files. `false` once the runtime has said that the model
+   * in use does not read them; before that, a turn whose model turns out not to fails.
+   */
+  images: boolean;
+  /**
+   * `conversation.fork` also copies what the runtime itself knows of the conversation. Without it the
+   * runtime gets the text of the conversation.
+   */
+  fork: boolean;
 };
 /** A command of the runtime. A message that starts with `/name` runs it. */
 export type RuntimeCommand = {
@@ -46,6 +58,12 @@ export type RuntimeMessage = {
   session_id: string;
   content: string;
   /** New for every message. The same call again gives the message once. */
+  command_id: string;
+};
+export type RuntimeCompaction = {
+  session_id: string;
+  /** What the summary has to keep. */
+  instructions?: string;
   command_id: string;
 };
 export type RuntimeAnswer = {

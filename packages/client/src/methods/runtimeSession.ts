@@ -1,5 +1,6 @@
 import type {
   RuntimeCommand,
+  RuntimeCompaction,
   RuntimeMessage,
   RuntimeReply,
   RuntimeSession,
@@ -20,10 +21,18 @@ export type RuntimeSessionMethods = {
   };
   /** Starts a turn, as `message.send` does. */
   "runtime.session.send": { params: RuntimeMessage; result: Run };
-  /** The running turn gets the message at its next step. */
+  /**
+   * The running turn gets the message at its next step. `delivery_unknown` when the runtime did not
+   * say whether it takes it: it still can, so do not offer to send it again before the turn ends.
+   */
   "runtime.session.steer": { params: RuntimeMessage; result: Run };
   /** The message follows once the running turn has nothing more to do. */
   "runtime.session.queue": { params: RuntimeMessage; result: Run };
+  /**
+   * Has the runtime go on with a summary of the conversation, in a turn of its own. The conversation
+   * itself keeps every message.
+   */
+  "runtime.session.compact": { params: RuntimeCompaction; result: Run };
   /**
    * Ends the running turn, and only that of `run_id` when it is given. `messages` are the ones the
    * turn did not take up: give them back to the user.

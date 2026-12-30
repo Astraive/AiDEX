@@ -80,6 +80,9 @@ export function runtimeSessionHandlers(
         set_model: can,
         efforts: can && session.runs.length ? EFFORTS : [],
         commands: can,
+        compact: can && session.runs.length > 0,
+        images: can,
+        fork: can,
       },
       model_id: session.model_id,
       effort: efforts.get(session.id) ?? null,
@@ -117,6 +120,13 @@ export function runtimeSessionHandlers(
     "runtime.session.send": (params) => {
       live(params.session_id);
       return send(params);
+    },
+    "runtime.session.compact": ({ session_id, instructions = "", command_id }) => {
+      if (!live(session_id).runs.length)
+        refuse("unavailable", "The runtime does not offer shortening the conversation", {
+          reason: "unsupported",
+        });
+      return send({ session_id, content: `/compact ${instructions}`.trim(), command_id });
     },
     "runtime.session.steer": deliver("steering"),
     "runtime.session.queue": deliver("queued"),

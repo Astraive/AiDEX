@@ -440,9 +440,9 @@ fn commands_are_listed_and_a_message_runs_one() {
     assert_eq!(list(&session), Vec::<String>::new());
     let run = f.send(&session, "hello");
     f.wait(&run, "completed");
-    let names = ["context", "compact", "jobs", "review"];
-    assert_eq!(list(&session), names);
-    // Another conversation knows them before its first turn.
+    assert_eq!(list(&session), ["context", "compact", "jobs", "review"]);
+    // Another conversation knows OMP's own before its first turn. The others
+    // can be those of one project.
     let of = f.ok("conversation.get", json!({"id": session}));
     let other = f.ok(
         "conversation.create",
@@ -455,11 +455,21 @@ fn commands_are_listed_and_a_message_runs_one() {
             "permission_mode": "full_access",
         }),
     );
-    assert_eq!(list(other["id"].as_str().unwrap()), names);
+    let other = other["id"].as_str().unwrap();
+    assert_eq!(list(other), ["context", "compact", "jobs"]);
     let run = f.send(&session, "/context");
     f.wait(&run, "completed");
     let said = f.messages(&session).pop().unwrap();
     assert_eq!(said, "Context: 12%\nof 128000");
+    assert_eq!(f.state(&session)["capabilities"]["compact"], true);
+    std::fs::write(f.file("go.txt"), "").unwrap();
+    let run = f.ok(
+        "runtime.session.compact",
+        json!({"session_id": session, "instructions": "the plan", "command_id": "shorter"}),
+    );
+    f.wait(run["id"].as_str().unwrap(), "completed");
+    let messages = f.messages(&session);
+    assert_eq!(messages[messages.len() - 2], "/compact the plan");
 }
 
 #[test]
@@ -522,6 +532,11 @@ fn a_refusal_says_why() {
     let refused = f.refused("runtime.session.commands", json!({"session_id": id}));
     assert_eq!(refused, unsupported);
     let session = f.conversation("full_access");
+    // An OMP that has not run yet has not said that it can.
+    for id in [id, &session] {
+        let compact = json!({"session_id": id, "command_id": "shorter"});
+        assert_eq!(f.refused("runtime.session.compact", compact), unsupported);
+    }
     let answer = json!({
         "session_id": session,
         "request_id": "gone",

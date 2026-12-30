@@ -1,10 +1,11 @@
 //! Injected external execution with the same encrypted history and approvals.
 mod detail;
+mod images;
 mod live;
 mod tools;
 
 pub(crate) use live::TurnState;
-pub use live::{Delivery, OpenQuestions, RuntimeSessionState};
+pub use live::{CompactError, Delivery, OpenQuestions, RuntimeSessionState};
 pub(crate) use tools::{as_text, is_whole, shortened_result};
 
 use crate::{
@@ -189,14 +190,12 @@ impl NativeEngine {
         } else {
             Vec::new()
         };
-        // Runtimes cannot receive files: attachments of the conversation
-        // reach them as placeholder lines.
         let mut messages = run.transcript.clone();
-        let runtime_name = self
-            .runtime_for(&s.configuration)
-            .map(|runtime| runtime.descriptor().name)
-            .unwrap_or_else(|_| "this runtime".into());
-        self.runtime_placeholders(&s, run, &runtime_name, &mut messages)?;
+        // A decision is not sent with messages.
+        if operation != RuntimeOperation::Approval {
+            let runtime = self.runtime_for(&s.configuration)?;
+            self.attach_for(&*runtime, &s, run, &mut messages)?;
+        }
         // Tool results earlier in the conversation carry diff statistics, not
         // applied diffs, as for native models.
         crate::tool_view::tool_results_for_model(&mut messages);

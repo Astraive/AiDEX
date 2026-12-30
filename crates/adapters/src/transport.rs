@@ -107,9 +107,13 @@ impl Transport {
         self
     }
     pub fn send(&self, value: Value) -> Result<(), RuntimeError> {
+        self.send_within(value, MAX_FRAME)
+    }
+    /// As [`send`](Self::send), for a frame that can have `most` bytes.
+    pub fn send_within(&self, value: Value, most: usize) -> Result<(), RuntimeError> {
         let mut bytes = serde_json::to_vec(&value)
             .map_err(|_| error("protocol_error", "Invalid outgoing protocol frame"))?;
-        if bytes.len() > MAX_FRAME {
+        if bytes.len() > most {
             return Err(error("output_limit", "Protocol input exceeds limit"));
         }
         bytes.push(b'\n');

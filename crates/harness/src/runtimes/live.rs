@@ -85,6 +85,20 @@ pub enum Delivery {
     Queue,
 }
 
+/// Why a conversation was not shortened.
+#[derive(Debug)]
+pub enum CompactError {
+    /// The runtime cannot do it.
+    Runtime(RuntimeError),
+    /// The turn did not start, for a reason of [`NativeEngine::start`].
+    Start(String),
+}
+impl From<RuntimeError> for CompactError {
+    fn from(error: RuntimeError) -> Self {
+        Self::Runtime(error)
+    }
+}
+
 fn failure(code: &str, message: &str) -> RuntimeError {
     RuntimeError {
         code: code.into(),
@@ -578,6 +592,22 @@ impl NativeEngine {
             Some(runtime) if runtime.capabilities().commands => Ok(runtime.commands()),
             _ => Err(RuntimeError::unsupported("listing commands")),
         }
+    }
+    /// Have the conversation's runtime go on with a summary of it, in a turn of
+    /// its own. `keep` says what the summary has to have.
+    pub fn compact(
+        self: &Arc<Self>,
+        session: &str,
+        keep: &str,
+        command: &str,
+    ) -> Result<Run, CompactError> {
+        self.live_conversation(session)?;
+        if !self.runtime_session(session)?.capabilities.compact {
+            return Err(RuntimeError::unsupported("shortening the conversation").into());
+        }
+        let message = format!("/{COMPACT_COMMAND} {}", keep.trim());
+        self.start(session, message.trim_end(), command, None)
+            .map_err(CompactError::Start)
     }
     /// Refuse a conversation whose runtime keeps no session open.
     pub fn has_live_runtime(&self, session: &str) -> Result<(), RuntimeError> {

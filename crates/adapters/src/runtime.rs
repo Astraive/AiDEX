@@ -1225,8 +1225,11 @@ impl ExternalRuntime {
             Err(e) => {
                 live.transport.stop();
                 // Nothing of the turn was reported or sent, so a new process
-                // can start it.
-                let again = !live.checkpointed && !cancel.is_stopped() && (self.network)();
+                // can start it. That does not help a model that reads no images.
+                let again = !live.checkpointed
+                    && e.code != RuntimeError::IMAGES_UNSUPPORTED
+                    && !cancel.is_stopped()
+                    && (self.network)();
                 let turn = live.turn.take_if(|_| again);
                 abandon(&mut live);
                 turn.map_or(Ok(Err(e)), Err)
@@ -2029,7 +2032,7 @@ impl RuntimeExecutor for ExternalRuntime {
     }
     fn capabilities(&self) -> RuntimeCapabilities {
         if self.config.driver == Driver::Omp {
-            omp::capabilities()
+            omp::capabilities(&self.commands())
         } else {
             RuntimeCapabilities::default()
         }

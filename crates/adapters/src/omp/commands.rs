@@ -2,7 +2,7 @@
 //! skills. OMP runs one when a prompt starts with it, so AiDEX sends such a
 //! message as it is, without anything before it.
 use aidex_events::redact::{redact_text, truncate_text};
-use aidex_native_sessions::RuntimeCommand;
+use aidex_native_sessions::{COMPACT_COMMAND, RuntimeCommand};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 /// starts with it is a text for the agent. So are those AiDEX has controls of
 /// its own for, such as the model, and any a later OMP adds.
 const OWN: [&str; 13] = [
-    "compact",
+    COMPACT_COMMAND,
     "context",
     "extended-context",
     "fast",
@@ -87,6 +87,10 @@ fn is_own(command: &Value) -> bool {
     command["source"]
         .as_str()
         .is_none_or(|source| source == "builtin")
+}
+/// Whether OMP can shorten the conversation.
+pub(crate) fn compact(commands: &[RuntimeCommand]) -> bool {
+    commands.iter().any(|c| c.name == COMPACT_COMMAND)
 }
 /// Whether `message` starts with one of `commands`. OMP also takes what follows
 /// a name after a colon.

@@ -15,6 +15,7 @@ Transport, error codes and the other domains are in [README.md](README.md).
 | `runtime.session.send` | `{session_id, content, command_id}` | `Run`; starts a turn, as `message.send` does |
 | `runtime.session.steer` | `{session_id, content, command_id}` | `Run`; the running turn gets the message at its next step |
 | `runtime.session.queue` | `{session_id, content, command_id}` | `Run`; the message follows once the running turn has nothing more to do |
+| `runtime.session.compact` | `{session_id, instructions?, command_id}` | `Run`; the runtime goes on with a summary of the conversation. `instructions` say what the summary has to keep |
 | `runtime.session.interrupt` | `{session_id, run_id?}` | `{run, messages: [text]}`; ends the running turn and gives back the messages it did not take up |
 | `runtime.session.answer` | `{session_id, request_id, reply}` | `Run`; answers or dismisses an open question |
 | `runtime.session.set_model` | `{session_id, model_id}` | `RuntimeSession`; from the next model call on, also in the running turn. `default` is the runtime's own choice, which OMP takes only while no turn runs (`model_invalid`) |
@@ -25,7 +26,9 @@ Transport, error codes and the other domains are in [README.md](README.md).
 - `RuntimeSession` is `{runtime_id, run, capabilities, model_id, effort, steering, queued, questions}`.
   - `runtime_id` is `null` for a conversation AiDEX answers itself.
   - `run` is the conversation's active `Run`, or `null`.
-  - `capabilities` is `{live_session, steer, queue, questions, interrupt, set_model, efforts, commands}`. Everything is a boolean but `efforts`, which lists what `set_effort` takes, lowest first. The list is that of the model in use, and it is empty until the runtime has run for this conversation.
+  - `capabilities` is `{live_session, steer, queue, questions, interrupt, set_model, efforts, commands, compact, images, fork}`. Everything is a boolean but `efforts`, which lists what `set_effort` takes, lowest first. The list is that of the model in use, and it is empty until the runtime has run for this conversation.
+  - `compact` is `true` once the runtime has listed that command, so not before it has run since the daemon started.
+  - `images` says that `message.send` takes images (see below), and turns `false` when the model in use does not read them.
   - `effort` is the one in use, or the one chosen for the next turn, or `null`.
   - `steering` and `queued` are the messages that wait, in their order.
   - `questions` are the ones nobody answered yet: `[{request_id, questions}]`, with `questions` as in the event `agent.question`.
@@ -49,7 +52,8 @@ at most 256 KiB. At most 50 messages, 640 KiB together, wait for one turn
 
 A message is also accepted while the run starts or waits for an approval, before
 the runtime has seen it. If the runtime refuses it later, an `agent.notice` says
-so with its text (at most 16 KiB of it), and it no longer waits.
+so with its text (at most 16 KiB of it), and it no longer waits. A model that is
+chosen meanwhile and refused later is put back to the one before, with a notice too.
 
 What waits is announced as `agent.queue`, and is never saved. A client that was
 not connected reads it, and the open questions, with `runtime.session.get`. Only
@@ -75,12 +79,29 @@ had to read what was said without it first, it does not run the command, and an
 `agent.notice` asks to send it again.
 
 A runtime tells its commands when it starts. Before the first turn of a
-conversation the list is the one the runtime had last, in any conversation, and it
-is empty when it has not run since the daemon started. OMP lists its own commands
+conversation the list has only the runtime's own commands, those of every
+conversation, and it is empty when the runtime has not run since the daemon started. OMP lists its own commands
 and those of its skills, the user and a trusted project. The ones that change the
 model or the effort are missing, because the methods above do that, and so are
 those that would move the conversation to another folder or delete it (`move`,
 `wt`, `session`).
+
+`runtime.session.compact` runs the command `compact`, in a turn of its own like any
+other command. The runtime then goes on with the summary, and the conversation keeps
+every message. While another turn runs it is refused like `runtime.session.send`.
+
+## Images
+
+A runtime with the capability `images` gets the images of a message sent with
+`message.send` (attachments, see [conversation.md](conversation.md)), at most 15 MB
+of them. Other files are refused with `attachments_unsupported`. A message that
+steers a turn or waits for it has no images.
+
+Whether the model reads images is known once the runtime has run with it. A message
+with images is refused then (`attachments_unsupported`). Before that the run fails
+with `images_unsupported` as soon as the runtime has said so, and before the model
+gets anything. When only earlier messages had images, the turn goes on without them,
+and an `agent.notice` says so.
 
 ## Approvals and questions
 
@@ -127,6 +148,7 @@ Besides the errors of a conversation that does not exist or cannot be read:
 | --- | --- | --- |
 | `unsupported` | `unavailable` | The conversation's runtime keeps no session open, or does not offer this |
 | `no_running_turn` | `conflict` | There is no turn to steer, queue for or interrupt |
+| `delivery_unknown` | `conflict` | The runtime did not answer in time whether it takes the message, and it can still do so. The same `command_id` does not give it again; `agent.queue` or the conversation shows it when it was taken |
 | `question_closed` | `conflict` | The question was answered or withdrawn, or its run ended |
 | `conflict` | `conflict` | `command_id` was used for another message |
 | `runtime_busy` | `conflict` | Too many messages wait, or the same call is still being worked on |

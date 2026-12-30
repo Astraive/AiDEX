@@ -21,7 +21,7 @@ fn decided(mut request: RuntimeRequest) -> RuntimeRequest {
     request
 }
 /// The request for the conversation's next message.
-fn next(omp: &Fixture, run: &str, message: &str, ended: &Ended) -> RuntimeRequest {
+pub fn next(omp: &Fixture, run: &str, message: &str, ended: &Ended) -> RuntimeRequest {
     let reference = ended.0.as_ref().unwrap().runtime_ref.clone().unwrap();
     omp.next(run, message, &reference)
 }

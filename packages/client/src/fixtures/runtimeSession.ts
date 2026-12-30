@@ -6,7 +6,10 @@ export const runtimeSessionGetParams = {
 export const runtimeSessionGet = {
   capabilities: {
     commands: true,
+    compact: true,
     efforts: ["off", "low", "high"],
+    fork: true,
+    images: true,
     interrupt: true,
     live_session: true,
     questions: true,
@@ -128,6 +131,11 @@ export const runtimeSessionQueue = {
   updated_at: 1798152370817,
   workspace_id: "wsp_01MAN3QEJ5XAQ7T9S0KTENM9YP",
 } satisfies RpcResult<"runtime.session.queue">;
+export const runtimeSessionCompactParams = {
+  command_id: "command_01MB3TSZYH9D2QN33Y06T08XGJ",
+  instructions: "the plan",
+  session_id: "session_01MB3TSZYH9D2QN33Y06T08XGH",
+} satisfies RpcParams<"runtime.session.compact">;
 export const runtimeSessionInterruptParams = {
   run_id: "run_01MAN3QF3A16G7FN4QZJBVXBTR",
   session_id: "session_01MAN3QEJ9Z9F1JTS6DPTEEM7K",
@@ -165,7 +173,10 @@ export const runtimeSessionSetModelParams = {
 export const runtimeSessionSetModel = {
   capabilities: {
     commands: true,
+    compact: true,
     efforts: ["off"],
+    fork: true,
+    images: true,
     interrupt: true,
     live_session: true,
     questions: true,
@@ -210,7 +221,10 @@ export const runtimeSessionSetEffortParams = {
 export const runtimeSessionSetEffort = {
   capabilities: {
     commands: true,
+    compact: false,
     efforts: [],
+    fork: true,
+    images: true,
     interrupt: true,
     live_session: true,
     questions: true,
@@ -257,7 +271,10 @@ export const runtimeSessionCommands = {
 export const runtimeSessionAsked = {
   capabilities: {
     commands: true,
+    compact: true,
     efforts: ["off", "low", "high"],
+    fork: true,
+    images: true,
     interrupt: true,
     live_session: true,
     questions: true,

@@ -7,7 +7,7 @@
 //! rests in the pool: nothing reads it, and its watcher ends it when it rests
 //! too long, or at once when external runtimes have to stop.
 use super::{
-    commands,
+    commands, images,
     protocol::{Rpc, Waiting, dismissal, model_choice, response},
     questions::Dialog,
 };
@@ -189,6 +189,8 @@ struct State {
     model: Option<String>,
     efforts: Vec<String>,
     effort: Option<String>,
+    /// Whether that model reads images; `None` while it is not known.
+    reads_images: Option<bool>,
     /// The commands of its last process; `None` before one said so.
     commands: Option<Vec<RuntimeCommand>>,
     /// The questions that wait for an answer.
@@ -421,6 +423,13 @@ impl Turn {
             let mut state = self.conversation.state();
             state.wanted.take_if(|wanted| wanted == effort);
         }
+        if rpc.images_left_out {
+            self.events.push(warning(
+                "The selected model cannot read images, so it did not get those of earlier \
+                 messages."
+                    .into(),
+            ));
+        }
         self.message = message;
         self.runs(rpc);
     }
@@ -431,6 +440,7 @@ impl Turn {
         state.model.clone_from(&rpc.model);
         state.efforts.clone_from(&rpc.efforts);
         state.effort.clone_from(&rpc.effort);
+        state.reads_images = rpc.reads_images;
         state.commands.clone_from(&rpc.commands);
     }
     /// Learn what OMP changed by itself. What it does not know is kept.
@@ -442,6 +452,7 @@ impl Turn {
         if state.model != rpc.model {
             state.model.clone_from(&rpc.model);
         }
+        state.reads_images = rpc.reads_images;
         if state.commands != rpc.commands {
             state.commands.clone_from(&rpc.commands);
         }
@@ -739,8 +750,8 @@ impl Turn {
                 }
             },
             Sending::Command(command, reply) => {
-                let window = match result {
-                    Ok(data) => data["contextWindow"].as_u64(),
+                let (window, reads_images) = match result {
+                    Ok(data) => (data["contextWindow"].as_u64(), images::read_by(&data)),
                     Err(e) => {
                         self.refuse(rpc, &command, reply, e);
                         return Ok(false);
@@ -754,6 +765,7 @@ impl Turn {
                             rpc.details.window = Some(window);
                         }
                         rpc.model = Some(model);
+                        rpc.reads_images = reads_images;
                         let efforts = "get_available_thinking_levels";
                         self.send(rpc, t, efforts, json!({}), Sending::Efforts(reply))?;
                         return Ok(false);
@@ -875,8 +887,8 @@ pub(crate) struct OpenSession {
     session: String,
     conversation: Arc<Conversation>,
 }
-/// What every open session of OMP can do.
-pub(crate) fn capabilities() -> RuntimeCapabilities {
+/// What every open session of an OMP with these `commands` can do.
+pub(crate) fn capabilities(commands: &[RuntimeCommand]) -> RuntimeCapabilities {
     RuntimeCapabilities {
         live_session: true,
         steer: true,
@@ -885,6 +897,8 @@ pub(crate) fn capabilities() -> RuntimeCapabilities {
         interrupt: true,
         set_model: true,
         commands: true,
+        compact: commands::compact(commands),
+        images: true,
         ..Default::default()
     }
 }
@@ -917,9 +931,12 @@ impl OpenSession {
 }
 impl LiveRuntimeSession for OpenSession {
     fn capabilities(&self) -> RuntimeCapabilities {
+        let commands = self.commands().unwrap_or_default();
+        let state = self.conversation.state();
         RuntimeCapabilities {
-            efforts: self.conversation.state().efforts.clone(),
-            ..capabilities()
+            efforts: state.efforts.clone(),
+            images: state.reads_images != Some(false),
+            ..capabilities(&commands)
         }
     }
     fn effort(&self) -> Option<String> {
@@ -1003,6 +1020,7 @@ impl LiveRuntimeSession for OpenSession {
                     state.model = chosen.map(str::to_owned);
                     state.efforts.clear();
                     state.effort = None;
+                    state.reads_images = None;
                 }
                 return Ok(());
             }

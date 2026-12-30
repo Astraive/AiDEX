@@ -26,7 +26,18 @@ pub struct RuntimeCapabilities {
     /// the effort cannot be set.
     pub efforts: Vec<String>,
     pub commands: bool,
+    /// [`COMPACT_COMMAND`] is one of the commands.
+    pub compact: bool,
+    /// A message that starts a turn can have images, as
+    /// [`aidex_providers::ContentPart::Image`] parts. The runtime takes them; an
+    /// open session also says no when its model does not read them.
+    pub images: bool,
+    /// [`crate::RuntimeExecutor::fork`] copies the runtime's own conversation.
+    pub fork: bool,
 }
+/// The name of the command that makes the model go on with a summary of the
+/// conversation. What follows it says what the summary has to keep.
+pub const COMPACT_COMMAND: &str = "compact";
 
 /// The user's reply to a [`RuntimeEvent::Question`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -12,7 +12,9 @@ use crate::{
 use aidex_adapters::RuntimeAuth;
 use aidex_core::CancelToken;
 use aidex_native_sessions::*;
+use aidex_providers::ContentPart;
 use aidex_vault as vault;
+use base64::Engine as _;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -156,11 +158,12 @@ fn real(server: &ModelServer) -> Fixture {
     let (executable, argv) = omp_command();
     let fixture = runtime(executable.to_string_lossy().into_owned(), argv);
     let extension = fixture.root.path().join("model.js");
+    let model = |id: &str, input: &[&str]| json!({"id":id,"name":"Local","reasoning":false,"input":input,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":128000,"maxTokens":16384});
     let provider = json!({
         "baseUrl": format!("http://127.0.0.1:{}/v1", server.port),
         "apiKey": "LOCAL_API_KEY",
         "api": "openai-completions",
-        "models": [{"id":"local-1","name":"Local","reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":128000,"maxTokens":16384}],
+        "models": [model("local-1", &["text"]), model("local-eyes", &["text", "image"])],
     });
     std::fs::write(
         &extension,
@@ -1069,6 +1072,51 @@ fn asked_for(body: &Value) -> String {
             parts.filter_map(|part| part["text"].as_str()).collect()
         }
     }
+}
+/// The model sees the image, and one that sees none begins no turn.
+#[test]
+#[ignore = "needs AIDEX_TEST_OMP, an installed OMP 18.8.7"]
+fn real_omp_gives_an_image_to_a_model_that_reads_them() {
+    // One red pixel.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8Dwn4EIwDiqEAAZRwQBQKz2UwAAAABJRU5ErkJggg==";
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png)
+        .unwrap();
+    let server = serve(vec![]);
+    let omp = real(&server);
+    let look = |mut request: RuntimeRequest, model: &str| {
+        request.model = Some(format!("local/{model}"));
+        let message = request.messages.last_mut().unwrap();
+        message.parts = vec![ContentPart::image("image/png", bytes.clone())];
+        request
+    };
+    let request = look(omp.request("look at this"), "local-eyes");
+    let session = omp.session(&request);
+    let done = Turn::start(&session, &request).end().0.unwrap();
+    let images = |body: &Value| {
+        let messages = body["messages"].as_array().unwrap().iter();
+        let parts = messages.filter_map(|m| m["content"].as_array()).flatten();
+        parts.filter(|part| part["type"] == "image_url").count()
+    };
+    let seen = server.requests.lock().unwrap().last().unwrap().1.clone();
+    println!("{}", asked_for(&seen));
+    assert_eq!(images(&seen), 1);
+    assert!(asked_for(&seen).contains("look at this"));
+    assert!(session.capabilities().images);
+
+    let sent = server.requests.lock().unwrap().len();
+    let reference = done.runtime_ref.unwrap();
+    let request = look(omp.next("run-2", "and this", &reference), "local-1");
+    let refused = Turn::start(&session, &request).end().0.unwrap_err();
+    assert_eq!(refused.code, RuntimeError::IMAGES_UNSUPPORTED, "{refused}");
+    assert_eq!(server.requests.lock().unwrap().len(), sent);
+    // The conversation goes on with the model that reads them.
+    let request = look(omp.next("run-3", "and this", &reference), "local-eyes");
+    Turn::start(&session, &request).end().0.unwrap();
+    assert_eq!(
+        images(&server.requests.lock().unwrap().last().unwrap().1),
+        2
+    );
 }
 /// Its task list, its question to the person, its usage and its commands.
 #[test]

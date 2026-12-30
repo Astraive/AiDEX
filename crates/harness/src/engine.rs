@@ -1,5 +1,5 @@
 use crate::{
-    attachments::{CONTEXT_TOO_LARGE_FOR_RUNTIME, Prefetched, unsupported},
+    attachments::{CONTEXT_TOO_LARGE_FOR_RUNTIME, Prefetched},
     broker::{Broker, Prepared},
     children::check_child_limit,
     extensions::{Extensions, NoExtensions},
@@ -176,8 +176,8 @@ impl NativeEngine {
     /// [`start`](Self::start) with invoked skills, the per-request web
     /// switch, and staged attachments. Refusals start with a reason
     /// ([`crate::start_refusal`] splits them): `skill_unavailable:`,
-    /// `web_unavailable:`, `attachments_unsupported:` (an external runtime,
-    /// or a kind, part, or size the session's model cannot take),
+    /// `web_unavailable:`, `attachments_unsupported:` (a runtime that takes
+    /// none, or a kind, part, or size the session's model cannot take),
     /// `context_too_large_for_runtime:`, and the store's attachment reasons
     /// (`attachment_unavailable:` for unknown, foreign, sent, or duplicated
     /// ids and for attachments on a child run, `too_large:`). Nothing is
@@ -236,9 +236,7 @@ impl NativeEngine {
                     .error("attachments can only be sent with a conversation message"));
             }
             if external {
-                return Err(unsupported(
-                    "Attachments work with AiDEX native models; this runtime cannot receive files yet.",
-                ));
+                self.check_runtime_attachments(&s, &options.attachments)?;
             }
         }
         // A new root message continues the conversation's native thread only
@@ -274,7 +272,10 @@ impl NativeEngine {
             return Err("orchestration task linkage requires a native child run".into());
         }
         let options = if external {
-            RunOptions::default()
+            RunOptions {
+                attachments: options.attachments,
+                ..RunOptions::default()
+            }
         } else if parent.is_some() {
             RunOptions {
                 task: options.task,
@@ -284,7 +285,7 @@ impl NativeEngine {
             self.check_options(&s.configuration, options)?
         };
         // `model` is set exactly for a new native root message with
-        // attachments (child and external ones were refused above).
+        // attachments (a child's were refused above, a runtime's checked).
         let prefetched = match model {
             Some(model) => {
                 Some(self.check_attachments(&s, content, &options.attachments, &model?)?)

@@ -8,6 +8,7 @@ mod cwd;
 mod details;
 mod edits;
 mod home;
+mod images;
 mod launch;
 mod protocol;
 mod python;

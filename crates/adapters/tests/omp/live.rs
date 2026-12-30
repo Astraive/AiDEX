@@ -1,9 +1,9 @@
 //! A process of OMP that stays open: what it is told while it works, how it is
 //! stopped, and what it may do only after a person allowed it.
-use crate::{Fixture, peer};
+use crate::{Fixture, details::next, peer};
 use aidex_core::CancelToken;
 use aidex_native_sessions::*;
-use aidex_providers::ChatMessage;
+use aidex_providers::{ChatMessage, ContentPart};
 use aidex_sandbox::StopReason;
 use serde_json::{Value, json};
 use std::{
@@ -526,6 +526,43 @@ fn a_model_and_an_effort_are_used_from_then_on() {
     session.set_model("fixture-provider/fixture").unwrap();
     session.set_effort("high").unwrap();
     assert_eq!(session.effort().as_deref(), Some("high"));
+}
+/// `request` with images of these sizes in its message.
+fn with_images(mut request: RuntimeRequest, sizes: &[usize]) -> RuntimeRequest {
+    let part = |size: &usize| ContentPart::image("image/png", vec![7; *size]);
+    request.messages.last_mut().unwrap().parts = sizes.iter().map(part).collect();
+    request
+}
+#[test]
+fn images_reach_a_model_that_reads_them() {
+    let omp = peer("live");
+    // Far more than the other messages to OMP may have.
+    let request = with_images(omp.request("images"), &[3_000_000, 12]);
+    let session = omp.session(&request);
+    assert!(session.capabilities().images);
+    let first = Turn::start(&session, &request).end();
+    assert_eq!(talk(&first.1), ["2 images, [3000000, 12] bytes"]);
+    // A model that does not read them would get the message without a word
+    // about them, so the turn does not begin.
+    let mut request = with_images(next(&omp, "run-2", "images", &first), &[5]);
+    request.model = Some("fixture-provider/small".into());
+    let refused = Turn::start(&session, &request).end();
+    let error = refused.0.unwrap_err();
+    assert_eq!(error.code, RuntimeError::IMAGES_UNSUPPORTED, "{error}");
+    assert!(refused.1.is_empty(), "{:?}", refused.1);
+    // Those of an earlier message are left out, and the person learns it.
+    let mut request = next(&omp, "run-3", "images", &first);
+    request.messages = vec![ChatMessage::user("look"), ChatMessage::user("images")];
+    request.messages[0].parts = vec![ContentPart::image("image/png", vec![7])];
+    request.model = Some("fixture-provider/small".into());
+    let ended = Turn::start(&session, &request).end();
+    ended.0.as_ref().unwrap();
+    let told = |event: &RuntimeEvent| matches!(event, RuntimeEvent::Notice { message, .. } if message.contains("cannot read images"));
+    assert!(ended.1.iter().any(told), "{:?}", ended.1);
+    assert!(!session.capabilities().images);
+    // With another model it is not known again.
+    session.set_model("fixture-provider/fixture").unwrap();
+    assert!(session.capabilities().images);
 }
 #[test]
 fn an_effort_the_model_does_not_have_is_not_dropped_silently() {

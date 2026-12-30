@@ -202,6 +202,8 @@ impl RuntimeError {
     /// `code` of a message the runtime was given and did not answer for. It can
     /// still take it, so giving it again can say it twice.
     pub const DELIVERY_UNKNOWN: &str = "delivery_unknown";
+    /// `code` of a turn whose message has images the selected model cannot read.
+    pub const IMAGES_UNSUPPORTED: &str = "images_unsupported";
     /// The [`UNSUPPORTED`](Self::UNSUPPORTED) error for `action`, which reads
     /// like "steering" in its message.
     pub fn unsupported(action: &str) -> Self {
@@ -269,6 +271,15 @@ pub trait RuntimeExecutor: Send + Sync {
     /// idempotent; a reference that names nothing of this runtime's is
     /// ignored. The default keeps nothing to forget.
     fn forget(&self, _runtime_ref: &Value) {}
+    /// Copy the native conversation `runtime_ref` names, as it was when the
+    /// reference was saved, for the conversation `session_id`. Returns the
+    /// reference that a `Resume` there continues the copy with. The original is
+    /// not changed, and no turn of it may run. The default refuses with
+    /// [`RuntimeError::UNSUPPORTED`]; the harness then hands over the text of the
+    /// conversation, as it does when a copy fails.
+    fn fork(&self, _runtime_ref: &Value, _session_id: &str) -> Result<Value, RuntimeError> {
+        Err(RuntimeError::unsupported("copying a conversation"))
+    }
     /// What open sessions of this runtime can do. The default offers nothing.
     fn capabilities(&self) -> RuntimeCapabilities {
         RuntimeCapabilities::default()

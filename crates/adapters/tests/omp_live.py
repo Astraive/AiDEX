@@ -3,7 +3,8 @@ agent does: `write PATH`, `twice PATH PATH` (two calls at once), `work` (a
 command that runs until `go.txt` exists), `ask`, `select`, `confirm`, `input`,
 `editor` (a dialog; it says what came back), `takes back` (a dialog OMP closes
 itself), `rich` (everything it can report), `strange` (things nobody knows),
-`fails` (the model gives no reply), `recovers` (nor does it at first), or
+`fails` (the model gives no reply), `recovers` (nor does it at first), `images`
+(it says how many it got, and how many bytes), or
 anything else, which it answers. A message that starts with one of COMMANDS is a
 command; `compact` is answered at once and runs until `go.txt` exists. What it
 sends has the shape OMP 18.8.7 gives it.
@@ -11,9 +12,10 @@ Asked to go on with an interrupted run, it does what the user wanted then.
 In the scenario `live-late` a message that comes while OMP says that nothing
 runs is taken up a moment later. In `live-slow` it takes no message before
 `go.txt` exists."""
-import json, os, queue, re, subprocess, sys, threading, time
+import base64, json, os, queue, re, subprocess, sys, threading, time
 
 EFFORTS={'fixture':['off','low','high'],'small':['off']}
+READS={'fixture':['text','image'],'small':['text']}
 
 # OMP does `context` and `compact` itself, `review` is a text it gives the agent,
 # and `check` is a program.
@@ -58,6 +60,7 @@ def serve(peer):
     decisions,unread={},[]
     calls,messages=iter(range(1,10**6)),iter(range(1,10**6))
     def respond(r,**fields): send({'type':'response','id':r['id'],'command':r['type'],'success':True,**fields})
+    def model(): return {'id':now['model'],'contextWindow':128000,'input':READS[now['model']]}
     def waiting(): send({'type':'queue_update','steering':now['steering'],'followUp':now['followUp']})
     def handle(line):
         with open(os.path.join(workspace,'omp-received.jsonl'),'a',encoding='utf-8',newline='') as f: f.write(line)
@@ -76,14 +79,14 @@ def serve(peer):
         elif kind=='get_state':
             now['looks']+=1
             with open(flag('--resume'),encoding='utf-8') as f: count=sum(json.loads(line)['type']=='message' for line in f)
-            respond(r,data={'sessionId':peer['session'],'messageCount':count,'thinkingLevel':now['effort'],'isSettled':not now['busy'],'isStreaming':now['busy'],'isCompacting':now['compacting'],'model':{'id':now['model'],'contextWindow':128000},'todoPhases':now['todos'],'queuedMessages':{'steering':now['steering'],'followUp':now['followUp']}})
+            respond(r,data={'sessionId':peer['session'],'messageCount':count,'thinkingLevel':now['effort'],'isSettled':not now['busy'],'isStreaming':now['busy'],'isCompacting':now['compacting'],'model':model(),'todoPhases':now['todos'],'queuedMessages':{'steering':now['steering'],'followUp':now['followUp']}})
         elif kind=='switch_session': respond(r,data={'cancelled':False})
         elif kind=='get_available_thinking_levels': respond(r,data={'levels':EFFORTS[now['model']]})
         elif kind=='set_thinking_level':
             now['effort']=r['level']; respond(r)
         elif kind=='set_model':
             if r['modelId'] in EFFORTS:
-                now['model']=r['modelId']; respond(r)
+                now['model']=r['modelId']; respond(r,data=model())
             else: respond(r,success=False,error='Model not found: '+r['modelId'])
         else: respond(r,data={})
         return None
@@ -203,6 +206,10 @@ def serve(peer):
             ask('cancel',targetId=open_one)
         elif words[0]=='rich': rich(id)
         elif words[0]=='strange': strange()
+        elif words[0]=='images':
+            assert all(image['type']=='image' and image['mimeType']=='image/png' for image in now['images'])
+            text('%s images, %s bytes'%(len(now['images']),[len(base64.b64decode(image['data'])) for image in now['images']]),id)
+            return save('assistant','saw them')
         elif words[0] in('fails','recovers'):
             send({'type':'message_end','message':{'role':'assistant','content':[],'stopReason':'error','errorMessage':'private text','errorStatus':529},'messageId':id})
             if words[0]=='fails': return
@@ -238,6 +245,7 @@ def serve(peer):
         now['busy']=True
         if r:
             respond(r)
+            now['images']=r.get('images',[])
             # A conversation that starts names who said what.
             message=r['message'].split('user: ')[-1]
         else: message=(now['steering'] or now['followUp']).pop(0); waiting()

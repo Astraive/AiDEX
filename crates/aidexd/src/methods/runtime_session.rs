@@ -16,7 +16,7 @@ use crate::{
     services::Services,
 };
 use aidex_events::Question;
-use aidex_harness::{Delivery, RuntimeSessionState};
+use aidex_harness::{CompactError, Delivery, RuntimeSessionState};
 use aidex_native_sessions::{RuntimeCapabilities, RuntimeError, RuntimeReply};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -27,6 +27,15 @@ use std::sync::Arc;
 struct MessageParams {
     session_id: String,
     content: String,
+    command_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompactParams {
+    session_id: String,
+    /// What the summary has to keep.
+    #[serde(default)]
+    instructions: String,
     command_id: String,
 }
 #[derive(Deserialize)]
@@ -150,6 +159,19 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
             to_result(&view::run(&run))
         })?;
     }
+    let s = services.clone();
+    router.register("runtime.session.compact", move |_, p| {
+        let p: CompactParams = parse_params(p)?;
+        prepare(&s, &p.session_id)?;
+        let started = s
+            .native()
+            .compact(&p.session_id, &p.instructions, &p.command_id);
+        let run = started.map_err(|e| match e {
+            CompactError::Runtime(e) => refused(e),
+            CompactError::Start(e) => start_error(e),
+        })?;
+        to_result(&view::run(&run))
+    })?;
     let s = services.clone();
     router.register("runtime.session.interrupt", move |_, p| {
         let p: InterruptParams = parse_params(p)?;

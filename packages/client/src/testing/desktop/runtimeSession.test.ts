@@ -133,6 +133,18 @@ describe("the mock host's runtime sessions", () => {
     assert.deepEqual(await names(), ["context", "compact"]);
   });
 
+  it("shortens a conversation once the runtime has run", async () => {
+    const { id, call, refusal, host } = await onOmp();
+    const compact = { session_id: id, instructions: "the plan", command_id: "shorter" };
+    const early = await refusal("runtime.session.compact", compact);
+    assert.deepEqual(early.data, { reason: "unsupported" });
+    const run = await call("runtime.session.send", message(id, "begin"));
+    host.chat.finish(run.id);
+    await call("runtime.session.compact", compact);
+    const { messages } = await call("conversation.get", { id });
+    assert.equal(messages.at(-1)?.content, "/compact the plan");
+  });
+
   it("refuses a conversation AiDEX answers itself", async () => {
     const { call, refusal } = open();
     const [{ id }] = (await call("conversation.list")).sessions;

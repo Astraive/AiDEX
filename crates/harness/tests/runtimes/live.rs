@@ -1,7 +1,7 @@
 //! A runtime whose session stays open: what clients do with it while a turn
 //! runs, and what they can read of it.
 use super::*;
-use aidex_harness::Delivery;
+use aidex_harness::{CompactError, Delivery};
 use std::collections::VecDeque;
 #[path = "calls.rs"]
 mod calls;
@@ -63,6 +63,7 @@ impl LiveRuntimeSession for Session {
         RuntimeCapabilities {
             live_session: true,
             commands: true,
+            compact: true,
             efforts: efforts.iter().map(|&effort| effort.into()).collect(),
             ..Default::default()
         }
@@ -557,6 +558,32 @@ fn a_model_the_runtime_does_not_know_is_not_kept() {
     assert_eq!(refuses("later", Some("runtime-model")), "small");
     assert_eq!(refuses("small", None), RUNTIME_DEFAULT_MODEL);
     c.end(&run, "done");
+}
+#[test]
+fn only_a_runtime_that_can_shortens_a_conversation() {
+    let c = Conversation::new();
+    let compact = |keep, command| c.engine.compact(&c.id, keep, command);
+    // The runtime does not say so before it has a session.
+    assert!(!c.state().capabilities.compact);
+    let refused = compact("", "early").unwrap_err();
+    assert!(matches!(refused, CompactError::Runtime(e) if e.is_unsupported()));
+    assert!(c.messages().is_empty());
+    let run = c.begin("hello");
+    // A turn of its own, like every command.
+    assert!(matches!(compact("", "busy"), Err(CompactError::Start(_))));
+    c.end(&run, "hi");
+    assert!(c.state().capabilities.compact);
+    for (keep, message) in [
+        ("", "/compact"),
+        (" the names\nand dates ", "/compact the names\nand dates"),
+    ] {
+        let run = compact(keep, message).unwrap();
+        assert_eq!(compact(keep, message).unwrap().id, run.id);
+        c.end(&run, "done");
+        let request = c.session.requests.lock().unwrap().pop().unwrap();
+        assert_eq!(request.messages.last().unwrap().content, message);
+    }
+    assert_eq!(c.messages().len(), 6);
 }
 #[test]
 fn a_conversation_lists_the_commands_of_its_session() {

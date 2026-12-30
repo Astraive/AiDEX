@@ -52,8 +52,9 @@ export type Message = {
  * staged attachment ids sent with this message (`content` may then be blank); refusals
  * are `invalid_params` with `data.reason` `attachment_unavailable` (unknown, foreign,
  * repeated, already sent, more than 20, or with `parent_run_id`),
- * `attachments_unsupported` (the model cannot read images or PDFs, or the conversation
- * runs on an external runtime), `context_too_large_for_runtime`, or `too_large`. Nothing is
+ * `attachments_unsupported` (the model cannot read images or PDFs, or the conversation's
+ * external runtime does not take them: at most images, and only with the capability `images`),
+ * `context_too_large_for_runtime`, or `too_large`. Nothing is
  * stored when a send is refused; a retry with the same `command_id` and arguments returns
  * the original run.
  */

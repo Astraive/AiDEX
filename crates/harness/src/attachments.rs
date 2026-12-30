@@ -140,7 +140,7 @@ fn kind_word(kind: AttachmentKind) -> &'static str {
     }
 }
 
-fn placeholder(kind: AttachmentKind, name: &str, why: &str) -> Choice {
+pub(crate) fn placeholder(kind: AttachmentKind, name: &str, why: &str) -> Choice {
     Choice::Placeholder(format!(
         "[Attached {} {} is not shown: {why}]",
         kind_word(kind),
@@ -149,7 +149,7 @@ fn placeholder(kind: AttachmentKind, name: &str, why: &str) -> Choice {
 }
 
 /// Base64 length of `bytes` raw bytes.
-fn encoded(bytes: u64) -> u64 {
+pub(crate) fn encoded(bytes: u64) -> u64 {
     bytes.div_ceil(3).saturating_mul(4)
 }
 
@@ -772,20 +772,6 @@ impl NativeEngine {
         if !bytes.is_empty() {
             relock(&self.attachment_cache).insert(run.to_owned(), bytes);
         }
-    }
-
-    /// The attachments of `run` as placeholder lines in `messages` (its
-    /// transcript), for an external runtime.
-    pub(crate) fn runtime_placeholders(
-        &self,
-        s: &SessionDetail,
-        run: &Run,
-        runtime: &str,
-        messages: &mut [ChatMessage],
-    ) -> Result<(), String> {
-        let turn = self.turn_attachments(s, run)?;
-        placeholders_only(messages, &turn, runtime);
-        Ok(())
     }
 }
 

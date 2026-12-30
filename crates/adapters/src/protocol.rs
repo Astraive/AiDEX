@@ -180,11 +180,12 @@ impl Protocol {
         }
         if self.driver == Driver::Omp {
             self.session = self.omp.open(t, r.model.as_deref(), cancel)?;
+            let images = self.omp.images(r)?;
             checkpoint(self)?;
             let handoff = resume && native.is_none();
             let command = self.omp.command(r, handoff);
             let message = command.unwrap_or_else(|| prompt(r, handoff));
-            return self.omp.prompt(t, &message);
+            return self.omp.prompt(t, &message, images);
         }
         if self.driver == Driver::Pi {
             if let Some(model) = &r.model {

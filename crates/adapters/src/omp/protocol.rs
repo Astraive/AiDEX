@@ -3,7 +3,13 @@
 //! happens in frames of its own types, and it asks for input with
 //! `extension_ui_request`, which only an `extension_ui_response` answers.
 use super::{
-    approvals::Calls, chunks::Chunks, commands, details::Details, launch::argument, session::levels,
+    approvals::Calls,
+    chunks::Chunks,
+    commands,
+    details::Details,
+    images::{self, Images},
+    launch::argument,
+    session::levels,
 };
 use crate::{state::error, transport::Transport};
 use aidex_core::CancelToken;
@@ -72,6 +78,10 @@ pub(crate) struct Rpc {
     pub unrun: bool,
     /// The effort a person chose, when the model does not have it.
     pub lacks: Option<String>,
+    /// Whether the model reads images; `None` while OMP did not say.
+    pub reads_images: Option<bool>,
+    /// The turn's messages, for a model that does not read images, had some.
+    pub images_left_out: bool,
     /// What OMP reports beside the text.
     pub details: Details,
     /// The model of an open conversation when the turn began, by its own name.
@@ -249,6 +259,7 @@ impl Rpc {
                 if let Some(level) = level.filter(|level| *level != "inherit") {
                     self.effort = Some(level.to_owned());
                 }
+                self.reads_images = images::read_by(&frame["model"]).or(self.reads_images);
                 // The next turn then selects its own model again.
                 if let Some(model) = model_name(&frame["model"])
                     && self
@@ -306,6 +317,7 @@ impl Rpc {
             ));
         }
         self.opened = true;
+        self.reads_images = images::read_by(&state["model"]);
         self.details.window = [
             &state["contextUsage"]["contextWindow"],
             &state["model"]["contextWindow"],
@@ -363,8 +375,19 @@ impl Rpc {
         self.unrun = handoff || r.messages.len() > 1;
         (!self.unrun).then(|| last.content.clone())
     }
+    /// The images of the request's messages, for [`prompt`](Self::prompt).
+    pub fn images(&mut self, r: &RuntimeRequest) -> Result<Vec<Value>, RuntimeError> {
+        let images = Images::of(r, self.reads_images)?;
+        self.images_left_out = images.left_out;
+        Ok(images.sent)
+    }
     /// Send a message that starts a turn. What came before it belongs to no turn.
-    pub fn prompt(&mut self, t: &mut Transport, message: &str) -> Result<(), RuntimeError> {
+    pub fn prompt(
+        &mut self,
+        t: &mut Transport,
+        message: &str,
+        images: Vec<Value>,
+    ) -> Result<(), RuntimeError> {
         self.waiting = Waiting::default();
         self.taken.clear();
         self.listed.clear();
@@ -380,7 +403,12 @@ impl Rpc {
         self.printed = false;
         self.owes_reply = false;
         self.failed = None;
-        t.send(json!({"type":"prompt","id":self.prompt,"message":message}))
+        let mut prompt = json!({"type":"prompt","id":self.prompt,"message":message});
+        if images.is_empty() {
+            return t.send(prompt);
+        }
+        prompt["images"] = Value::Array(images);
+        t.send_within(prompt, images::MOST_BYTES)
     }
     /// Send a command without waiting for its response, which will have the id
     /// this returns.
