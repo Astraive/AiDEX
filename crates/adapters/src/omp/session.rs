@@ -360,7 +360,7 @@ impl Conversation {
             Ok(reply) => reply,
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(no_turn()),
             // It can have come just now. Later ones reach the user another way.
-            Err(mpsc::RecvTimeoutError::Timeout) => answer.try_recv().unwrap_or_else(|_| Err(late)),
+            Err(mpsc::RecvTimeoutError::Timeout) => answer.try_recv().unwrap_or(Err(late)),
         }
     }
 }
