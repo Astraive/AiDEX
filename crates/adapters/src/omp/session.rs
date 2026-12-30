@@ -83,6 +83,13 @@ impl Pool {
     fn all(&self) -> Vec<Arc<Conversation>> {
         self.lock().values().cloned().collect()
     }
+    fn known(&self) -> MutexGuard<'_, BTreeMap<String, Vec<RuntimeCommand>>> {
+        self.commands.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// The commands `runtime` offered last.
+    pub fn commands(&self, runtime: &str) -> Vec<RuntimeCommand> {
+        self.known().get(runtime).cloned().unwrap_or_default()
+    }
     /// How many processes rest.
     pub fn resting(&self) -> usize {
         let resting = |c: &&Arc<Conversation>| c.state().rest.is_some();
@@ -861,9 +868,8 @@ impl LiveRuntimeSession for OpenSession {
             .runtime
             .run(request, on_event, cancel, Some(&self.conversation));
         if let Some(commands) = self.conversation.state().commands.clone() {
-            let known = self.runtime.sessions.commands.lock();
-            let mut known = known.unwrap_or_else(PoisonError::into_inner);
-            known.insert(self.runtime.config.id.clone(), commands);
+            let id = self.runtime.config.id.clone();
+            self.runtime.sessions.known().insert(id, commands);
         }
         ended
     }
@@ -902,10 +908,7 @@ impl LiveRuntimeSession for OpenSession {
         if let Some(commands) = self.conversation.state().commands.clone() {
             return Ok(commands);
         }
-        let known = self.runtime.sessions.commands.lock();
-        let known = known.unwrap_or_else(PoisonError::into_inner);
-        let commands = known.get(&self.runtime.config.id).cloned();
-        Ok(commands.unwrap_or_default())
+        Ok(self.runtime.sessions.commands(&self.runtime.config.id))
     }
     fn interrupt(&self) -> Result<Vec<String>, RuntimeError> {
         match self.stop_unread() {

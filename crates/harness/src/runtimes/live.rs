@@ -524,6 +524,21 @@ impl NativeEngine {
             })
             .map_err(store_failure)
     }
+    /// The commands a message to the conversation's runtime can start with.
+    pub fn runtime_commands(&self, session: &str) -> Result<Vec<RuntimeCommand>, RuntimeError> {
+        let config = self.live_conversation(session)?;
+        let known = relock(&self.sessions).get(session).cloned();
+        if let Some((id, open)) = known
+            && config.runtime_id.as_ref() == Some(&id)
+        {
+            return open.commands();
+        }
+        let (_, runtime) = self.conversation_runtime(session)?;
+        match runtime {
+            Some(runtime) if runtime.capabilities().commands => Ok(runtime.commands()),
+            _ => Err(RuntimeError::unsupported("listing commands")),
+        }
+    }
     /// Refuse a conversation whose runtime keeps no session open.
     pub fn has_live_runtime(&self, session: &str) -> Result<(), RuntimeError> {
         self.live_conversation(session).map(drop)

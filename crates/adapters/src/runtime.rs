@@ -2020,6 +2020,9 @@ impl RuntimeExecutor for ExternalRuntime {
             RuntimeCapabilities::default()
         }
     }
+    fn commands(&self) -> Vec<RuntimeCommand> {
+        self.sessions.commands(&self.config.id)
+    }
     fn open_session(&self, r: &RuntimeRequest) -> Result<SharedRuntimeSession, RuntimeError> {
         if self.config.driver != Driver::Omp {
             return Err(RuntimeError::unsupported("open sessions"));

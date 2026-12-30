@@ -129,11 +129,16 @@ impl Fixture {
         until("the command runs", || self.written("beats.txt") > 0);
         run
     }
+    /// What was said, and which tools were called in between.
     fn messages(&self, session: &str) -> Vec<String> {
         let view = self.ok("conversation.get", json!({"id": session}));
         let messages = view["messages"].as_array().unwrap().iter();
         messages
-            .map(|m| m["content"].as_str().unwrap().to_owned())
+            .map(|m| match m["tool_calls"][0]["name"].as_str() {
+                Some(tool) => format!("calls {tool}"),
+                None if m["role"] == "tool" => "its result".into(),
+                None => m["content"].as_str().unwrap().to_owned(),
+            })
             .collect()
     }
     fn approval(&self, run: &str) -> Value {
@@ -199,7 +204,16 @@ fn messages_reach_the_running_turn_and_an_interrupt_gives_back_the_rest() {
     f.wait(&run, "completed");
     assert_eq!(
         f.messages(&session),
-        ["work", "did work", "now", "did now", "later", "did later"]
+        [
+            "work",
+            "calls bash",
+            "its result",
+            "did work",
+            "now",
+            "did now",
+            "later",
+            "did later"
+        ]
     );
     assert_eq!(f.state(&session)["queued"], json!([]));
 
@@ -361,6 +375,137 @@ fn a_model_and_an_effort_are_kept_with_the_conversation() {
 }
 
 #[test]
+fn a_question_waits_for_the_person_and_takes_their_answer() {
+    let f = fixture();
+    let session = f.conversation("full_access");
+    let asked = |run: &str| {
+        let mut state = Value::Null;
+        until("a question is open", || {
+            state = f.state(&session);
+            state["questions"] != json!([])
+        });
+        assert_eq!(state["run"]["id"], *run);
+        assert_eq!(state["capabilities"]["questions"], true);
+        state["questions"][0].clone()
+    };
+    let answer = |question: &Value, reply: Value| json!({"session_id": session, "request_id": question["request_id"], "reply": reply});
+    let run = f.send(&session, "ask");
+    let question = asked(&run);
+    assert_eq!(question["questions"][0]["text"], "Which colors?");
+    assert_eq!(question["questions"][0]["multiple"], true);
+    let given = |first: &str| {
+        json!({"type": "answers", "answers": [
+            {"id": "1", "selected": [first]},
+            {"id": "2", "text": "Medium"},
+        ]})
+    };
+    let (code, reason) = f.refused("runtime.session.answer", answer(&question, given("Green")));
+    assert_eq!(
+        (code, &*reason),
+        (Some(ErrorCode::InvalidArgument), "invalid_request")
+    );
+    f.ok("runtime.session.answer", answer(&question, given("Blue")));
+    f.wait(&run, "completed");
+    let said = f.messages(&session).pop().unwrap();
+    assert!(said.contains("Blue") && said.contains("Medium"), "{said}");
+    let again = f.refused("runtime.session.answer", answer(&question, given("Blue")));
+    assert_eq!(again, (Some(ErrorCode::Conflict), "question_closed".into()));
+
+    // Without an answer the agent does not go on, and the conversation does.
+    let run = f.send(&session, "ask");
+    let question = asked(&run);
+    f.ok(
+        "runtime.session.answer",
+        answer(&question, json!({"type": "cancelled"})),
+    );
+    f.wait(&run, "cancelled");
+    assert_eq!(f.state(&session)["questions"], json!([]));
+    assert_eq!(f.resting(), 1);
+    let run = f.send(&session, "hello");
+    f.wait(&run, "completed");
+    assert_eq!(f.resting(), 1);
+}
+
+#[test]
+fn commands_are_listed_and_a_message_runs_one() {
+    let f = fixture();
+    let session = f.conversation("full_access");
+    let list = |session: &str| {
+        let listed = f.ok("runtime.session.commands", json!({"session_id": session}));
+        let commands = listed["commands"].as_array().unwrap().iter();
+        commands
+            .map(|command| command["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list(&session), Vec::<String>::new());
+    let run = f.send(&session, "hello");
+    f.wait(&run, "completed");
+    let names = ["context", "compact", "jobs", "review"];
+    assert_eq!(list(&session), names);
+    // Another conversation knows them before its first turn.
+    let of = f.ok("conversation.get", json!({"id": session}));
+    let other = f.ok(
+        "conversation.create",
+        json!({
+            "runtime_id": "omp",
+            "workspace_id": of["workspace_id"],
+            "provider_id": RUNTIME_PROVIDER_ID,
+            "model_id": RUNTIME_DEFAULT_MODEL,
+            "mode": "agent",
+            "permission_mode": "full_access",
+        }),
+    );
+    assert_eq!(list(other["id"].as_str().unwrap()), names);
+    let run = f.send(&session, "/context");
+    f.wait(&run, "completed");
+    let said = f.messages(&session).pop().unwrap();
+    assert_eq!(said, "Context: 12%\nof 128000");
+}
+
+#[test]
+fn a_client_sees_what_the_agent_does_and_the_run_keeps_its_tools() {
+    let f = fixture();
+    let session = f.conversation("full_access");
+    let events = f.services.events();
+    let after = events.latest_cursor().unwrap();
+    let mut shown = events
+        .subscribe(Default::default(), after)
+        .unwrap()
+        .with_live_details(|| true);
+    let run = f.send(&session, "rich");
+    f.wait(&run, "completed");
+    let mut kinds = std::collections::BTreeSet::new();
+    while let Some(item) = shown.next_timeout(Duration::from_millis(200)).unwrap() {
+        if let Some(envelope) = item.event {
+            let event = serde_json::to_value(&envelope.event).unwrap();
+            kinds.insert(event["type"].as_str().unwrap().to_owned());
+        }
+    }
+    for kind in [
+        "agent.thinking_delta",
+        "agent.usage",
+        "agent.todos",
+        "agent.subagent",
+        "agent.notice",
+        "tool.requested",
+        "tool.detail",
+        "tool.completed",
+        "tool.failed",
+    ] {
+        assert!(kinds.contains(kind), "{kind}: {kinds:?}");
+    }
+    let view = f.ok("conversation.get", json!({"id": session}));
+    let messages = view["messages"].to_string();
+    for text in ["bash", "make", "exit 0", "File not found", "did rich"] {
+        assert!(messages.contains(text), "{text}: {messages}");
+    }
+    // OMP chose this level itself.
+    assert_eq!(f.state(&session)["effort"], "high");
+    let run = f.send(&session, "strange");
+    f.wait(&run, "completed");
+}
+
+#[test]
 fn a_refusal_says_why() {
     let f = fixture();
     let native = f.ok(
@@ -374,6 +519,8 @@ fn a_refusal_says_why() {
         let method = format!("runtime.session.{method}");
         assert_eq!(f.refused(&method, message(id, "text")), unsupported);
     }
+    let refused = f.refused("runtime.session.commands", json!({"session_id": id}));
+    assert_eq!(refused, unsupported);
     let session = f.conversation("full_access");
     let answer = json!({
         "session_id": session,

@@ -368,6 +368,7 @@ fn commands_are_listed_and_run() {
     let mut other = omp.request("hello");
     other.session_id = "session-2".into();
     assert_eq!(omp.session(&other).commands().unwrap(), commands);
+    assert_eq!(omp.manager.executors().unwrap()[0].commands(), commands);
 
     let mut command = next(&omp, "run-2", "/context all", &first);
     command.instructions = "Be brief.".into();

@@ -117,6 +117,13 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         to_result(&RuntimeSession::from(state))
     })?;
     let s = services.clone();
+    router.register("runtime.session.commands", move |_, p| {
+        let p: SessionParams = parse_params(p)?;
+        prepare(&s, &p.session_id)?;
+        let commands = s.native().runtime_commands(&p.session_id);
+        to_result(&json!({"commands": commands.map_err(refused)?}))
+    })?;
+    let s = services.clone();
     router.register("runtime.session.send", move |_, p| {
         let p: MessageParams = parse_params(p)?;
         prepare(&s, &p.session_id)?;

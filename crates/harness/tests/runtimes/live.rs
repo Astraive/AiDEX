@@ -62,6 +62,7 @@ impl LiveRuntimeSession for Session {
         };
         RuntimeCapabilities {
             live_session: true,
+            commands: true,
             efforts: efforts.iter().map(|&effort| effort.into()).collect(),
             ..Default::default()
         }
@@ -146,6 +147,17 @@ impl LiveRuntimeSession for Session {
             Err(refusal("effort_unsupported"))
         }
     }
+    fn commands(&self) -> Result<Vec<RuntimeCommand>, RuntimeError> {
+        Ok(vec![command("compact")])
+    }
+}
+fn command(name: &str) -> RuntimeCommand {
+    RuntimeCommand {
+        name: name.into(),
+        aliases: vec![],
+        description: None,
+        input_hint: None,
+    }
 }
 struct Runtime(Arc<Session>);
 impl RuntimeExecutor for Runtime {
@@ -173,8 +185,12 @@ impl RuntimeExecutor for Runtime {
     fn capabilities(&self) -> RuntimeCapabilities {
         RuntimeCapabilities {
             live_session: true,
+            commands: true,
             ..Default::default()
         }
+    }
+    fn commands(&self) -> Vec<RuntimeCommand> {
+        vec![command("known")]
     }
     fn open_session(&self, _: &RuntimeRequest) -> Result<SharedRuntimeSession, RuntimeError> {
         self.0.opened.fetch_add(1, Ordering::SeqCst);
@@ -499,6 +515,21 @@ fn a_model_and_an_effort_apply_now_and_to_later_turns() {
     c.end(&run, "done");
 }
 #[test]
+fn a_conversation_lists_the_commands_of_its_session() {
+    let c = Conversation::new();
+    let names = || {
+        let commands = c.engine.runtime_commands(&c.id).unwrap();
+        let names = commands.into_iter().map(|command| command.name);
+        names.collect::<Vec<_>>()
+    };
+    // Before its first turn those the runtime is known to have.
+    assert_eq!(names(), ["known"]);
+    let run = c.begin("begin");
+    assert_eq!(names(), ["compact"]);
+    c.end(&run, "done");
+    assert_eq!(names(), ["compact"]);
+}
+#[test]
 fn only_a_conversation_with_an_open_session_can_be_steered() {
     let (_drive, _workspace, engine, id) = fixture();
     let refuses = |engine: &NativeEngine| {
@@ -510,6 +541,7 @@ fn only_a_conversation_with_an_open_session_can_be_steered() {
                 .map(drop),
             engine.set_runtime_model(&id, "small"),
             engine.set_runtime_effort(&id, "low"),
+            engine.runtime_commands(&id).map(drop),
         ] {
             assert_eq!(code(result), RuntimeError::UNSUPPORTED);
         }

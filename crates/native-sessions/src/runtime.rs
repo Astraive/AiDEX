@@ -1,6 +1,6 @@
 //! Injection contract for separately owned external agent adapters.
 //! Resume metadata is private protocol state, never authentication material.
-use crate::{Mode, PermissionMode, RuntimeCapabilities, SharedRuntimeSession};
+use crate::{Mode, PermissionMode, RuntimeCapabilities, RuntimeCommand, SharedRuntimeSession};
 use aidex_core::CancelToken;
 use aidex_events::{
     NoticeLevel, Question, QuestionStatus, SubagentStatus, TodoPhase, TokenUsage, ToolDetailPart,
@@ -261,6 +261,12 @@ pub trait RuntimeExecutor: Send + Sync {
     /// What open sessions of this runtime can do. The default offers nothing.
     fn capabilities(&self) -> RuntimeCapabilities {
         RuntimeCapabilities::default()
+    }
+    /// The commands this runtime is known to offer, for a conversation that has
+    /// no open session yet ([`crate::LiveRuntimeSession::commands`] is exact).
+    /// The default knows none.
+    fn commands(&self) -> Vec<RuntimeCommand> {
+        vec![]
     }
     /// Open a session for the conversation of `request` that stays open between
     /// turns. `request` names the session's scope (workspace, permissions,
