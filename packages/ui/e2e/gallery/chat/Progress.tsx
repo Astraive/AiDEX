@@ -1,5 +1,5 @@
-import { ContextMeter, QueueList, SubagentList, TodoList, UsageLine } from "../../../src/chat";
-import { Stack } from "../../../src/primitives";
+import { ContextMeter, QueueList, RunStatus, SubagentList, TodoList, UsageLine } from "../../../src/chat";
+import { Button, Stack } from "../../../src/primitives";
 import { Section } from "./Section";
 
 const nothing = () => {};
@@ -7,6 +7,19 @@ const nothing = () => {};
 export function Progress() {
   return (
     <>
+      <Section title="Status">
+        <Stack gap={2}>
+          <RunStatus state="working" label="Working" elapsed="1m 05s" actions={<Button size="sm">Stop</Button>} />
+          <RunStatus state="waiting" label="Waiting for your answer" elapsed="12s" actions={<Button size="sm">Stop</Button>} />
+          <RunStatus state="away" label="Still working" detail="What it does is not shown here." actions={<Button size="sm">Show again</Button>} />
+          <RunStatus
+            state="lost"
+            label="The connection is lost"
+            detail="The work goes on without it. Trying again in 8 seconds."
+            actions={<Button size="sm">Connect now</Button>}
+          />
+        </Stack>
+      </Section>
       <Section title="Tasks">
         <TodoList
           defaultExpanded

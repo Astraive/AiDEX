@@ -13,6 +13,7 @@ export {
 export { QuestionCard, type Question, type QuestionAnswers, type QuestionCardProps } from "./QuestionCard";
 export { QueueList, type QueuedMessage, type QueueListProps } from "./QueueList";
 export { Reasoning, type ReasoningProps } from "./Reasoning";
+export { RunStatus, type RunState, type RunStatusProps } from "./RunStatus";
 export { SubagentList, type Subagent, type SubagentListProps, type SubagentStatus } from "./SubagentList";
 export { TodoList, type Todo, type TodoListProps, type TodoPhase, type TodoStatus } from "./TodoList";
 export { ToolTrace, TraceGroup, webSearchSummary, type ToolTraceProps, type ToolTraceStatus, type TraceGroupProps } from "./ToolTrace";
