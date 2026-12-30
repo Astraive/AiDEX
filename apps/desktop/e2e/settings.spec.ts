@@ -20,6 +20,118 @@ async function openSettings(page: Page, open: (o?: object) => Promise<void>, opt
   await enterWorkspace(page);
 }
 
+/** Loads the page again with every call of `method` failing, or never answered, from the start. */
+async function reloadWith(page: Page, method: string, how: "failing" | "unanswered") {
+  await page.addInitScript(
+    ({ method, how }) => {
+      const host = (window as HostWindow).__AIDEX_MOCK_HOST__!;
+      if (how === "failing") return host.fail(method as "settings.get", { times: 10_000 });
+      const invoke = host.invoke;
+      host.invoke = (command, args) =>
+        args?.method === method ? new Promise(() => undefined) : invoke(command, args);
+    },
+    { method, how },
+  );
+  await page.reload();
+  await enterWorkspace(page);
+}
+
+const ready = {
+  state: "ready",
+  model_id: "qwen-coder-7b",
+  model_name: "Qwen Coder 7B Q4",
+  startup_error: null,
+  backend: "cpu",
+  endpoint: null,
+  pid: 4242,
+  context_window: 2048,
+  threads: 2,
+  limitations: [],
+} as const;
+
+for (const how of ["failing", "unanswered"] as const)
+  test(`a running local model can be stopped while the model list is ${how}`, async ({ page, open }) => {
+    await openSettings(page, open);
+    await reloadWith(page, "inference.catalog", how);
+    await page.evaluate((status) => (window as HostWindow).__AIDEX_MOCK_HOST__!.respond("inference.status", status), {
+      ...ready,
+      limitations: [],
+    });
+    await openRoute(page, { page: "models", tab: "local" });
+    await settled(page);
+    await expect(main(page)).toContainText("Inference ready");
+    await expect(main(page).getByRole("button", { name: "Stop inference" })).toBeVisible();
+    if (how === "failing") await expect(main(page)).toContainText("Couldn't load this");
+  });
+
+test("an import that broke off can be cancelled while the model list fails", async ({ page, open }) => {
+  await openSettings(page, open, { scenario: "empty" });
+  await openRoute(page, { page: "models", tab: "local" });
+  await settled(page);
+  await page.evaluate(() => {
+    const host = (window as HostWindow).__AIDEX_MOCK_HOST__!;
+    const invoke = host.invoke;
+    host.invoke = (command, args) => {
+      if (args?.method !== "inference.import") return invoke(command, args);
+      host.fail("inference.catalog", { times: 10_000 });
+      return Promise.reject({ code: "internal", kind: "io", message: "the connection was lost" });
+    };
+  });
+  await main(page).getByRole("textbox", { name: "Import GGUF file" }).fill("/models/a.gguf");
+  await main(page).getByRole("button", { name: "Import model" }).click();
+  await expect(main(page)).toContainText("The operation may still be running in AiDEX Core.");
+  await expect(main(page)).toContainText("Couldn't load this");
+  await expect(main(page).getByRole("button", { name: "Cancel operation" })).toBeVisible();
+});
+
+test("the runtimes stay when the provider accounts cannot be read", async ({ page, open }) => {
+  await openSettings(page, open);
+  await reloadWith(page, "model.providers", "failing");
+  await openRoute(page, { page: "models", tab: "providers", id: "runtime:omp" });
+  await settled(page);
+  await expect(main(page).getByRole("heading", { name: "Agent runtimes" })).toBeVisible();
+  await expect(main(page).getByRole("switch", { name: "Enable Oh My Pi" })).toBeVisible();
+  await expect(main(page).getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+  await expect(main(page).getByText("database disk image is malformed")).toHaveCount(1);
+  await expect(main(page).getByRole("button", { name: "Try again" })).toBeVisible();
+});
+
+test("Agents says that the settings could not be read, and shows no default", async ({ page, open }) => {
+  await openSettings(page, open);
+  await reloadWith(page, "settings.get", "failing");
+  await openRoute(page, { page: "agents" });
+  await settled(page);
+  await expect(main(page).getByRole("alert").filter({ hasText: "database disk image is malformed" })).toBeVisible();
+  await expect(main(page).getByText("Default", { exact: true })).toHaveCount(0);
+  await expect(main(page).getByRole("button", { name: "Set AiDEX Native as default" })).toBeDisabled();
+});
+
+test("the emergency stop does not depend on a read", async ({ page, open }) => {
+  await openSettings(page, open);
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.fail("policy.show", { times: 10_000 }));
+  await openRoute(page, { page: "security" });
+  await settled(page);
+  await expect(main(page)).toContainText("Could not check whether an emergency stop is on");
+  await main(page).getByRole("button", { name: "Emergency stop" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Stop everything" }).click();
+  await expect(main(page)).toContainText("Stopped 2 processes");
+});
+
+test("a stop lifted elsewhere takes its report with it", async ({ page, open }) => {
+  await openSettings(page, open);
+  await openRoute(page, { page: "security" });
+  await main(page).getByRole("button", { name: "Emergency stop" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Stop everything" }).click();
+  await expect(main(page)).toContainText("Emergency stop is on");
+  await expect(main(page)).toContainText("Stopped 2 processes");
+  await page.evaluate(() =>
+    (window as HostWindow).__AIDEX_MOCK_HOST__!.invoke("rpc_call", { method: "emergency.resume" }),
+  );
+  // The next poll of the page sees it.
+  await expect(main(page)).not.toContainText("Emergency stop is on", { timeout: 30_000 });
+  await expect(main(page)).not.toContainText("Stopped 2 processes");
+});
+
 test("the settings open on Oh My Pi, in the order of the plan", async ({ page, open }) => {
   await openSettings(page, open);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -93,6 +205,10 @@ test("the setup of Oh My Pi names the one in AiDEX in words", async ({ page, ope
   await expect(wizard.getByRole("textbox", { name: "Executable path" })).toHaveValue("");
   await wizard.getByRole("button", { name: "Use the Oh My Pi that comes with AiDEX" }).click();
   await expect(wizard.getByRole("textbox", { name: "Executable path" })).toHaveCount(0);
+  await wizard.getByRole("button", { name: "Use another program" }).click();
+  await wizard.getByRole("button", { name: "Add runtime" }).click();
+  await expect(wizard).toContainText("Enter the program's path, or use the Oh My Pi that comes with AiDEX.");
+  await wizard.getByRole("button", { name: "Use the Oh My Pi that comes with AiDEX" }).click();
   await wizard.screenshot({ path: path.join(shotsDir(1440, 900, "dark"), "settings", "wizard-omp.png") });
 });
 
@@ -122,15 +238,15 @@ test("an emergency stop asks first, stops everything, and can be resumed", async
   await main(page).getByRole("button", { name: "Emergency stop" }).click();
   const dialog = page.getByRole("dialog", { name: "Stop everything?" });
   await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(main(page)).not.toContainText("Everything is stopped");
+  await expect(main(page)).not.toContainText("Emergency stop is on");
 
   await main(page).getByRole("button", { name: "Emergency stop" }).click();
   await dialog.getByRole("button", { name: "Stop everything" }).click();
-  await expect(main(page)).toContainText("Everything is stopped");
+  await expect(main(page)).toContainText("Emergency stop is on");
   await expect(main(page)).toContainText("Stopped 2 processes");
   await main(page).getByRole("button", { name: "Resume" }).click();
-  await expect(main(page)).not.toContainText("Everything is stopped");
-  await expect(main(page).getByRole("button", { name: "Emergency stop" })).toBeVisible();
+  await expect(main(page)).not.toContainText("Emergency stop is on");
+  await expect(main(page).getByRole("button", { name: "Emergency stop" })).toBeFocused();
 });
 
 test("the default permission text says what Full access does on this drive", async ({ page, open }) => {
