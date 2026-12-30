@@ -74,7 +74,8 @@ pub(super) fn plain(text: &str) -> String {
             Some('[') => drop(left.find(|c| ('@'..='~').contains(c))),
             // A link or a title, until the bell or `ESC \`.
             Some(']') => {
-                if left.find(|c| matches!(c, '\u{7}' | '\u{1b}')) == Some('\u{1b}') {
+                let end = left.find(|c| matches!(c, '\u{7}' | '\u{1b}'));
+                if end == Some('\u{1b}') {
                     left.next();
                 }
             }
