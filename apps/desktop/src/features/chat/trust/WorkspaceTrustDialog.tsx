@@ -60,8 +60,11 @@ export function WorkspaceTrustDialog({ trust, runtimeName, projectName, isSaving
         ))}
         <ProgramList label="Files that would run" programs={items.map(programOf)} />
         <Text tone="muted">
-          Without your trust {runtimeName} still works in the project, but leaves these files off. You are asked again when they
-          change.
+          They can load packages and programs that are not in this list. With your trust {runtimeName} may also start agents of its
+          own, which run their tools without asking.
+        </Text>
+        <Text tone="muted">
+          Without it {runtimeName} still works in the project, but leaves all of this off. You are asked again when a file changes.
         </Text>
       </Stack>
     </Dialog>

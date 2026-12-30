@@ -167,7 +167,7 @@ impl Driver {
         }
         if self == Self::Omp {
             limitations.push("With full access, tools run without asking. In the other modes OMP asks before a tool that can change something, but not before it reads a file, and the agents it starts itself (subagents) run all their tools without asking.".into());
-            limitations.push("A project's extensions, hooks, tools, commands, MCP servers and OMP settings, and OMP's subagents, stay off until you trust the workspace. The app has no way to do that yet, so for now they are off.".into());
+            limitations.push("A project's extensions, hooks, tools, commands, MCP servers and OMP settings, and OMP's subagents, stay off until you trust the workspace, which the app asks about before the first message.".into());
             limitations.push("Project plugins, background commands and services, the language server, the debugger and the Cursor model provider are off for now.".into());
         }
         if matches!(self, Self::ClaudeCode | Self::Cursor) {
