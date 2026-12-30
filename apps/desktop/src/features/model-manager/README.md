@@ -6,8 +6,8 @@ Providers, local models, and model details, plus the shared model catalog that t
 
 | File | Shows |
 | --- | --- |
-| `ModelCenterPage.tsx` | Route `models`. The panel of the route tab under its title: `providers` (default, "Providers") or `local` ("Local models"). Each has a row in the settings navigation. |
-| `ProvidersPanel.tsx` | Thin composition of the Providers tab: header with "Add provider" and the "Refresh provider status" button ("Checked …"), the two panes, the add wizard, and the vault footnote. |
+| `ModelCenterPage.tsx` | Route `models`. The panel of the route tab under its title: `providers` (default, "Models and providers") or `local` ("Local models"). Each has a row in the settings navigation. |
+| `ProvidersPanel.tsx` | Thin composition of the Providers tab: section header with "Add provider" and the "Refresh provider status" button ("Checked …"), the two panes, the add wizard, and the vault footnote. |
 | `LocalModelsPanel.tsx` | GGUF import, the verified llama.cpp runtime, start and stop, and `ModelInventory` for local models. Listing, importing, installing, starting, and removing are long calls (`LONG_RPC_METHODS` in `@aidex/client/rpc`): each runs on a connection of its own, so Cancel operation, the status, and every other screen keep working meanwhile. The catalog and status are read again after a failure too; when the call broke off while AiDEX Core may still be working (`inferenceFailure.ts`), the page says so and keeps Cancel operation. Remove asks in a confirmation dialog (Cancel first; a failure shows inside it; the original import is kept), then moves focus to the row that took its place, or to the import field once no model is left (`useRemovalFocus`). |
 | `ModelInventory.tsx` | Listed models with brand icon, context, capabilities, and capability source; "Use model" makes one the default for new chats. |
 | `ModelDetailsPage.tsx` | Route `model` (`id` = `provider/model`, `tab` = the list it was opened from, `modelRoute.ts`; Back leads there). Provider, limits, tools, capability source, favorite, and "Use this model" (`model.use` plus `preferences.setModelId`). |
@@ -28,9 +28,11 @@ One `ProviderCatalogProvider` (mounted in `app/Workspace.tsx`) merges `model.lis
 | `useModelPreferences.ts`, `modelPreferencesQueue.ts` | Favorites and hidden models with optimistic saves, sent one at a time: each list is built from the last answer plus every unsaved change, and a refused save is dropped without undoing later changes. |
 | `useRuntimeState.ts` | Runtime list, health, and per-session model cache. |
 
+The bundled Oh My Pi is stored as `bundle:omp`; the screens say "the Oh My Pi that comes with AiDEX" and never show that name (`catalog/omp.ts`, the connection section and the wizard).
+
 Picker status: a disabled account is `disabled`; a listing failure is `error`, or `setup` for missing or rejected credentials; `local-llama` is `ready` only while the local model runs; a ready account without chat models is `warning`. Runtimes map `runtime.health` through `runtimeHealthKind` (`ready`; `*_auth_unverified`, and for a managed account `authenticated_cached` and `auth_pending` → warning; `auth_required`, `signed_out`, and `binary_missing` → setup; `integrity_failed` → error with the reason the daemon gives; an unknown code is a generic warning, never shown raw).
 
-## Providers tab (`providers/`)
+## Models and providers tab (`providers/`)
 
 Mirrors t3code's Settings → Providers. The selected row lives in the route id (`provider:<id>` or `runtime:<id>`), so it survives refetches and other screens can link to an account.
 
