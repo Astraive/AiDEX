@@ -65,7 +65,7 @@ export function Finished({ mode, job, target, launch, titleRef }: Props) {
         {installation && !installation.desktop ? (
           <Notice>This package has no desktop app. Start AiDEX in a terminal with the file above.</Notice>
         ) : null}
-        {installation?.running && launch.state !== "open" ? (
+        {installation?.running && launch.state !== "open" && report.action !== "up_to_date" ? (
           <Notice>AiDEX is open already. Close it and open it again to use the new version.</Notice>
         ) : null}
         <Notice>
