@@ -112,7 +112,6 @@ const staysTheSame = (page: Page): Promise<boolean> =>
     });
     observer.observe(document, { childList: true, characterData: true, subtree: true });
     await new Promise((resolve) => setTimeout(resolve, 150));
-    // Not longer than this: a page that shows a run reads it again every 250 ms.
     const isQuiet = host?.calls.length === calls;
     // Its turn comes after the work that waits, which a slow machine has not done by now. The frame is
     // for a page that stands still: the browser finds no idle time while it draws nothing.
@@ -123,7 +122,7 @@ const staysTheSame = (page: Page): Promise<boolean> =>
     observer.disconnect();
 
     const isLoading =
-      document.body.innerText.includes("Loading diff…") ||
+      /Loading (diff…|the change)/.test(document.body.innerText) ||
       // A diff is empty until its code is colored, which is the last thing that happens to it.
       [...document.querySelectorAll("diffs-container")].some(
         ({ shadowRoot }) => !shadowRoot?.querySelector("[data-line]"),

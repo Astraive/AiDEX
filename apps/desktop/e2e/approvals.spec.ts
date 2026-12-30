@@ -181,11 +181,19 @@ test("a delete of more files than are listed says so where it is approved", asyn
 });
 
 test("a request is loaded once, however often its conversation is read again", async ({ page }) => {
-  await askFor(page, write);
+  const run = await askFor(page, write);
   await openRoute(page, { page: "chat", id: "session_CHAT" });
   await expect(requests(page).approve).toBeEnabled();
-  const before = await callsOf(page, "conversation.get");
-  await expect.poll(() => callsOf(page, "conversation.get")).toBeGreaterThan(before + 3);
+  for (let time = 0; time < 3; time += 1) {
+    const before = await callsOf(page, "conversation.get");
+    // A run of the conversation has news, so it is read again.
+    await page.evaluate(
+      (task_id) => (window as HostWindow).__AIDEX_MOCK_HOST__?.emit({ type: "task.started", data: { task_id } }, { session_id: "session_CHAT" }),
+      run,
+    );
+    await expect.poll(() => callsOf(page, "conversation.get")).toBeGreaterThan(before);
+    await settled(page);
+  }
   expect(await callsOf(page, "approval.preview")).toBe(1);
   expect(await callsOf(page, "approval.arguments")).toBe(1);
 });
