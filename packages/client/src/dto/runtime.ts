@@ -81,7 +81,10 @@ export type RuntimeHealth = {
   compatibility?: OmpCompatibility | null;
   /** The version of OMP this AiDEX is tested with; `null` for other drivers. */
   tested_version?: string | null;
-  /** Why the program is not started, in words for a person. */
+  /**
+   * What is wrong with the program, in words for a person: why it is not started, or that AiDEX has
+   * to restart because it was updated.
+   */
   problem?: string | null;
   limitations: string[];
 };
