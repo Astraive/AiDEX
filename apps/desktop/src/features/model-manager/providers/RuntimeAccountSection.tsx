@@ -66,8 +66,10 @@ export function RuntimeAccountSection({ item, onBusyChange }: Props) {
     return (
       <SettingsSection title="Account" icon={<UserIcon />}>
         <Text tone="muted">
-          AiDEX manages the account of Codex only. {item.title} uses the sign-in above, or its own sign-in on this
-          computer.
+          AiDEX manages the account of Codex only.{" "}
+          {item.runtime.driver === "omp"
+            ? `${item.title} uses the sign-in above.`
+            : `${item.title} uses the sign-in above, or its own sign-in on this computer.`}
         </Text>
       </SettingsSection>
     );

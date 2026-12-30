@@ -263,7 +263,11 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
             </Text>
           ))}
         {auth === "none" && (
-          <Text tone="muted">{name} uses its own sign-in on this computer; AiDEX passes it no credentials.</Text>
+          <Text tone="muted">
+            {omp
+              ? "Oh My Pi keeps its own files on the drive. AiDEX passes it no credentials."
+              : `${name} uses its own sign-in on this computer; AiDEX passes it no credentials.`}
+          </Text>
         )}
         {error && (
           <Notice tone="danger" role="alert">

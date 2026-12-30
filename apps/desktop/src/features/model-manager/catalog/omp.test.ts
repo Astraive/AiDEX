@@ -5,7 +5,6 @@ import {
   ompAccountText,
   ompCapabilities,
   ompLimitations,
-  ompProgramName,
   ompSourceText,
   ompVersionText,
 } from "./omp";
@@ -32,11 +31,6 @@ const driver: RuntimeDriverInfo = {
 };
 
 describe("what the screens say about Oh My Pi", () => {
-  it("names the one in AiDEX instead of its internal name", () => {
-    assert.equal(ompProgramName("bundle:omp"), "The Oh My Pi that comes with AiDEX");
-    assert.equal(ompProgramName("tools/omp"), "tools/omp");
-  });
-
   it("says where it came from, also before a check or with an older Core", () => {
     assert.equal(ompSourceText("bundle:omp", null), "Comes with AiDEX");
     assert.equal(ompSourceText("tools/omp", null), "Not checked yet");

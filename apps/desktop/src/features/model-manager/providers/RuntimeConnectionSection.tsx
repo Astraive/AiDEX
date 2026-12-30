@@ -4,7 +4,7 @@ import { DownloadIcon, RefreshIcon, TerminalIcon } from "@aidex/ui/icons";
 import { Button, Stack, Text, TextArea, TextField } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import { useProviderCatalog } from "../catalog/ProviderCatalog";
-import { ompProgramName, ompSourceText, ompVersionText } from "../catalog/omp";
+import { ompSourceText, ompVersionText } from "../catalog/omp";
 import { BUNDLED_OMP, parseArgv, runtimeInstalledText } from "../catalog/runtimes";
 import type { RuntimeItem } from "./providerItems";
 import { useProviderActions } from "./useProviderActions";
@@ -65,7 +65,6 @@ export function RuntimeConnectionSection({ item, accountBusy = false }: { item: 
           { label: "Runtime ID", value: <InlineCode>{runtime.id}</InlineCode> },
           ...(omp
             ? [
-                { label: "Program", value: ompProgramName(runtime.executable) },
                 { label: "Source", value: ompSourceText(runtime.executable, report) },
                 { label: "Version", value: ompVersionText(report) },
               ]

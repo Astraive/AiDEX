@@ -3,11 +3,6 @@ import type { RuntimeConfig, RuntimeDriverInfo, RuntimeHealth } from "@aidex/cli
 import { PERMISSION_LABELS } from "../../chat/continuation/permissions";
 import { BUNDLED_OMP, supportsModelDiscovery } from "./runtimes";
 
-/** How a program is named where the person sees it. */
-export function ompProgramName(executable: string): string {
-  return executable === BUNDLED_OMP ? "The Oh My Pi that comes with AiDEX" : executable;
-}
-
 /** Where the Oh My Pi that would start was found. */
 export function ompSourceText(executable: string, report: RuntimeHealth | null): string {
   const source = report?.executable_source ?? (executable === BUNDLED_OMP ? "bundle" : null);
