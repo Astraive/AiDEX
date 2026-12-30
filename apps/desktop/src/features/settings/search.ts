@@ -18,11 +18,11 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   { section: "security-overview", title: "Active runs", words: "cancel running" },
   { section: "security-overview", title: "Audit log", words: "history export events" },
   { section: "security-vault", title: "Secrets", words: "vault api key add replace delete" },
-  { section: "security-vault", title: "Lock the vault", words: "passphrase password change" },
+  { section: "security-vault", title: "Lock the vault", words: "passphrase password change unlock" },
   { section: "security-sandbox", title: "Default permission", words: "full access supervised auto accept edits policy" },
   { section: "security-sandbox", title: "Sandbox protections", words: "isolation confinement" },
   { section: "security-approvals", title: "Approval requests", words: "approve deny pending" },
-  { section: "appearance", title: "Theme", words: "dark light system" },
+  { section: "appearance", title: "Theme", words: "dark light mode system" },
   { section: "appearance", title: "Accent color", words: "colour" },
   { section: "appearance", title: "Interface scale", words: "zoom size" },
   { section: "appearance", title: "Density", words: "compact comfortable spacious" },
@@ -47,6 +47,9 @@ export type SettingMatch = { section: string; title: string };
 
 const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}.]+/u).filter(Boolean);
 
+/** "policies" is also "policy". */
+const singular = (word: string) => word.replace(/ies$/, "y");
+
 /**
  * Whether `word` starts a word of `text`, also without a plural "s". A two-letter word among others
  * ("sign in") must be a whole word, or it would find every word that begins with it.
@@ -54,7 +57,9 @@ const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}.]+/u).f
 function found(word: string, text: readonly string[], among: number): boolean {
   if (word.length === 2 && among > 1) return text.includes(word);
   const stem = word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word;
-  return text.some((candidate) => candidate.startsWith(stem));
+  return text.some((candidate) =>
+    [candidate, singular(candidate)].some((form) => form.startsWith(stem) || form.startsWith(singular(word))),
+  );
 }
 
 /**

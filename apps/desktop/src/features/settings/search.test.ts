@@ -37,6 +37,14 @@ describe("the settings search", () => {
     assert.ok(found("llama.cpp").includes("local-models: Import a model"));
   });
 
+  it("finds what people call a setting", () => {
+    assert.ok(found("dark mode").includes("appearance: Theme"));
+    assert.ok(found("unlock").includes("security-vault: Lock the vault"));
+    for (const query of ["policy", "policies"])
+      for (const match of ["Sandbox and policies", "Default permission", "Sandbox protections"])
+        assert.ok(found(query).includes(`security-sandbox: ${match}`), `${query}: ${match}`);
+  });
+
   it("needs every word, and finds nothing for nothing", () => {
     assert.deepEqual(found("theme passphrase"), []);
     assert.deepEqual(found("   "), []);
