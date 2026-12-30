@@ -469,12 +469,13 @@ test("on a locked drive the page says so, and leads to the screen that unlocks i
   const main = page.getByRole("main");
   await lockFromOutside(page);
   await expect(heading(page)).toHaveText("Locked thread");
-  await expect(main.getByText("The drive is locked. Unlock it to read this thread.")).toBeVisible();
+  await expect(main.getByRole("heading", { name: "The drive is locked" })).toBeVisible();
+  await expect(main.getByText("Unlock it to read this thread.")).toBeVisible();
   await expect(main.getByRole("alert")).toHaveCount(0);
 
   await page.keyboard.press("Control+K");
   await expect(heading(page)).toHaveText("New thread");
-  await expect(main.getByText("The drive is locked. Unlock it to start a thread.")).toBeVisible();
+  await expect(main.getByText("Unlock it to start a thread.")).toBeVisible();
   await messageField(page).fill("Hello");
   await expect(main.getByText("Unlock the drive to send a message.")).toBeVisible();
   await main.getByRole("button", { name: "Go to unlock" }).click();
