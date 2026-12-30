@@ -89,19 +89,23 @@ export function dropCalls(state: DesktopState, record: RunRecord, result: string
 }
 
 /** The event that reports an end, and the error its unfinished graph tasks get. */
-const endings: Record<EndStatus, { event?: EventKind["type"]; task: string | null }> = {
+const endings: Record<EndStatus, { event: EventKind["type"]; task: string | null }> = {
   completed: { event: "task.completed", task: null },
   cancelled: { event: "task.cancelled", task: "parent run cancelled" },
   failed: { event: "task.failed", task: "root run failed" },
-  interrupted: { task: null },
+  interrupted: { event: "run.interrupted", task: null },
 };
 
-/** End an active run with what it had open. One that has already ended stays as it is. */
+/**
+ * End an active run with what it had open. One that has already ended stays as it is. `isTold`: false
+ * for a daemon that stopped meanwhile, which saves how a run ended and sends no event.
+ */
 export function endRun(
   state: DesktopState,
   record: RunRecord,
   status: EndStatus,
   error: string | null = null,
+  isTold = true,
 ): void {
   const { session, run } = record;
   if (!isActive(run)) return;
@@ -109,11 +113,18 @@ export function endRun(
   dropCalls(state, record, UNFINISHED_CALL);
   const { event, task } = endings[status];
   if (status !== "interrupted") endGraphs(session, run, status, task);
-  if (!event) return;
+  if (!isTold) return;
   // Events never carry the error itself: it is in the saved run.
-  const reason =
-    status === "failed" ? { reason: "native run failed; details in encrypted run history" } : {};
-  state.events.emit({ type: event, data: { task_id: run.id, ...reason } }, scopeOf(session));
+  const data = {
+    completed: { task_id: run.id },
+    cancelled: { task_id: run.id },
+    failed: { task_id: run.id, reason: "native run failed; details in encrypted run history" },
+    interrupted: {
+      run_id: run.id,
+      reason: "the run stopped before it ended; details in encrypted run history",
+    },
+  };
+  state.events.emit({ type: event, data: data[status] }, scopeOf(session));
 }
 
 function endGraphs(

@@ -9,7 +9,6 @@ import type { ChatDaemon } from "./daemon";
 import { approvalOf, type AidexMessage } from "./messages";
 import {
   assertEmpty,
-  hurried,
   interposed,
   newCommand,
   openChats,
@@ -180,10 +179,6 @@ describe("a run that changes while its conversation is opened", () => {
     const { session, run, answered } = await sent(chats);
     chats.script.save(run, "Half");
     chats.script.finish(run, { status: "interrupted" });
-    chats.emit("session_CHAT", {
-      type: "run.interrupted",
-      data: { run_id: run, reason: "the daemon stopped" },
-    });
     await answered;
     assert.equal(textOf(session.chat.lastMessage), "Half");
     chats.host.endSubscriptions("closed");
@@ -475,23 +470,23 @@ describe("following", () => {
     }
   });
 
-  it("reads a long text once, however long the run waits after it", () =>
-    hurried(async () => {
-      const { daemon, script, registry, asked } = openChats();
-      const params = { session_id: "session_CHAT", command_id: "other", content: "Go on" };
-      const { id: run } = await daemon.call("message.send", params);
-      const text = "I'll run the tests. ".repeat(500);
-      script.callTools(run, [newCommand(run)], text);
-      const session = registry.open("session_CHAT");
-      await until(() => session.chat.status === "streaming");
-      const count = (name: string) => asked.filter(({ method }) => method === name).length;
-      // Reading a text counts as use of the vault, unlike a look at the conversation.
-      const texts = count("history.read");
-      const looks = count("conversation.get");
-      await until(() => count("conversation.get") > looks + 2);
-      assert.equal(count("history.read"), texts);
-      assert.equal(textOf(session.chat.lastMessage), text);
-    }));
+  it("reads a long text once, however often the run is read again", async () => {
+    const { daemon, script, registry, asked } = openChats();
+    const params = { session_id: "session_CHAT", command_id: "other", content: "Go on" };
+    const { id: run } = await daemon.call("message.send", params);
+    const text = "I'll run the tests. ".repeat(500);
+    script.callTools(run, [newCommand(run)], text);
+    const session = registry.open("session_CHAT");
+    await until(() => session.chat.status === "streaming");
+    const count = (name: string) => asked.filter(({ method }) => method === name).length;
+    // Reading a text counts as use of the vault, unlike a look at the conversation.
+    const texts = count("history.read");
+    const looks = count("conversation.get");
+    for (let read = 0; read < 3; read += 1) await session.load();
+    assert.ok(count("conversation.get") > looks + 2);
+    assert.equal(count("history.read"), texts);
+    assert.equal(textOf(session.chat.lastMessage), text);
+  });
 
   it("reads a long text again when it grew", async () => {
     const { daemon, script, registry } = openChats();
@@ -715,7 +710,7 @@ describe("following", () => {
   it("goes on with a run that is resumed while it is read as interrupted", async () => {
     // Whether an event told that it was interrupted, or only what is saved.
     for (const isTold of [false, true]) {
-      const { daemon, script, emit } = openDaemon();
+      const { daemon, script } = openDaemon();
       let resume = async () => {};
       const registry = createChatRegistry({
         ...daemon,
@@ -726,14 +721,12 @@ describe("following", () => {
         },
       });
       const { session, run } = await sent({ registry });
-      script.finish(run, { status: "interrupted" });
       resume = async () => {
         resume = async () => {};
         await daemon.call("run.resume", { id: run });
       };
-      const data = { run_id: run, reason: "the daemon stopped" };
-      if (isTold) emit("session_CHAT", { type: "run.interrupted", data });
-      else await session.load();
+      script.finish(run, { status: "interrupted", isTold });
+      if (!isTold) await session.load();
       await settle();
       assert.notEqual(session.chat.status, "ready");
       assert.equal(session.chat.lastMessage?.metadata?.run?.status, "running");

@@ -55,8 +55,14 @@ export type ChatScript = {
    * `running`, and no saved record holds the question.
    */
   question: (runId: string, text: string) => void;
-  /** End a run, saving `reply` as its last message. Only one with no call left can complete. */
-  finish: (runId: string, end?: { status?: EndStatus; reply?: string; error?: string }) => void;
+  /**
+   * End a run, saving `reply` as its last message. Only one with no call left can complete. With
+   * `isTold: false` it is only saved, as when the daemon stopped and came back.
+   */
+  finish: (
+    runId: string,
+    end?: { status?: EndStatus; reply?: string; error?: string; isTold?: boolean },
+  ) => void;
 };
 
 /** A call that needs approval, with its whole arguments and preview. */
@@ -230,11 +236,11 @@ export function createChat(state: DesktopState): {
           scopeOf(session),
         );
       },
-      finish(runId, { status = "completed", reply, error } = {}) {
+      finish(runId, { status = "completed", reply, error, isTold } = {}) {
         const done = (run: Run) => isRunning(run) && run.pending_call_count === 0;
         const record = only(status === "completed" ? done : isActive, runId);
         if (reply !== undefined) write(record.session, reply);
-        endRun(state, record, status, error);
+        endRun(state, record, status, error, isTold);
       },
     },
     handlers: whileUnlocked<Handlers<ChatMethods>>(state, {

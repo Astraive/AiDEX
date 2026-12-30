@@ -14,11 +14,6 @@ import { isActive, type RunEnd, type RunModel } from "./runModel";
 export const CHAT_THROTTLE_MS = 40;
 /** Waits before reading again what an event announced and the conversation did not have yet. */
 const CATCH_UP_MS = [50, 100, 200, 400, 800] as const;
-/**
- * A run that says nothing for this long is read again: it can be over without an event. The daemon
- * does not take that for use of the vault, which still locks when nobody is there.
- */
-const QUIET_MS = 5000;
 
 export const vaultLocked = (): AidexError =>
   new AidexError({
@@ -56,7 +51,6 @@ export class RunFollower implements Follower {
   #writtenAt = 0;
   #writeTimer?: ReturnType<typeof setTimeout>;
   #readTimer?: ReturnType<typeof setTimeout>;
-  #quietTimer?: ReturnType<typeof setTimeout>;
   #catchUps = 0;
   #failedReads = 0;
   /** An event said that the run ended this way. */
@@ -185,8 +179,8 @@ export class RunFollower implements Follower {
           this.#catchUps = 0;
         }
         if (read) await this.#tryRead(model);
-        // An answer is what was saved, so it is only finished once that was read. Not every end is
-        // told: today's daemon has no event for an interrupted run, only its saved status.
+        // An answer is what was saved, so it is only finished once that was read. An end is not told
+        // when the daemon stopped and came back: then only the saved status says so.
         const end = this.#end ?? (isActive(model.run) ? undefined : (model.run.status as RunEnd));
         if (end && !this.#failedReads) {
           // An event that is left can say that the run was resumed.
@@ -199,8 +193,6 @@ export class RunFollower implements Follower {
       }
     } finally {
       this.#isWorking = false;
-      clearTimeout(this.#quietTimer);
-      if (!this.#isClosed) this.#quietTimer = setTimeout(() => void this.check(), QUIET_MS);
     }
   }
 
@@ -301,7 +293,6 @@ export class RunFollower implements Follower {
     this.#isClosed = true;
     clearTimeout(this.#writeTimer);
     clearTimeout(this.#readTimer);
-    clearTimeout(this.#quietTimer);
     this.#release?.();
     this.#on.onClose(how);
   }
