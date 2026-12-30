@@ -115,6 +115,37 @@ export function LocalModelsPanel() {
         <Notice tone="danger">{error ?? status.error?.message}</Notice>
       )}
       <LocalInferenceNotice status={status.data} onRefresh={status.refetch} />
+      {/* What runs now is not part of the model list: it stays reachable while that read is slow or fails. */}
+      {status.data && (
+        <Stack gap={3} align="start">
+          <Text>
+            Inference {status.data.state}
+            {status.data.model_name ? ` · ${status.data.model_name}` : ""}
+            {status.data.backend ? ` · ${status.data.backend}` : ""}
+          </Text>
+          {status.data.limitations.map((limitation) => (
+            <Notice key={limitation} tone="warning">
+              {limitation}
+            </Notice>
+          ))}
+          {status.data.state === "ready" && (
+            <Button
+              disabled={busy}
+              variant="outline"
+              onClick={() => void act(() => call("inference.stop"))}
+            >
+              Stop inference
+            </Button>
+          )}
+        </Stack>
+      )}
+      {(busy || unfinished) && (
+        <Stack direction="row">
+          <Button variant="outline" onClick={() => void cancel()}>
+            Cancel operation
+          </Button>
+        </Stack>
+      )}
       <Read query={catalog} what="the installed models" isEmpty={() => false}>
         {() => (
           <Stack gap={5}>
@@ -196,11 +227,6 @@ export function LocalModelsPanel() {
                     </Button>
                   </>
                 )}
-                {(busy || unfinished) && (
-                  <Button variant="outline" onClick={() => void cancel()}>
-                    Cancel operation
-                  </Button>
-                )}
               </Stack>
             </Card>
             <Stack direction="row" gap={3} wrap>
@@ -231,25 +257,6 @@ export function LocalModelsPanel() {
                 onChange={(event) => setThreads(event.target.value)}
               />
             </Stack>
-            <Text>
-              Inference {status.data?.state ?? "loading"}
-              {status.data?.model_name ? ` · ${status.data.model_name}` : ""}
-              {status.data?.backend ? ` · ${status.data.backend}` : ""}
-            </Text>
-            {status.data?.limitations.map((limitation) => (
-              <Notice key={limitation} tone="warning">
-                {limitation}
-              </Notice>
-            ))}
-            {status.data?.state === "ready" && (
-              <Button
-                disabled={busy}
-                variant="outline"
-                onClick={() => void act(() => call("inference.stop"))}
-              >
-                Stop inference
-              </Button>
-            )}
             <List ref={listRef}>
               {catalog.data?.models.map((model) => (
                 <ListRow
