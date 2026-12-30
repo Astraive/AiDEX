@@ -27,6 +27,11 @@ struct Setup {
 }
 
 fn setup(root: &std::path::Path) -> Setup {
+    setup_in(root, "supervised")
+}
+
+/// [`setup`] with a conversation in the permission mode `mode`.
+fn setup_in(root: &std::path::Path, mode: &str) -> Setup {
     let id = ProviderId::new("local").unwrap();
     let model = ModelDescriptor::new(
         ModelRef::new(id.clone(), ModelId::new("coder").unwrap()),
@@ -49,7 +54,7 @@ fn setup(root: &std::path::Path) -> Setup {
         .unwrap();
     let configuration = json!({
         "title": "fixture", "workspace_id": workspace.id.as_str(), "mode": "agent",
-        "provider_id": "local", "model_id": "coder", "permission_mode": "supervised",
+        "provider_id": "local", "model_id": "coder", "permission_mode": mode,
     });
     let created = client.call("conversation.create", configuration).unwrap();
     Setup {
@@ -217,4 +222,32 @@ fn a_request_that_is_taken_back_stops_its_run() {
     for name in ["a.txt", "b.txt", "c.txt"] {
         assert!(!s.written(name), "{name}");
     }
+}
+
+/// The stop ends the command, and the run is recorded as stopped rather than as failed.
+#[test]
+fn an_emergency_stop_cancels_a_run_whose_command_is_running() {
+    let root = common::temp_drive();
+    let mut s = setup_in(root.path(), "full_access");
+    let command = if cfg!(windows) {
+        json!({"program": "ping", "args": ["-n", "60", "127.0.0.1"]})
+    } else {
+        json!({"program": "sleep", "args": ["60"]})
+    };
+    s.provider
+        .push_turn(FakeTurn::tool_call("shell_exec", command.to_string()));
+    let message = json!({
+        "session_id": s.conversation, "content": "wait", "command_id": "wait",
+    });
+    let run = s.client.call("message.send", message).unwrap();
+    let run = run["id"].as_str().unwrap().to_owned();
+    eventually("the command to start", || {
+        let page = json!({"after": 0, "limit": 256});
+        let page = s.client.call("events.replay", page).unwrap();
+        page.to_string().contains("process.started")
+    });
+    let report = s.client.call(emergency::STOP, json!({})).unwrap();
+    assert_eq!(report["cancelled_calls"], 1, "{report}");
+    let ended = s.ended(&run);
+    assert_eq!(ended["status"], "cancelled", "{ended}");
 }

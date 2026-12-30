@@ -47,7 +47,7 @@ pub struct ResumeResult {
     pub resumed: bool,
 }
 
-/// End agent work the broker does not own: native and external runs are
+/// End agent work besides the calls the broker stopped: native and external runs are
 /// cancelled (not shut down, so `emergency.resume` leaves the engine and the
 /// runtimes usable), pending official logins are cancelled, vendor processes
 /// and official CLI commands still running are terminated, and launches parked
@@ -84,6 +84,9 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         // effect: agent work still ends and the vault still locks as asked
         // before the error is reported.
         super::runtime::cancel_external_runs(&shared);
+        // The broker's stop also ends the calls and requests of native runs. They know
+        // that they are being stopped by then, so none settles as failed.
+        shared.native().signal_cancel_all();
         let stopped = shared
             .broker()
             .emergency_stop(reason, &Principal::LocalUser);
