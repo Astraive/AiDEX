@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { InlineError, MediaItem, Notice } from "@aidex/ui/components";
+import { formatDateTime, InlineError, MediaItem, Notice } from "@aidex/ui/components";
 import { CheckIcon, ClipboardCheckIcon, XIcon } from "@aidex/ui/icons";
 import { Button, Card, IconBadge, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
 import { builtInColors } from "@aidex/ui/themes";
@@ -59,6 +59,7 @@ function LoadProblem({ id, load, onRetry }: { id: string; load: WholeRequest["lo
 export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrigin = false }: Props) {
   const status = statusIndicator[approval.status];
   const pending = approval.status === "pending";
+  const expires = pending && approval.expires_at ? formatDateTime(new Date(approval.expires_at)) : null;
   const { approval: shown, load, retry } = useWholeRequest(approval);
   const cut = shown.arguments_truncated || shown.preview_truncated;
   const origin = approval.runtime_id ? `Runtime ${approval.runtime_id}` : "AiDEX Native";
@@ -115,6 +116,7 @@ export function ApprovalRequestCard({ approval, busy = false, onDecide, showOrig
             retry();
           }}
         />
+        {expires ? <Text tone="muted">Expires {expires} if you do not answer.</Text> : null}
         {cut && !pending ? <Text tone="muted">Only part of this request is shown.</Text> : null}
         {pending ? (
           // While a decision is sent the buttons stay focusable, so the pressed one keeps focus;
