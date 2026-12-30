@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { RuntimeAnswer } from "../../dto/runtimeSession";
 import { open } from "./openHost";
 
 const message = (session_id: string, content: string, command_id = content) => ({
@@ -63,6 +64,73 @@ describe("the mock host's runtime sessions", () => {
     assert.deepEqual((await refusal("runtime.session.set_effort", unknown)).data, {
       reason: "effort_unsupported",
     });
+  });
+
+  it("keeps a question open until an answer fits it", async () => {
+    const { id, call, refusal, events, host } = await onOmp();
+    const run = await call("runtime.session.send", message(id, "begin"));
+    const colors = {
+      id: "1",
+      text: "Which color?",
+      options: [{ label: "Red" }, { label: "Blue" }],
+      multiple: false,
+    };
+    const request_id = host.chat.question(run.id, [colors]);
+    const { questions, capabilities } = await call("runtime.session.get", { session_id: id });
+    assert.equal(capabilities.questions, true);
+    assert.deepEqual(questions, [{ request_id, questions: [colors] }]);
+
+    const reply = (...answers: RuntimeAnswer[]) => ({
+      session_id: id,
+      request_id,
+      reply: { type: "answers" as const, answers },
+    });
+    for (const unfit of [
+      reply(),
+      reply({ id: "2", selected: ["Red"] }),
+      reply({ id: "1", selected: ["Green"] }),
+      reply({ id: "1", selected: ["Red", "Blue"] }),
+      reply({ id: "1", selected: [], text: " " }),
+    ]) {
+      const refused = await refusal("runtime.session.answer", unfit);
+      assert.deepEqual(refused.data, { reason: "invalid_request" });
+    }
+    const answer = reply({ id: "1", selected: ["Blue"] });
+    assert.equal((await call("runtime.session.answer", answer)).status, "running");
+    assert.deepEqual(events.findLast(({ type }) => type === "agent.question")?.data, {
+      agent_id: run.id,
+      request_id,
+      status: "answered",
+      questions: [],
+    });
+    assert.deepEqual((await refusal("runtime.session.answer", answer)).data, {
+      reason: "question_closed",
+    });
+  });
+
+  it("ends the turn whose question is dismissed", async () => {
+    const { id, call, events, host } = await onOmp();
+    const run = await call("runtime.session.send", message(id, "begin"));
+    const request_id = host.chat.question(run.id, "Which name?");
+    const dismissed = { session_id: id, request_id, reply: { type: "cancelled" as const } };
+    assert.equal((await call("runtime.session.answer", dismissed)).status, "cancelled");
+    assert.deepEqual((await call("runtime.session.get", { session_id: id })).questions, []);
+    const told = events.slice(-2).map(({ type, data }) => [type, data?.status]);
+    assert.deepEqual(told, [
+      ["agent.question", "cancelled"],
+      ["task.cancelled", undefined],
+    ]);
+  });
+
+  it("lists commands once the runtime has run", async () => {
+    const { id, call } = await onOmp();
+    const names = async () => {
+      const { commands } = await call("runtime.session.commands", { session_id: id });
+      return commands.map(({ name }) => name);
+    };
+    assert.deepEqual(await names(), []);
+    await call("runtime.session.send", message(id, "/context"));
+    assert.deepEqual(await names(), ["context", "compact"]);
   });
 
   it("refuses a conversation AiDEX answers itself", async () => {

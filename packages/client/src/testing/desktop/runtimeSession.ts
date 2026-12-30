@@ -1,15 +1,43 @@
-// The open session of a conversation on OMP, the only runtime that keeps one. OMP asks no questions
-// yet, so none is ever open.
-import type { RuntimeMessage, RuntimeSession } from "../../dto/runtimeSession";
+// The open session of a conversation on OMP, the only runtime that keeps one. `chat.question` has it
+// ask something; a message that runs a command is a turn like any other.
+import type { Question } from "../../dto/events";
+import type {
+  RuntimeAnswer,
+  RuntimeCommand,
+  RuntimeMessage,
+  RuntimeSession,
+} from "../../dto/runtimeSession";
 import type { Run, SendParams, SessionDetail } from "../../dto/sessions";
 import type { RuntimeSessionMethods } from "../../methods/runtimeSession";
 import { find, refuse, type Handlers } from "../handlers";
-import { endRun, isActive, scopeOf } from "./runs";
+import { closeQuestion, endRun, isActive, scopeOf } from "./runs";
 import { whileUnlocked, type DesktopState } from "./state";
 
 const LIVE = "omp";
 const EFFORTS = ["low", "medium", "high"];
+const COMMANDS: RuntimeCommand[] = [
+  { name: "context", description: "Show what fills the context" },
+  {
+    name: "compact",
+    aliases: ["shorten"],
+    description: "Shorten the conversation",
+    input_hint: "[focus]",
+  },
+];
 type Waiting = { steering: string[]; queued: string[]; commands: Map<string, string> };
+
+/** Whether there is one answer for each question, and each picks what was offered or has a text. */
+const fits = (questions: Question[], answers: RuntimeAnswer[]): boolean =>
+  answers.length === questions.length &&
+  questions.every(({ id, options, multiple }) => {
+    const [given, ...more] = answers.filter((answer) => answer.id === id);
+    if (!given || more.length) return false;
+    const { selected = [], text } = given;
+    const offered = selected.every((label) => options.some((option) => option.label === label));
+    const once = new Set(selected).size === selected.length;
+    if (!offered || !once || (selected.length > 1 && !multiple)) return false;
+    return selected.length > 0 || Boolean(text?.trim());
+  });
 
 export function runtimeSessionHandlers(
   state: DesktopState,
@@ -47,17 +75,17 @@ export function runtimeSessionHandlers(
         live_session: can,
         steer: can,
         queue: can,
-        questions: false,
+        questions: can,
         interrupt: can,
         set_model: can,
         efforts: can && session.runs.length ? EFFORTS : [],
-        commands: false,
+        commands: can,
       },
       model_id: session.model_id,
       effort: efforts.get(session.id) ?? null,
       steering,
       queued,
-      questions: [],
+      questions: state.questions.get(run?.id ?? "") ?? [],
     };
   };
   const deliver =
@@ -83,6 +111,9 @@ export function runtimeSessionHandlers(
 
   return whileUnlocked<Handlers<RuntimeSessionMethods>>(state, {
     "runtime.session.get": ({ session_id }) => answer(byId(session_id)),
+    "runtime.session.commands": ({ session_id }) => ({
+      commands: live(session_id).runs.length ? COMMANDS : [],
+    }),
     "runtime.session.send": (params) => {
       live(params.session_id);
       return send(params);
@@ -99,11 +130,25 @@ export function runtimeSessionHandlers(
       endRun(state, { session, run }, "cancelled");
       return { run, messages: [...steering, ...queued] };
     },
-    "runtime.session.answer": ({ session_id }) => {
-      live(session_id);
-      return refuse("conflict", "This question is not open any more, so it takes no answer", {
-        reason: "question_closed",
-      });
+    "runtime.session.answer": ({ session_id, request_id, reply }) => {
+      const session = live(session_id);
+      const run = activeRun(session);
+      const asked = state.questions
+        .get(run?.id ?? "")
+        ?.find((question) => question.request_id === request_id);
+      if (!run || !asked)
+        return refuse("conflict", "This question is not open any more, so it takes no answer", {
+          reason: "question_closed",
+        });
+      if (reply.type === "answers" && !fits(asked.questions, reply.answers))
+        refuse("invalid_argument", "The answer does not fit the question", {
+          reason: "invalid_request",
+        });
+      const record = { session, run };
+      if (reply.type === "answers") closeQuestion(state, record, request_id, "answered");
+      // As OMP does: without its answer the agent stops.
+      else endRun(state, record, "cancelled");
+      return run;
     },
     "runtime.session.set_model": ({ session_id, model_id }) => {
       const session = live(session_id);

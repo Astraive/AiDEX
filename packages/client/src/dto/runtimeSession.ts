@@ -13,6 +13,16 @@ export type RuntimeCapabilities = {
   efforts: string[];
   commands: boolean;
 };
+/** A command of the runtime. A message that starts with `/name` runs it. */
+export type RuntimeCommand = {
+  /** Without the slash. */
+  name: string;
+  /** Other names for it. */
+  aliases?: string[];
+  description?: string;
+  /** What to write after the name. */
+  input_hint?: string;
+};
 /** The questions of one request that nobody answered yet. */
 export type OpenQuestions = { request_id: string; questions: Question[] };
 
@@ -42,7 +52,7 @@ export type RuntimeAnswer = {
   /** The question's `id`. */
   id: string;
   /** Labels of the options chosen, at most one unless the question is `multiple`. */
-  selected: string[];
+  selected?: string[];
   /** What the user typed. */
   text?: string | null;
 };

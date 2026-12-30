@@ -1,4 +1,5 @@
 import type { Approval, SessionDetail, ToolCall } from "../../dto/sessions";
+import type { OpenQuestions } from "../../dto/runtimeSession";
 import type { EventLog } from "../events";
 import { refuse, type HandlerTable } from "../handlers";
 import type { DesktopScenario } from "./options";
@@ -24,6 +25,8 @@ export type DesktopState = {
   conversations: SessionDetail[];
   /** What each run still has to handle, in order: it asks for one approval at a time. */
   readonly pendingCalls: Map<string, (PendingCall | FreeCall)[]>;
+  /** What an external runtime asked in each run, and nobody answered yet. */
+  readonly questions: Map<string, OpenQuestions[]>;
   readonly events: EventLog;
 };
 

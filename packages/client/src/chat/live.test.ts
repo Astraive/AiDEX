@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { runtimeEvents, runtimeEventsRun } from "../fixtures/runtimeEvents";
 import { toolDetails, type AidexMessage } from "./messages";
 import { openChats, outline, textOf, toolsOf, until } from "./openChats";
 
@@ -99,6 +100,35 @@ describe("what a run says only while it works", () => {
     script.finish(run, { reply: "Looking. Done." });
     await answered;
     assert.equal(toolsOf(answer()).length, 3);
+  });
+
+  it("shows a turn as OMP reported it", async () => {
+    const { script, tell, answer, answered, run } = await external();
+    for (const event of runtimeEvents) {
+      if (event.type === "task.started" || event.type === "task.completed") continue;
+      const { agent_id, ...data } = { agent_id: "", ...event.data };
+      if (agent_id) assert.equal(agent_id, runtimeEventsRun);
+      tell(event.type, data);
+    }
+    await until(() => textOf(answer()) === "did rich");
+    assert.equal(outline(answer())[0], "reasoning: First thought.\n\nSecond.");
+    const [make, read] = toolsOf(answer());
+    assert.deepEqual([make.state, make.input, make.output], [
+      "output-available",
+      { command: "make" },
+      "one\ntwo\n\nexit 0",
+    ]);
+    assert.deepEqual([read.state, read.errorText], ["output-error", "File not found"]);
+    const { usage, todos, subagents } = answer().metadata?.live ?? {};
+    assert.equal(usage?.context_tokens, 1300);
+    assert.deepEqual(todos?.[0].items.map(({ status }) => status), [
+      "completed",
+      "in_progress",
+      "blocked",
+    ]);
+    assert.deepEqual(subagents?.map(({ name, status }) => [name, status]), [["explore", "cancelled"]]);
+    script.finish(run, { reply: "did rich" });
+    await answered;
   });
 
   it("holds the newest of each report the run makes about itself", async () => {

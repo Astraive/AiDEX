@@ -1,4 +1,9 @@
-import type { RuntimeMessage, RuntimeReply, RuntimeSession } from "../dto/runtimeSession";
+import type {
+  RuntimeCommand,
+  RuntimeMessage,
+  RuntimeReply,
+  RuntimeSession,
+} from "../dto/runtimeSession";
 import type { Run } from "../dto/sessions";
 
 /**
@@ -8,6 +13,11 @@ import type { Run } from "../dto/sessions";
 export type RuntimeSessionMethods = {
   /** Works for every conversation. Read it to follow a conversation whose events were missed. */
   "runtime.session.get": { params: { session_id: string }; result: RuntimeSession };
+  /** What a message can start with. Empty until the runtime has run once since the daemon started. */
+  "runtime.session.commands": {
+    params: { session_id: string };
+    result: { commands: RuntimeCommand[] };
+  };
   /** Starts a turn, as `message.send` does. */
   "runtime.session.send": { params: RuntimeMessage; result: Run };
   /** The running turn gets the message at its next step. */
@@ -22,7 +32,10 @@ export type RuntimeSessionMethods = {
     params: { session_id: string; run_id?: string };
     result: { run: Run; messages: string[] };
   };
-  /** `question_closed` when it was answered, withdrawn, or its run has ended. */
+  /**
+   * `question_closed` when it was answered, withdrawn, or its run has ended. An agent that needs the
+   * answer cannot go on without it, so `cancelled` can end the turn.
+   */
   "runtime.session.answer": {
     params: { session_id: string; request_id: string; reply: RuntimeReply };
     result: Run;

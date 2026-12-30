@@ -5,11 +5,11 @@ export const runtimeSessionGetParams = {
 } satisfies RpcParams<"runtime.session.get">;
 export const runtimeSessionGet = {
   capabilities: {
-    commands: false,
+    commands: true,
     efforts: ["off", "low", "high"],
     interrupt: true,
     live_session: true,
-    questions: false,
+    questions: true,
     queue: true,
     set_model: true,
     steer: true,
@@ -164,11 +164,11 @@ export const runtimeSessionSetModelParams = {
 } satisfies RpcParams<"runtime.session.set_model">;
 export const runtimeSessionSetModel = {
   capabilities: {
-    commands: false,
+    commands: true,
     efforts: ["off"],
     interrupt: true,
     live_session: true,
-    questions: false,
+    questions: true,
     queue: true,
     set_model: true,
     steer: true,
@@ -209,11 +209,11 @@ export const runtimeSessionSetEffortParams = {
 } satisfies RpcParams<"runtime.session.set_effort">;
 export const runtimeSessionSetEffort = {
   capabilities: {
-    commands: false,
+    commands: true,
     efforts: [],
     interrupt: true,
     live_session: true,
-    questions: false,
+    questions: true,
     queue: true,
     set_model: true,
     steer: true,
@@ -226,17 +226,146 @@ export const runtimeSessionSetEffort = {
   runtime_id: "omp",
   steering: [],
 } satisfies RpcResult<"runtime.session.set_effort">;
-/** OMP asks no questions yet: the daemon refused a call like this one with `question_closed`. */
+export const runtimeSessionCommandsParams = {
+  session_id: "session_01MB3TSZYH9D2QN33Y06T08XGH",
+} satisfies RpcParams<"runtime.session.commands">;
+export const runtimeSessionCommands = {
+  commands: [
+    {
+      description: "Show context usage",
+      name: "context",
+    },
+    {
+      aliases: ["shorten"],
+      description: "Compact the conversation",
+      input_hint: "[focus]",
+      name: "compact",
+    },
+    {
+      description: "Show background jobs",
+      input_hint: "[list|cancel]",
+      name: "jobs",
+    },
+    {
+      description: "Review the changes",
+      input_hint: "arguments",
+      name: "review",
+    },
+  ],
+} satisfies RpcResult<"runtime.session.commands">;
+/** While OMP waits for an answer. */
+export const runtimeSessionAsked = {
+  capabilities: {
+    commands: true,
+    efforts: ["off", "low", "high"],
+    interrupt: true,
+    live_session: true,
+    questions: true,
+    queue: true,
+    set_model: true,
+    steer: true,
+  },
+  effort: "low",
+  model_id: "default",
+  questions: [
+    {
+      questions: [
+        {
+          id: "1",
+          multiple: true,
+          options: [
+            {
+              description: "Warm",
+              label: "Red",
+            },
+            {
+              label: "Blue",
+            },
+          ],
+          text: "Which colors?",
+        },
+        {
+          id: "2",
+          multiple: false,
+          options: [
+            {
+              label: "Small",
+            },
+            {
+              description: "Recommended",
+              label: "Large",
+            },
+          ],
+          text: "Which size?",
+        },
+      ],
+      request_id: "ui-1",
+    },
+  ],
+  queued: [],
+  run: {
+    context_trimmed_messages: 0,
+    created_at: 1798646326956,
+    effective_max_tokens: null,
+    error: null,
+    error_truncated: false,
+    estimated_input_tokens: null,
+    has_runtime_ref: true,
+    id: "run_01MB3TSSNCG76WWG6M8TXDTSG1",
+    inference_retries: 0,
+    message_index: 0,
+    mode: "agent",
+    model_used: null,
+    parent_run_id: null,
+    pending_call_count: 0,
+    permission_mode: "full_access",
+    session_id: "session_01MB3TSSM3J5KQ1K87CC6TEGF0",
+    status: "running",
+    steps: 1,
+    transcript_omitted: true,
+    updated_at: 1798646326989,
+    workspace_id: "wsp_01MB3TSSKYVSZ9KENJH6RXHKY3",
+  },
+  runtime_id: "omp",
+  steering: [],
+} satisfies RpcResult<"runtime.session.get">;
 export const runtimeSessionAnswerParams = {
   reply: {
     answers: [
       {
-        id: "q",
-        selected: ["a"],
+        id: "1",
+        selected: ["Blue"],
+      },
+      {
+        id: "2",
+        text: "Medium",
       },
     ],
     type: "answers",
   },
-  request_id: "gone",
-  session_id: "session_01MAN36KHTM3W8R6H102M8JNZP",
+  request_id: "ui-1",
+  session_id: "session_01MB3TSSM3J5KQ1K87CC6TEGF0",
 } satisfies RpcParams<"runtime.session.answer">;
+export const runtimeSessionAnswer = {
+  context_trimmed_messages: 0,
+  created_at: 1798646326956,
+  effective_max_tokens: null,
+  error: null,
+  error_truncated: false,
+  estimated_input_tokens: null,
+  has_runtime_ref: true,
+  id: "run_01MB3TSSNCG76WWG6M8TXDTSG1",
+  inference_retries: 0,
+  message_index: 0,
+  mode: "agent",
+  model_used: null,
+  parent_run_id: null,
+  pending_call_count: 0,
+  permission_mode: "full_access",
+  session_id: "session_01MB3TSSM3J5KQ1K87CC6TEGF0",
+  status: "running",
+  steps: 1,
+  transcript_omitted: true,
+  updated_at: 1798646326989,
+  workspace_id: "wsp_01MB3TSSKYVSZ9KENJH6RXHKY3",
+} satisfies RpcResult<"runtime.session.answer">;

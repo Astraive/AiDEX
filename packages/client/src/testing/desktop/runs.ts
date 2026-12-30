@@ -77,6 +77,22 @@ export function requestApproval(state: DesktopState, { session, run }: RunRecord
   );
 }
 
+/** Close an open question of a run, and say how. */
+export function closeQuestion(
+  state: DesktopState,
+  { session, run }: RunRecord,
+  request_id: string,
+  status: "answered" | "cancelled",
+): void {
+  const open = state.questions.get(run.id) ?? [];
+  state.questions.set(
+    run.id,
+    open.filter((question) => question.request_id !== request_id),
+  );
+  const data = { agent_id: run.id, request_id, status, questions: [] };
+  state.events.emit({ type: "agent.question", data }, scopeOf(session));
+}
+
 const UNFINISHED_CALL =
   "Tool execution did not complete successfully. Inspect the workspace before retrying; effects may be unknown after interruption.";
 
@@ -107,6 +123,8 @@ export function endRun(
   if (!isActive(run)) return;
   Object.assign(run, { status, error, updated_at: Date.now() });
   dropCalls(state, record, UNFINISHED_CALL);
+  for (const { request_id } of state.questions.get(run.id) ?? [])
+    closeQuestion(state, record, request_id, "cancelled");
   const { event, task } = endings[status];
   if (status !== "interrupted") endGraphs(session, run, status, task);
   if (!event) return;

@@ -1,5 +1,6 @@
 // Sending a message and running the answer. A run stays `running` until the test goes on with it
 // through the chat script: nothing happens on its own.
+import type { Question } from "../../dto/events";
 import type { Run, SendParams, SessionDetail, ToolCall } from "../../dto/sessions";
 import type { ConversationMethods } from "../../methods/conversation";
 import { find, refuse, type Handlers } from "../handlers";
@@ -51,10 +52,11 @@ export type ChatScript = {
   /** A running run makes this call next, and asks for approval. Returns the approval's id. */
   ask: (runId: string, request: ApprovalRequest) => string;
   /**
-   * An external runtime asks the user `text` in a running run. Only events say so: the run stays
-   * `running`, and no saved record holds the question.
+   * An external runtime asks the user something in a running run: a `text` to answer by typing, or
+   * whole questions. The run stays `running`, and no saved record holds the question. Returns the
+   * id `runtime.session.answer` takes.
    */
-  question: (runId: string, text: string) => void;
+  question: (runId: string, asks: string | Question[]) => string;
   /** End a run, saving `reply` as its last message. Only one with no call left can complete. */
   finish: (runId: string, end?: { status?: EndStatus; reply?: string; error?: string }) => void;
 };
@@ -73,6 +75,7 @@ export function createChat(state: DesktopState): {
 } {
   let started = 0;
   let asked = 0;
+  let questioned = 0;
   let requested = 0;
   /** The call each run is on, as its events name it. */
   const begun = new Map<string, { call_id: string; stored_call_id?: string }>();
@@ -217,18 +220,20 @@ export function createChat(state: DesktopState): {
         requestApproval(state, record);
         return id;
       },
-      question(runId, text) {
+      question(runId, asks) {
         const { session } = only(isRunning, runId);
         waitForUser(session);
         announce(state, session);
-        const questions = [{ id: "question_1", text, options: [], multiple: false }];
-        state.events.emit(
-          {
-            type: "agent.question",
-            data: { agent_id: runId, request_id: `question_${runId}`, status: "asked", questions },
-          },
-          scopeOf(session),
-        );
+        const questions =
+          typeof asks === "string"
+            ? [{ id: "question_1", text: asks, options: [], multiple: false }]
+            : asks;
+        const request_id = `question_${runId}_${++questioned}`;
+        const open = state.questions.get(runId) ?? [];
+        state.questions.set(runId, [...open, { request_id, questions }]);
+        const data = { agent_id: runId, request_id, status: "asked", questions };
+        state.events.emit({ type: "agent.question", data }, scopeOf(session));
+        return request_id;
       },
       finish(runId, { status = "completed", reply, error } = {}) {
         const done = (run: Run) => isRunning(run) && run.pending_call_count === 0;
