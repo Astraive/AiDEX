@@ -10,6 +10,7 @@ export {
   type MessageScrollerProps,
   type OlderMessages,
 } from "./MessageScroller";
+export { ProgramList, type Program, type ProgramListProps } from "./ProgramList";
 export { QuestionCard, type Question, type QuestionAnswers, type QuestionCardProps } from "./QuestionCard";
 export { QueueList, type QueuedMessage, type QueueListProps } from "./QueueList";
 export { Reasoning, type ReasoningProps } from "./Reasoning";

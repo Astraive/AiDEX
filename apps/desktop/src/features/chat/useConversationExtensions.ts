@@ -1,38 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import type { AidexMessage } from "@aidex/client/chat";
 import { call } from "@aidex/client/rpc";
 import type { PlanStatus, PlanToolResult } from "@aidex/client/dto/artifacts";
-import { NATIVE_TOOL_NAMES, type Message } from "@aidex/client/dto/sessions";
+import { NATIVE_TOOL_NAMES } from "@aidex/client/dto/sessions";
 import type { SkillSummary } from "@aidex/client/dto/skills";
 import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { useBridgeQuery } from "../../hooks/useBridgeQuery";
 import { useRpc } from "../../hooks/useRpc";
+import { parseJson } from "../../lib/jsonText";
 import { invocableSkills } from "./composer/skillSearch";
 import { webSearchAvailability } from "./composer/useWebSearchToggle";
-import { parseJson } from "./transcript/transcriptModel";
+import { resultOf, type ToolPart } from "./transcript/toolKinds";
 
-/** The plan artifact a `plan_propose` result names; results longer than the view's excerpt are cut off. */
-function planArtifactId(message: Message): string | null {
-  if (!message.content_truncated) {
-    const id = parseJson<PlanToolResult>(message.content)?.artifact?.id;
-    return typeof id === "string" ? id : null;
-  }
-  return /"artifact"\s*:\s*\{\s*"id"\s*:\s*"(art_[^"\\]+)"/.exec(message.content)?.[1] ?? null;
+const toolParts = (messages: readonly AidexMessage[]): ToolPart[] =>
+  messages.flatMap(({ parts }) => parts.filter((part) => part.type === "dynamic-tool"));
+
+/** The plan artifact a `plan_propose` result names; the end of a long result is not here. */
+function planArtifactId(result: string): string | null {
+  const id = parseJson<PlanToolResult>(result)?.artifact?.id;
+  if (typeof id === "string") return id;
+  return /"artifact"\s*:\s*\{\s*"id"\s*:\s*"(art_[^"\\]+)"/.exec(result)?.[1] ?? null;
 }
 
-/** Ids of the plan artifacts the transcript shows a card for, in message order. */
-function proposedPlanIds(messages: readonly Message[] | undefined): string[] {
-  if (!messages) return [];
-  const calls = new Set<string>();
-  for (const message of messages)
-    for (const toolCall of message.tool_calls)
-      if (toolCall.name === NATIVE_TOOL_NAMES.planPropose) calls.add(toolCall.id);
-  const ids: string[] = [];
-  for (const message of messages) {
-    if (message.role !== "tool" || !message.tool_call_id || !calls.has(message.tool_call_id)) continue;
-    const id = planArtifactId(message);
-    if (id && !ids.includes(id)) ids.push(id);
-  }
-  return ids;
+/** Ids of the plan artifacts the transcript shows a card for, in the order they were proposed. */
+export function proposedPlanIds(messages: readonly AidexMessage[]): string[] {
+  const ids = toolParts(messages).flatMap((part) => {
+    const result = part.toolName === NATIVE_TOOL_NAMES.planPropose ? resultOf(part) : undefined;
+    return (result && planArtifactId(result)) || [];
+  });
+  return [...new Set(ids)];
 }
 
 /**
@@ -63,7 +59,7 @@ export function useConversationExtensions({
   sessionId: string | undefined;
   /** A registered project; without one only drive and plugin skills are listed. */
   workspaceId: string | undefined;
-  messages: readonly Message[] | undefined;
+  messages: readonly AidexMessage[];
 }) {
   const skillList = useRpc("skill.list", workspaceId ? { workspace_id: workspaceId } : undefined);
   const allSkills = skillList.data?.skills;
@@ -86,7 +82,7 @@ export function useConversationExtensions({
     daemonRunning && !!sessionId && planIds.length > 0,
   );
   const refetchPlans = plans.refetch;
-  const toolResults = messages?.filter((message) => message.role === "tool").length ?? 0;
+  const toolResults = toolParts(messages).filter((part) => resultOf(part) !== undefined).length;
   const seen = useRef({ toolResults, planKey });
   useEffect(() => {
     const previous = seen.current;

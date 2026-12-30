@@ -9,6 +9,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@ai-sdk/react": "4.0.211",
     "@aidex/client": "workspace:*",
     "@aidex/ui": "workspace:*",
     "@tauri-apps/api": "^2.8.0",

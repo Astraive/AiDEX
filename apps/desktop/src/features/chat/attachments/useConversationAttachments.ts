@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { AttachmentTrayItem } from "@aidex/ui/components";
-import { AttachmentDraft, browserDeps, type DraftAttachment } from "./attachmentDraft";
+import { AttachmentDraft } from "./attachmentDraft";
+import { browserDeps, type DraftAttachment } from "./draftAttachment";
 
 // Drafts of existing conversations, kept while they hold attachments. Window-local (never stored),
 // they outlive the page remount after a new chat's first send and a Chat → Agent route change, and

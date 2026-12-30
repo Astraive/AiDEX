@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { ChatsProvider } from "../features/chat/chats/ChatsProvider";
 import { ProviderCatalogProvider } from "../features/model-manager/catalog/ProviderCatalog";
 import { MainLayout } from "../layouts/MainLayout";
 import { viewOf } from "../lib/places";
@@ -24,7 +25,9 @@ export function Workspace() {
             <ToastProvider>
               <ProviderCatalogProvider>
                 <ThreadsProvider>
-                  <WorkspaceScreens />
+                  <ChatsProvider>
+                    <WorkspaceScreens />
+                  </ChatsProvider>
                 </ThreadsProvider>
               </ProviderCatalogProvider>
             </ToastProvider>

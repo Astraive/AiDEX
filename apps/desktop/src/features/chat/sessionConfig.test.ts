@@ -7,6 +7,7 @@ import type { RuntimeConfig, RuntimeDriver, RuntimeDriverInfo } from "@aidex/cli
 import {
   buildSessionConfig,
   runtimePermission,
+  runtimePermissions,
   settingsConfiguration,
   type SessionConfigInput,
 } from "./sessionConfig";
@@ -229,27 +230,18 @@ test("a settings-only save of an external runtime conversation keeps its runtime
   assert.equal(config.instructions, "Be brief.");
 });
 
-test("a conversation keeps the permission mode its external runtime offers", () => {
+test("an external runtime gets the permission mode that is wanted, or the one that asks most", () => {
   const runtime = (id: string, driver: RuntimeDriver) => ({ id, driver }) as RuntimeConfig;
   const runtimes = [runtime("omp", "omp"), runtime("work", "codex")];
   const drivers = [
     { driver: "omp", permission_modes: ["supervised", "auto_accept_edits", "full_access"] },
     { driver: "codex", permission_modes: ["full_access"] },
   ] as RuntimeDriverInfo[];
-  const on = (runtime_id: string | null, permission_mode: SessionConfig["permission_mode"]) => ({
-    ...session,
-    runtime_id,
-    permission_mode,
-  });
-  const permission = (target: string, current?: SessionConfig, known = drivers) =>
-    runtimePermission(target, current, runtimes, known);
+  const omp = runtimePermissions("omp", runtimes, drivers);
   for (const mode of ["supervised", "auto_accept_edits", "auto", "full_access"] as const)
-    assert.equal(permission("omp", on("omp", mode)), mode);
+    assert.equal(runtimePermission(mode, omp), mode);
+  assert.equal(runtimePermission("supervised", runtimePermissions("work", runtimes, drivers)), "full_access");
+  assert.equal(runtimePermission("full_access", ["supervised"]), "supervised");
   // Asking less is never the answer to a list that has not loaded.
-  assert.equal(permission("omp", on("omp", "supervised"), []), "supervised");
-  assert.equal(permission("work", on("work", "supervised")), "full_access");
-  // A new chat, and one that comes from AiDEX or another runtime.
-  assert.equal(permission("omp"), "full_access");
-  assert.equal(permission("omp", on(null, "supervised")), "full_access");
-  assert.equal(permission("omp", on("work", "full_access")), "full_access");
+  assert.equal(runtimePermission("supervised", runtimePermissions("omp", runtimes, [])), "supervised");
 });

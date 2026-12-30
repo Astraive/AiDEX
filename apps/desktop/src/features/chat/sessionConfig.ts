@@ -21,22 +21,29 @@ export function sessionTargetOf(
   };
 }
 
-/**
- * The permission mode of a conversation on the external runtime `runtimeId`. One that is on it already
- * keeps its own mode, unless the runtime does not offer that mode; any other gets full access.
- */
-export function runtimePermission(
+/** The permission modes the external runtime `runtimeId` runs with. Unknown until its driver was read. */
+export function runtimePermissions(
   runtimeId: string | null,
-  session: SessionConfig | undefined,
   runtimes: readonly RuntimeConfig[],
   drivers: readonly RuntimeDriverInfo[],
-): PermissionMode {
-  if (!session || session.runtime_id !== runtimeId) return "full_access";
-  const kept = session.permission_mode;
+): readonly PermissionMode[] | undefined {
   const driver = runtimes.find((runtime) => runtime.id === runtimeId)?.driver;
-  const offered = drivers.find((info) => info.driver === driver)?.permission_modes;
+  return drivers.find((info) => info.driver === driver)?.permission_modes;
+}
+
+/**
+ * The permission mode of a conversation that is on the external runtime with these `offered` modes, or
+ * moves to it: the one that is `wanted`, else the one that asks most of those the runtime has.
+ */
+export function runtimePermission(
+  wanted: PermissionMode,
+  offered: readonly PermissionMode[] | undefined,
+): PermissionMode {
+  // Asking less is never the answer to a list that has not loaded.
+  if (!offered) return wanted;
   // A runtime gets Auto as Supervised (crates/harness/src/runtimes.rs).
-  return !offered || offered.includes(kept === "auto" ? "supervised" : kept) ? kept : "full_access";
+  if (offered.includes(wanted === "auto" ? "supervised" : wanted)) return wanted;
+  return (["supervised", "auto_accept_edits"] as const).find((mode) => offered.includes(mode)) ?? "full_access";
 }
 
 export type SessionConfigInput = {

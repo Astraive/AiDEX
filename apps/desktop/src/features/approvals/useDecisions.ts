@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Approval } from "@aidex/client/dto/sessions";
 import { toAidexError } from "@aidex/client/errors";
 import { checkDecision } from "./approvalDecision";
@@ -59,9 +59,12 @@ export function useDecisions({ pendingIds, respond, onNoneLeft, onLost }: Option
     [set, focus.begin, focus.cancel],
   );
 
-  return {
-    decide,
-    isBusy: (id: string): boolean => answers.has(id) && answers.get(id)?.error === undefined,
-    errorOf: (id: string): string | undefined => answers.get(id)?.error,
-  };
+  return useMemo(
+    () => ({
+      decide,
+      isBusy: (id: string): boolean => answers.has(id) && answers.get(id)?.error === undefined,
+      errorOf: (id: string): string | undefined => answers.get(id)?.error,
+    }),
+    [decide, answers],
+  );
 }

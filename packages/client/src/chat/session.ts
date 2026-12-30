@@ -266,15 +266,18 @@ export class ChatSession {
     await this.#sending(message, onAccepted);
   }
 
-  /** Send the unsent message once more. The daemon answers one message once. */
-  async resend(): Promise<void> {
+  /**
+   * Send the unsent message once more. The daemon answers one message once. `onAccepted`: the daemon
+   * has the message now, if it did not have it all along.
+   */
+  async resend(onAccepted?: () => void): Promise<void> {
     if (this.#state.phase === "failed") await this.load();
     else if (this.#loading) await this.#loading;
     // The daemon had it all along, and its answer is shown already.
     if (this.#state.phase === "ready" && !this.#state.unsent) return;
     this.#requireIdle();
     const message = this.takeBack();
-    if (message) await this.#sending(message);
+    if (message) await this.#sending(message, onAccepted);
   }
 
   /** Take the unsent message to write it again, or to leave it. */
