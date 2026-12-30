@@ -36,9 +36,17 @@ pub(crate) struct TurnState {
     queued: Vec<String>,
     questions: Vec<OpenQuestions>,
     /// The commands that gave the turn a message: the message's digest, and
-    /// whether the runtime has it.
-    commands: HashMap<String, (String, bool)>,
+    /// what became of it.
+    commands: HashMap<String, (String, Given)>,
     pub(super) calls: OpenCalls,
+}
+/// What became of a message that was given to a runtime.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Given {
+    Passing,
+    Taken,
+    /// The runtime did not say whether it took it.
+    Unknown,
 }
 impl TurnState {
     /// Whether `text` can wait too.
@@ -353,11 +361,18 @@ impl NativeEngine {
         let open = self.turn_session(&run.id)?;
         let digest = digest(format!("{delivery:?}:{text}").as_bytes());
         let begun = self.with_turn(&run.id, |turn| match turn.commands.get(command) {
-            Some((same, true)) if *same == digest => Ok(false),
-            Some((same, _)) if *same == digest => Err(failure(
-                "runtime_busy",
-                "This message is being delivered already",
-            )),
+            Some((same, given)) if *same == digest => match given {
+                Given::Taken => Ok(false),
+                Given::Passing => Err(failure(
+                    "runtime_busy",
+                    "This message is being delivered already",
+                )),
+                // Giving it again could say it twice.
+                Given::Unknown => Err(failure(
+                    RuntimeError::DELIVERY_UNKNOWN,
+                    "The runtime did not say whether it took this message, and it can still do so",
+                )),
+            },
             Some(_) => Err(failure(
                 "conflict",
                 "The command id was used for another message",
@@ -367,7 +382,8 @@ impl NativeEngine {
                 "Too many messages wait for this turn",
             )),
             None => {
-                turn.commands.insert(command.into(), (digest, false));
+                turn.commands
+                    .insert(command.into(), (digest, Given::Passing));
                 Ok(true)
             }
         });
@@ -382,12 +398,23 @@ impl NativeEngine {
             let mut live = relock(&self.live);
             live.get_mut(&run.id).and_then(|live| {
                 let turn = &mut live.turn;
-                if delivered.is_err() {
-                    turn.commands.remove(command);
-                    return None;
+                let unknown = match &delivered {
+                    Ok(()) => false,
+                    Err(e) if e.code == RuntimeError::DELIVERY_UNKNOWN => true,
+                    Err(_) => {
+                        turn.commands.remove(command);
+                        return None;
+                    }
+                };
+                if let Some((_, given)) = turn.commands.get_mut(command) {
+                    *given = if unknown {
+                        Given::Unknown
+                    } else {
+                        Given::Taken
+                    };
                 }
-                if let Some((_, delivered)) = turn.commands.get_mut(command) {
-                    *delivered = true;
+                if unknown {
+                    return None;
                 }
                 // Nothing reads what the runtime says while the run waits for
                 // a decision, so clients learn here that the message waits too.
@@ -493,15 +520,28 @@ impl NativeEngine {
                 "This is not the name of a model",
             ));
         }
-        if let Some(open) = self.chosen_session(session)? {
-            open.set_model(model)?;
+        let open = self.chosen_session(session)?;
+        // Saved first: a runtime that can only be asked later says so to the
+        // turn, which then puts the model back it has ([`RuntimeEvent::ModelRefused`]).
+        let save = |from: Option<&str>, to: &str| {
+            let update = self.store.update(session, |detail| {
+                let now = &mut detail.configuration.model_id;
+                let before = now.clone();
+                if from.is_none_or(|from| from == before) {
+                    *now = to.into();
+                }
+                Ok(before)
+            });
+            update.map_err(store_failure)
+        };
+        let before = save(None, model)?;
+        if let Some(open) = open
+            && let Err(refused) = open.set_model(model)
+        {
+            save(Some(model), &before)?;
+            return Err(refused);
         }
-        self.store
-            .update(session, |detail| {
-                detail.configuration.model_id = model.into();
-                Ok(())
-            })
-            .map_err(store_failure)
+        Ok(())
     }
     /// Use `effort`, in the runtime's own words, from the next model call on,
     /// and in the conversation's later turns.

@@ -961,6 +961,23 @@ impl NativeEngine {
                 turn.paused = true;
                 Ok(RuntimeControl::Pause)
             }
+            RuntimeEvent::ModelRefused { model, using } => {
+                let using = using.as_deref().unwrap_or(RUNTIME_DEFAULT_MODEL);
+                let changed = self.store.update(session, |s| {
+                    // Another one may have been chosen meanwhile.
+                    let refused = turn.is_root() && s.configuration.model_id == *model;
+                    if refused {
+                        s.configuration.model_id = using.into();
+                    }
+                    Ok(refused)
+                })?;
+                if changed && let Some(scope) = &turn.scope {
+                    let _ = self
+                        .events
+                        .emit(scope.clone(), EventKind::ConversationChanged {});
+                }
+                Ok(RuntimeControl::Continue)
+            }
             RuntimeEvent::ToolDetail { .. } if turn.paused || turn.request.mode != Mode::Agent => {
                 Err("runtime reported a tool call outside an active agent scope".into())
             }

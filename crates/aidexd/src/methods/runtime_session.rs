@@ -96,7 +96,9 @@ impl From<RuntimeSessionState> for RuntimeSession {
 
 fn refused(error: RuntimeError) -> RpcError {
     let code = match error.code.as_str() {
-        "no_running_turn" | "question_closed" => ErrorCode::Conflict,
+        "no_running_turn" | "question_closed" | RuntimeError::DELIVERY_UNKNOWN => {
+            ErrorCode::Conflict
+        }
         "effort_unsupported" | "model_invalid" => ErrorCode::InvalidArgument,
         _ => return super::runtime::error(error),
     };

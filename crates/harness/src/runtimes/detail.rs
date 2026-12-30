@@ -109,7 +109,8 @@ pub(super) fn live_detail(
         | RuntimeEvent::TextDelta { .. }
         | RuntimeEvent::UserMessage { .. }
         | RuntimeEvent::ToolProgress { .. }
-        | RuntimeEvent::ApprovalRequest { .. } => return Ok(None),
+        | RuntimeEvent::ApprovalRequest { .. }
+        | RuntimeEvent::ModelRefused { .. } => return Ok(None),
     }))
 }
 

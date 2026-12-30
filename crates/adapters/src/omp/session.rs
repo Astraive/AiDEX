@@ -51,6 +51,9 @@ fn no_turn() -> RuntimeError {
 fn question_closed() -> RuntimeError {
     error("question_closed", "This question is not open any more")
 }
+fn unanswered() -> RuntimeError {
+    error("runtime_busy", "OMP has not answered yet. Try again.")
+}
 fn warning(message: String) -> RuntimeEvent {
     RuntimeEvent::Notice {
         level: NoticeLevel::Warning,
@@ -305,6 +308,13 @@ impl Conversation {
     /// Pass `command` to the turn and wait until OMP took it. A turn that
     /// starts or waits for a decision takes it as soon as it goes on.
     fn pass(&self, command: Command) -> Reply {
+        let late = match command.text() {
+            Some(_) => error(
+                RuntimeError::DELIVERY_UNKNOWN,
+                "OMP has not answered yet and may still take this message",
+            ),
+            None => unanswered(),
+        };
         let answer = {
             let mut state = self.state();
             if state.inbox.len() >= INBOX {
@@ -326,10 +336,8 @@ impl Conversation {
         match answer.recv_timeout(ANSWER) {
             Ok(reply) => reply,
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(no_turn()),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(error(
-                "runtime_busy",
-                "OMP did not answer yet. It may still take the message.",
-            )),
+            // It can have come just now. Later ones reach the user another way.
+            Err(mpsc::RecvTimeoutError::Timeout) => answer.try_recv().unwrap_or_else(|_| Err(late)),
         }
     }
 }
@@ -404,6 +412,14 @@ impl Turn {
                 "OMP first had to read what it missed of this conversation, so it took {message} \
                  for a text and not for a command. Send it again to run it."
             )));
+        }
+        if let Some(effort) = &rpc.lacks {
+            self.events.push(warning(format!(
+                "The selected model has no thinking level \"{effort}\", so it uses its own."
+            )));
+            // From now on its levels are known, and it is not chosen again.
+            let mut state = self.conversation.state();
+            state.wanted.take_if(|wanted| wanted == effort);
         }
         self.message = message;
         self.runs(rpc);
@@ -756,7 +772,7 @@ impl Turn {
         Ok(false)
     }
     /// Tell whoever gave `command` that OMP does not take it: the thread that
-    /// waits for the answer, or else the user.
+    /// still waits for the answer, or else the user.
     fn refuse(
         &mut self,
         rpc: &Rpc,
@@ -764,9 +780,16 @@ impl Turn {
         reply: Option<mpsc::Sender<Reply>>,
         e: RuntimeError,
     ) {
-        if let Some(reply) = reply {
-            answer(Some(reply), Err(e));
-        } else if let Some(refusal) = command.refusal() {
+        if reply.is_some_and(|reply| reply.send(Err(e)).is_ok()) {
+            return;
+        }
+        if let Command::Model(model) = command {
+            self.events.push(RuntimeEvent::ModelRefused {
+                model: model.clone(),
+                using: rpc.model.clone(),
+            });
+        }
+        if let Some(refusal) = command.refusal() {
             self.events.push(warning(refusal));
             // Clients may list it among the messages that wait.
             self.events.push(rpc.waiting.event());

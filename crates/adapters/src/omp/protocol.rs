@@ -70,6 +70,8 @@ pub(crate) struct Rpc {
     pub commands: Option<Vec<RuntimeCommand>>,
     /// The turn's message is a command that OMP reads as a text.
     pub unrun: bool,
+    /// The effort a person chose, when the model does not have it.
+    pub lacks: Option<String>,
     /// What OMP reports beside the text.
     pub details: Details,
     /// The model of an open conversation when the turn began, by its own name.
@@ -85,6 +87,11 @@ pub(crate) struct Rpc {
     handled: bool,
     /// What it had to say came, or nothing will.
     pub printed: bool,
+    /// The agent took up a message during the turn and owes its reply. The
+    /// prompt's own outcome does not tell of a reply that came to it later.
+    owes_reply: bool,
+    /// Why the model did not give that reply, unless OMP tries again.
+    pub failed: Option<RuntimeError>,
     /// Id of the message the last text belonged to.
     message: String,
     chunks: Chunks,
@@ -320,14 +327,19 @@ impl Rpc {
         cancel: &CancelToken,
     ) -> Result<(), RuntimeError> {
         let wanted = self.effort.take();
+        self.lacks = None;
         self.effort = state["thinkingLevel"].as_str().map(str::to_owned);
         self.efforts = match self.request(t, "get_available_thinking_levels", json!({}), cancel)? {
             Reply::Data(data) => levels(&data),
             Reply::Refused(_) => vec![],
         };
-        let Some(wanted) = wanted.filter(|wanted| self.efforts.contains(wanted)) else {
+        let Some(wanted) = wanted else {
             return Ok(());
         };
+        if !self.efforts.contains(&wanted) {
+            self.lacks = Some(wanted);
+            return Ok(());
+        }
         if self.effort.as_ref() != Some(&wanted) {
             self.call(t, "set_thinking_level", json!({"level":wanted}), cancel)?;
             self.effort = Some(wanted);
@@ -366,6 +378,8 @@ impl Rpc {
         self.answered = false;
         self.handled = false;
         self.printed = false;
+        self.owes_reply = false;
+        self.failed = None;
         t.send(json!({"type":"prompt","id":self.prompt,"message":message}))
     }
     /// Send a command without waiting for its response, which will have the id
@@ -441,6 +455,7 @@ impl Rpc {
         }
         if !taken.is_empty() {
             self.message.clear();
+            self.owes_reply = true;
         }
         let messages = taken.into_iter();
         let mut events: Vec<_> = messages
@@ -498,9 +513,23 @@ impl Rpc {
     /// What a frame of the turn shows the user.
     pub fn events(&mut self, frame: &Value) -> Vec<RuntimeEvent> {
         let mut events = self.queue(frame);
+        self.replied(frame);
         events.extend(self.text(frame));
         events.extend(self.details.read(frame));
         events
+    }
+    /// Learn how the reply to a message the agent took up ended.
+    fn replied(&mut self, frame: &Value) {
+        let message = &frame["message"];
+        if frame["type"] != "message_end" || message["role"] != "assistant" || !self.owes_reply {
+            return;
+        }
+        self.failed = (message["stopReason"] == "error").then(|| {
+            let (reason, status) = (&message["errorMessage"], &message["errorStatus"]);
+            failure(&json!({"message":reason,"httpStatus":status}))
+        });
+        // A tool call goes on with another one.
+        self.owes_reply = self.failed.is_some() || message["stopReason"] == "toolUse";
     }
     /// Whether the prompt was a command that has printed nothing yet.
     pub fn owes_output(&self) -> bool {

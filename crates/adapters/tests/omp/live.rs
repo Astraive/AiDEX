@@ -379,6 +379,48 @@ fn messages_reach_a_running_turn_in_their_order() {
         "no_running_turn"
     );
 }
+/// OMP's own outcome of a turn is about the message that began it.
+#[test]
+fn a_message_given_to_a_turn_that_gets_no_reply_fails_it() {
+    for (message, reply) in [("fails", None), ("recovers", Some("did recovers"))] {
+        let omp = peer("live");
+        let request = omp.request("work");
+        let session = omp.session(&request);
+        let mut turn = Turn::start(&session, &request);
+        turn.until("the command", started);
+        session.steer(message).unwrap();
+        std::fs::write(omp.workspace.join("go.txt"), "").unwrap();
+        let (done, events) = turn.end();
+        match (done, reply) {
+            (Ok(done), Some(reply)) => assert_eq!(done.message.unwrap().content, reply),
+            (Err(e), None) => {
+                assert_eq!(e.code, "runtime_failed");
+                assert!(e.message.contains("529"), "{e}");
+            }
+            (done, _) => panic!("{message}: {done:?}"),
+        }
+        assert_eq!(
+            talk(&events)[1],
+            format!("[{message}]{}", reply.unwrap_or(""))
+        );
+        assert!(!format!("{events:?}").contains("private"), "{events:?}");
+    }
+}
+/// It is not known then whether the agent gets it, and here it does.
+#[test]
+fn a_message_omp_does_not_answer_for_is_neither_taken_nor_refused() {
+    let omp = peer("live-slow");
+    let request = omp.request("work");
+    let session = omp.session(&request);
+    let mut turn = Turn::start(&session, &request);
+    turn.until("the command", started);
+    let unknown = session.steer("now").unwrap_err();
+    assert_eq!(unknown.code, RuntimeError::DELIVERY_UNKNOWN);
+    std::fs::write(omp.workspace.join("go.txt"), "").unwrap();
+    let (done, events) = turn.end();
+    done.unwrap();
+    assert_eq!(talk(&events), ["did work", "[now]did now"]);
+}
 /// OMP can take a message after it was asked whether the turn is over, and say
 /// so after it answered that.
 #[test]
@@ -486,6 +528,31 @@ fn a_model_and_an_effort_are_used_from_then_on() {
     assert_eq!(session.effort().as_deref(), Some("high"));
 }
 #[test]
+fn an_effort_the_model_does_not_have_is_not_dropped_silently() {
+    let omp = peer("live");
+    let request = omp.request("hello");
+    let session = omp.session(&request);
+    // Nothing is known of its efforts before the first turn.
+    session.set_effort("ultra").unwrap();
+    let first = Turn::start(&session, &request).end();
+    let told = |events: &[RuntimeEvent]| {
+        let notices = events.iter().filter_map(|event| match event {
+            RuntimeEvent::Notice { message, .. } => Some(message.clone()),
+            _ => None,
+        });
+        notices.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        told(&first.1),
+        [r#"The selected model has no thinking level "ultra", so it uses its own."#]
+    );
+    assert_eq!(session.effort().as_deref(), Some("low"));
+    let next = omp.next("run-2", "again", &reference(&first));
+    let second = Turn::start(&session, &next).end();
+    second.0.unwrap();
+    assert!(told(&second.1).is_empty());
+}
+#[test]
 fn a_conversation_goes_back_to_the_model_omp_chooses() {
     let omp = peer("live");
     let mut request = omp.request("hello");
@@ -587,6 +654,15 @@ fn messages_wait_while_a_turn_waits_for_a_decision() {
             _ => None,
         })
         .collect();
+    let refused = |event: &&RuntimeEvent| matches!(event, RuntimeEvent::ModelRefused { .. });
+    assert!(
+        matches!(
+            events.iter().find(refused),
+            Some(RuntimeEvent::ModelRefused { model, using: None })
+                if model == "fixture-provider/unknown"
+        ),
+        "{events:?}"
+    );
     let [(command, now), (model, _)] = told[..] else {
         panic!("{events:?}");
     };

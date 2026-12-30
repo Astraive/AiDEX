@@ -114,10 +114,11 @@ impl LiveRuntimeSession for Session {
     }
     fn steer(&self, text: &str) -> Result<(), RuntimeError> {
         self.ask(format!("steer {text}"));
-        if text == "refused" {
-            return Err(refusal("runtime_failed"));
+        match text {
+            "refused" => Err(refusal("runtime_failed")),
+            "unanswered" => Err(refusal(RuntimeError::DELIVERY_UNKNOWN)),
+            _ => Ok(()),
         }
-        Ok(())
     }
     fn queue(&self, text: &str) -> Result<(), RuntimeError> {
         self.ask(format!("queue {text}"));
@@ -136,6 +137,9 @@ impl LiveRuntimeSession for Session {
     }
     fn set_model(&self, model: &str) -> Result<(), RuntimeError> {
         self.ask(format!("model {model}"));
+        if model == "unknown" {
+            return Err(refusal("model_invalid"));
+        }
         *self.model.lock().unwrap() = Some(model.into());
         Ok(())
     }
@@ -322,6 +326,22 @@ fn a_message_reaches_the_running_turn_once_and_splits_its_reply() {
     assert_eq!(c.session.opened.load(Ordering::SeqCst), 1);
     let requests = c.session.requests.lock().unwrap();
     assert_eq!(requests[1].operation, RuntimeOperation::Resume);
+}
+#[test]
+fn a_message_the_runtime_did_not_answer_for_is_given_once() {
+    let c = Conversation::new();
+    let run = c.begin("begin");
+    for _ in 0..2 {
+        let unknown = c.deliver("unanswered", Delivery::Steer, "c1");
+        assert_eq!(code(unknown), RuntimeError::DELIVERY_UNKNOWN);
+    }
+    assert_eq!(c.session.asked(), ["steer unanswered"]);
+    assert_eq!(code(c.deliver("other", Delivery::Steer, "c1")), "conflict");
+    // The person looked and gives it again.
+    let again = c.deliver("unanswered", Delivery::Steer, "c2");
+    assert_eq!(code(again), RuntimeError::DELIVERY_UNKNOWN);
+    assert_eq!(c.session.asked(), ["steer unanswered"]);
+    c.end(&run, "done");
 }
 #[test]
 fn a_message_waits_visibly_while_the_run_waits_for_a_decision() {
@@ -512,6 +532,30 @@ fn a_model_and_an_effort_apply_now_and_to_later_turns() {
     let run = c.begin("last");
     assert_eq!(c.session.asked(), ["model default", "effort low"]);
     assert_eq!(c.session.requests.lock().unwrap()[2].model, None);
+    c.end(&run, "done");
+}
+#[test]
+fn a_model_the_runtime_does_not_know_is_not_kept() {
+    let c = Conversation::new();
+    let refuses = |model: &str, using: Option<&str>| {
+        c.session.report(RuntimeEvent::ModelRefused {
+            model: model.into(),
+            using: using.map(str::to_owned),
+        });
+        c.state().model_id
+    };
+    let choose = |model: &str| c.engine.set_runtime_model(&c.id, model);
+    let run = c.begin("begin");
+    assert_eq!(code(choose("unknown")), "model_invalid");
+    assert_eq!(c.state().model_id, "runtime-model");
+    // One it took before it could look, as while it waits for a decision.
+    choose("later").unwrap();
+    assert_eq!(c.state().model_id, "later");
+    assert_eq!(refuses("later", Some("runtime-model")), "runtime-model");
+    choose("later").unwrap();
+    choose("small").unwrap();
+    assert_eq!(refuses("later", Some("runtime-model")), "small");
+    assert_eq!(refuses("small", None), RUNTIME_DEFAULT_MODEL);
     c.end(&run, "done");
 }
 #[test]

@@ -2,12 +2,15 @@
 agent does: `write PATH`, `twice PATH PATH` (two calls at once), `work` (a
 command that runs until `go.txt` exists), `ask`, `select`, `confirm`, `input`,
 `editor` (a dialog; it says what came back), `takes back` (a dialog OMP closes
-itself), `rich` (everything it can report), `strange` (things nobody knows), or
+itself), `rich` (everything it can report), `strange` (things nobody knows),
+`fails` (the model gives no reply), `recovers` (nor does it at first), or
 anything else, which it answers. A message that starts with one of COMMANDS is a
-command; `compact` is answered at once and runs until `go.txt` exists. What it sends has the shape OMP 18.8.7 gives it.
+command; `compact` is answered at once and runs until `go.txt` exists. What it
+sends has the shape OMP 18.8.7 gives it.
 Asked to go on with an interrupted run, it does what the user wanted then.
 In the scenario `live-late` a message that comes while OMP says that nothing
-runs is taken up a moment later."""
+runs is taken up a moment later. In `live-slow` it takes no message before
+`go.txt` exists."""
 import json, os, queue, re, subprocess, sys, threading, time
 
 EFFORTS={'fixture':['off','low','high'],'small':['off']}
@@ -45,13 +48,14 @@ def serve(peer):
     send, flag, workspace, save = peer['send'], peer['flag'], peer['workspace'], peer['save']
     stubborn=peer['scenario']=='live-stubborn'
     late=peer['scenario']=='live-late'
+    slow=peer['scenario']=='live-slow'
     lines=queue.Queue()
     def reader():
         for line in sys.stdin: lines.put(line)
         os._exit(0)
     threading.Thread(target=reader,daemon=True).start()
     now={'steering':[],'followUp':[],'effort':'low','model':'fixture','busy':False,'compacting':False,'looks':0,'aborts':[],'turns':0,'todos':[]}
-    decisions={}
+    decisions,unread={},[]
     calls,messages=iter(range(1,10**6)),iter(range(1,10**6))
     def respond(r,**fields): send({'type':'response','id':r['id'],'command':r['type'],'success':True,**fields})
     def waiting(): send({'type':'queue_update','steering':now['steering'],'followUp':now['followUp']})
@@ -63,7 +67,8 @@ def serve(peer):
             assert r['id'] not in decisions,'answered twice'
             decisions[r['id']]=r
         elif kind in('steer','follow_up'):
-            if r['message'].startswith('/'): respond(r,success=False,error='Extension commands cannot be queued')
+            if slow and not os.path.exists(os.path.join(workspace,'go.txt')): unread.append(r)
+            elif r['message'].startswith('/'): respond(r,success=False,error='Extension commands cannot be queued')
             else:
                 now['steering' if kind=='steer' else 'followUp'].append(r['message'])
                 waiting(); respond(r)
@@ -88,6 +93,11 @@ def serve(peer):
             try: line=lines.get_nowait()
             except queue.Empty: break
             assert handle(line) is None,'a prompt during a turn'
+        if unread and os.path.exists(os.path.join(workspace,'go.txt')):
+            now['steering']+=[r['message'] for r in unread]
+            waiting()
+            for r in unread: respond(r)
+            unread.clear()
         if now['aborts'] and not stubborn: raise Aborted
     def text(delta,message): send({'type':'message_update','assistantMessageEvent':{'type':'text_delta','contentIndex':0,'delta':delta},'message':{'role':'assistant'},'messageId':message})
     def start(tool,args):
@@ -193,6 +203,11 @@ def serve(peer):
             ask('cancel',targetId=open_one)
         elif words[0]=='rich': rich(id)
         elif words[0]=='strange': strange()
+        elif words[0] in('fails','recovers'):
+            send({'type':'message_end','message':{'role':'assistant','content':[],'stopReason':'error','errorMessage':'private text','errorStatus':529},'messageId':id})
+            if words[0]=='fails': return
+            send({'type':'auto_retry_start','attempt':1,'maxAttempts':3,'delayMs':1,'errorMessage':'private text'})
+            send({'type':'message_end','message':{'role':'assistant','content':[],'stopReason':'stop'},'messageId':id})
         text('did '+words[0],id)
         save('assistant','did '+words[0])
     def compact(r):

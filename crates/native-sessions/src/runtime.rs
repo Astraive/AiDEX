@@ -160,6 +160,13 @@ pub enum RuntimeEvent {
         message: String,
         source: Option<String>,
     },
+    /// The runtime does not know `model`, which was chosen for the running turn
+    /// before the runtime could be asked. The turn goes on with `using`, `None`
+    /// for the runtime's own default, and so does the conversation.
+    ModelRefused {
+        model: String,
+        using: Option<String>,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeControl {
@@ -192,6 +199,9 @@ impl std::error::Error for RuntimeError {}
 impl RuntimeError {
     /// `code` of an action the runtime, or the version in use, does not have.
     pub const UNSUPPORTED: &str = "unsupported";
+    /// `code` of a message the runtime was given and did not answer for. It can
+    /// still take it, so giving it again can say it twice.
+    pub const DELIVERY_UNKNOWN: &str = "delivery_unknown";
     /// The [`UNSUPPORTED`](Self::UNSUPPORTED) error for `action`, which reads
     /// like "steering" in its message.
     pub fn unsupported(action: &str) -> Self {

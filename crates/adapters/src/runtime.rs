@@ -1556,7 +1556,13 @@ impl ExternalRuntime {
                     return Ok(End::Completed);
                 }
                 Ok(omp::Step::Settled) if interrupted => return Ok(End::Interrupted),
-                Ok(omp::Step::Settled) => return Ok(End::Completed),
+                // The prompt has its own outcome, a message after it does not.
+                Ok(omp::Step::Settled) => {
+                    return match live.protocol.omp.failed.take() {
+                        Some(e) => Err(e),
+                        None => Ok(End::Completed),
+                    };
+                }
                 Ok(omp::Step::Events(events)) => {
                     for event in events {
                         if on_event(&event) == RuntimeControl::Pause {
