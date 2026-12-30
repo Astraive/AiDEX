@@ -92,7 +92,11 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
         : takenIds.has(id.trim())
           ? "A runtime with this ID already exists."
           : undefined,
-    executable: executable.trim() ? undefined : "Enter the executable path, or install the bundled runtime.",
+    executable: executable.trim()
+      ? undefined
+      : omp
+        ? "Enter the program's path, or use the Oh My Pi that comes with AiDEX."
+        : "Enter the executable path, or install the bundled runtime.",
     secret: auth === "vault" && !secretName.trim() ? "Enter the vault secret name." : undefined,
     env: auth === "vault" && !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(envName.trim()) ? "Enter an environment variable name." : undefined,
     key: auth === "vault" && !apiKey && !haveKey ? "Paste the API key." : undefined,
