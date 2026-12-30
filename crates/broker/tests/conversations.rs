@@ -317,6 +317,52 @@ fn the_conversation_hears_how_every_request_ended() {
 }
 
 #[test]
+fn an_event_that_cannot_be_recorded_leaves_no_other_request_behind() {
+    let f = Fixture::new(Options::default());
+    let user = Principal::LocalUser;
+    type End<'a> = &'a dyn Fn(&Fixture) -> Result<(), BrokerError>;
+    let expire: End<'_> = &|f| {
+        f.clock.advance_millis(48 * 60 * 60 * 1000);
+        f.broker.expire_due().map(|_| ())
+    };
+    let cancel: End<'_> = &|f| f.broker.cancel_session(&id(SESSION), &user).map(|_| ());
+    for (event, approved, status, end) in [
+        ("approval.expired", false, ApprovalStatus::Expired, expire),
+        (
+            "approval.cancelled",
+            false,
+            ApprovalStatus::Cancelled,
+            cancel,
+        ),
+        ("approval.revoked", true, ApprovalStatus::Revoked, cancel),
+    ] {
+        let asked: Vec<_> = (0..3)
+            .map(|_| {
+                let host = Arc::new(Host::default());
+                let call = call(&host, Autonomy::Supervised, "fs.write", write("new"));
+                let approval = pending(&f.broker.submit(call).unwrap());
+                if approved {
+                    f.broker
+                        .answer_in_conversation(&approval, true, &user)
+                        .unwrap();
+                }
+                (host, approval)
+            })
+            .collect();
+        f.refuse_event(event);
+        assert!(matches!(end(&f), Err(BrokerError::Audit { .. })), "{event}");
+        for (host, approval) in &asked {
+            assert_eq!(host.settled.lock().unwrap().last(), Some(&status));
+            assert_eq!(f.broker.approval(approval).unwrap().status(), status);
+            assert!(!f.broker.in_conversation(approval));
+        }
+        let recorded = f.names().iter().filter(|name| **name == event).count();
+        assert_eq!(recorded, 2, "{event}");
+    }
+    assert!(!f.path("notes.txt").exists());
+}
+
+#[test]
 fn an_approval_the_conversation_cannot_record_is_taken_back() {
     let f = Fixture::new(Options::default());
     let host = Arc::new(Host::default());

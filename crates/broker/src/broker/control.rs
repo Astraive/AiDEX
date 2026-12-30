@@ -122,26 +122,16 @@ impl Broker {
         revoked: &[ApprovalRecord],
         reason: &str,
     ) -> Result<(), BrokerError> {
-        for record in cancelled {
-            self.withdraw(
-                record,
-                EventKind::ApprovalCancelled {
-                    approval_id: record.approval_id.clone(),
-                    stored_call_id: None,
-                },
-            )?;
-        }
-        for record in revoked {
-            self.withdraw(
-                record,
-                EventKind::ApprovalRevoked {
-                    approval_id: record.approval_id.clone(),
-                    reason: Some(reason.to_owned()),
-                    stored_call_id: None,
-                },
-            )?;
-        }
-        Ok(())
+        let cancelled = self.withdraw_all(cancelled, |record| EventKind::ApprovalCancelled {
+            approval_id: record.approval_id.clone(),
+            stored_call_id: None,
+        });
+        let revoked = self.withdraw_all(revoked, |record| EventKind::ApprovalRevoked {
+            approval_id: record.approval_id.clone(),
+            reason: Some(reason.to_owned()),
+            stored_call_id: None,
+        });
+        cancelled.and(revoked)
     }
 
     /// Emergency stop (spec §48): freeze new tool execution until

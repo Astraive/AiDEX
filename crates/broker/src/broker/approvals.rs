@@ -259,19 +259,29 @@ impl Broker {
     }
 
     /// Expire every pending approval whose deadline has passed (the daemon calls
-    /// this periodically). Returns the approvals that expired.
+    /// this periodically). Returns the approvals that expired, or the first error once
+    /// every one of them has been withdrawn.
     pub fn expire_due(&self) -> Result<Vec<ApprovalRecord>, BrokerError> {
         let expired = self.store.expire_due(&self.clock.now())?;
-        for record in &expired {
-            self.withdraw(
-                record,
-                EventKind::ApprovalExpired {
-                    approval_id: record.approval_id.clone(),
-                    stored_call_id: None,
-                },
-            )?;
-        }
+        self.withdraw_all(&expired, |record| EventKind::ApprovalExpired {
+            approval_id: record.approval_id.clone(),
+            stored_call_id: None,
+        })?;
         Ok(expired)
+    }
+
+    /// [`Self::withdraw`] each of `records` with its `event`, then return the first
+    /// error: the store has already decided them all, so nothing would come back for
+    /// the ones after it.
+    pub(super) fn withdraw_all(
+        &self,
+        records: &[ApprovalRecord],
+        event: impl Fn(&ApprovalRecord) -> EventKind,
+    ) -> Result<(), BrokerError> {
+        records
+            .iter()
+            .map(|record| self.withdraw(record, event(record)))
+            .fold(Ok(()), Result::and)
     }
 
     /// Let go of the call `record` was asked for, tell its conversation, and publish
@@ -287,9 +297,9 @@ impl Broker {
             // The decision stands whether or not the conversation could note it.
             let _ = call.settled(record);
         }
-        audit.after(event)?;
+        let recorded = audit.after(event);
         self.end_call(&audit, held.as_ref(), record);
-        Ok(())
+        recorded
     }
 
     /// Where the events of the approval `record` go.
