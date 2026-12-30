@@ -339,14 +339,14 @@ impl Protocol {
             .filter_map(|v| {
                 let id = v["id"].as_str()?;
                 // Pi and OMP select a model as `provider/model` (see `begin`).
-                let id = if matches!(self.driver, Driver::Pi | Driver::Omp) {
-                    format!("{}/{id}", v["provider"].as_str()?)
-                } else {
-                    id.to_owned()
-                };
+                if matches!(self.driver, Driver::Pi | Driver::Omp) {
+                    let id = format!("{}/{id}", v["provider"].as_str()?);
+                    return Some(RuntimeModel::listed(id, v));
+                }
                 Some(RuntimeModel {
-                    name: v["name"].as_str().unwrap_or(&id).into(),
-                    id,
+                    name: v["name"].as_str().unwrap_or(id).into(),
+                    id: id.to_owned(),
+                    ..Default::default()
                 })
             })
             .collect())

@@ -1,3 +1,4 @@
+import type { CostHint } from "./models";
 import type { ConversationMode, PermissionMode } from "./sessions";
 
 /**
@@ -89,7 +90,24 @@ export type RuntimeHealth = {
   limitations: string[];
 };
 
-export type RuntimeModel = { id: string; name: string };
+/**
+ * A model a runtime can use (`runtime.models`). Pi and OMP also say what they know about it; a fact
+ * that is absent is not known.
+ */
+export type RuntimeModel = {
+  id: string;
+  name: string;
+  /** Tokens the model reads at most, and tokens it writes at most. */
+  context_window?: number;
+  max_output_tokens?: number;
+  /** Whether it reads images. */
+  images?: boolean;
+  /** Whether it can think before it answers. */
+  reasoning?: boolean;
+  /** The thinking levels it has, lowest first. */
+  efforts?: string[];
+  cost?: CostHint;
+};
 
 export type RuntimeInstallResult = {
   driver: RuntimeDriver;

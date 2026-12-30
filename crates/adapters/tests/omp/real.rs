@@ -199,7 +199,10 @@ fn real_omp_completes_two_turns() {
     )]);
     let omp = real(&server);
     let models = omp.manager.models("omp").unwrap();
-    assert!(models.iter().any(|m| m.id == "local/local-1"), "{models:?}");
+    let local = models.iter().find(|m| m.id == "local/local-1");
+    let local = local.unwrap_or_else(|| panic!("{models:?}"));
+    assert_eq!(local.context_window, Some(128_000));
+    assert_eq!(local.images, Some(false));
     let mut request = omp.request("first question");
     request.model = Some("local/local-1".into());
     for turn in ["run-1", "run-2"] {

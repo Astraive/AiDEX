@@ -367,10 +367,10 @@ fn an_omp_without_protocol_version_2_completes_turns_too() {
 fn chunked_frames_are_read_whole() {
     let omp = peer("chunks");
     assert_eq!(omp.turn().unwrap(), "hello world");
-    assert_eq!(
-        omp.manager.models("omp").unwrap()[0].id,
-        "fixture-provider/fixture"
-    );
+    let model = omp.manager.models("omp").unwrap().remove(0);
+    assert_eq!(model.id, "fixture-provider/fixture");
+    assert_eq!(model.context_window, Some(128_000));
+    assert_eq!((model.images, model.reasoning), (Some(true), Some(false)));
     assert_eq!(
         peer("cut_chunks").turn().unwrap_err().code,
         "protocol_error"

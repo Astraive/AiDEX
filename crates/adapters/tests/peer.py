@@ -101,7 +101,7 @@ if driver=='omp':
             with open(flag('--resume'),encoding='utf-8') as f: count=sum(json.loads(line)['type']=='message' for line in f)
             answer(r,data={**answers[kind]['data'],'sessionId':conversation['id'],'sessionFile':flag('--resume'),'messageCount':0 if scenario=='forgets' else count})
         elif kind=='get_available_models':
-            models={'models':[{'id':'fixture','provider':'fixture-provider','name':'Fixture'}]}
+            models={'models':[{'id':'fixture','provider':'fixture-provider','name':'Fixture','reasoning':False,'input':['text','image'],'contextWindow':128000,'maxTokens':16384}]}
             if scenario=='chunks': chunks({**answers[kind],'id':r['id'],'data':models})
             else: answer(r,data=models)
         elif scenario=='version_1' and kind in('negotiate_protocol','set_event_filter'):
