@@ -146,6 +146,9 @@ fn both_ways_to_answer_decide_the_same_request() {
     let shown = s.record(&id);
     assert_eq!(shown["card"]["targets"], json!(["a.txt"]), "{shown}");
     assert!(shown["card"].to_string().contains(PRIVATE), "{shown}");
+    // Both say how long it waits.
+    assert!(shown["card"]["expires_at"].is_string(), "{shown}");
+    assert_eq!(s.asked(&run)["expires_at"], shown["card"]["expires_at"]);
 
     // The broker's own way: the run continues by itself.
     let continued = s

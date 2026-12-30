@@ -213,6 +213,9 @@ pub struct Approval {
     pub arguments: serde_json::Value,
     pub fingerprint: String,
     pub status: String,
+    /// When a request of a native run expires; an external runtime sets no such time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<aidex_core::Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

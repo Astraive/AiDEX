@@ -2295,6 +2295,7 @@ fn approvals_are_listed_oldest_first_across_conversations() {
         arguments: serde_json::json!({}),
         fingerprint: "fingerprint".into(),
         status: "pending".into(),
+        expires_at: None,
         preview: None,
         runtime_id: None,
         runtime_request_id: None,

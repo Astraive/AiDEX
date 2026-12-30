@@ -144,6 +144,8 @@ export type Approval = {
   arguments_truncated: boolean;
   fingerprint: string;
   status: ApprovalStatus;
+  /** When a request that is still pending expires; external runtimes set no such time. */
+  expires_at?: string;
   preview: unknown;
   preview_truncated: boolean;
   runtime_id: string | null;

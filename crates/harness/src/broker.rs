@@ -185,6 +185,7 @@ impl ConversationHost for RunCall {
                 arguments: planned.arguments.clone(),
                 fingerprint: fingerprint.into(),
                 status: "pending".into(),
+                expires_at: Some(card.expires_at.clone()),
                 runtime_id: None,
                 runtime_request_id: None,
                 runtime_ref: None,
