@@ -126,8 +126,9 @@ impl Details {
             let sum = self.usage.cost_micro_usd.unwrap_or(0);
             self.usage.cost_micro_usd = Some(sum.saturating_add(cost));
         }
-        let context = usage["contextTokens"].as_u64();
-        let context = context.or_else(|| usage["totalTokens"].as_u64());
+        // It is 0 when the model gave no reply.
+        let tokens = |name: &str| usage[name].as_u64().filter(|tokens| *tokens > 0);
+        let context = tokens("contextTokens").or_else(|| tokens("totalTokens"));
         self.usage.context_tokens = context.or(self.usage.context_tokens);
         self.usage.context_window = self.window;
         vec![RuntimeEvent::Usage { usage: self.usage }]
@@ -313,8 +314,13 @@ fn over(status: SubagentStatus) -> bool {
 fn agent_name(of: &Value) -> String {
     of["agent"].as_str().unwrap_or("subagent").into()
 }
+/// What a subagent is for: OMP's words for it, or how its task begins.
 fn described(of: &Value) -> Option<String> {
-    of["description"].as_str().map(str::to_owned)
+    let said = |key: &str| {
+        let mut lines = of[key].as_str()?.lines().map(str::trim);
+        lines.find(|line| !line.is_empty()).map(str::to_owned)
+    };
+    said("description").or_else(|| said("assignment"))
 }
 /// What OMP does by itself, in words for the person who waits.
 fn notice(kind: &str, frame: &Value) -> Option<RuntimeEvent> {
@@ -344,7 +350,8 @@ fn notice(kind: &str, frame: &Value) -> Option<RuntimeEvent> {
         ),
         "auto_retry_start" => {
             let (attempt, most) = (frame["attempt"].as_u64()?, frame["maxAttempts"].as_u64()?);
-            let seconds = frame["delayMs"].as_u64().unwrap_or(0).div_ceil(1000);
+            // OMP does not round it.
+            let seconds = (frame["delayMs"].as_f64().unwrap_or(0.0) / 1000.0).ceil();
             let message = format!(
                 "The model did not answer. OMP asks again in {seconds} s (attempt {attempt} of {most})."
             );

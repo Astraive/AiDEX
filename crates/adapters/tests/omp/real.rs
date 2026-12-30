@@ -1192,17 +1192,19 @@ fn real_omp_reports_its_work_asks_the_person_and_runs_a_command() {
     session.respond(request_id, &reply).unwrap();
     let (done, events) = turn.end();
     let done = done.unwrap();
-    let results: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            RuntimeEvent::ToolDetail {
-                part: aidex_events::ToolDetailPart::Result,
-                text,
-                ..
-            } => Some(text.as_str()),
+    use aidex_events::ToolDetailPart;
+    let told = |wanted: ToolDetailPart| -> Vec<&str> {
+        let told = events.iter().filter_map(|event| match event {
+            RuntimeEvent::ToolDetail { part, text, .. } if *part == wanted => Some(text.as_str()),
             _ => None,
-        })
-        .collect();
+        });
+        told.collect()
+    };
+    let arguments = told(ToolDetailPart::Arguments);
+    assert_eq!(arguments[1], r#"{"command":"echo from-omp"}"#);
+    let output = told(ToolDetailPart::Output);
+    assert!(output[0].starts_with("from-omp"), "{output:?}");
+    let results = told(ToolDetailPart::Result);
     println!("{results:?}");
     assert_eq!(results.len(), 3);
     assert!(results[1].contains("from-omp"));

@@ -721,6 +721,270 @@ mod tests {
     fn result(status: &str, settled: bool) -> Value {
         json!({"type":"prompt_result","id":"aidex-1","agentInvoked":true,"status":status,"sessionSettled":settled})
     }
+    /// An event in one line.
+    fn line(event: &RuntimeEvent) -> String {
+        match event {
+            RuntimeEvent::ThinkingDelta { text } => format!("thinks {text:?}"),
+            RuntimeEvent::TextDelta { text } => format!("says {text:?}"),
+            RuntimeEvent::ToolProgress {
+                call_id,
+                tool_name,
+                status,
+                ..
+            } => format!("{call_id} {tool_name} {status:?}"),
+            RuntimeEvent::ToolDetail {
+                call_id,
+                part,
+                text,
+                truncated: false,
+            } => format!("{call_id} {part:?} {text}"),
+            RuntimeEvent::Usage { usage } => {
+                assert_eq!(usage.cost_micro_usd, None);
+                let count = |tokens: Option<u64>| tokens.unwrap();
+                format!(
+                    "used {} in, {} out, {} cached; {} of {}",
+                    count(usage.input_tokens),
+                    count(usage.output_tokens),
+                    count(usage.cache_read_tokens),
+                    count(usage.context_tokens),
+                    count(usage.context_window),
+                )
+            }
+            RuntimeEvent::Todos { phases } => {
+                let phase = |phase: &aidex_events::TodoPhase| {
+                    let items = phase.items.iter();
+                    let items = items.map(|item| format!("{} {:?}", item.text, item.status));
+                    format!("{}: {}", phase.name, items.collect::<Vec<_>>().join(", "))
+                };
+                phases.iter().map(phase).collect::<Vec<_>>().join("; ")
+            }
+            RuntimeEvent::Subagent {
+                id,
+                name,
+                status,
+                description,
+                current_tool,
+                tool_calls,
+                tokens,
+            } => format!(
+                "{name} {id} {status:?} {:?} in {:?}, {} calls, {} tokens",
+                description.as_deref().unwrap_or_default(),
+                current_tool.as_deref().unwrap_or_default(),
+                tool_calls.unwrap_or(0),
+                tokens.unwrap_or(0),
+            ),
+            RuntimeEvent::Notice {
+                level,
+                message,
+                source,
+            } => format!("{level:?} {:?}: {message}", source.as_deref().unwrap_or("")),
+            event => panic!("{event:?}"),
+        }
+    }
+    /// The frames of a turn OMP 18.8.7 did, with a model server that said what
+    /// to do, and those of a compaction and of a command after it. Most of its
+    /// repetitions are left out, and its folders have other names.
+    const WORK: &str = include_str!("../../tests/omp_18_8_7_work.jsonl");
+    #[test]
+    fn recorded_frames_report_what_omp_did() {
+        let none: &[&str] = &[];
+        let looks = |status: &str, about: &str, rest: &str| {
+            vec![format!("task Looker {status} {about:?} in {rest}")]
+        };
+        let look = "LOOK AROUND the project.";
+        let running = |rest: &str| looks("Running", look, rest);
+        let own = |lines: &[&str]| lines.iter().map(|&line| line.to_owned()).collect();
+        let expected: Vec<(&str, Vec<String>)> = vec![
+            (
+                "extension_ui_request",
+                own(&[r#"Warning "": The extension is on"#]),
+            ),
+            // The user's own message has no usage.
+            ("message_end", own(none)),
+            ("message_update", own(none)),
+            ("message_update", own(&[r#"thinks "First ""#])),
+            ("message_update", own(&[r#"thinks "a plan.""#])),
+            ("message_update", own(none)),
+            ("message_update", own(none)),
+            ("message_update", own(&[r#"says "Working.""#])),
+            ("message_update", own(none)),
+            // The call as the model writes it.
+            ("message_update", own(none)),
+            ("message_update", own(none)),
+            ("message_update", own(none)),
+            (
+                "message_end",
+                own(&["used 180 in, 20 out, 1000 cached; 1200 of 128000"]),
+            ),
+            (
+                "tool_execution_start",
+                own(&[
+                    "call_0 todo Started",
+                    r#"call_0 Arguments {"list":[{"items":["Compile","Test"],"phase":"Build"}],"op":"init"}"#,
+                ]),
+            ),
+            (
+                "tool_execution_end",
+                own(&[
+                    "call_0 Result Remaining items (2):\n  - Compile [in_progress] (Build)\n  - Test [pending] (Build)\nOverall: 0/2 done, 2 open.\nActive phase 1/1 \"Build\" (0/2).\n  Build:\n    - [ ] Compile (in progress)\n    - [ ] Test",
+                    "call_0 todo Completed",
+                    "Build: Compile InProgress, Test Pending",
+                ]),
+            ),
+            ("message_update", own(none)),
+            ("message_update", own(&[r#"thinks "\n\nFirst ""#])),
+            // The tokens add up, and the context is that of the last reply.
+            (
+                "message_end",
+                own(&["used 460 in, 40 out, 2000 cached; 1300 of 128000"]),
+            ),
+            (
+                "tool_execution_start",
+                own(&[
+                    "call_1 bash Started",
+                    r#"call_1 Arguments {"command":"for n in one two three; do echo $n; sleep 0.4; done"}"#,
+                ]),
+            ),
+            ("tool_execution_update", own(&["call_1 Output one\n"])),
+            (
+                "tool_execution_end",
+                own(&[
+                    "call_1 Result one\ntwo\nthree\n\n\nWall time: 1.29 seconds",
+                    "call_1 bash Completed",
+                ]),
+            ),
+            ("message_end", own(none)),
+            // The model gave no reply.
+            (
+                "message_end",
+                own(&["used 460 in, 40 out, 2000 cached; 1300 of 128000"]),
+            ),
+            (
+                "auto_retry_start",
+                own(&[
+                    r#"Warning "retry": The model did not answer. OMP asks again in 1 s (attempt 1 of 10)."#,
+                ]),
+            ),
+            (
+                "tool_execution_start",
+                own(&[
+                    "call_2 bash Started",
+                    r#"call_2 Arguments {"command":"echo no such file >&2; exit 3"}"#,
+                ]),
+            ),
+            (
+                "tool_execution_update",
+                own(&["call_2 Output no such file\n"]),
+            ),
+            (
+                "tool_execution_end",
+                own(&[
+                    "call_2 Result no such file\n\n\nWall time: 0.09 seconds\n\nCommand exited with code 3",
+                    "call_2 bash Failed",
+                ]),
+            ),
+            (
+                "extension_ui_request",
+                own(&["asks Which size? Small, Large (More room)"]),
+            ),
+            (
+                "tool_execution_start",
+                own(&[
+                    "call_3 ask Started",
+                    r#"call_3 Arguments {"questions":[{"id":"size","options":[{"label":"Small"},{"description":"More room","label":"Large"}],"question":"Which size?"}]}"#,
+                ]),
+            ),
+            (
+                "tool_execution_end",
+                own(&["call_3 Result User selected: Large", "call_3 ask Completed"]),
+            ),
+            (
+                "tool_execution_start",
+                own(&[
+                    "call_4 task Started",
+                    r#"call_4 Arguments {"context":"A project.","tasks":[{"agent":"task","name":"Looker","solutionSpace":"Any","task":"LOOK AROUND the project."}]}"#,
+                ]),
+            ),
+            (
+                "subagent_lifecycle",
+                looks("Running", "", r#""", 0 calls, 0 tokens"#),
+            ),
+            ("subagent_progress", running(r#""", 0 calls, 0 tokens"#)),
+            (
+                "subagent_progress",
+                running(r#""bash", 1 calls, 200 tokens"#),
+            ),
+            ("subagent_progress", running(r#""", 1 calls, 200 tokens"#)),
+            ("subagent_progress", running(r#""", 1 calls, 500 tokens"#)),
+            (
+                "subagent_progress",
+                running(r#""yield", 2 calls, 500 tokens"#),
+            ),
+            ("subagent_progress", running(r#""", 2 calls, 500 tokens"#)),
+            (
+                "subagent_progress",
+                looks("Completed", look, r#""", 2 calls, 500 tokens"#),
+            ),
+            // It says so twice.
+            ("subagent_lifecycle", own(none)),
+            (
+                "tool_execution_end",
+                own(&[
+                    "call_4 Result <task-result id=\"Looker\" agent=\"task\" status=\"completed\" duration=\"886ms\">\n<meta lines=\"1\" size=\"10B\" />\n<output>\n\"Working.\"\n</output>\n</task-result>",
+                    "call_4 task Completed",
+                ]),
+            ),
+            (
+                "tool_execution_end",
+                own(&[
+                    "call_6 Result Remaining items (1):\n  - Test [in_progress] (Build)\nOverall: 1/2 done, 1 open.\nActive phase 1/1 \"Build\" (1/2).\n  Build:\n    - [X] Compile\n    - [ ] Test (in progress)",
+                    "call_6 todo Completed",
+                    "Build: Compile Completed, Test InProgress",
+                ]),
+            ),
+            (
+                "auto_compaction_start",
+                own(&[r#"Info "compaction": OMP is shortening the conversation."#]),
+            ),
+            (
+                "auto_compaction_end",
+                own(&[
+                    r#"Info "compaction": OMP shortened the conversation to make room for more."#,
+                ]),
+            ),
+            (
+                "notice",
+                own(&[
+                    r#"Info "priority": The current model has no service-tier control for /fast to toggle."#,
+                ]),
+            ),
+        ];
+        let mut rpc = accepted();
+        rpc.details.window = Some(128_000);
+        rpc.details.begin();
+        let frames: Vec<Value> = WORK
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(frames.len(), expected.len());
+        for (at, (frame, (kind, expected))) in frames.iter().zip(expected).enumerate() {
+            assert_eq!(frame["type"], kind, "frame {at}");
+            let mut reported: Vec<_> = rpc.events(frame).iter().map(line).collect();
+            if dismissal(frame).is_some() {
+                let dialog = crate::omp::questions::Dialog::read(frame).unwrap();
+                reported.extend(dialog.questions.iter().map(|question| {
+                    let options = question.options.iter().map(|option| {
+                        let about = option.description.as_ref();
+                        let about = about.map(|about| format!(" ({about})")).unwrap_or_default();
+                        format!("{}{about}", option.label)
+                    });
+                    let options = options.collect::<Vec<_>>().join(", ");
+                    format!("asks {} {options}", question.text)
+                }));
+            }
+            assert_eq!(reported, expected, "frame {at}");
+        }
+    }
     #[test]
     fn dialogs_are_dismissed_and_notifications_get_no_answer() {
         for method in [
