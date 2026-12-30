@@ -20,6 +20,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 /// The conversation, in its own folder.
@@ -27,6 +28,8 @@ const CONVERSATION: &str = "aidex.jsonl";
 /// Locked while a process of this conversation runs, and empty once what that
 /// process left is settled.
 const LOCK: &str = "in-use.lock";
+/// How long to wait for a conversation another process is cleaning.
+const CLEANING: Duration = Duration::from_secs(3);
 /// What OMP keeps with its process state although it should last: its
 /// memories and the key of the placeholders its transcripts can contain.
 const MEMORIES: &str = "memories";
@@ -138,19 +141,19 @@ impl Home {
         let Some(folder) = self.conversation(snapshot) else {
             return false;
         };
-        let Ok(lock) = lock(&folder) else {
-            return false;
-        };
-        // Windows does not remove a folder with an open file in it.
-        drop(lock);
-        self.delete(&folder)
+        lock(&folder).is_ok_and(|lock| self.delete(&folder, Some(lock)))
     }
-    /// Delete the folder of a conversation nothing has open, and the images
-    /// only it uses, which OMP keeps in one place for all conversations.
-    fn delete(&self, conversation: &Path) -> bool {
+    /// Delete the folder of a conversation this process holds the `lock` of,
+    /// and the images only it uses, which OMP keeps in one place for all
+    /// conversations.
+    fn delete(&self, conversation: &Path, lock: Option<fs::File>) -> bool {
         let images = self.images();
         let mine = named(conversation, &images).unwrap_or_default();
-        if fs::remove_dir_all(conversation).is_err() {
+        // Nobody opens it before it is gone. A drive that keeps a folder as
+        // long as a file in it is open needs the lock to go first.
+        let gone = fs::remove_dir_all(conversation).is_ok();
+        drop(lock);
+        if !gone && fs::remove_dir_all(conversation).is_err() {
             return false;
         }
         if !mine.is_empty()
@@ -182,10 +185,8 @@ impl Home {
             }
             // Another process may still have it.
             let Ok(lock) = lock(&folder) else { continue };
-            let clean = clean(&folder, secrets) && lock.set_len(0).is_ok();
-            drop(lock);
-            if !clean {
-                self.delete(&folder);
+            if !clean(&folder, secrets) || lock.set_len(0).is_err() {
+                self.delete(&folder, Some(lock));
             }
         }
     }
@@ -309,6 +310,22 @@ fn lock(conversation: &Path) -> Result<fs::File, RuntimeError> {
     fs2::FileExt::try_lock_exclusive(&file).map_err(busy)?;
     Ok(file)
 }
+/// As [`lock`], but make the folder and wait for one that is only being
+/// cleaned ([`Home::settle_abandoned`]) or deleted.
+fn lock_soon(conversation: &Path) -> Result<fs::File, RuntimeError> {
+    let until = Instant::now() + CLEANING;
+    loop {
+        folder(conversation)?;
+        let locked = lock(conversation);
+        let there = conversation.join(LOCK).is_file();
+        let busy = locked.as_ref().is_err_and(|e| e.code == "runtime_busy");
+        if (there && !busy) || Instant::now() >= until {
+            return locked;
+        }
+        drop(locked);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 /// One process's hold on its conversation and on what it leaves.
 pub(crate) struct Session {
     home: Home,
@@ -329,6 +346,8 @@ pub(crate) struct Session {
     brought: Option<BTreeMap<PathBuf, String>>,
     /// What the process was given and must not leave in a file.
     pub secrets: Vec<Zeroizing<String>>,
+    /// A daemon that was killed left the conversation as it is.
+    abandoned: bool,
     /// A saved reference names the conversation, so it outlives this process.
     pub referenced: bool,
     closed: bool,
@@ -370,8 +389,8 @@ impl Session {
         if saved && !path.join(CONVERSATION).is_file() {
             return Err(missing());
         }
-        folder(&path)?;
-        let lock = lock(&path)?;
+        let lock = lock_soon(&path)?;
+        let marked = lock.metadata().map_err(unavailable)?.len() > 0;
         lock.set_len(1).map_err(unavailable)?;
         let file = path.join(CONVERSATION);
         let id = match opening {
@@ -402,10 +421,15 @@ impl Session {
             agent,
             brought: None,
             secrets: vec![],
+            // A new conversation has nothing of the one before.
+            abandoned: marked && saved,
             referenced: saved,
             closed: false,
         };
-        session.bring().map_err(unavailable)?;
+        // Memories are for a conversation that goes on.
+        if !matches!(opening, Opening::New(None)) {
+            session.bring().map_err(unavailable)?;
+        }
         Ok(session)
     }
     /// Copy the lasting files of OMP's process state to where it looks for
@@ -539,18 +563,18 @@ impl Session {
             mask(&self.agent.with_file_name("logs"));
         }
         credentials::clear(&self.agent.join("agent.db"));
-        if let Some(lock) = self.lock.take() {
+        let lock = self.lock.take();
+        if !clean || !self.referenced {
+            // Nothing will continue it.
+            self.home.delete(&self.folder, lock);
+        } else if let Some(lock) = lock
+            && !(self.abandoned && self.secrets.is_empty())
+        {
+            // One that was abandoned stays marked until a process that has a
+            // credential to look for could clean it.
             let _ = lock.set_len(0);
         }
         self.home.settle_abandoned(&self.secrets);
-        if !clean || !self.referenced {
-            self.discard();
-        }
-    }
-    /// Delete the conversation: nothing will continue it.
-    pub fn discard(&mut self) {
-        self.close();
-        self.home.delete(&self.folder);
     }
 }
 impl Drop for Session {
@@ -665,15 +689,17 @@ mod tests {
             self.home.path().join(&self.settings).join("agent")
         }
         fn open(&self, launch: &str) -> Result<Session, RuntimeError> {
+            self.start(launch, &Opening::New(Some(&snapshot(launch))))
+        }
+        fn start(&self, launch: &str, opening: &Opening) -> Result<Session, RuntimeError> {
             let temporary = self.root.path().join(launch);
             fs::create_dir_all(&temporary).unwrap();
-            let opening = Opening::New(None);
             Session::open(
                 self.home.clone(),
                 &self.settings,
                 &temporary,
                 "/work",
-                &opening,
+                opening,
             )
         }
         /// The memories on the drive, by name.
@@ -688,6 +714,10 @@ mod tests {
             })
             .collect()
         }
+    }
+    /// The name of the conversation of one launch.
+    fn snapshot(launch: &str) -> String {
+        format!("omp-{}.sealed", &digest(launch.as_bytes())[..32])
     }
     fn expected(memories: &[(&str, &str)]) -> BTreeMap<String, String> {
         let memories = memories.iter();
@@ -815,6 +845,62 @@ mod tests {
         drop(session);
         let expected = expected(&[store[0], ("memories/project/MEMORY.md", "learned")]);
         assert_eq!(drive.memories(), expected);
+    }
+    #[test]
+    fn a_launch_without_a_conversation_leaves_the_memories_out() {
+        let drive = fixture(&NOTES);
+        let session = drive.start("models", &Opening::New(None)).unwrap();
+        assert!(files(&session.state).unwrap().is_empty());
+        write(&session.state, "memories/project/MEMORY.md", "nobody asked");
+        drop(session);
+        assert_eq!(drive.memories(), expected(&NOTES));
+    }
+    /// A daemon was killed while a process with a credential had it open.
+    #[test]
+    fn an_abandoned_conversation_stays_marked_until_it_is_cleaned() {
+        const KEY: &str = "a key of the last process";
+        let drive = fixture(&[]);
+        let snapshot = snapshot("talk");
+        let mut first = drive.open("talk").unwrap();
+        first.referenced = true;
+        let (folder, digest) = (first.folder.clone(), first.digest().unwrap());
+        drop(first);
+        let marked = || fs::metadata(folder.join(LOCK)).unwrap().len() > 0;
+        assert!(!marked());
+        fs::write(folder.join(LOCK), "x").unwrap();
+        write(&folder, "output.txt", KEY);
+        let again = Opening::Saved {
+            snapshot: &snapshot,
+            digest: &digest,
+            keep_later: true,
+        };
+        // A start that failed before it had the credential.
+        drop(drive.start("failed", &again).unwrap());
+        assert!(marked());
+        let mut session = drive.start("works", &again).unwrap();
+        session.secrets = vec![Zeroizing::new(KEY.into())];
+        drop(session);
+        assert!(!marked());
+        let output = fs::read_to_string(folder.join("output.txt")).unwrap();
+        assert!(!output.contains(KEY), "{output}");
+        // One that had nothing to clean leaves no mark.
+        drop(drive.start("later", &again).unwrap());
+        assert!(!marked());
+    }
+    #[test]
+    fn a_conversation_that_is_being_cleaned_opens_a_moment_later() {
+        let drive = fixture(&[]);
+        let held = drive.open("talk").unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(held);
+            });
+            drive.open("talk").unwrap();
+        });
+        let _held = drive.open("talk").unwrap();
+        let busy = drive.open("talk").err().unwrap();
+        assert_eq!(busy.code, "runtime_busy");
     }
     fn copy_all(from: &Path, to: &Path) {
         for file in files(from).unwrap() {
