@@ -4,9 +4,8 @@ One window: a sidebar, the page with its header, and beside a thread a panel. Ev
 
 | File | Responsibility |
 | --- | --- |
-| `MainLayout.tsx` | Puts the parts together and binds the shortcuts. `useSidebarRegion`, `usePanelRegion` and `useArrival` hold the behaviour: what docks and opens, and where the focus goes. |
+| `MainLayout.tsx` | Puts the parts together, says what each command does, and opens the palette (`features/palette`). `useSidebarRegion`, `usePanelRegion` and `useArrival` hold the behaviour: what docks and opens, and where the focus goes. |
 | `ThreadPanel.tsx` | The panel: the tabs features registered, for the open thread. |
-| `QuickSearch.tsx` | The search over threads, projects, commands and settings. |
 | `useCrumbs.tsx` | Where the page belongs, for the header. |
 | `shell.tsx` | `useShell()`: what features may ask of the shell, e.g. to start a thread. |
 | `sidebar/` | `MainSidebar` (New thread, Search, registered rows and groups, `DriveFooter`) and `SettingsSidebar`, which takes its place on the settings pages. `ThreadList` and `ThreadItem` are the rows of threads, `useThreadActions` what their menu does. `LockButton` locks the drive, and asks first when that would stop a thread. |
@@ -19,7 +18,7 @@ One window: a sidebar, the page with its header, and beside a thread a panel. Ev
 - `sidebar`: a row under Search. `SidebarGroup`: a titled list below, such as Projects.
 - `panelTabs`: a tab beside a saved thread; it gets the `threadId`.
 - `settings`: a row in the settings navigation, under its `group`. `useWaiting` puts a count at its end, as Approvals does.
-- `commands`: an action the search offers.
+- `commands`: an action the palette offers. A key can be bound to it once its id is in `lib/shortcuts.ts`.
 
 ## Routes
 

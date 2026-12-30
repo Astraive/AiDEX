@@ -42,7 +42,7 @@ export function parseKeyChord(chord: string): KeyChord | null {
   return parsed;
 }
 
-type KeyEventLike = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
+export type KeyEventLike = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
 export function matchesKeyChord(event: KeyEventLike, chord: KeyChord, apple: boolean): boolean {
   const meta = chord.meta || (chord.mod && apple);
@@ -55,11 +55,44 @@ export function matchesKeyChord(event: KeyEventLike, chord: KeyChord, apple: boo
   )
     return false;
   // Synthetic events (e.g. autofill) can arrive without a key.
-  if (event.key?.toLowerCase() === chord.key) return true;
+  if (event.key && keyName(event.key) === chord.key) return true;
   // Layouts and Alt can change `key`; fall back to the physical letter or digit.
   if (/^[a-z]$/.test(chord.key)) return event.code === `Key${chord.key.toUpperCase()}`;
   if (/^[0-9]$/.test(chord.key)) return event.code === `Digit${chord.key}`;
   return false;
+}
+
+/** `KeyboardEvent.key` as a chord writes it; a space cannot stand in a chord. */
+const keyName = (key: string) => (key === " " ? "space" : key.toLowerCase());
+
+const HELD_ONLY = new Set(["control", "shift", "alt", "meta", "altgraph", "capslock", "os"]);
+
+/**
+ * The chord a key press writes, with the platform's command modifier as `Mod`, so that saved rules
+ * work on every computer the drive visits. Null while only modifiers are held.
+ */
+export function chordFromEvent(event: KeyEventLike, apple: boolean): string | null {
+  if (!event.key || HELD_ONLY.has(event.key.toLowerCase())) return null;
+  // Alt and Shift change what a letter or digit types; the physical key says which one it is.
+  const physical = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(event.code);
+  let key = keyName(event.key);
+  if (physical && (event.altKey || event.shiftKey || !/^[a-z0-9]$/.test(key)))
+    key = (physical[1] ?? physical[2]).toLowerCase();
+  return [
+    ...((apple ? event.metaKey : event.ctrlKey) ? ["Mod"] : []),
+    ...(apple && event.ctrlKey ? ["Ctrl"] : []),
+    ...(!apple && event.metaKey ? ["Meta"] : []),
+    ...(event.altKey ? ["Alt"] : []),
+    ...(event.shiftKey ? ["Shift"] : []),
+    key,
+  ].join("+");
+}
+
+/** Equal for two chords that the same key press matches on this platform. */
+export function chordSignature(chord: KeyChord, apple: boolean): string {
+  const meta = chord.meta || (chord.mod && apple);
+  const ctrl = chord.ctrl || (chord.mod && !apple);
+  return [meta, ctrl, chord.alt, chord.shift].map(Number).join("") + chord.key;
 }
 
 /** Key caps for a chord, e.g. ["Ctrl", "Shift", "M"], with `Mod` shown as `modifierLabel`. */
