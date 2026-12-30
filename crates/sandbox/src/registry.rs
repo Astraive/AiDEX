@@ -151,6 +151,16 @@ impl ProcessRegistry {
     /// Kill every live tree at the same time and confirm each exit within `grace`, which
     /// starts with the first kill.
     pub fn terminate_all_within(&self, reason: StopReason, grace: Duration) -> TerminationReport {
+        self.stop_all(reason, grace, thread::Builder::new)
+    }
+
+    /// Stop every live tree, each on a `thread` of its own.
+    fn stop_all(
+        &self,
+        reason: StopReason,
+        grace: Duration,
+        thread: impl Fn() -> thread::Builder,
+    ) -> TerminationReport {
         let mut report = TerminationReport {
             reason,
             terminated: Vec::new(),
@@ -159,9 +169,7 @@ impl ProcessRegistry {
         };
         let deadline = Instant::now() + grace;
         let live = self.live();
-        let ends = side_by_side(&live, thread::Builder::new, |process| {
-            stop(process, reason, deadline)
-        });
+        let ends = side_by_side(&live, thread, |process| stop(process, reason, deadline));
         for (process, ended) in live.iter().zip(ends) {
             report.add(&process.id, ended, grace);
         }
@@ -243,7 +251,9 @@ mod tests {
 
     use super::*;
     #[cfg(unix)]
-    use crate::{Mount, NetworkMode, Sandbox, SandboxLevel, SandboxRequest, backend};
+    use crate::{
+        EnforcementPlan, Mount, NetworkMode, Sandbox, SandboxLevel, SandboxRequest, backend,
+    };
 
     #[test]
     fn all_work_starts_before_any_of_it_ends() {
@@ -266,28 +276,60 @@ mod tests {
         assert!(side_by_side(&[], thread::Builder::new, |item: &i32| *item).is_empty());
     }
 
+    /// A thread that no system starts, because of the size of its stack.
+    #[cfg(target_os = "linux")]
+    fn refused() -> thread::Builder {
+        thread::Builder::new().stack_size(usize::MAX / 4)
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn work_without_a_thread_is_done_all_the_same() {
-        // No thread can have such a stack.
-        let refused = || thread::Builder::new().stack_size(usize::MAX / 4);
         assert!(refused().spawn(|| ()).is_err());
         let caller = thread::current().id();
         let results = side_by_side(&[1, 2], refused, |item| (*item, thread::current().id()));
         assert_eq!(results, [(1, caller), (2, caller)]);
     }
 
-    /// Such a tree is no longer running, but the other stop may have left a part of it.
-    #[cfg(unix)]
+    /// The grace starts with the first kill, also when the trees are stopped in turn.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn a_tree_that_another_stop_ended_is_checked_too() {
+    fn all_trees_share_one_grace() {
+        let registry = ProcessRegistry::new();
+        let plan = plan();
+        // Nothing ever tells that these have ended.
+        let trees = [(); 10].map(|()| {
+            let id = EntityId::generate("proc").unwrap();
+            let process = ProcessShared::new(id, Arc::clone(&plan), registry.clone());
+            Arc::new(process)
+        });
+        for tree in &trees {
+            registry.register(tree).unwrap();
+        }
+        let grace = Duration::from_secs(2);
+        let started = Instant::now();
+        let report = registry.stop_all(StopReason::EmergencyStop, grace, refused);
+        assert_eq!(report.failed.len(), trees.len());
+        assert!(started.elapsed() >= grace);
+        assert!(started.elapsed() < grace * 5, "{:?}", started.elapsed());
+    }
+
+    #[cfg(unix)]
+    fn plan() -> Arc<EnforcementPlan> {
         let folder = tempfile::tempdir().unwrap();
         let sandbox = Sandbox::new("/bin/sh");
         let request = SandboxRequest::new(SandboxLevel::Direct, folder.path(), folder.path())
             .with_mount(Mount::read_write(folder.path()))
             .with_network(NetworkMode::Normal)
             .allow_direct();
-        let plan = Arc::new(sandbox.negotiate(&request).unwrap());
+        Arc::new(sandbox.negotiate(&request).unwrap())
+    }
+
+    /// Such a tree is no longer running, but the other stop may have left a part of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_that_another_stop_ended_is_checked_too() {
+        let plan = plan();
         for (killed_by, goes_on) in [(Some(KillReason::Requested), false), (None, true)] {
             let id = EntityId::generate("proc").unwrap();
             let mut command = Command::new("/bin/sleep");
