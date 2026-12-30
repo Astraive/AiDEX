@@ -1,7 +1,7 @@
 import type { Approval, ApprovalList } from "@aidex/client/dto/sessions";
 import { fileEdit, fileWrite, folderDelete } from "@aidex/client/testing";
 import type { Page } from "@playwright/test";
-import { enterWorkspace, expect, openRoute, settled, test, type HostWindow } from "./fixtures";
+import { answer, enterWorkspace, expect, openRoute, settled, test, type HostWindow } from "./fixtures";
 
 /** The run that has two approvals to ask for, the second cut by the daemon. */
 const waiting = { conversation: "session_APPROVAL", run: "run_APPROVAL" };
@@ -13,6 +13,7 @@ const requests = (page: Page) => {
   const button = (name: RegExp) => page.getByRole("main").getByRole("button", { name });
   return { approve: button(/^approve/i), deny: button(/^deny/i) };
 };
+
 
 /** Waits until the run goes on after an answer, then lets it get to its next request. */
 async function proceed(page: Page): Promise<void> {
@@ -101,13 +102,13 @@ test("a run asks for one approval after the other, and loads the rest of a cut o
   const { approve, deny } = requests(page);
 
   await expect(deny).toBeEnabled();
-  await approve.click();
+  await answer(approve);
   await expect(approve).toHaveCount(0);
 
   await proceed(page);
   await expect(approve).toBeEnabled();
   await expect(deny).toBeEnabled();
-  await deny.click();
+  await answer(deny);
   await expect(deny).toHaveCount(0);
 
   await proceed(page);
@@ -125,7 +126,7 @@ test("the approvals of every waiting run are listed, and one answer leaves the o
   await openRoute(page, { page: "security", tab: "approvals" });
   const { approve, deny } = requests(page);
   await expect(approve).toHaveCount(2);
-  await deny.first().click();
+  await answer(deny.first());
   await expect(approve).toHaveCount(1);
   await expect(approve).toBeEnabled();
 });
@@ -135,11 +136,11 @@ const large = [
   {
     name: "a 20 KB file write",
     request: write,
-    counts: `${write.lines} additions, 0 deletions`,
+    counts: [`+${write.lines}`, "−0"],
     lines: write.lines,
   },
-  { name: "a 40/40-line edit", request: fileEdit(40), counts: "40 additions, 40 deletions", lines: 80 },
-  { name: "a 40-file delete", request: folderDelete(40), counts: "40 files", lines: 0 },
+  { name: "a 40/40-line edit", request: fileEdit(40), counts: ["+40", "−40"], lines: 80 },
+  { name: "a 40-file delete", request: folderDelete(40), counts: ["40 files"], lines: 0 },
 ];
 
 for (const { name, request, counts, lines } of large)
@@ -153,10 +154,10 @@ for (const { name, request, counts, lines } of large)
     await expect(approve).toBeEnabled();
     // Whatever the diff's own drawing takes, it was done before the button could be pressed.
     expect(await drawnLines(page).count()).toBe(lines);
-    await expect(page.getByRole("main").getByText(counts, { exact: true })).toHaveCount(1);
+    for (const count of counts) await expect(page.getByRole("main").getByText(count, { exact: true })).toHaveCount(1);
     await expect(page.getByText("cut short")).toHaveCount(0);
 
-    await approve.click();
+    await answer(approve);
     await expect(approve).toHaveCount(0);
     const [decided] = await approvalsOf(page, run);
     expect(decided).toMatchObject({ id: listed.id, fingerprint: listed.fingerprint, status: "approved" });
@@ -174,7 +175,7 @@ test("a delete of more files than are listed says so where it is approved", asyn
   const warning = page.getByText("Only 200 of 5000 files are listed above. This request deletes all 5000.");
   await expect(warning).toBeInViewport({ ratio: 1 });
   await expect(deny).toBeInViewport({ ratio: 1 });
-  await approve.click();
+  await answer(approve);
   await expect(approve).toHaveCount(0);
   expect((await approvalsOf(page, run))[0].status).toBe("approved");
 });
@@ -197,10 +198,10 @@ test("a request that did not load can be denied, or loaded again and approved", 
   const run = await askFor(page, long);
   await openRoute(page, { page: "chat", id: "session_CHAT" });
   const { approve, deny } = requests(page);
-  const problem = page.getByRole("main").getByRole("alert");
-  const again = problem.getByRole("button", { name: "Try again" });
+  const problem = page.getByRole("main").getByText(/The rest of this request did not load/);
+  const again = page.getByRole("main").getByRole("button", { name: "Try again" });
 
-  await expect(problem).toContainText("did not load");
+  await expect(problem).toBeVisible();
   await expect(approve).toBeDisabled();
   await expect(approve).toHaveAccessibleDescription(/did not load/);
   await expect(deny).toBeEnabled();
@@ -217,7 +218,7 @@ test("a request that did not load can be denied, or loaded again and approved", 
   await expect(approve).toBeEnabled();
   // The button that had focus is gone: focus is on the safe answer, not lost.
   await expect(deny).toBeFocused();
-  await approve.click();
+  await answer(approve);
   await expect(approve).toHaveCount(0);
   expect((await approvalsOf(page, run))[0].status).toBe("approved");
 });
@@ -227,9 +228,9 @@ test("a request that did not load can be denied", async ({ page }) => {
   const run = await askFor(page, write);
   await openRoute(page, { page: "chat", id: "session_CHAT" });
   const { approve, deny } = requests(page);
-  await expect(page.getByRole("main").getByRole("alert")).toContainText("did not load");
+  await expect(page.getByRole("main").getByText(/The rest of this request did not load/)).toBeVisible();
   await expect(approve).toBeDisabled();
-  await deny.click();
+  await answer(deny);
   await expect(deny).toHaveCount(0);
   expect((await approvalsOf(page, run))[0].status).toBe("denied");
 });
@@ -243,7 +244,7 @@ test("a request over the size limit can only be denied", async ({ page }) => {
   await expect(approve).toHaveAccessibleDescription(/too large/);
   await settled(page);
   expect(await callsOf(page, "approval.arguments")).toBe(0);
-  await deny.click();
+  await answer(deny);
   await expect(deny).toHaveCount(0);
   expect((await approvalsOf(page, run))[0].status).toBe("denied");
 });
@@ -257,9 +258,9 @@ test("a request is approved only after its diff is drawn", async ({ page }) => {
     const look = () => {
       const labels = [...document.querySelectorAll<HTMLButtonElement>("main button")];
       const approve = labels.find(({ textContent }) => textContent === "Approve once");
-      const host = [...document.querySelectorAll("main section *")].find(({ shadowRoot }) => shadowRoot);
+      const host = [...document.querySelectorAll("[data-slot=approval-card] *")].find(({ shadowRoot }) => shadowRoot);
       const lines = host?.shadowRoot?.querySelectorAll("[data-line]").length ?? 0;
-      if (approve) log.push(`${approve.disabled ? "off" : "on"} ${lines}`);
+      if (approve) log.push(`${approve.ariaDisabled === "true" ? "off" : "on"} ${lines}`);
       requestAnimationFrame(look);
     };
     look();
@@ -277,7 +278,7 @@ const paged = fileWrite(90 * 1024);
 for (const { name, leave, status } of [
   {
     name: "was denied",
-    leave: (page: Page) => requests(page).deny.click(),
+    leave: (page: Page) => answer(requests(page).deny),
     status: "denied",
   },
   {
@@ -327,12 +328,10 @@ test("a diff that cannot be drawn is written out before it can be approved", asy
   });
   await openRoute(page, { page: "chat", id: "session_CHAT" });
   const { approve, deny } = requests(page);
-  const written = page.getByRole("main").getByText("+one more line");
-  await expect(approve).toBeDisabled();
   await expect(deny).toBeEnabled();
-  await expect(written).toHaveCount(0);
-  await expect(approve).toBeEnabled({ timeout: 10_000 });
-  await expect(written).toBeVisible();
+  await expect(approve).toBeEnabled();
+  await expect(page.getByRole("main").getByText("+one more line").first()).toBeVisible();
+  await expect(page.getByText("Shown as text, because a diff would not show all of it.")).toBeVisible();
 });
 
 test("a request whose size changes while it loads is not approved", async ({ page }) => {

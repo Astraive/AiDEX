@@ -60,10 +60,11 @@ for (const { name, list, shown, warning } of [
     await openRoute(page, { page: "security", tab: "approvals" });
 
     const main = page.getByRole("main");
-    const question = `Allow AiDEX to push main to origin${shown ? " (git.example.com)" : ""}?`;
-    await expect(main.getByRole("heading", { name: question, exact: true })).toBeVisible();
-    await expect(main.getByRole("figure", { name: "Address" })).toHaveCount(shown ? 1 : 0);
-    if (shown) await expect(main.getByRole("figure", { name: "Address" })).toContainText(shown);
+    const title = `Approval needed: Push main to origin${shown ? " (git.example.com)" : ""} (run_COMMAND)`;
+    await expect(main.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    const box = main.getByRole("group", { name: "Address", exact: true });
+    await expect(box).toHaveCount(shown ? 1 : 0);
+    if (shown) await expect(box).toContainText(shown);
     await expect(main.getByText(/this push goes|a different address|mistaken/)).toHaveCount(warning ? 1 : 0);
     if (warning) await expect(main.getByText(warning)).toBeVisible();
     await expect(main.getByRole("button", { name: /^approve once/i })).toBeVisible();

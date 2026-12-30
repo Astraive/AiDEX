@@ -37,6 +37,8 @@ export type ApprovalCardProps = {
   requester?: string;
   /** What it can do, in plain words, e.g. "It runs on this computer and can change files." */
   effect: string;
+  /** Tells requests for the same action apart where several are listed, e.g. a run. Part of the names of the buttons. */
+  context?: string;
   /** The project it would happen in. */
   workspace?: { name: string; path?: string };
   scope: ApprovalScope;
@@ -142,6 +144,7 @@ function Request({
   action,
   requester,
   effect,
+  context,
   workspace,
   scope,
   expiresAt,
@@ -169,7 +172,7 @@ function Request({
   const [shownVersion, setShownVersion] = useState<number>();
   const changesShown = files.length === 0 || shownVersion === filesVersion;
   const markShown = useCallback(() => setShownVersion(filesVersion), [filesVersion]);
-  const version = useVersion({ action, requester, effect, workspace, scope, sections, files, details, warnings, raw: raw?.text });
+  const version = useVersion({ action, requester, effect, context, workspace, scope, sections, files, details, warnings, raw: raw?.text });
 
   const end = toDate(expiresAt)?.getTime();
   const left = useTimeLeft(status === "pending" ? end : undefined);
@@ -217,6 +220,8 @@ function Request({
   };
 
   const title = shownText(action);
+  const origin = context === undefined ? null : shownName(context);
+  const subject = origin === null ? title : `${title} (${origin})`;
   const facts = [
     ...(workspace
       ? [
@@ -224,6 +229,7 @@ function Request({
           ...(workspace.path ? [{ label: "Folder", value: shownName(workspace.path) }] : []),
         ]
       : []),
+    ...(origin === null ? [] : [{ label: "Asked in", value: origin }]),
     { label: "Applies to", value: SCOPE[scope].reach },
     ...details.map(({ label, value }) => ({ label: shownText(label), value: shownText(value) })),
   ];
@@ -317,6 +323,7 @@ function Request({
           <h3 id={titleId} className="font-semibold wrap-anywhere whitespace-break-spaces">
             <span className="sr-only">Approval needed: </span>
             {title}
+            {origin === null ? null : <span className="sr-only"> ({origin})</span>}
           </h3>
           <p id={effectId} className="mt-0.5 wrap-anywhere text-muted-foreground">
             {requester ? `${shownText(requester)} asks for this. ` : null}
@@ -373,7 +380,7 @@ function Request({
           <Button
             ref={denyRef}
             variant="outline"
-            aria-label={`Deny: ${title}`}
+            aria-label={`Deny: ${subject}`}
             disabled={!canDeny}
             focusableWhenDisabled
             className="aria-disabled:opacity-50"
@@ -382,7 +389,7 @@ function Request({
             Deny
           </Button>
           <Button
-            aria-label={`${SCOPE[scope].approve}: ${title}`}
+            aria-label={`${SCOPE[scope].approve}: ${subject}`}
             aria-describedby={[blockText && blockId, warned && warningId].filter(Boolean).join(" ") || undefined}
             disabled={!canApprove}
             focusableWhenDisabled

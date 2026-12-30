@@ -3,7 +3,9 @@
 // card opens the raw request.
 import type { Approval } from "@aidex/client/dto/sessions";
 import { countedLines, visibleHost, visibleName, visiblePatch, visibleText } from "@aidex/ui/visible-text";
-import { commandLine, count, lineStats, type ToolSection } from "./toolDescriptions";
+import { localPlace, readAddress } from "./approvalAddress";
+import { letterWarnings } from "./approvalLetters";
+import { commandLine, count, lineStats } from "./toolDescriptions";
 
 export type ApprovalDiff = {
   path: string;
@@ -11,20 +13,27 @@ export type ApprovalDiff = {
   patch: string | null;
   additions: number;
   deletions: number;
-  /** The patch stops early: show it as plain text, since line counts read from it would be wrong. */
+  /** The patch stops early, so line counts read from it would be wrong. */
   cut: boolean;
   /** Why the diff is missing or partial. */
   note?: string;
 };
 
+/** `prose`: written for people, so a wide space in it is only a space. */
+export type RequestSection = { title: string; text: string; prose?: boolean };
+
 export type ApprovalDescription = {
-  /** "Allow AiDEX to edit auth.ts?" */
-  question: string;
-  /** "edit auth.ts", for button names and confirmations. */
+  /** "edit auth.ts", for the title of the request and for confirmations. */
   action: string;
+  /** Who asks: AiDEX, or the runtime whose tool it is. */
+  requester: string;
+  /** What the request can do, whatever it is about: "It runs on this computer and can change files." */
+  effect: string;
   /** Input the decision depends on: the command, its input, a commit message, where a push goes, the files of a deleted folder. */
-  sections: ToolSection[];
+  sections: RequestSection[];
   diffs: ApprovalDiff[];
+  /** How much changes: "3 files, +10 −2". */
+  changes?: string;
   notes: string[];
   /** What makes the request riskier than it reads; shown beside the decision, however long the request is. */
   warnings: string[];
@@ -40,6 +49,9 @@ const asObject = (value: unknown): Fields | null =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Fields) : null;
 const asString = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
 const asNumber = (value: unknown): number => (typeof value === "number" ? value : 0);
+
+/** A command longer than this says in its title how many lines it has. */
+const LONG_COMMAND = 20;
 
 const baseName = (path: string): string => visibleName(path.split(/[\\/]/).filter(Boolean).at(-1) ?? path);
 
@@ -113,32 +125,13 @@ function readDiffs(preview: unknown, trimmed: boolean): { diffs: ApprovalDiff[];
 
 type Plan = {
   action: string;
-  sections?: ToolSection[];
+  effect: string;
+  sections?: RequestSection[];
   notes?: string[];
   warnings?: string[];
   needsDiff?: boolean;
   complete?: boolean;
 };
-
-/** An address the request reaches, with a warning when it can be mistaken for another one. */
-function readAddress(text: string, host: string | null, trimmed: boolean): { section: ToolSection; warnings: string[] } {
-  const shown = visibleName(text);
-  // `git@github.com@other.example:app` names a user "git@github.com" on other.example.
-  const [, scheme, rest] = text.match(/^([a-z][a-z\d+.-]*:\/\/)?([^]*)$/i)!;
-  const users = host === null ? 0 : rest.split(scheme ? "/" : ":")[0].split("@").length - 1;
-  const misleading = shown !== text || /\s{2}/.test(text) || users > 1 || (host !== null && !/^[\w.:-]+$/.test(host));
-  const target = host === null ? "" : ` It leads to ${visibleHost(host)}.`;
-  return {
-    section: { title: trimmed ? "Address (cut short)" : "Address", text: shown },
-    warnings: misleading ? [`This address can be mistaken for another one.${target}`] : [],
-  };
-}
-
-/** Where a push without a server goes: a path, which on Windows can name a computer on the network. */
-function localPlace(address: string): string {
-  const server = address.match(/^(?:file:(?:[\\/]{2})?)?[\\/]{2}(?:[?.][\\/]UNC[\\/])?([^\\/?.][^\\/]*)/i)?.[1];
-  return server ? `a shared folder on ${visibleHost(server)}` : "a folder";
-}
 
 /**
  * A push, with where it goes (`PushDestination` in `crates/tools/src/git/remote.rs`). The call names only a
@@ -149,6 +142,7 @@ function planPush(args: Fields, preview: Fields | null, trimmed: boolean): Plan 
   if (!branch) return null;
   const remote = asString(args.remote) ?? "origin";
   const push = `push ${visibleName(branch)} to ${visibleName(remote)}`;
+  const effect = "It sends commits from this project to another place.";
   const upstream = args.set_upstream === true ? [`${remote} also becomes the place this branch pulls from.`] : [];
 
   const destination = asObject(preview?.destination);
@@ -159,6 +153,7 @@ function planPush(args: Fields, preview: Fields | null, trimmed: boolean): Plan 
   if (!display || (!name && !local))
     return {
       action: push,
+      effect,
       notes: upstream,
       warnings: [
         destination?.external === true
@@ -179,6 +174,7 @@ function planPush(args: Fields, preview: Fields | null, trimmed: boolean): Plan 
     warnings.push("This repository's Git settings can send the push to a different address, or to more than one. AiDEX does not stop that.");
   return {
     action: `${push} (${host ? `${visibleHost(host)}${port ? `:${port}` : ""}` : localPlace(display)})`,
+    effect,
     sections: [address.section],
     notes: [...login, ...upstream],
     warnings,
@@ -201,13 +197,27 @@ function planNative(
   switch (tool) {
     case "fs_write":
       if (!path) return null;
-      return { action: `${exists === "created" ? "create" : "change"} ${baseName(path)}`, needsDiff: true };
+      return {
+        action: `${exists === "created" ? "create" : "change"} ${baseName(path)}`,
+        effect: exists === "created" ? "It adds a file to the project." : "It changes a file of the project.",
+        warnings: letterWarnings(path),
+        needsDiff: true,
+      };
     case "fs_patch":
-      return path ? { action: `edit ${baseName(path)}`, needsDiff: true } : null;
+      return path
+        ? {
+            action: `edit ${baseName(path)}`,
+            effect: "It changes a file of the project.",
+            warnings: letterWarnings(path),
+            needsDiff: true,
+          }
+        : null;
     case "fs_delete":
       if (!path) return null;
       return {
         action: args.recursive === true ? `delete ${visibleName(path)} and everything in it` : `delete ${baseName(path)}`,
+        effect: args.recursive === true ? "It deletes files from the project." : "It deletes a file from the project.",
+        warnings: letterWarnings(path),
         needsDiff: true,
       };
     case "shell_exec": {
@@ -215,11 +225,14 @@ function planNative(
       if (!line) return null;
       const folder = asString(args.cwd);
       const stdin = asString(args.stdin);
+      const lines = countedLines(line).split("\n").length;
       return {
         action: "run a command",
+        effect: "It runs on this computer and can change files.",
         complete: true,
+        warnings: letterWarnings([line, folder].join("\n")),
         sections: [
-          { title: title("Command"), text: visibleName(line) },
+          { title: title(lines > LONG_COMMAND ? `Command, ${lines} lines` : "Command"), text: visibleName(line) },
           ...(folder ? [{ title: title("Folder"), text: visibleName(folder) }] : []),
           ...(stdin ? [{ title: title("Input sent to the command"), text: visibleName(stdin) }] : []),
         ],
@@ -231,9 +244,11 @@ function planNative(
       if (!message || !paths.length) return null;
       return {
         action: argsCut ? "commit files" : `commit ${count(paths.length, "file")}`,
+        effect: "It saves the changes of these files in the project's history.",
+        warnings: letterWarnings(paths.join("\n")),
         complete: true,
         sections: [
-          { title: title("Message"), text: message },
+          { title: title("Message"), text: message, prose: true },
           { title: title("Files"), text: paths.map(visibleName).join("\n") },
         ],
       };
@@ -247,6 +262,7 @@ function planNative(
       const address = readAddress(url, host, argsCut);
       return {
         action: host ? `open a web page on ${visibleHost(host)}` : "open a web page",
+        effect: "It reads a page from the internet.",
         sections: [address.section],
         warnings: address.warnings,
         complete: host !== null && !address.warnings.length,
@@ -263,7 +279,6 @@ export function describeApproval(
     "tool_name" | "arguments" | "arguments_truncated" | "preview" | "preview_truncated" | "runtime_id"
   >,
 ): ApprovalDescription {
-  const actor = approval.runtime_id ?? "AiDEX";
   const args = asObject(approval.arguments) ?? {};
   const preview = asObject(approval.preview);
   // An outside runtime's tools have their own argument shapes: never guess what they mean.
@@ -271,16 +286,22 @@ export function describeApproval(
     ? null
     : planNative(approval.tool_name, args, preview, approval.arguments_truncated, approval.preview_truncated);
   const mcp = !approval.runtime_id && preview?.tool === "mcp.call" ? preview : null;
+  // An outside runtime says in its own words what it asks for.
+  const words = approval.runtime_id ? asString(args.request) : null;
   const plan: Plan = native ?? {
     action: mcp
       ? `use ${String(mcp.server_tool)} from ${String(mcp.server_name ?? mcp.server)}`
       : `use the tool ${approval.tool_name}`,
+    effect: mcp
+      ? "It runs a tool of an MCP server, which can also act outside this project."
+      : "It runs on this computer and can change files.",
+    sections: words ? [{ title: approval.arguments_truncated ? "Request (cut short)" : "Request", text: words }] : [],
+    warnings: words ? letterWarnings(words) : [],
   };
   const trimmed = approval.preview_truncated;
   const { diffs, omitted, complete } = plan.needsDiff
     ? readDiffs(approval.preview, trimmed)
     : { diffs: [], omitted: 0, complete: false };
-  const rawOpen = approval.arguments_truncated || trimmed || (plan.needsDiff ? !complete : !plan.complete);
   const totals = diffs.reduce(
     (sum, diff) => ({ additions: sum.additions + diff.additions, deletions: sum.deletions + diff.deletions }),
     { additions: 0, deletions: 0 },
@@ -294,6 +315,12 @@ export function describeApproval(
   // The tool names only the first files of a large folder; the others are nowhere in the request.
   const unlisted = !trimmed && omitted > 0;
   const total = diffs.length + omitted;
+  // The raw request names the same files once more, so it adds nothing.
+  const repeated = unlisted && listed && deleted.length === diffs.length;
+  const rawOpen =
+    approval.arguments_truncated || trimmed || (plan.needsDiff ? !complete && !repeated : !plan.complete);
+  // The tool counted every line of a large change, but sent only the first of them.
+  const cut = trimmed ? [] : diffs.filter((diff) => diff.cut);
   const list = {
     title: trimmed
       ? "Files to delete (cut short)"
@@ -306,7 +333,6 @@ export function describeApproval(
     ...(plan.notes ?? []),
     ...(listed ? ["The contents of these files are not shown."] : []),
     ...(plan.needsDiff && trimmed && diffs.length ? ["Some of this change may not be shown here."] : []),
-    ...(counted ? [`${count(total, "file")}${lines}`] : []),
     ...(plan.needsDiff && !diffs.length ? ["No diff is available. Check the raw request before you decide."] : []),
   ];
   const warnings = [
@@ -316,16 +342,22 @@ export function describeApproval(
           `Only ${diffs.length} of ${count(total, "file")} are listed above. This request ${approval.tool_name === "fs_delete" ? "deletes" : "changes"} all ${total}.`,
         ]
       : []),
+    ...cut.map(
+      (diff) =>
+        `The diff of ${baseName(diff.path)} is cut short: it changes ${lineStats(diff.additions, diff.deletions)} lines in all.`,
+    ),
   ];
   const action = visibleText(plan.action);
   return {
-    question: `Allow ${actor} to ${action}?`,
     action,
+    requester: visibleText(approval.runtime_id ?? "AiDEX"),
+    effect: plan.effect,
     sections: [...(plan.sections ?? []), ...(listed ? [list] : [])].map((section) => ({
       ...section,
       text: countedLines(visibleText(section.text)),
     })),
     diffs: listed ? diffs.filter((diff) => !deleted.includes(diff)) : diffs,
+    changes: counted ? `${count(total, "file")}${lines}` : undefined,
     notes: notes.map(visibleText),
     warnings,
     raw: visibleText(

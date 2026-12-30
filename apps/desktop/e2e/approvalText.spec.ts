@@ -1,4 +1,5 @@
 import type { Approval, ApprovalList } from "@aidex/client/dto/sessions";
+import type { Locator } from "@playwright/test";
 import { enterWorkspace, expect, openRoute, test, type HostWindow } from "./fixtures";
 
 type Request = Pick<Approval, "tool_name" | "arguments" | "preview">;
@@ -25,14 +26,14 @@ const listOf = (request: Request): ApprovalList => ({
   truncated: false,
 });
 
-const command = (line: string): { request: Request; figure: string } => ({
+const command = (line: string): { request: Request; box: string } => ({
   request: { tool_name: "shell_exec", arguments: { shell: true, command: line }, preview: null },
-  figure: "Command",
+  box: "Command",
 });
 const gap = " ".repeat(300);
 const host = `github.com.${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(50)}.evil.example`;
 
-for (const { name, request, figure, ending } of [
+for (const { name, request, box, ending } of [
   { name: "a command after a long indentation", ...command(`npm test\n${gap}echo reached`), ending: "echo reached" },
   { name: "a command after blanks and unseen characters", ...command(`npm test${`${" ".repeat(19)}\ufe00`.repeat(12)}; echo reached`), ending: "; echo reached" },
   { name: "a command after many empty lines", ...command(`npm test${"\n".repeat(46)}echo reached${"\n".repeat(46)}`), ending: "echo reached" },
@@ -44,7 +45,7 @@ for (const { name, request, figure, ending } of [
       arguments: { sql: `SELECT count(*) FROM users${gap}; DROP TABLE users` },
       preview: { tool: "mcp.call", server_name: "db", server_tool: "query" },
     },
-    figure: "mcp__db__query",
+    box: "As it was sent",
     ending: "; DROP TABLE users",
   },
   {
@@ -62,25 +63,33 @@ for (const { name, request, figure, ending } of [
         },
       },
     },
-    figure: "Address",
+    box: "Address",
     ending: "evil.example/app.git",
   },
-] satisfies { name: string; request: Request; figure: string; ending: string }[]) {
+] satisfies { name: string; request: Request; box: string; ending: string }[]) {
   test(`${name} is in view to its end before it can be approved`, async ({ page, open }) => {
     await open();
     await enterWorkspace(page);
     await page.evaluate((value) => (window as HostWindow).__AIDEX_MOCK_HOST__?.respond("approval.list", value), listOf(request));
     await openRoute(page, { page: "security", tab: "approvals" });
     const approve = page.getByRole("main").getByRole("button", { name: /^approve once/i });
-    const shown = page.getByRole("main").getByRole("figure", { name: figure, exact: true });
+    const shown = page.getByRole("main").getByRole("group", { name: box, exact: true });
     await expect(shown).toContainText(ending);
-    // All of it can be read with the button in reach.
+    // All of it can be read with the button in reach. A long request scrolls inside its card, which says so.
     await approve.scrollIntoViewIfNeeded();
-    await expect(approve).toBeInViewport();
-    await expect(shown).toBeInViewport({ ratio: 1 });
+    const goesOn = page.getByText("This request goes on below. Scroll to read the rest.");
+    const body = page.getByRole("group", { name: "Request details" });
+    if (await goesOn.isVisible()) {
+      await body.focus();
+      await page.keyboard.press("End");
+      await expect(goesOn).toHaveCount(0);
+    } else await expect(shown).toBeInViewport({ ratio: 1 });
+    await expect(approve).toBeInViewport({ ratio: 1 });
+    const bottomOf = (box: Locator) => box.evaluate((element) => element.getBoundingClientRect().bottom);
+    expect(await bottomOf(shown)).toBeLessThanOrEqual((await bottomOf(body)) + 1);
 
     const outside = await page.evaluate(() => {
-      const card = document.querySelector("[data-approval-decision]")!.parentElement!;
+      const card = document.querySelector("[data-slot=approval-card]")!;
       const edge = card.getBoundingClientRect();
       const outside: string[] = [];
       const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);

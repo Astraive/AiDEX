@@ -24,7 +24,7 @@ const request = (tool_name: string, args: unknown, preview: unknown = null, runt
 
 test("a file change asks in plain words and carries the daemon's diff", () => {
   const view = request("fs_write", { path: "src/auth.ts", content: "new\n" }, { files: [file], files_omitted: 0 });
-  assert.equal(view.question, "Allow AiDEX to change auth.ts?");
+  assert.deepEqual([view.requester, view.action], ["AiDEX", "change auth.ts"]);
   assert.deepEqual(view.diffs, [{ path: "src/auth.ts", patch, additions: 1, deletions: 1, cut: false, note: undefined }]);
   assert.equal(view.rawOpen, false);
   assert.ok(view.raw.includes('"tool": "fs_write"'));
@@ -52,7 +52,7 @@ test("whatever the diff cannot show opens the raw request", () => {
 
 test("a command shows the line, its folder, and what it is fed", () => {
   const view = request("shell_exec", { program: "npm", args: ["install", "a b"], cwd: "web", stdin: "yes\n" });
-  assert.equal(view.question, "Allow AiDEX to run a command?");
+  assert.equal(view.action, "run a command");
   assert.deepEqual(view.sections, [
     { title: "Command", text: "npm install 'a b'" },
     { title: "Folder", text: "web" },
@@ -98,7 +98,7 @@ test("a command after many empty lines stays near the start", () => {
 
 test("a push names the server and shows the address the remote leads to", () => {
   const view = push(remote);
-  assert.equal(view.question, "Allow AiDEX to push main to origin (github.com)?");
+  assert.equal(view.action, "push main to origin (github.com)");
   assert.deepEqual(view.sections, [{ title: "Address", text: "https://github.com/example/app.git" }]);
   assert.deepEqual([view.warnings, view.notes, view.rawOpen], [[], [], false]);
   assert.ok(view.raw.includes('"destination"'));
@@ -115,7 +115,7 @@ test("a push to a path says whether another computer is named", () => {
     assert.equal(view.action, "push main to origin (a folder)");
     assert.deepEqual([view.sections[0].text, view.warnings, view.rawOpen], [path, [], false]);
   }
-  for (const path of ["\\\\files.example\\share\\app.git", "\\\\?\\UNC\\files.example\\share", "\\\\.\\UNC\\files.example\\share", "file://files.example/share/app.git", "file:////files.example/share/app.git"])
+  for (const path of ["\\\\files.example\\share\\app.git", "\\\\?\\UNC\\files.example\\share", "\\\\.\\UNC\\files.example\\share", "file://files.example/share/app.git", "file:////files.example/share/app.git", "\\\\\\files.example\\share", "file://///files.example/share/app.git", "\\\\?\\UNC\\\\files.example\\share"])
     assert.equal(local(path).action, "push main to origin (a shared folder on files.example)");
 });
 
@@ -180,7 +180,7 @@ test("characters that cannot be seen are marked in every kind of request", () =>
 
 test("an outside runtime's request and unexpected arguments are never paraphrased", () => {
   const outside = request("shell_exec", { program: "ls" }, null, "codex");
-  assert.equal(outside.question, "Allow codex to use the tool shell_exec?");
+  assert.deepEqual([outside.requester, outside.action], ["codex", "use the tool shell_exec"]);
   assert.equal(outside.rawOpen, true);
   const odd = request("fs_write", { target: "a" });
   assert.equal(odd.action, "use the tool fs_write");
@@ -206,10 +206,10 @@ test("a folder delete says its files are deleted, never that no lines change", (
     { path: "src", recursive: true },
     { files: [listed("src/a.ts"), listed("src/b.ts")], files_omitted: 0 },
   );
-  assert.equal(view.question, "Allow AiDEX to delete src and everything in it?");
+  assert.equal(view.action, "delete src and everything in it");
   assert.deepEqual(view.sections, [{ title: "Files to delete", text: "src/a.ts\nsrc/b.ts" }]);
   assert.deepEqual(view.diffs, []);
-  assert.deepEqual(view.notes, ["The contents of these files are not shown.", "2 files"]);
+  assert.deepEqual([view.notes, view.changes], [["The contents of these files are not shown."], "2 files"]);
   assert.deepEqual(view.warnings, []);
   assert.equal(view.rawOpen, false);
 
@@ -219,9 +219,11 @@ test("a folder delete says its files are deleted, never that no lines change", (
 
   const more = request("fs_delete", { path: "src", recursive: true }, { files: [listed("src/a.ts"), listed("src/b.ts")], files_omitted: 3 });
   assert.equal(more.sections[0].title, "Files to delete (first 2 of 5)");
-  assert.ok(more.notes.includes("5 files"));
+  assert.equal(more.changes, "5 files");
   assert.deepEqual(more.warnings, ["Only 2 of 5 files are listed above. This request deletes all 5."]);
-  assert.equal(more.rawOpen, true);
+  assert.equal(more.rawOpen, false, "the raw request names the same files");
+  const mixed = request("fs_delete", { path: "src", recursive: true }, { files: [listed("src/a.ts"), { ...listed("src/b.bin"), binary: true }], files_omitted: 3 });
+  assert.equal(mixed.rawOpen, true);
 });
 
 test("only a modified file can have no line changes; an empty new file says so", () => {
@@ -286,6 +288,34 @@ test("a patch that disagrees with the daemon's counts is cut, however short", ()
   assert.equal(view.rawOpen, true);
 });
 
+test("a diff the file tool cut says beside the decision how much changes in all", () => {
+  const change = { ...file, path: "locales/en.ts", additions: 5200, deletions: 12, truncated: true };
+  const view = request("fs_write", { path: change.path }, { files: [change], files_omitted: 0 });
+  assert.deepEqual(view.warnings, ["The diff of en.ts is cut short: it changes +5200 −12 lines in all."]);
+  assert.equal(view.rawOpen, true);
+});
+
+test("letters that look like others, or turn the order around, are named beside the decision", () => {
+  const command = (line: string) => request("shell_exec", { shell: true, command: line });
+  assert.deepEqual(command("npm run build -- --name=Ελλάδα").warnings, [], "a word of its own alphabet is no trick");
+  assert.deepEqual(command("./b\u0443ild && ./b\u0443ild").warnings, ["Some letters look like Latin ones, but are not: “\u0443” (U+0443)."]);
+  assert.match(command("rm \u05d0\u05d1 keep").warnings.join(" "), /right to left/);
+  assert.match(request("fs_delete", { path: "src/\u0430uth.ts" }).warnings.join(" "), /U\+0430/);
+});
+
+test("a long command says how many lines it has", () => {
+  const command = Array.from({ length: 45 }, (_, line) => `echo ${line}`).join("\n");
+  assert.equal(request("shell_exec", { shell: true, command }).sections[0].title, "Command, 45 lines");
+});
+
+test("an outside runtime's own words are shown, and all it sent stays open", () => {
+  const words = "Allow tool: bash\nCommand: make";
+  const view = request("bash", { request: words, tool_call_id: "a", arguments: { command: "make" } }, null, "omp");
+  assert.deepEqual([view.requester, view.action], ["omp", "use the tool bash"]);
+  assert.deepEqual(view.sections, [{ title: "Request", text: words }]);
+  assert.equal(view.rawOpen, true);
+});
+
 test("a trimmed folder delete lists no placeholder files and claims no totals", () => {
   const files = Array.from({ length: 40 }, (_, index) => listed(`src/file${index}.ts`));
   const view = trimmed("fs_delete", { path: "src", recursive: true }, { files, files_omitted: 0 });
@@ -301,7 +331,7 @@ test("a trimmed folder delete lists no placeholder files and claims no totals", 
 test("trimmed arguments are labelled as cut, with no file count", () => {
   const paths = Array.from({ length: 20 }, (_, index) => `f${index}`);
   const commit = trimmed("git_commit", { message: "fix: a", paths }, null);
-  assert.equal(commit.question, "Allow AiDEX to commit files?");
+  assert.equal(commit.action, "commit files");
   assert.deepEqual(
     commit.sections.map((section) => section.title),
     ["Message (cut short)", "Files (cut short)"],

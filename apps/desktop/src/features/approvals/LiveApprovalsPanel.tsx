@@ -3,8 +3,8 @@ import { EmptyState, Notice } from "@aidex/ui/components";
 import { ChevronLeftIcon, ChevronRightIcon, ClipboardCheckIcon } from "@aidex/ui/icons";
 import { Button, Stack, TabPanel, Tabs, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
-import { ErrorKind, toAidexError } from "@aidex/client/errors";
-import type { Approval, ApprovalStatus } from "@aidex/client/dto/sessions";
+import { ErrorKind } from "@aidex/client/errors";
+import type { ApprovalStatus } from "@aidex/client/dto/sessions";
 import { useToast } from "../../app/providers/toast";
 import { describeApproval } from "../../lib/approvalDescriptions";
 import { useRpc } from "../../hooks/useRpc";
@@ -13,7 +13,7 @@ import { LockedNotice } from "../system/LockedNotice";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
 import { approvalDecision } from "./approvalDecision";
 import { approvalPageView, firstApprovalRange, type ApprovalRange } from "./approvalPage";
-import { useDecisionFocus } from "./useDecisionFocus";
+import { useDecisions } from "./useDecisions";
 
 const TABS_ID = "approval-views";
 
@@ -45,8 +45,6 @@ export function LiveApprovalsPanel({ version, onChanged }: Props) {
   const notify = useToast();
   const [view, setView] = useState<View>("pending");
   const [range, setRange] = useState<ApprovalRange>(firstApprovalRange);
-  const [deciding, setDeciding] = useState<string>();
-  const [error, setError] = useState<string>();
   const approvals = useRpc("approval.list", {
     offset: range.offset,
     limit: range.limit,
@@ -69,27 +67,22 @@ export function LiveApprovalsPanel({ version, onChanged }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
   const emptyRef = useRef<HTMLDivElement>(null);
   const pendingIds = (page?.approvals ?? []).filter((item) => item.status === "pending").map((item) => item.id);
-  const decisionFocus = useDecisionFocus(pendingIds, () =>
-    (emptyRef.current ?? panelRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'))?.focus(),
-  );
-
-  const decide = async (approval: Approval, approved: boolean) => {
-    setDeciding(approval.id);
-    setError(undefined);
-    decisionFocus.begin(approval.id);
-    try {
-      await call("approval.respond", approvalDecision(approval, approved, crypto.randomUUID()));
-      const { action } = describeApproval(approval);
-      notify(approved ? `Approved once: ${action}.` : `Denied: ${action}.`);
-    } catch (caught) {
-      decisionFocus.cancel();
-      setError(toAidexError(caught).message);
-    } finally {
-      setDeciding(undefined);
-      refetch();
-      onChanged();
-    }
-  };
+  const decisions = useDecisions({
+    pendingIds,
+    onNoneLeft: () =>
+      (emptyRef.current ?? panelRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'))?.focus(),
+    onLost: (message) => notify(message, "danger"),
+    respond: async (approval, approved) => {
+      try {
+        await call("approval.respond", approvalDecision(approval, approved, crypto.randomUUID()));
+        const { action } = describeApproval(approval);
+        notify(approved ? `Approved once: ${action}.` : `Denied: ${action}.`);
+      } finally {
+        refetch();
+        onChanged();
+      }
+    },
+  });
 
   return (
     <Stack ref={panelRef} gap={5}>
@@ -103,14 +96,8 @@ export function LiveApprovalsPanel({ version, onChanged }: Props) {
         onValueChange={(next: View) => {
           setView(next);
           setRange(firstApprovalRange);
-          setError(undefined);
         }}
       />
-      {error ? (
-        <Notice tone="danger" role="alert">
-          {error}
-        </Notice>
-      ) : null}
       {locked ? (
         <LockedNotice>The vault is locked, so approval requests cannot be read. Unlock it from the start screen.</LockedNotice>
       ) : approvals.error ? (
@@ -129,9 +116,10 @@ export function LiveApprovalsPanel({ version, onChanged }: Props) {
             <ApprovalRequestCard
               key={approval.id}
               approval={approval}
-              showOrigin
-              busy={deciding !== undefined}
-              onDecide={(approved, shown) => void decide(shown, approved)}
+              showRun
+              busy={decisions.isBusy(approval.id)}
+              error={decisions.errorOf(approval.id)}
+              onDecide={(approved, shown) => void decisions.decide(shown, approved)}
             />
           ))}
           {/* Polls re-read this page in place and a new range starts empty, so paging never waits on a read. */}

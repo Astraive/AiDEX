@@ -41,12 +41,12 @@ const changing = (read: ReadPage, number: number, change: (page: ContentChunk) =
 
 const write = fileWrite(20 * 1024);
 const cases = [
-  { name: "a 20 KB file write", request: write, question: "create en.ts", additions: write.lines, deletions: 0 },
-  { name: "a 40/40-line edit", request: fileEdit(40), question: "edit orders.ts", additions: 40, deletions: 40 },
-  { name: "a 40-file delete", request: folderDelete(40), question: "delete src/legacy", files: 40 },
+  { name: "a 20 KB file write", request: write, action: "create en.ts", additions: write.lines, deletions: 0 },
+  { name: "a 40/40-line edit", request: fileEdit(40), action: "edit orders.ts", additions: 40, deletions: 40 },
+  { name: "a 40-file delete", request: folderDelete(40), action: "delete src/legacy", files: 40 },
 ];
 
-for (const { name, request: asked, question, additions, deletions, files } of cases)
+for (const { name, request: asked, action, additions, deletions, files } of cases)
   test(`${name} can be approved once it is loaded, with its true counts`, async () => {
     const { approval, read } = request(asked);
     assert.equal(needsLoad(approval), true);
@@ -66,10 +66,10 @@ for (const { name, request: asked, question, additions, deletions, files } of ca
     });
 
     const shown = describeApproval(whole);
-    assert.ok(shown.question.includes(question), shown.question);
+    assert.ok(shown.action.includes(action), shown.action);
     if (files) {
       assert.equal(shown.sections[0].text.split("\n").length, files);
-      assert.ok(shown.notes.includes(`${files} files`));
+      assert.equal(shown.changes, `${files} files`);
     } else {
       const [diff, ...others] = shown.diffs;
       assert.deepEqual(others, []);
@@ -88,7 +88,7 @@ test("a delete of more files than the tool names is loaded, and warns that most 
   assert.equal(shown.sections[0].title, "Files to delete (first 200 of 5000)");
   assert.equal(shown.sections[0].text.split("\n").length, 200);
   assert.deepEqual(shown.warnings, ["Only 200 of 5000 files are listed above. This request deletes all 5000."]);
-  assert.equal(shown.rawOpen, true);
+  assert.equal(shown.rawOpen, false, "the raw request would only name the same files");
   // Up to 200 every file is named, so there is nothing to warn about.
   const all = request(folderDelete(200));
   assert.deepEqual(describeApproval(await load(all.approval, all.read)).warnings, []);
@@ -201,6 +201,7 @@ test("a diff the tool itself cut is said to be cut, beside the complete argument
   assert.equal(shown.diffs[0].cut, true);
   assert.equal(shown.diffs[0].note, "This diff is cut short.");
   assert.equal(shown.rawOpen, true);
+  assert.equal(shown.warnings.length, 1, "beside the buttons, too");
   assert.ok(shown.raw.includes(JSON.stringify((cut.arguments as { content: string }).content)));
   assert.equal(approvable(whole), true);
 });

@@ -5,7 +5,7 @@ import {
   type DesktopOptions,
   type MockWindow,
 } from "@aidex/client/testing";
-import { expect, test as base, type Page, type Request } from "@playwright/test";
+import { expect, test as base, type Locator, type Page, type Request } from "@playwright/test";
 import { resolveRoute } from "../src/lib/places";
 import type { Route } from "../src/lib/routes";
 
@@ -130,6 +130,20 @@ const staysTheSame = (page: Page): Promise<boolean> =>
       );
     return host?.pending() === 0 && isQuiet && !hasChanged && !isLoading;
   });
+
+/**
+ * Presses Approve or Deny. A request that just appeared does not count presses for a moment, which is
+ * longer on a slow machine, so this presses until its buttons are off or gone.
+ */
+export async function answer(button: Locator): Promise<void> {
+  await expect(button).toBeEnabled();
+  const pressed = (await button.elementHandle())!;
+  const isOpen = () => pressed.evaluate((element) => element.isConnected && element.ariaDisabled !== "true");
+  await expect(async () => {
+    if (await isOpen()) await pressed.click({ timeout: 1000 });
+    expect(await isOpen()).toBe(false);
+  }).toPass();
+}
 
 /** Goes through the launch screens to the workspace, whatever they ask for on this drive. */
 export async function enterWorkspace(page: Page): Promise<void> {
