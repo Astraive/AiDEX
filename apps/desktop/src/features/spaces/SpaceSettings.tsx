@@ -1,4 +1,5 @@
 import { useRef, useSyncExternalStore, type FormEvent, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { DangerAction, DangerZone, Notice, SettingRow, SettingsSection } from "@aidex/ui/components";
 import { Button, CheckboxGroup, Select, Stack, Text } from "@aidex/ui/primitives";
 import type { Space } from "@aidex/client/dto/spaces";
@@ -28,7 +29,7 @@ import { SpaceIdentityFields, SpaceInstructionsField } from "./SpaceFields";
 import { refusalOf, spaceProblem } from "./spaceText";
 import type { SpaceActions } from "./useSpaceActions";
 
-/** What the user typed into the settings. The page keeps it: a look at the threads or a failed read loses nothing. */
+/** What the user typed into the settings, and how saving it goes. */
 export type SettingsEdit = {
   form?: SpaceForm;
   busy: boolean;
@@ -56,6 +57,7 @@ export function SpaceSettings({ space, edit, shown, onSaved, actions, onDelete }
   const changed = isChanged(base, draft);
   // Right after saving it is the other way round, until the space is read again.
   const behind = space.revision > base.revision;
+  const asks = behind && changed && !busy;
 
   const fill = (next: SpaceForm) => update({ form: next, failure: undefined });
   const change = (next: Partial<SpaceDraft>) => {
@@ -66,15 +68,19 @@ export function SpaceSettings({ space, edit, shown, onSaved, actions, onDelete }
   // The fields are disabled while saving, also the name if that is where the user pressed Enter.
   const nameRef = useRef<HTMLInputElement>(null);
   useFocusAfter(busy, nameRef);
+  const saveRef = useRef<HTMLButtonElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
   // Either answer takes the question about the other window away, and its buttons with it.
   const answer = (next: SpaceDraft) => {
     fill({ base: space, draft: next });
-    nameRef.current?.focus();
+    saveRef.current?.focus();
   };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (edit.get().busy || !changed || Object.keys(problems).length) return;
+    // The question comes first, and from the name field it is out of view.
+    if (asks) return keepRef.current?.focus();
     update({ busy: true, failure: undefined });
     try {
       const saved = await call("space.update", {
@@ -82,23 +88,26 @@ export function SpaceSettings({ space, edit, shown, onSaved, actions, onDelete }
         expected_revision: base.revision,
         patch: changesBetween(draftOf(base), draft),
       });
-      update({ form: { base: saved, draft: draftOf(saved) } });
+      update({ busy: false, form: { base: saved, draft: draftOf(saved) } });
       notify("Space saved");
       onSaved();
     } catch (caught) {
       const error = toAidexError(caught);
-      // With the later state read again, the notice about it offers both ways on.
-      if (refusalOf(error) === "space_changed") onSaved();
-      else
+      const refusal = refusalOf(error);
+      const nameTaken = refusal === "name_taken";
+      flushSync(() =>
         update({
-          failure: {
-            message: spaceProblem(error),
-            ...(refusalOf(error) === "name_taken" && { field: "name" as const }),
-          },
-        });
+          busy: false,
+          failure: { message: spaceProblem(error), ...(nameTaken && { field: "name" as const }) },
+        }),
+      );
+      // It says why at the name or above the button, and either may be out of view.
+      if (nameTaken) nameRef.current?.focus();
+      else saveRef.current?.scrollIntoView({ block: "nearest" });
+      // Once the later state is read, the question about it takes the place of the failure.
+      if (refusal === "space_changed") onSaved();
       if (shown.current !== "settings") notify(`${base.name} was not saved: ${spaceProblem(error)}`, "danger");
     } finally {
-      update({ busy: false });
       refresh();
     }
   };
@@ -108,21 +117,6 @@ export function SpaceSettings({ space, edit, shown, onSaved, actions, onDelete }
     <Stack gap={5}>
       <form onSubmit={(event) => void save(event)} noValidate aria-label="Space settings">
         <Stack gap={5}>
-          {behind && changed && !busy ? (
-            <Notice tone="warning" variant="banner" role="alert">
-              <Stack gap={3} align="start">
-                <Text as="span">The space was changed in another window. Your changes here are not saved yet.</Text>
-                <Stack direction="row" gap={2} wrap>
-                  <Button size="sm" onClick={() => answer(rebase(base, draft, space))}>
-                    Keep my changes
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => answer(draftOf(space))}>
-                    Discard them
-                  </Button>
-                </Stack>
-              </Stack>
-            </Notice>
-          ) : null}
           <SettingsSection title="Name and look" titleLevel={2}>
             <SpaceIdentityFields
               draft={draft}
@@ -193,7 +187,21 @@ export function SpaceSettings({ space, edit, shown, onSaved, actions, onDelete }
             )}
             {problems.projects ? <Notice tone="danger">{problems.projects}</Notice> : null}
           </SettingsSection>
-          {failure && !failure.field ? (
+          {asks ? (
+            <Notice tone="warning" variant="banner" role="alert">
+              <Stack gap={3} align="start">
+                <Text as="span">The space was changed in another window. Your changes here are not saved yet.</Text>
+                <Stack direction="row" gap={2} wrap>
+                  <Button ref={keepRef} size="sm" onClick={() => answer(rebase(base, draft, space))}>
+                    Keep my changes
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => answer(draftOf(space))}>
+                    Discard them
+                  </Button>
+                </Stack>
+              </Stack>
+            </Notice>
+          ) : failure && !failure.field ? (
             <Notice tone="danger" role="alert">
               {failure.message}
             </Notice>
@@ -208,9 +216,10 @@ export function SpaceSettings({ space, edit, shown, onSaved, actions, onDelete }
               Discard changes
             </Button>
             <Button
+              ref={saveRef}
               type="submit"
               variant="primary"
-              disabled={!changed || busy || Object.keys(problems).length > 0 || behind}
+              disabled={!changed || busy || Object.keys(problems).length > 0}
               focusableWhenDisabled
             >
               {busy ? "Saving…" : "Save changes"}
