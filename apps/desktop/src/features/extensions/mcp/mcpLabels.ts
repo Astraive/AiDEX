@@ -19,11 +19,11 @@ export const transportLabels: Record<McpTransport, string> = {
 
 export const sourceLabels: Record<McpSourceKind, string> = {
   drive: "Drive",
-  workspace: "Workspace",
+  workspace: "Project",
   plugin: "Plugin",
 };
 
-/** "Workspace · finapp" or "Plugin · code-review"; drive servers need no owner. */
+/** "Project · finapp" or "Plugin · code-review"; drive servers need no owner. */
 export function sourceText(server: McpServer, workspaces: readonly Workspace[]): string {
   if (!server.source_owner || server.source === "drive") return sourceLabels[server.source];
   const owner =

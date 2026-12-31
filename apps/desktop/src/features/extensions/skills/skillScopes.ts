@@ -21,14 +21,14 @@ export const scopeLabels: Record<SkillScope, string> = {
 /** Where each scope's skills come from, for the detail pane. */
 export const scopeDescriptions: Record<SkillScope, string> = {
   drive: "Your portable skills in the drive's skills folder.",
-  project: "This workspace's .aidex/skills folder.",
+  project: "This project's .aidex/skills folder.",
   repo: "Skills this repository shares with other agents (.agents, .claude, or .codex).",
   plugin: "Contributed by an enabled plugin.",
 };
 
 const scopeOrder: Record<SkillScope, number> = { drive: 0, project: 1, repo: 2, plugin: 3 };
 
-/** Workspace skills are someone else's instructions: they stay off until the user turns them on. */
+/** Project skills are someone else's instructions: they stay off until the user turns them on. */
 export function startsDisabled(scope: SkillScope): boolean {
   return scope === "project" || scope === "repo";
 }

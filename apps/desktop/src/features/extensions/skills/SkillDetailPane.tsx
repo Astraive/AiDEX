@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Dialog, EmptyState, InlineCode, KeyValueList, Markdown, Notice, SectionHeader, formatByteSize } from "@aidex/ui/components";
-import { LayersIcon, PencilIcon, TrashIcon } from "@aidex/ui/icons";
+import { AlertDialog, InlineCode, KeyValueList, Markdown, Notice, SectionHeader, formatByteSize } from "@aidex/ui/components";
+import { PencilIcon, TrashIcon } from "@aidex/ui/icons";
 import { Badge, Button, Card, Stack, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import type { SkillDetail, SkillSummary } from "@aidex/client/dto/skills";
-import { describeError, useAction, useExtensionsQuery, useOpenLink } from "../data";
+import { Read } from "../../settings/Read";
+import { readable, useAction, useExtensionsQuery, useOpenLink } from "../data";
 import { frontMatterText, invocationText, scopeDescriptions, scopeLabels, startsDisabled } from "./skillScopes";
 
 type Props = {
@@ -65,7 +66,7 @@ export function SkillDetailPane({ skill, workspaceId, onEdit, onDeleted }: Props
           </Notice>
         ) : startsDisabled(skill.scope) && !skill.enabled ? (
           <Notice tone="info">
-            Skills from a workspace stay off until you turn them on. Read the instructions below before you enable this one.
+            Skills from a project stay off until you turn them on. Read the instructions below before you enable this one.
           </Notice>
         ) : null}
         {drive && redacted ? (
@@ -83,11 +84,6 @@ export function SkillDetailPane({ skill, workspaceId, onEdit, onDeleted }: Props
             ...(skill.version ? [{ label: "Version", value: skill.version }] : []),
           ]}
         />
-        {detail.error ? (
-          <Notice tone="danger" role="alert">
-            {describeError(detail.error)}
-          </Notice>
-        ) : null}
         {shown && shown.front_matter.length > 0 ? (
           <Stack gap={3}>
             <SectionHeader level={3} title="Front matter" meta="SKILL.md" />
@@ -101,44 +97,32 @@ export function SkillDetailPane({ skill, workspaceId, onEdit, onDeleted }: Props
         ) : null}
         <Stack gap={3}>
           <SectionHeader level={3} title="Instructions" />
-          {shown?.body !== undefined ? (
-            <Card padding="md">
-              <Markdown source={shown.body} headingLevelOffset={3} onOpenLink={openLink} />
-            </Card>
-          ) : shown ? (
-            <Text tone="muted">The instructions can't be shown while the skill has an error.</Text>
-          ) : detail.loading ? (
-            <Text tone="muted">Loading the instructions…</Text>
-          ) : (
-            <EmptyState icon={<LayersIcon />} title="No instructions to show" />
-          )}
+          <Read query={readable(detail)} what="the instructions">
+            {({ body }) =>
+              body === undefined ? (
+                <Text tone="muted">The instructions can't be shown while the skill has an error.</Text>
+              ) : (
+                <Card padding="md">
+                  <Markdown source={body} headingLevelOffset={3} onOpenLink={openLink} />
+                </Card>
+              )
+            }
+          </Read>
         </Stack>
       </Stack>
-      <Dialog
+      <AlertDialog
         open={confirmingDelete}
         title={`Delete ${skill.display_name}?`}
         description={`AiDEX removes skills/${skill.name} from the drive. Conversations that used it keep their history.`}
+        confirmLabel="Delete skill"
+        busy={action.busy !== null}
+        error={action.error}
+        onConfirm={() => void remove()}
         onClose={() => {
           setConfirmingDelete(false);
           action.clearError();
         }}
-      >
-        <Stack gap={4}>
-          {action.error ? (
-            <Notice tone="danger" role="alert">
-              {action.error}
-            </Notice>
-          ) : null}
-          <Stack direction="row" gap={2} justify="end">
-            <Button variant="ghost" onClick={() => setConfirmingDelete(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" icon={<TrashIcon />} disabled={action.busy !== null} onClick={() => void remove()}>
-              {action.busy ? "Deleting…" : "Delete skill"}
-            </Button>
-          </Stack>
-        </Stack>
-      </Dialog>
+      />
     </section>
   );
 }

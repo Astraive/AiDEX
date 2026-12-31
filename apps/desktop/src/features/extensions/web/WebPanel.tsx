@@ -6,7 +6,8 @@ import { call } from "@aidex/client/rpc";
 import { ErrorKind } from "@aidex/client/errors";
 import type { SearchProvider, WebProviderInfo, WebSettingsPatch, WebSettingsView } from "@aidex/client/dto/web";
 import { useToast } from "../../../app/providers/toast";
-import { describeError, useAction, useExtensionsQuery, useOpenLink, useVaultSecrets } from "../data";
+import { Read } from "../../settings/Read";
+import { readable, useAction, useExtensionsQuery, useOpenLink, useVaultSecrets } from "../data";
 import { listSecrets, storeSecret } from "../vaultSecrets";
 import { WebTestSearch } from "./WebTestSearch";
 
@@ -61,13 +62,10 @@ export function WebPanel() {
   };
 
   if (!view) {
-    const loadError = settings.error ?? catalog.error;
-    return loadError ? (
-      <Notice tone="danger" role="alert">
-        {describeError(loadError)}
-      </Notice>
-    ) : (
-      <Text tone="muted">Loading web search settings…</Text>
+    return (
+      <Read query={readable(settings)} what="web search settings">
+        {() => null}
+      </Read>
     );
   }
 
@@ -144,9 +142,8 @@ export function WebPanel() {
         ) : null}
       </SettingsSection>
       <SettingsSection titleLevel={2} title="Search provider" description="Searches go only to the provider you choose.">
-        {catalog.error ? (
-          <Notice tone="danger">{describeError(catalog.error)}</Notice>
-        ) : (
+        <Read query={readable(catalog)} what="the search providers">
+          {() => (
           <Grid columns={3} gap={3}>
             {providers.map((entry) => (
               <ProviderTile
@@ -169,7 +166,8 @@ export function WebPanel() {
               />
             ))}
           </Grid>
-        )}
+          )}
+        </Read>
       </SettingsSection>
       {provider ? <ProviderSetup key={provider.id} provider={provider} view={view} /> : null}
       <WebTestSearch providerName={provider?.display_name ?? view.provider} disabled={!view.configured} />

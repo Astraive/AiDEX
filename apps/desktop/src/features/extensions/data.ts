@@ -2,7 +2,7 @@
 // change made on one (enable a skill, install a plugin) refreshes both through `invalidateExtensions`.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { call, type RpcMethod, type RpcParams, type RpcResult } from "@aidex/client/rpc";
-import { ErrorKind, toAidexError, type AidexError } from "@aidex/client/errors";
+import { AidexError, ErrorKind, toAidexError } from "@aidex/client/errors";
 import type { Workspace } from "@aidex/client/dto/workspace";
 import { useToast } from "../../app/providers/toast";
 import { useAidexStatus } from "../../hooks/useAidexStatus";
@@ -145,6 +145,14 @@ export function describeError(error: AidexError): string {
     return "This needs a newer AiDEX Core. Update AiDEX to manage skills, MCP servers, plugins, and web search.";
   if (error.kind === ErrorKind.vaultLocked) return "Unlock the drive vault first.";
   return error.message;
+}
+
+/** A read for `Read` (`../settings/Read`), with its failure worded for this screen. */
+export function readable<T>(query: LiveQuery<T>): LiveQuery<T> {
+  const { error } = query;
+  if (!error) return query;
+  const worded = new AidexError({ code: error.code, kind: error.kind, message: describeError(error) });
+  return { ...query, error: worded };
 }
 
 /** The stable `data.reason` of a daemon error, when it has one. */

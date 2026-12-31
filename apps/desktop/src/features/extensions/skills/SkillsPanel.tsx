@@ -4,7 +4,8 @@ import { LayersIcon, PlusIcon, SearchIcon } from "@aidex/ui/icons";
 import { Badge, Button, IconBadge, SearchField, SegmentedControl, Split, Stack, Switch, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import type { SkillDetail, SkillSummary } from "@aidex/client/dto/skills";
-import { describeError, useAction, useExtensionsQuery, useWorkspaceScope } from "../data";
+import { Read } from "../../settings/Read";
+import { readable, useAction, useExtensionsQuery, useWorkspaceScope } from "../data";
 import { WorkspaceSelect } from "../WorkspaceSelect";
 import { SkillDetailPane } from "./SkillDetailPane";
 import { SkillEditor } from "./SkillEditor";
@@ -46,26 +47,14 @@ export function SkillsPanel({ selectedId, onSelect }: Props) {
       call("skill.set_enabled", { id: skill.id, enabled, ...(workspaceId ? { workspace_id: workspaceId } : {}) }),
     );
 
+  const newSkill = (
+    <Button variant="primary" icon={<PlusIcon />} onClick={() => openEditor()}>
+      New skill
+    </Button>
+  );
   const list =
     visible.length === 0 ? (
-      skills.length === 0 ? (
-        listing.data === undefined || listing.error ? (
-          !listing.loading || listing.error ? null : <Text tone="muted">Loading skills…</Text>
-        ) : (
-          <EmptyState
-            icon={<LayersIcon />}
-            title="No skills yet"
-            description="Write a skill for your drive, add SKILL.md folders to a workspace's .aidex/skills, or install a plugin that brings some."
-            actions={
-              <Button variant="primary" icon={<PlusIcon />} onClick={() => openEditor()}>
-                New skill
-              </Button>
-            }
-          />
-        )
-      ) : (
-        <EmptyState icon={<SearchIcon />} title="No skills match" description="Try another search or scope." />
-      )
+      <EmptyState icon={<SearchIcon />} title="No skills match" description="Try another search or scope." />
     ) : (
       <section aria-labelledby="skills-list-heading">
         <SectionHeader
@@ -120,47 +109,56 @@ export function SkillsPanel({ selectedId, onSelect }: Props) {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
-          <Button variant="primary" icon={<PlusIcon />} onClick={() => openEditor()}>
-            New skill
-          </Button>
+          {newSkill}
         </Stack>
-        <Stack direction="row" gap={3} align="center">
+        <Stack direction="row" gap={3} align="center" wrap>
           <SegmentedControl size="sm" label="Skill scope" options={scopeFilterOptions} value={filter} onValueChange={setFilter} />
           <WorkspaceSelect
-            label="Workspace for project and repo skills"
+            label="Project for project and repo skills"
             labelVisibility="hidden"
             workspaces={scope.workspaces}
             value={workspaceId}
-            noneLabel="No workspace: drive and plugin skills only"
-            optionPrefix="Workspace: "
+            noneLabel="No project: drive and plugin skills only"
+            optionPrefix="Project: "
             onChange={scope.choose}
           />
         </Stack>
       </Stack>
-      {listing.error ? (
-        <Notice tone="danger" role="alert">
-          {describeError(listing.error)}
-        </Notice>
-      ) : null}
       {toggles.error ? (
         <Notice tone="danger" role="alert">
           {toggles.error}
         </Notice>
       ) : null}
-      {selected ? (
-        <Split divided emphasis="equal">
-          {list}
-          <SkillDetailPane
-            key={selected.id}
-            skill={selected}
-            workspaceId={workspaceId}
-            onEdit={openEditor}
-            onDeleted={() => onSelect(undefined)}
+      <Read
+        query={readable(listing)}
+        what="your skills"
+        isEmpty={(data) => data.skills.length === 0}
+        empty={
+          <EmptyState
+            icon={<LayersIcon />}
+            title="No skills yet"
+            description="Write a skill for your drive, add SKILL.md folders to a project's .aidex/skills, or install a plugin that brings some."
+            actions={newSkill}
           />
-        </Split>
-      ) : (
-        list
-      )}
+        }
+      >
+        {() =>
+          selected ? (
+            <Split divided emphasis="equal">
+              {list}
+              <SkillDetailPane
+                key={selected.id}
+                skill={selected}
+                workspaceId={workspaceId}
+                onEdit={openEditor}
+                onDeleted={() => onSelect(undefined)}
+              />
+            </Split>
+          ) : (
+            list
+          )
+        }
+      </Read>
       {issues.length > 0 ? (
         <Notice tone="warning">
           <Stack gap={2}>

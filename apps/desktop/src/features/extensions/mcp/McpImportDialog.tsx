@@ -38,8 +38,8 @@ function droppedText(entry: McpImportEntry): string | null {
 }
 
 /**
- * Reads a workspace's `.mcp.json` (Claude Code format) and saves each valid entry as a DISABLED
- * server offered in that workspace. A preview (`dry_run`) comes first; environment and header values
+ * Reads a project's `.mcp.json` (Claude Code format) and saves each valid entry as a DISABLED
+ * server offered in that project. A preview (`dry_run`) comes first; environment and header values
  * from the file are never imported. Give it a new `key` per opening.
  */
 export function McpImportDialog({ open, workspaces, initialWorkspaceId, onClose }: Props) {
@@ -83,16 +83,16 @@ export function McpImportDialog({ open, workspaces, initialWorkspaceId, onClose 
       open={open}
       size="lg"
       title="Import from .mcp.json"
-      description="AiDEX reads the .mcp.json at a workspace's root and adds its servers turned off, offered only in that workspace."
+      description="AiDEX reads the .mcp.json at a project's root and adds its servers turned off, offered only in that project."
       onClose={onClose}
     >
       <Stack gap={5}>
         {workspaces.length === 0 ? (
-          <Notice tone="info">Add a workspace first; .mcp.json files are read from workspace folders.</Notice>
+          <Notice tone="info">Add a project first; .mcp.json files are read from project folders.</Notice>
         ) : (
           <Stack direction="row" gap={3} align="end">
             <WorkspaceSelect
-              label="Workspace"
+              label="Project"
               workspaces={workspaces}
               value={workspaceId}
               onChange={setWorkspaceId}

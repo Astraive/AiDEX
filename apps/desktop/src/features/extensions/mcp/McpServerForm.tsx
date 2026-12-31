@@ -265,12 +265,12 @@ export function McpServerForm({ open, initial, workspaces, onClose, onSaved }: P
           {workspaces.length > 0 ? (
             <Stack gap={2}>
               <CheckboxGroup
-                label="Offer in workspaces"
+                label="Offer in projects"
                 options={workspaces.map((workspace) => ({ value: workspace.id, title: workspace.name, description: workspace.path }))}
                 value={chosenWorkspaces}
                 onValueChange={setChosenWorkspaces}
               />
-              <Text tone="muted">Leave every workspace unchecked to offer the server everywhere.</Text>
+              <Text tone="muted">Leave every project unchecked to offer the server everywhere.</Text>
             </Stack>
           ) : null}
           <TextArea

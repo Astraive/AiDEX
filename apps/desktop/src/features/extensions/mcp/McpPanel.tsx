@@ -4,7 +4,8 @@ import { BrandIcon, PlusIcon, ServerIcon, UploadIcon } from "@aidex/ui/icons";
 import { Badge, Button, Split, Stack, StatusIndicator, Switch, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import type { McpServer } from "@aidex/client/dto/mcp";
-import { describeError, useAction, useExtensionsQuery, useWorkspaceScope } from "../data";
+import { Read } from "../../settings/Read";
+import { readable, useAction, useExtensionsQuery, useWorkspaceScope } from "../data";
 import { McpImportDialog } from "./McpImportDialog";
 import { McpServerDetail } from "./McpServerDetail";
 import { McpServerForm } from "./McpServerForm";
@@ -42,23 +43,12 @@ export function McpPanel({ selectedId, onSelect }: Props) {
   const toggle = (server: McpServer, enabled: boolean) =>
     void toggles.run(enabled ? "enable" : "disable", () => call("mcp.set_enabled", { id: server.id, enabled }));
 
-  const list =
-    servers.length === 0 ? (
-      listing.data === undefined || listing.error ? (
-        !listing.loading || listing.error ? null : <Text tone="muted">Loading MCP servers…</Text>
-      ) : (
-        <EmptyState
-          icon={<ServerIcon />}
-          title="No MCP servers yet"
-          description="Add a server by command or URL, import a workspace's .mcp.json, or install a plugin that brings servers."
-          actions={
-            <Button variant="primary" icon={<PlusIcon />} onClick={() => openForm()}>
-              Add server
-            </Button>
-          }
-        />
-      )
-    ) : (
+  const addServer = (
+    <Button variant="primary" icon={<PlusIcon />} onClick={() => openForm()}>
+      Add server
+    </Button>
+  );
+  const list = (
       <section aria-labelledby="mcp-servers-heading">
         <SectionHeader title={<span id="mcp-servers-heading">Servers</span>} meta={`${running} of ${servers.length} running`} />
         <List>
@@ -96,7 +86,7 @@ export function McpPanel({ selectedId, onSelect }: Props) {
           })}
         </List>
       </section>
-    );
+  );
 
   return (
     <Stack gap={5}>
@@ -110,35 +100,42 @@ export function McpPanel({ selectedId, onSelect }: Props) {
           >
             Import from .mcp.json
           </Button>
-          <Button variant="primary" icon={<PlusIcon />} onClick={() => openForm()}>
-            Add server
-          </Button>
+          {addServer}
         </Stack>
       </Stack>
-      {listing.error ? (
-        <Notice tone="danger" role="alert">
-          {describeError(listing.error)}
-        </Notice>
-      ) : null}
       {toggles.error ? (
         <Notice tone="danger" role="alert">
           {toggles.error}
         </Notice>
       ) : null}
-      {selected ? (
-        <Split divided emphasis="equal">
-          {list}
-          <McpServerDetail
-            key={selected.id}
-            server={selected}
-            workspaces={scope.workspaces}
-            onEdit={openForm}
-            onRemoved={() => onSelect(undefined)}
+      <Read
+        query={readable(listing)}
+        what="your MCP servers"
+        isEmpty={(data) => data.servers.length === 0}
+        empty={
+          <EmptyState
+            icon={<ServerIcon />}
+            title="No MCP servers yet"
+            description="Add a server by command or URL, import a project's .mcp.json, or install a plugin that brings servers."
+            actions={addServer}
           />
-        </Split>
-      ) : (
-        list
-      )}
+        }
+      >
+        {() =>
+          selected ? (
+            <Split divided emphasis="equal">
+              {list}
+              <McpServerDetail
+                key={selected.id}
+                server={selected}
+                workspaces={scope.workspaces}
+                onEdit={openForm}
+                onRemoved={() => onSelect(undefined)}
+              />
+            </Split>
+          ) : null
+        }
+      </Read>
       {listing.data && listing.data.invalid.length > 0 ? (
         <Notice tone="warning">
           <Stack gap={2}>

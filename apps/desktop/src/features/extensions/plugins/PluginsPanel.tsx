@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Dialog, EmptyState, InlineCode, List, ListRow, MediaItem, Notice, SectionHeader } from "@aidex/ui/components";
+import { AlertDialog, EmptyState, InlineCode, List, ListRow, MediaItem, Notice, SectionHeader } from "@aidex/ui/components";
 import { PlusIcon, PuzzleIcon, ShieldCheckIcon, TrashIcon } from "@aidex/ui/icons";
 import { Badge, Button, IconBadge, Split, Stack, Switch, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import type { PluginSummary } from "@aidex/client/dto/plugins";
-import { describeError, useAction, useExtensionsQuery } from "../data";
+import { Read } from "../../settings/Read";
+import { readable, useAction, useExtensionsQuery } from "../data";
 import { PluginContents, trustState } from "./PluginContents";
 import { PluginInstallDialog, PluginReviewDialog } from "./PluginDialogs";
 
@@ -41,23 +42,12 @@ export function PluginsPanel({ selectedId, onSelect }: Props) {
     void toggles.run(enabled ? "enable" : "disable", () => call("plugin.set_enabled", { name: plugin.name, enabled }));
   };
 
-  const list =
-    plugins.length === 0 ? (
-      listing.data === undefined || listing.error ? (
-        !listing.loading || listing.error ? null : <Text tone="muted">Loading plugins…</Text>
-      ) : (
-        <EmptyState
-          icon={<PuzzleIcon />}
-          title="No plugins installed"
-          description="A plugin is a folder of skills and MCP servers, in AiDEX or Claude Code plugin format. Install one from a folder or .zip."
-          actions={
-            <Button variant="primary" icon={<PlusIcon />} onClick={() => setInstall((current) => ({ session: current.session + 1, open: true }))}>
-              Install from folder
-            </Button>
-          }
-        />
-      )
-    ) : (
+  const installButton = (
+    <Button variant="primary" icon={<PlusIcon />} onClick={() => setInstall((current) => ({ session: current.session + 1, open: true }))}>
+      Install from folder
+    </Button>
+  );
+  const list = (
       <section aria-labelledby="plugins-heading">
         <SectionHeader
           title={<span id="plugins-heading">Installed</span>}
@@ -95,39 +85,46 @@ export function PluginsPanel({ selectedId, onSelect }: Props) {
           })}
         </List>
       </section>
-    );
+  );
 
   return (
     <Stack gap={5}>
       <Stack direction="row" gap={3} align="center" justify="between" wrap>
         <Text tone="secondary">Plugins install turned off. Turning one on trusts its exact files; a change turns it off again.</Text>
-        <Button variant="primary" icon={<PlusIcon />} onClick={() => setInstall((current) => ({ session: current.session + 1, open: true }))}>
-          Install from folder
-        </Button>
+        {installButton}
       </Stack>
-      {listing.error ? (
-        <Notice tone="danger" role="alert">
-          {describeError(listing.error)}
-        </Notice>
-      ) : null}
       {toggles.error ? (
         <Notice tone="danger" role="alert">
           {toggles.error}
         </Notice>
       ) : null}
-      {selected ? (
-        <Split divided emphasis="equal">
-          {list}
-          <PluginDetailPane
-            key={selected.name}
-            plugin={selected}
-            onReview={() => setReview({ name: selected.name, open: true })}
-            onUninstalled={() => onSelect(undefined)}
+      <Read
+        query={readable(listing)}
+        what="your plugins"
+        isEmpty={(data) => data.plugins.length === 0}
+        empty={
+          <EmptyState
+            icon={<PuzzleIcon />}
+            title="No plugins installed"
+            description="A plugin is a folder of skills and MCP servers, in AiDEX or Claude Code plugin format. Install one from a folder or .zip."
+            actions={installButton}
           />
-        </Split>
-      ) : (
-        list
-      )}
+        }
+      >
+        {() =>
+          selected ? (
+            <Split divided emphasis="equal">
+              {list}
+              <PluginDetailPane
+                key={selected.name}
+                plugin={selected}
+                onReview={() => setReview({ name: selected.name, open: true })}
+                onUninstalled={() => onSelect(undefined)}
+              />
+            </Split>
+          ) : null
+        }
+      </Read>
       {listing.data && listing.data.unregistered.length > 0 ? (
         <Notice tone="warning">
           These folders under plugins/ were not installed through AiDEX and are ignored:{" "}
@@ -175,7 +172,6 @@ function PluginDetailPane({ plugin, onReview, onUninstalled }: PaneProps) {
   const action = useAction();
   const [confirming, setConfirming] = useState(false);
   const trust = trustState(plugin);
-  const shown = detail.data?.name === plugin.name ? detail.data : undefined;
 
   const uninstall = async () => {
     const removed = await action.run("uninstall", () => call("plugin.uninstall", { name: plugin.name }));
@@ -209,38 +205,28 @@ function PluginDetailPane({ plugin, onReview, onUninstalled }: PaneProps) {
             The plugin&apos;s files changed after you trusted them, so AiDEX turned it off. Review the new files to turn it on again.
           </Notice>
         ) : null}
-        {detail.error ? (
-          <Notice tone="danger" role="alert">
-            {describeError(detail.error)}
-          </Notice>
-        ) : null}
-        {shown ? <PluginContents detail={shown} /> : detail.loading ? <Text tone="muted">Reading the plugin…</Text> : null}
+        <Read query={readable(detail)} what="this plugin">
+          {(data) => <PluginContents detail={data} />}
+        </Read>
       </Stack>
-      <Dialog
+      <AlertDialog
         open={confirming}
         title={`Uninstall ${plugin.name}?`}
         description="AiDEX deletes the plugin's files from the drive and removes the skills and MCP servers it brought."
+        confirmLabel="Uninstall"
+        busy={action.busy !== null}
+        error={action.error}
+        onConfirm={() => void uninstall()}
         onClose={() => {
           setConfirming(false);
           action.clearError();
         }}
-      >
-        <Stack gap={4}>
-          {action.error ? (
-            <Notice tone="danger" role="alert">
-              {action.error}
-            </Notice>
-          ) : null}
-          <Stack direction="row" gap={2} justify="end">
-            <Button variant="ghost" onClick={() => setConfirming(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" icon={<TrashIcon />} disabled={action.busy !== null} onClick={() => void uninstall()}>
-              {action.busy ? "Uninstalling…" : "Uninstall"}
-            </Button>
-          </Stack>
-        </Stack>
-      </Dialog>
+      />
+      {action.error && !confirming ? (
+        <Notice tone="danger" role="alert">
+          {action.error}
+        </Notice>
+      ) : null}
     </section>
   );
 }

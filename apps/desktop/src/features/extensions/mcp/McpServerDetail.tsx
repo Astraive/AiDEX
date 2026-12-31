@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Dialog, InlineCode, KeyValueList, List, ListRow, MediaItem, Notice, SectionHeader, formatDateTime } from "@aidex/ui/components";
+import { AlertDialog, InlineCode, KeyValueList, List, ListRow, MediaItem, Notice, SectionHeader, formatDateTime } from "@aidex/ui/components";
 import { BrandIcon, PencilIcon, PlayIcon, RefreshIcon, StopIcon, TrashIcon } from "@aidex/ui/icons";
 import { Badge, Button, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
@@ -167,7 +167,7 @@ export function McpServerDetail({ server, workspaces, onEdit, onRemoved }: Props
               value: <InlineCode>{server.endpoint}</InlineCode>,
             },
             { label: "Source", value: sourceText(server, workspaces) },
-            { label: "Workspaces", value: workspaceNames.length > 0 ? workspaceNames.join(", ") : "All workspaces" },
+            { label: "Projects", value: workspaceNames.length > 0 ? workspaceNames.join(", ") : "All projects" },
             ...(server.server
               ? [
                   {
@@ -234,31 +234,19 @@ export function McpServerDetail({ server, workspaces, onEdit, onRemoved }: Props
         <McpSecrets server={server} />
         <McpLogs server={server} />
       </Stack>
-      <Dialog
+      <AlertDialog
         open={confirmingRemove}
         title={`Remove ${server.name}?`}
         description="AiDEX stops the server and deletes its configuration file. Vault secrets it used stay in the vault."
+        confirmLabel="Remove server"
+        busy={action.busy !== null}
+        error={action.error}
+        onConfirm={() => void remove()}
         onClose={() => {
           setConfirmingRemove(false);
           action.clearError();
         }}
-      >
-        <Stack gap={4}>
-          {action.error ? (
-            <Notice tone="danger" role="alert">
-              {action.error}
-            </Notice>
-          ) : null}
-          <Stack direction="row" gap={2} justify="end">
-            <Button variant="ghost" onClick={() => setConfirmingRemove(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" icon={<TrashIcon />} disabled={action.busy !== null} onClick={() => void remove()}>
-              {action.busy === "remove" ? "Removing…" : "Remove server"}
-            </Button>
-          </Stack>
-        </Stack>
-      </Dialog>
+      />
     </section>
   );
 }
