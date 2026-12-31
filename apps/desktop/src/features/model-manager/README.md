@@ -15,7 +15,7 @@ Providers, local models, and model details, plus the shared model catalog that t
 
 ## Catalog (`catalog/`)
 
-One `ProviderCatalogProvider` (mounted in `app/Workspace.tsx`) merges `model.list`, `model.providers`, `provider.presets`, `runtime.list`, `runtime.catalog`, `runtime.health`, lazily fetched `runtime.models`, `inference.status`, and `model.preferences.get`. `useProviderCatalog()` returns picker data (`providers`, `models`), the raw reports, `refresh(providerId?)` (`model.list {refresh, provider_id}`), `reload()`, favorites and hidden models, and the default key. Runtime and preference calls fail softly: a locked vault or an older daemon leaves them empty and screens show a calm notice.
+One `ProviderCatalogProvider` (mounted in `app/Workspace.tsx`) merges `model.list`, `model.providers`, `provider.presets`, `runtime.list`, `runtime.catalog`, `runtime.health`, lazily fetched `runtime.models`, `inference.status`, and `model.preferences.get`. `useProviderCatalog()` returns picker data (`providers`, `models`), the raw reports, `refresh(providerId?)` (`model.list {refresh, provider_id}`), `reload()`, favorites and hidden models, and the default key. Runtime and preference calls fail softly: a locked vault or an older daemon leaves them empty and screens show a calm notice. After a lock everything is read again once the drive is unlocked, wherever that happened (`useOnceUnlocked`).
 
 | File | Responsibility |
 | --- | --- |

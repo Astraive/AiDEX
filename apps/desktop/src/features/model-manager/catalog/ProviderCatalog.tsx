@@ -23,6 +23,7 @@ import type {
 import type { RuntimeConfig, RuntimeDriverInfo } from "@aidex/client/dto/runtime";
 import { usePreferences } from "../../../app/providers/preferences";
 import { useInferenceStatus } from "../../../hooks/useInferenceStatus";
+import { useOnceUnlocked } from "../../../hooks/useOnceUnlocked";
 import { useRpc } from "../../../hooks/useRpc";
 import { buildPickerCatalog } from "./buildCatalog";
 import { isChatModel } from "./modelFacts";
@@ -194,6 +195,11 @@ export function ProviderCatalogProvider({ children }: { children: ReactNode }) {
     reloadRuntimes();
     reloadModelPreferences();
   }, [refetchModels, refetchAccounts, refetchPresets, reloadRuntimes, reloadModelPreferences]);
+  // Runtimes and preferences are records of the vault, which can be unlocked in another program.
+  useOnceUnlocked(
+    [models.error, accounts.error, runtime.error].some((error) => error?.is(ErrorKind.vaultLocked)),
+    reload,
+  );
 
   const loadRuntimeModels = runtime.loadModels;
   const runtimeList = runtime.runtimes;
