@@ -7,11 +7,7 @@ import {
   Notice,
   TranscriptDivider,
 } from "@aidex/ui/components";
-import {
-  ConversationEmpty,
-  ConversationLayout,
-  DockLayout,
-} from "@aidex/ui/desktop";
+import { ConversationLayout, DockLayout } from "@aidex/ui/desktop";
 import {
   ArrowRightLeftIcon,
   BotIcon,
@@ -57,6 +53,9 @@ import { ApprovalRequestCard } from "../approvals/ApprovalRequestCard";
 import { approvalDecision } from "../approvals/approvalDecision";
 import { useDecisionFocus } from "../approvals/useDecisionFocus";
 import { HistoryMessages } from "../sessions/HistoryMessages";
+import { HomeStart } from "../home/HomeStart";
+import { keyHeadline } from "../home/readiness";
+import { useReadiness } from "../home/useReadiness";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { LockedNotice } from "../system/LockedNotice";
 import { ArtifactsDialog } from "./artifacts/ArtifactsDialog";
@@ -219,6 +218,9 @@ export function ConversationPage({
           runtimes: catalog.runtimes,
         });
   const current = describeCurrentModel(resolved, catalog);
+  const ready = useReadiness(resolved);
+  // The start screen: an empty, new thread.
+  const atStart = !route.id && !session.data?.messages.length;
   const modelName = current.name;
   const target = parseModelKey(resolved.key);
   // Installed local models, only to name one. A failed read shows no alert: the model's id or a
@@ -353,7 +355,8 @@ export function ConversationPage({
   }, []);
   useEffect(() => {
     const container = endRef.current?.closest("main");
-    if (container && following.current)
+    // A new thread shows the start screen, which is read from the top.
+    if (container && following.current && route.id)
       container.scrollTop = container.scrollHeight;
     // Opening a conversation focuses its title (MainLayout); its messages arrive a moment later
     // and scroll to the latest one, leaving the focused title out of view. Focus then moves, without
@@ -1049,7 +1052,7 @@ export function ConversationPage({
       suggestions={composerMenu.suggestions}
       menu={composerMenu.menu}
       onSubmit={
-        resolved.state === "ready" ? (text) => void submit(text) : undefined
+        resolved.state === "ready" && ready.kind !== "key" ? (text) => void submit(text) : undefined
       }
       disabled={busy || running || attachments.sending}
       onFiles={addFiles}
@@ -1064,7 +1067,15 @@ export function ConversationPage({
       ]}
       attachDisabledReason={external ? EXTERNAL_ATTACH_REASON : undefined}
       canSubmitEmpty={attachments.items.length > 0}
-      submitBlockedReason={locked ? "Unlock the drive to send a message." : attachmentBlock}
+      submitBlockedReason={
+        locked
+          ? "Unlock the drive to send a message."
+          : ready.kind === "key"
+            ? `${keyHeadline(ready.problem)}.`
+            : ready.kind === "none"
+              ? "Add a model to send a message."
+              : attachmentBlock
+      }
       placeholder={mode === "chat" ? "Message AiDEX…" : "Describe the task…"}
       attachments={
         attachments.items.length > 0 ? (
@@ -1203,7 +1214,7 @@ export function ConversationPage({
             status={inference}
             onRefresh={catalog.refreshInference}
           />
-          {daemonRunning && !locked && (!route.id || session.data) && (
+          {daemonRunning && !locked && (!route.id || session.data) && !(atStart && (ready.kind === "key" || ready.kind === "none")) && (
             <ModelStateNotice
               state={resolved.state}
               name={modelName}
@@ -1217,12 +1228,8 @@ export function ConversationPage({
               localNoticeShown={localNoticeShown}
             />
           )}
-          {!session.data?.messages.length && !route.id && (
-            <ConversationEmpty
-              icon={<ChatIcon size={28} />}
-              title="What would you like to talk about?"
-              description="Chat about anything. Add a project only when you need its context."
-            />
+          {atStart && daemonRunning && !locked && (
+            <HomeStart ready={ready} projectId={workspaceId} onPickProject={chooseProject} />
           )}
           <TranscriptProvider value={transcript}>
             <Stack gap={5} role="log" aria-label="Conversation">

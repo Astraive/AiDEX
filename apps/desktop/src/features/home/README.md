@@ -1,3 +1,3 @@
 # Home feature
 
-The empty thread (`../chat`) is the start screen, so this folder adds nothing to the shell. The old `home` route opens it (`src/lib/places.ts`).
+The start screen is the empty thread (`../chat`), which shows `HomeStart` above its composer: what is missing before a thread can be answered (`readiness.ts`), or else the recent threads and the projects. It registers nothing with the shell; the old `home` route opens the empty thread (`src/lib/places.ts`).
