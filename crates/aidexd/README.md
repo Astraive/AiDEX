@@ -126,7 +126,10 @@ handlers without sockets.
 - `Services::broker()` returns the `Arc<aidex_broker::Broker>` composed over the drive
   (approvals in `private_sessions/approvals.sqlite3`, settings in
   `private_config/policy.toml`, documents in `policies/`, sandbox scratch in
-  `tmp/broker/`, the helper `aidex-sandbox-exec` next to the daemon, the drive vault).
+  `tmp/broker/`: one folder per process call, its `HOME` and temporary files, removed
+  when the call ends; the helper `aidex-sandbox-exec` next to the daemon, the drive vault).
+  The native engine submits every tool call of its runs to it, so `broker.approval.*`
+  shows and answers their requests too (`methods/approvals.rs`).
   A background thread expires due approvals every 500 ms; `session.cancel` also
   cancels the session's calls and approvals; daemon stop and drive removal terminate
   every managed process. Every IPC client acts as the local user. Remote provider
@@ -311,7 +314,9 @@ stop is in effect; adapters stop running processes and logins within about 25 ms
 once it closes. `emergency.stop` also cancels every run, pending login, and vendor
 process (external runs are cancelled before the broker's stop closes the runtime
 gate, so they settle as cancelled), releases parked launches, and adds the
-runtime registry's termination report to its counts; `network.offline {enabled:
+runtime registry's termination report to its counts; until `emergency.resume` the
+engine refuses to start or resume a run (`policy_denied`, `emergency_stop`), also on
+a local model; `network.offline {enabled:
 true}` cancels the active runs of runtime conversations (before the gate closes)
 and pending logins, terminates every vendor process and official CLI command
 still running, and releases parked launches; `run.cancel` releases a cancelled
@@ -323,8 +328,9 @@ in memory by `methods/runtime.rs` from account status, health, import, logout
 and connected logins, dropped by `runtime.remove`, never credential text; health
 reports it in its documented codes), and import, login start, and logout are
 refused with `offline_refused`, as is `run.resume` of an interrupted or waiting
-run of a runtime conversation (before the engine makes it `pending`; the harness
-would return it to `interrupted` once its runtime refused the launch).
+run of a runtime conversation while offline (before the engine makes it
+`pending`; the harness would return it to `interrupted` once its runtime refused
+the launch).
 The configuration is sealed with a vault
 key, so the native engine only learns the configured runtimes through
 `sync_runtimes`, which loads the enabled executors when the vault is unlocked (a

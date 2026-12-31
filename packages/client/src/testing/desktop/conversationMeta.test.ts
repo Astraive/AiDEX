@@ -40,7 +40,7 @@ describe("the mock host's conversation metadata", () => {
     const [{ id, workspace_id }] = (await call("conversation.list")).sessions;
     const { latest_cursor } = await call("events.latest");
     await call("conversation.rename", { id, title: "Private title", command_id: "r" });
-    await call("conversation.pin", { id, pinned: true });
+    await call("conversation.pin", { id, pinned: true, command_id: "p" });
     const filter = { kinds: ["conversation"] };
     const { events } = await call("events.replay", { after: latest_cursor, filter });
     const changed = { type: "conversation.changed", data: {} };

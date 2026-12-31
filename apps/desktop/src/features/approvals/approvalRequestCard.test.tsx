@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Approval } from "@aidex/client/dto/sessions";
 import { folderDelete } from "@aidex/client/testing";
+import { formatDateTime } from "@aidex/ui/components";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
 
 const approval: Approval = {
@@ -49,6 +50,14 @@ test("the card asks a plain question, shows the file diff, and keeps the raw req
 test("without a diff the raw request starts open", () => {
   const html = render({ ...approval, preview: null });
   assert.ok(html.includes('aria-expanded="true"'));
+});
+
+test("a pending request says when it expires, if it does", () => {
+  const expires_at = "2026-05-04T10:20:00.000Z";
+  const html = render({ ...approval, expires_at }).replaceAll("<!-- -->", "");
+  assert.ok(html.includes(`Expires ${formatDateTime(new Date(expires_at))} if you do not answer.`));
+  assert.ok(!render({ ...approval, status: "denied", expires_at }).includes("if you do not answer"));
+  assert.ok(!render(approval).includes("if you do not answer"));
 });
 
 const button = (html: string, label: string): string =>

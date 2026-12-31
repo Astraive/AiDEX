@@ -188,6 +188,7 @@ fn a_run_keeps_only_so_much_of_its_results() {
     let earlier = ToolOutputRecord {
         call_id: "earlier".into(),
         output: "z".repeat(2 * 1024 * 1024 - 20_000),
+        message_index: None,
         external: true,
     };
     let store = c.engine.store();

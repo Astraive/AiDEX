@@ -1,3 +1,4 @@
+use aidex_events::{ApprovalScope, RiskLevel};
 use aidex_providers::ChatMessage;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -171,6 +172,10 @@ fn is_zero(value: &u32) -> bool {
 pub struct ToolOutputRecord {
     pub call_id: String,
     pub output: String,
+    /// Where the conversation holds the result message this output belongs to. `None`
+    /// for a child run, and in records of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_index: Option<usize>,
     /// The tool is one of an external runtime, not of AiDEX.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub external: bool,
@@ -223,6 +228,13 @@ pub struct Approval {
     pub arguments: serde_json::Value,
     pub fingerprint: String,
     pub status: String,
+    /// When a request of a native run expires; an external runtime sets no such time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<aidex_core::Timestamp>,
+    /// What the broker says of a request of a native run. Absent for external
+    /// runtimes, and for requests stored by versions that did not keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ApprovalReview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,6 +243,20 @@ pub struct Approval {
     pub runtime_request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_ref: Option<serde_json::Value>,
+}
+/// What a requested call would do, where, and what an answer can cover, from the
+/// broker's approval card.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalReview {
+    pub risk: RiskLevel,
+    /// What the call will do, in one sentence.
+    pub effect: String,
+    /// The workspace it acts in; absent for a call that works in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    pub scope_options: Vec<ApprovalScope>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommandRecord {

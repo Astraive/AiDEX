@@ -119,7 +119,8 @@ fn fixture_with(
         workspaces,
         events.clone(),
         drive.path().join("scratch"),
-    );
+    )
+    .unwrap();
     Fixture {
         _drive: drive,
         engine,

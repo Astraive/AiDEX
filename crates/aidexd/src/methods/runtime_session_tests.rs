@@ -297,6 +297,35 @@ fn a_tool_runs_once_and_only_after_the_person_allowed_it() {
 }
 
 #[test]
+fn messages_wait_for_the_end_of_an_emergency_stop() {
+    let f = fixture();
+    let session = f.conversation("full_access");
+    let run = f.work(&session);
+    f.ok("runtime.session.queue", message(&session, "later"));
+    f.ok("emergency.stop", json!({}));
+    f.wait(&run, "cancelled");
+    let stored = f.messages(&session);
+    let stopped = (Some(ErrorCode::PolicyDenied), "emergency_stop".to_owned());
+    for method in [
+        "runtime.session.queue",
+        "runtime.session.steer",
+        "runtime.session.send",
+    ] {
+        let refused = f.refused(method, message(&session, "later"));
+        assert_eq!(refused, stopped, "{method}");
+    }
+    let compact = json!({"session_id": session, "command_id": "shorter"});
+    assert_eq!(f.refused("runtime.session.compact", compact), stopped);
+    assert_eq!(f.messages(&session), stored);
+    assert_eq!(f.resting(), 0);
+
+    f.ok("emergency.resume", Value::Null);
+    let run = f.send(&session, "later");
+    f.wait(&run, "completed");
+    assert_eq!(f.messages(&session).last().unwrap(), "did later");
+}
+
+#[test]
 fn an_open_process_ends_with_what_it_needs() {
     for how in [
         "vault.lock",

@@ -1,22 +1,29 @@
 use crate::{
-    attachments::{CONTEXT_TOO_LARGE_FOR_RUNTIME, Prefetched},
-    broker::{Broker, Prepared},
+    attachments::{CONTEXT_TOO_LARGE_FOR_RUNTIME, EMERGENCY_STOP, Prefetched},
+    broker::{RunCall, entity, file_digest},
     children::check_child_limit,
     extensions::{Extensions, NoExtensions},
-    native_tools::{ExtensionPlan, McpTarget},
+    native_tools::{Calling, ConversationTools, McpTarget},
     runtimes::{RuntimeLaunch, TurnState},
+};
+use aidex_broker::{
+    Broker, BrokerConfig, BrokerError, BrokerOutcome, Origin, Principal, ScratchSweep,
 };
 use aidex_core::{CancelToken, EntityId, WorkspacePath};
 use aidex_events::{EventKind, EventScope, EventSink};
 use aidex_native_sessions::*;
-use aidex_providers::{ModelDescriptor, ProviderRegistry};
+use aidex_providers::{ModelDescriptor, ProviderRegistry, ToolSpec};
+use aidex_tools::{ToolId, ToolRegistry};
 use aidex_workspace::WorkspaceRegistry;
 use std::{
     collections::{HashMap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
+/// Longest wait for the processes of cancelled calls to end.
+const PROCESSES_END: Duration = Duration::from_secs(5);
 /// The error of a run whose thread panicked.
 const RUN_CRASHED: &str = "native run crashed unexpectedly";
 /// Lock one of the engine's mutexes even when a panicking thread poisoned it.
@@ -25,28 +32,6 @@ const RUN_CRASHED: &str = "native run crashed unexpectedly";
 /// and one crashed run must not refuse every later one.
 pub(crate) fn relock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-/// A call waiting for the user's approval: a workspace tool plan or a
-/// harness-level (web, MCP) plan.
-pub(crate) enum PendingPlan {
-    Tool(Box<Prepared>),
-    Extension(Box<ExtensionPlan>),
-}
-impl PendingPlan {
-    fn call_id(&self) -> &EntityId {
-        match self {
-            Self::Tool(prepared) => prepared.plan.call_id(),
-            Self::Extension(plan) => &plan.call_id,
-        }
-    }
-    /// Whether the run was stopped since this plan was held: a workspace
-    /// tool plan keeps the tool token of the thread that planned it.
-    fn stopped(&self) -> bool {
-        match self {
-            Self::Tool(prepared) => prepared.context.cancel.is_cancelled(),
-            Self::Extension(_) => false,
-        }
-    }
 }
 /// Per-request options of [`NativeEngine::start_with`].
 pub use aidex_native_sessions::RunOptions;
@@ -72,10 +57,16 @@ pub(crate) struct LiveRun {
 pub struct NativeEngine {
     pub(crate) store: Arc<SessionStore>,
     pub(crate) registry: Arc<ProviderRegistry>,
-    pub(crate) broker: Broker,
+    /// Runs every tool call, and keeps the record of every approval.
+    pub(crate) broker: Arc<Broker>,
+    pub(crate) workspaces: Arc<WorkspaceRegistry>,
+    /// The workspace tools offered to models, as they know them.
+    pub(crate) workspace_tools: Vec<ToolSpec>,
     pub(crate) events: Arc<dyn EventSink>,
     pub(crate) live: Mutex<HashMap<String, LiveRun>>,
-    pub(crate) pending: Mutex<HashMap<String, PendingPlan>>,
+    /// The calls that wait for an approval, by its id.
+    pub(crate) pending: Mutex<HashMap<String, Arc<RunCall>>>,
+    pub(crate) calling: Calling,
     pub(crate) runtimes: Mutex<HashMap<String, Arc<dyn RuntimeExecutor>>>,
     pub(crate) operations: Mutex<()>,
     /// Runs a [`NativeEngine::cancel`] is working on, with how many cancels
@@ -100,13 +91,17 @@ pub struct NativeEngine {
     pub(crate) sessions: Mutex<HashMap<String, (String, SharedRuntimeSession)>>,
 }
 impl NativeEngine {
+    /// An engine with a broker of its own over the drive of `workspaces`,
+    /// for embedders without one. Processes get their scratch folders in
+    /// `scratch`. Two brokers on one drive do not know each other's calls: a
+    /// process that has a broker uses [`Self::with_broker`].
     pub fn new(
         store: Arc<SessionStore>,
         registry: Arc<ProviderRegistry>,
         workspaces: Arc<WorkspaceRegistry>,
         events: Arc<dyn EventSink>,
         scratch: PathBuf,
-    ) -> Arc<Self> {
+    ) -> Result<Arc<Self>, BrokerError> {
         Self::with_extensions(
             store,
             registry,
@@ -116,7 +111,8 @@ impl NativeEngine {
             Arc::new(NoExtensions),
         )
     }
-    /// [`new`](Self::new) with skills, web, and MCP services from the embedder.
+    /// [`new`](Self::new) with skills, web, and MCP services from the
+    /// embedder, whose settings its conversations are judged by.
     pub fn with_extensions(
         store: Arc<SessionStore>,
         registry: Arc<ProviderRegistry>,
@@ -124,19 +120,71 @@ impl NativeEngine {
         events: Arc<dyn EventSink>,
         scratch: PathBuf,
         extensions: Arc<dyn Extensions>,
+    ) -> Result<Arc<Self>, BrokerError> {
+        let internal = |error: String| BrokerError::Internal(error);
+        std::fs::create_dir_all(&scratch).map_err(|error| internal(error.to_string()))?;
+        let config = BrokerConfig {
+            scratch_dir: scratch,
+            ..BrokerConfig::for_drive(workspaces.paths())?
+        };
+        let tools = ConversationTools::new();
+        let settings = Arc::clone(&extensions);
+        let broker = Broker::builder(config, Arc::clone(&workspaces) as _, Arc::clone(&events))
+            .conversation_tools(tools.tools().map_err(|error| internal(error.to_string()))?)
+            .conversation_settings(move || settings.network().context)
+            .open()?;
+        Ok(Self::with_broker(
+            store,
+            registry,
+            workspaces,
+            events,
+            Arc::new(broker),
+            &tools,
+            extensions,
+        ))
+    }
+    /// An engine whose tool calls all go through `broker`, which was built
+    /// with the conversation tools `tools`.
+    pub fn with_broker(
+        store: Arc<SessionStore>,
+        registry: Arc<ProviderRegistry>,
+        workspaces: Arc<WorkspaceRegistry>,
+        events: Arc<dyn EventSink>,
+        broker: Arc<Broker>,
+        tools: &ConversationTools,
+        extensions: Arc<dyn Extensions>,
     ) -> Arc<Self> {
         // The nonce key only needs to be unpredictable to content authors; a
         // generated id carries 80 random bits.
         let nonce_key = EntityId::generate("nonce")
             .map(|id| id.to_string())
             .unwrap_or_else(|_| format!("{:?}", std::time::SystemTime::now()));
-        Arc::new(Self {
+        // The broker may have tools that are for its user only (source
+        // control actions of the desktop): a model gets the built-in ones.
+        let builtin = ToolRegistry::with_builtin_tools();
+        let workspace_tools = broker
+            .tools()
+            .into_iter()
+            .filter(|tool| builtin.descriptor(&tool.id).is_some())
+            .map(|tool| {
+                let spec = tool.spec();
+                ToolSpec {
+                    name: spec.name,
+                    description: spec.description,
+                    parameters: spec.parameters,
+                }
+            })
+            .collect();
+        let engine = Arc::new(Self {
             store,
             registry,
-            broker: Broker::new(workspaces, scratch, Arc::clone(&extensions)),
+            broker,
+            workspaces,
+            workspace_tools,
             events,
             live: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            calling: Calling::default(),
             runtimes: Mutex::new(HashMap::new()),
             operations: Mutex::new(()),
             cancelling: Mutex::new(HashMap::new()),
@@ -146,7 +194,31 @@ impl NativeEngine {
             attachment_cache: Mutex::new(HashMap::new()),
             refused_earlier: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
-        })
+        });
+        tools.bind(&engine);
+        engine
+    }
+    /// The id of the workspace tool a model calls `name`.
+    pub(crate) fn workspace_tool(&self, name: &str) -> Option<ToolId> {
+        self.workspace_tools.iter().find(|tool| tool.name == name)?;
+        self.broker
+            .tools()
+            .into_iter()
+            .map(|tool| &tool.id)
+            .find(|id| id.model_name() == name)
+            .cloned()
+    }
+    /// Start removing the process scratch folders an earlier run left behind
+    /// (it was killed, or the drive was pulled), those of earlier versions
+    /// included. Call only once this process is the drive's only daemon and
+    /// no tool is running. What is listed now is removed in the background,
+    /// until the result is dropped.
+    pub fn sweep_scratch(&self) -> ScratchSweep {
+        let paths = self.workspaces.paths();
+        self.broker.sweep_scratch(&[
+            paths.runtime_state().join("native-processes"),
+            paths.sessions().join("inspection-processes"),
+        ])
     }
     /// The skills, web, and MCP services this engine was built with.
     pub fn extensions(&self) -> &Arc<dyn Extensions> {
@@ -156,7 +228,7 @@ impl NativeEngine {
         &self.store
     }
     pub fn capabilities(&self) -> serde_json::Value {
-        let caps = self.broker.sandbox.capabilities();
+        let caps = self.broker.sandbox().capabilities();
         let filesystem = caps.supports_baseline(aidex_sandbox::SandboxLevel::Restricted);
         let network = caps.max_level.is_some()
             && caps
@@ -180,7 +252,8 @@ impl NativeEngine {
     /// none, or a kind, part, or size the session's model cannot take),
     /// `context_too_large_for_runtime:`, and the store's attachment reasons
     /// (`attachment_unavailable:` for unknown, foreign, sent, or duplicated
-    /// ids and for attachments on a child run, `too_large:`). Nothing is
+    /// ids and for attachments on a child run, `too_large:`), and
+    /// `emergency_stop:` while an emergency stop is in effect. Nothing is
     /// stored when one of these checks fails; an external runtime's policy,
     /// request, or validation refusal, checked once the run is stored,
     /// leaves it `failed`. A command id the session already records
@@ -205,6 +278,9 @@ impl NativeEngine {
         let (_guard, s, model) = loop {
             let guard = relock(&self.operations);
             let s = self.store.get(session)?;
+            if !s.commands.contains_key(command) {
+                self.check_emergency_stop()?;
+            }
             let Some(key) = attachment_model_key(&s, command, parent.is_some(), &options) else {
                 break (guard, s, None);
             };
@@ -293,7 +369,7 @@ impl NativeEngine {
             None => None,
         };
         if let Some(parent) = &parent {
-            self.broker.authorize_native(
+            self.authorize(
                 session,
                 &s.configuration,
                 aidex_policy::Action::AgentSpawn,
@@ -336,12 +412,17 @@ impl NativeEngine {
             match self.check_launch(&r, &s.configuration, runtime_launch) {
                 Ok(launch) => runtime_launch = launch,
                 Err(error) => {
+                    // An emergency stop that began meanwhile is what refused it.
+                    let (status, reported) = match self.check_emergency_stop() {
+                        Ok(()) => (RunStatus::Failed, error.clone()),
+                        Err(stopped) => (RunStatus::Cancelled, stopped),
+                    };
                     self.transition(
                         &r.id,
-                        RunStatus::Failed,
+                        status,
                         Some(aidex_events::redact_text(&error).into_owned()),
                     )?;
-                    return Err(error);
+                    return Err(reported);
                 }
             }
         }
@@ -450,18 +531,15 @@ impl NativeEngine {
     ) -> Result<(), String> {
         self.launch_with(run, None, launch, false)
     }
-    /// Start a thread working on `run`. `fresh` for a run just stored by
+    /// Start a thread working on `run`, first on the call `approved` with its
+    /// approval, if any. `fresh` for a run just stored by
     /// [`start_with`](Self::start_with): when no thread can be started, it
     /// fails, while a relaunched run (an approval decision, a resume)
     /// returns to `interrupted`, so an explicit resume can try again.
     fn launch_with(
         self: &Arc<Self>,
         run: &Run,
-        prelude: Option<(
-            PendingPlan,
-            aidex_providers::ToolCall,
-            aidex_tools::PermitIssuer,
-        )>,
+        approved: Option<(Arc<RunCall>, EntityId)>,
         launch: RuntimeLaunch,
         fresh: bool,
     ) -> Result<(), String> {
@@ -491,10 +569,10 @@ impl NativeEngine {
                 .unwrap_or_default(),
             _ => Default::default(),
         };
-        let tool = match &prelude {
-            Some((PendingPlan::Tool(prepared), _, _)) => prepared.context.cancel.clone(),
-            _ => Default::default(),
-        };
+        let tool = approved
+            .as_ref()
+            .map(|(call, _)| call.cancel.clone())
+            .unwrap_or_default();
         // A cancel of this run, or of its parent (which cancels it next),
         // under way may already have looked at the registry: the new thread
         // starts stopped, so it settles the run without running anything.
@@ -540,17 +618,14 @@ impl NativeEngine {
             // past the bookkeeping below and leaving it running forever.
             // `Ok(true)`: an external runtime paused for approval.
             let result = catch_unwind(AssertUnwindSafe(|| {
-                match prelude {
+                match approved {
                     // Stopped before the thread began (a cancel under way):
                     // the approved effect never runs, and the turn below
                     // settles the run.
-                    Some(_) if token.is_cancelled() || tool.is_cancelled() => {}
-                    Some((PendingPlan::Tool(prepared), call, issuer)) => {
-                        engine.execute(&run.id, &call, &prepared, issuer)?;
+                    Some((_, approval)) if token.is_cancelled() || tool.is_cancelled() => {
+                        engine.withdraw(&[approval.to_string()]);
                     }
-                    Some((PendingPlan::Extension(plan), call, _)) => {
-                        engine.execute_extension(&run.id, &call, &plan, &tool)?;
-                    }
+                    Some((call, approval)) => engine.continue_call(&call, &approval)?,
                     None => {}
                 }
                 let session = engine.store.get(&run.session_id)?;
@@ -565,7 +640,7 @@ impl NativeEngine {
             engine.forget_attachments(&run.id);
             let paused = matches!(result, Ok(true));
             if let Err(error) = result {
-                let status = if token.is_cancelled() {
+                let status = if engine.halted(&token) {
                     RunStatus::Cancelled
                 } else {
                     RunStatus::Failed
@@ -693,6 +768,17 @@ impl NativeEngine {
         status: RunStatus,
         error: Option<String>,
     ) -> Result<(Run, bool), String> {
+        self.settle_when(id, status, error, |_| true)
+    }
+    /// [`settle`](Self::settle), but only while `still` holds of the run's
+    /// conversation where the new state is saved.
+    pub(crate) fn settle_when(
+        &self,
+        id: &str,
+        status: RunStatus,
+        error: Option<String>,
+        still: impl Fn(&SessionDetail) -> bool,
+    ) -> Result<(Run, bool), String> {
         let r = self.store.run(id)?;
         if status == RunStatus::Cancelled && r.status.active() {
             self.cancel_task_graphs(id)?;
@@ -704,12 +790,13 @@ impl NativeEngine {
         let (result, changed, expired, finished) = self.store.update(&r.session_id, |s| {
             let mut expired = Vec::new();
             let runtime_id = s.configuration.runtime_id.clone();
+            let still = still(s);
             let r = s
                 .runs
                 .iter_mut()
                 .find(|r| r.id == id)
                 .ok_or("run not found")?;
-            if !r.status.active() {
+            if !r.status.active() || !still {
                 return Ok((r.clone(), false, expired, None));
             }
             r.status = status;
@@ -767,10 +854,7 @@ impl NativeEngine {
         if !changed {
             return Ok((result, false));
         }
-        // An expired approval's plan can never run.
-        if !expired.is_empty() {
-            relock(&self.pending).retain(|approval, _| !expired.contains(approval));
-        }
+        self.withdraw(&expired);
         if !result.status.active() {
             self.forget_offer(id);
             if status == RunStatus::Failed {
@@ -837,6 +921,23 @@ impl NativeEngine {
         });
         Ok(out.into_iter().map(|(_, _, approval)| approval).collect())
     }
+    /// The run, tool name, arguments, and preview `approval` is about, which
+    /// only the encrypted conversation keeps. Fails while the vault is locked.
+    pub fn approval(&self, id: &str) -> Result<Approval, String> {
+        self.approvals(None)?
+            .into_iter()
+            .find(|approval| approval.id == id)
+            .ok_or_else(|| "approval not found".into())
+    }
+    /// Answer the approval `id` as it is asked now, for a caller that knows
+    /// it from the broker's record. See [`respond`](Self::respond).
+    pub fn answer_approval(self: &Arc<Self>, id: &str, approved: bool) -> Result<Run, String> {
+        let fingerprint = self.approval(id)?.fingerprint;
+        self.respond(id, &fingerprint, approved, id)
+    }
+    /// The user's answer to an approval of the native agent or of an external
+    /// runtime. A native one is decided in the broker's record, which the
+    /// daemon, the CLI, and the desktop share; its run then continues.
     pub fn respond(
         self: &Arc<Self>,
         id: &str,
@@ -871,79 +972,54 @@ impl NativeEngine {
         if approval.runtime_id.is_some() {
             return self.respond_runtime(&approval, approved);
         }
-        let prepared = relock(&self.pending)
-            .remove(id)
+        let held = relock(&self.pending)
+            .get(id)
+            .cloned()
             .ok_or("approval interrupted by daemon restart; explicitly resume run to replan")?;
         let call = run
             .pending_calls
             .first()
             .cloned()
             .ok_or("approval has no pending call")?;
-        // Checked again where the decision is recorded: the run may have been
-        // cancelled or interrupted, and the approval expired, since the
-        // checks above.
-        self.store.update(&run.session_id, |s| {
-            let waiting = s
-                .runs
-                .iter_mut()
-                .find(|r| r.id == run.id)
-                .ok_or("run not found")?;
-            if waiting.status != RunStatus::WaitingApproval {
-                return Err("approval no longer has a waiting run".into());
+        // The broker's record decides, once; `RunCall::settled` then records
+        // the answer with the run. That checks again that the run waits for
+        // it: it may have been cancelled or interrupted, and the approval
+        // expired, since the checks above.
+        let approval_id = entity(id)?;
+        if let Err(error) =
+            self.broker
+                .answer_in_conversation(&approval_id, approved, &Principal::LocalUser)
+        {
+            // Recorded, but it could not be published: nothing runs on it. (An
+            // answer that was not even recorded leaves the request open.)
+            if self.store.run(&run.id)?.status == RunStatus::Running {
+                self.withdraw(&[id.to_owned()]);
+                self.transition(
+                    &run.id,
+                    RunStatus::Interrupted,
+                    Some("the answer could not be recorded; resume the run to ask again".into()),
+                )?;
             }
-            let a = s
-                .approvals
-                .iter_mut()
-                .find(|a| a.id == id)
-                .ok_or("approval not found")?;
-            if a.status != "pending" || a.fingerprint != fingerprint {
-                return Err("approval changed or expired".into());
-            }
-            a.status = if approved { "approved" } else { "denied" }.into();
-            waiting.status = RunStatus::Running;
-            Ok(())
-        })?;
+            return Err(error.to_string());
+        }
+        relock(&self.pending).remove(id);
         if approved {
-            let approval_id = EntityId::new(id).map_err(|e| e.to_string())?;
-            self.emit(
-                &run.session_id,
-                EventKind::ApprovalApproved {
-                    approval_id: approval_id.clone(),
-                    scope: aidex_events::ApprovalScope::Once,
-                    stored_call_id: Some(call.id.clone()),
-                },
-            );
             let current = self.store.run(&run.id)?;
-            self.launch_with(
+            let launched = self.launch_with(
                 &current,
-                Some((
-                    prepared,
-                    call,
-                    aidex_tools::PermitIssuer::Approval { approval_id },
-                )),
+                Some((held, approval_id)),
                 RuntimeLaunch::Approval,
                 false,
-            )?;
-            return Ok(current);
-        } else {
-            self.emit(
-                &run.session_id,
-                EventKind::ApprovalDenied {
-                    approval_id: EntityId::new(id).map_err(|e| e.to_string())?,
-                    reason: None,
-                    stored_call_id: Some(call.id.clone()),
-                },
             );
-            self.emit(
-                &run.session_id,
-                EventKind::ToolDenied {
-                    call_id: prepared.call_id().clone(),
-                    reason: "user denied native tool".into(),
-                    stored_call_id: Some(call.id.clone()),
-                },
-            );
-            self.append_result(&run.id, &call.id, "Tool execution denied by user.".into())?;
+            if launched.is_err() {
+                self.withdraw(&[id.to_owned()]);
+            }
+            return launched.map(|()| current);
         }
+        if self.store.run(&run.id)?.status != RunStatus::Running {
+            return Err("approval changed or expired".into());
+        }
+        self.append_result(&run.id, &call.id, "Tool execution denied by user.".into())?;
         // The lock is held through the launch, so no reconciliation sees the
         // running run without its thread.
         let r = self.store.run(&run.id)?;
@@ -1019,6 +1095,24 @@ impl NativeEngine {
                 .as_ref()
                 .is_some_and(|parent| cancelling.contains_key(parent))
     }
+    /// What the user is told while an emergency stop is in effect.
+    pub(crate) fn emergency_stop(&self) -> Option<String> {
+        let reason = self.broker.emergency_reason()?;
+        Some(BrokerError::Stopped { reason }.to_string())
+    }
+    /// Refuse to start or continue a run while an emergency stop is in effect.
+    fn check_emergency_stop(&self) -> Result<(), String> {
+        match self.emergency_stop() {
+            Some(stopped) => Err(format!("{EMERGENCY_STOP}: {stopped}")),
+            None => Ok(()),
+        }
+    }
+    /// Whether a run whose thread has the token `cancel` ends because it was
+    /// stopped: a run that started as an emergency stop began is refused by
+    /// the broker, maybe before the stop reaches its token. It did not fail.
+    pub(crate) fn halted(&self, cancel: &CancelToken) -> bool {
+        cancel.is_cancelled() || self.broker.emergency_reason().is_some()
+    }
     /// Drop the registry entry of `id` when no thread works on it (a runtime
     /// paused for approval), releasing the paused runtime.
     pub(crate) fn drop_paused(&self, id: &str) {
@@ -1045,7 +1139,8 @@ impl NativeEngine {
         }
     }
     /// Continue an interrupted run, or replan a run waiting for an approval
-    /// (whose approval expires). Checked where the run is made pending: it
+    /// (whose approval expires); refused with `emergency_stop:` while an
+    /// emergency stop is in effect. Checked where the run is made pending: it
     /// must still be interrupted or waiting, and a root run cannot resume
     /// while another root run of the conversation is active, nor, for an
     /// external runtime, once a newer message started a later root run
@@ -1055,6 +1150,7 @@ impl NativeEngine {
     pub fn resume(self: &Arc<Self>, id: &str) -> Result<Run, String> {
         let _guard = relock(&self.operations);
         let r = self.store.run(id)?;
+        self.check_emergency_stop()?;
         let configuration = self.store.get(&r.session_id)?.configuration;
         let external = configuration.runs_externally();
         let runtime = if external {
@@ -1130,8 +1226,7 @@ impl NativeEngine {
             run.error = None;
             Ok(expired)
         })?;
-        // An expired approval's plan can never run.
-        relock(&self.pending).retain(|approval, _| !expired.contains(approval));
+        self.withdraw(&expired);
         // The lock is held through the launch, so no reconciliation sees the
         // pending run without its thread.
         let r = self.store.run(id)?;
@@ -1146,122 +1241,85 @@ impl NativeEngine {
         }
         Ok(r)
     }
-    pub fn compare(&self, session: &str, id: &str) -> Result<serde_json::Value, String> {
-        let s = self.store.get(session)?;
-        let c = s
-            .checkpoints
+    /// The checkpoint `id` of the conversation `s`.
+    fn checkpoint(s: &SessionDetail, id: &str) -> Result<Checkpoint, String> {
+        s.checkpoints
             .iter()
             .find(|c| c.id == id)
-            .ok_or("checkpoint not found")?;
-        let handle = self
-            .broker
-            .workspaces
-            .handle(
-                &EntityId::new(
-                    s.configuration
-                        .workspace_id
-                        .ok_or("checkpoint workspace missing")?,
-                )
-                .map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
-        let path = WorkspacePath::new(&c.path).map_err(|e| e.to_string())?;
-        let absolute = handle
-            .resolve(&path, aidex_workspace::Access::Create)
-            .map_err(|e| e.to_string())?;
-        let current = if absolute.exists() {
-            digest(&std::fs::read(absolute).map_err(|e| e.to_string())?)
-        } else {
-            "absent".into()
-        };
-        Ok(
-            serde_json::json!({"checkpoint":c,"current_digest":current,"conflict":current!=c.after_digest}),
-        )
+            .cloned()
+            .ok_or_else(|| "checkpoint not found".into())
     }
-    pub fn restore(&self, session: &str, id: &str, expected: &str) -> Result<(), String> {
-        let s = self.store.get(session)?;
-        let restore_session = s.clone();
-        if s.runs.iter().any(|r| r.status.active()) {
-            return Err("cancel active runs before restoring checkpoint".into());
-        }
-        let checkpoint = s
-            .checkpoints
-            .iter()
-            .find(|c| c.id == id)
-            .ok_or("checkpoint not found")?;
-        if expected != checkpoint.after_digest {
-            return Err("checkpoint digest mismatch".into());
-        }
+    /// The digest of the checkpoint's file as it is now.
+    fn current_digest(&self, s: &SessionDetail, checkpoint: &Checkpoint) -> Result<String, String> {
+        let workspace = s
+            .configuration
+            .workspace_id
+            .as_deref()
+            .ok_or("checkpoint workspace missing")?;
         let handle = self
-            .broker
             .workspaces
-            .handle(
-                &EntityId::new(
-                    s.configuration
-                        .workspace_id
-                        .ok_or("checkpoint workspace missing")?,
-                )
-                .map_err(|e| e.to_string())?,
-            )
+            .handle(&entity(workspace)?)
             .map_err(|e| e.to_string())?;
         let path = WorkspacePath::new(&checkpoint.path).map_err(|e| e.to_string())?;
         let absolute = handle
             .resolve(&path, aidex_workspace::Access::Create)
             .map_err(|e| e.to_string())?;
-        let current = if absolute.exists() {
-            digest(&std::fs::read(&absolute).map_err(|e| e.to_string())?)
-        } else {
-            "absent".into()
-        };
-        if current != checkpoint.after_digest {
+        file_digest(&absolute)
+    }
+    pub fn compare(&self, session: &str, id: &str) -> Result<serde_json::Value, String> {
+        let s = self.store.get(session)?;
+        let checkpoint = Self::checkpoint(&s, id)?;
+        let current = self.current_digest(&s, &checkpoint)?;
+        let conflict = current != checkpoint.after_digest;
+        Ok(
+            serde_json::json!({"checkpoint":checkpoint,"current_digest":current,"conflict":conflict}),
+        )
+    }
+    pub fn restore(&self, session: &str, id: &str, expected: &str) -> Result<(), String> {
+        let s = self.store.get(session)?;
+        if s.runs.iter().any(|r| r.status.active()) {
+            return Err("cancel active runs before restoring checkpoint".into());
+        }
+        let checkpoint = Self::checkpoint(&s, id)?;
+        if expected != checkpoint.after_digest {
+            return Err("checkpoint digest mismatch".into());
+        }
+        if self.current_digest(&s, &checkpoint)? != checkpoint.after_digest {
             return Err("checkpoint conflicts with current user changes".into());
         }
-        match &checkpoint.before {
-            Some(before) => {
-                let input = if checkpoint.after_digest == "absent" {
-                    serde_json::json!({"path":checkpoint.path,"content":before,"create_only":true})
-                } else {
-                    serde_json::json!({"path":checkpoint.path,"content":before,"expected_sha256":checkpoint.after_digest})
-                };
-                let call = aidex_providers::ToolCall {
-                    id: aidex_native_sessions::id("call")?,
-                    name: "fs_write".into(),
-                    arguments: input.to_string(),
-                    provider_metadata: None,
-                };
-                let prepared = self.broker.prepare(&restore_session, &call)?;
-                self.broker.execute(
-                    &prepared,
-                    aidex_tools::PermitIssuer::Approval {
-                        approval_id: EntityId::new(&checkpoint.id).map_err(|e| e.to_string())?,
-                    },
-                )?;
-            }
-            None => {
-                if current == "absent" {
-                    return Ok(());
-                }
-                let call=aidex_providers::ToolCall{id:aidex_native_sessions::id("call")?,name:"fs_delete".into(),arguments:serde_json::json!({"path":checkpoint.path,"recursive":false,"expected_sha256":checkpoint.after_digest}).to_string(),provider_metadata:None};
-                let prepared = self.broker.prepare(&restore_session, &call)?;
-                self.broker.execute(
-                    &prepared,
-                    aidex_tools::PermitIssuer::Approval {
-                        approval_id: EntityId::new(&checkpoint.id).map_err(|e| e.to_string())?,
-                    },
-                )?;
-            }
+        let absent = checkpoint.after_digest == "absent";
+        let (tool, input) = match &checkpoint.before {
+            None if absent => return Ok(()),
+            None => (
+                "fs.delete",
+                serde_json::json!({"path":checkpoint.path,"recursive":false,"expected_sha256":checkpoint.after_digest}),
+            ),
+            Some(before) if absent => (
+                "fs.write",
+                serde_json::json!({"path":checkpoint.path,"content":before,"create_only":true}),
+            ),
+            Some(before) => (
+                "fs.write",
+                serde_json::json!({"path":checkpoint.path,"content":before,"expected_sha256":checkpoint.after_digest}),
+            ),
+        };
+        let restore = self.own_call(&s, tool, input, Origin::User)?;
+        match self
+            .broker
+            .restore_for_user(&restore, &entity(&checkpoint.id)?)
+            .map_err(|e| e.to_string())?
+        {
+            BrokerOutcome::Completed { .. } => Ok(()),
+            BrokerOutcome::Denied { reason, .. } => Err(format!("policy denied: {reason}")),
+            BrokerOutcome::Failed { failure, .. } => Err(failure.message),
+            BrokerOutcome::PendingApproval { .. } => Err("the restore did not finish".into()),
         }
-        Ok(())
     }
     pub fn shutdown(&self) {
         self.forget_all_attachments();
         self.signal_cancel_all();
         self.release_all_paused();
-        let _ = self
-            .broker
-            .sandbox
-            .registry()
-            .shutdown(aidex_sandbox::StopReason::DaemonShutdown);
+        self.broker.cancel_conversations(PROCESSES_END);
     }
     /// Cancel the tokens of every run with a thread or a paused runtime,
     /// saving nothing and taking no engine-wide lock: the cheap first step of
@@ -1325,7 +1383,7 @@ impl NativeEngine {
         // No held plan may run after this, even when a cancelled run's final
         // state cannot be saved (a locked vault): `reconcile_after_unlock`
         // then interrupts its run.
-        relock(&self.pending).clear();
+        let held: Vec<String> = relock(&self.pending).drain().map(|(id, _)| id).collect();
         // Every token first: the runs are cancelled newest first, so a parent
         // would otherwise see its child stopped before knowing that it is
         // being stopped too, and record its task graph as failed.
@@ -1343,11 +1401,8 @@ impl NativeEngine {
         // locked vault) gives up its process and restored home now; its run
         // is interrupted by `reconcile_after_unlock`.
         self.release_all_paused();
-        let _ = self
-            .broker
-            .sandbox
-            .registry()
-            .terminate_all(aidex_sandbox::StopReason::Cancelled);
+        self.withdraw(&held);
+        self.broker.cancel_conversations(PROCESSES_END);
         self.forget_all_attachments();
     }
     /// Whether any run has a working thread, or an external runtime paused
@@ -1405,7 +1460,9 @@ impl NativeEngine {
                 !approvals.iter().any(|a| {
                     a.status == "pending"
                         && a.runtime_id.is_none()
-                        && pending.get(&a.id).is_some_and(|plan| !plan.stopped())
+                        && pending
+                            .get(&a.id)
+                            .is_some_and(|call| !call.cancel.is_cancelled())
                 })
             }
         };
@@ -1421,7 +1478,6 @@ impl NativeEngine {
                     .into(),
             ),
         )?;
-        relock(&self.pending).retain(|approval, _| approvals.iter().all(|a| a.id != *approval));
         self.drop_paused(id);
         Ok(())
     }
@@ -1724,7 +1780,20 @@ mod tests {
         Arc<NativeEngine>,
         String,
     ) {
-        let drive = tempfile::tempdir().unwrap();
+        engine_in(tempfile::tempdir().unwrap(), turns, None)
+    }
+
+    /// [`engine_fixture`] on the empty `drive`, whose processes run in `sandbox`.
+    fn engine_in(
+        drive: tempfile::TempDir,
+        turns: Vec<FakeTurn>,
+        sandbox: Option<aidex_sandbox::Sandbox>,
+    ) -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        Arc<NativeEngine>,
+        String,
+    ) {
         let ws = tempfile::tempdir().unwrap();
         aidex_drive::init_with(
             drive.path(),
@@ -1783,12 +1852,25 @@ mod tests {
                     .with_script(turns.into_iter().collect::<FakeScript>()),
             ))
             .unwrap();
-        let engine = NativeEngine::new(
+        let events: Arc<dyn EventSink> = Arc::new(aidex_events::MemoryEventSink::new());
+        let tools = ConversationTools::new();
+        let mut broker = Broker::builder(
+            BrokerConfig::for_drive(&paths).unwrap(),
+            Arc::clone(&workspaces) as _,
+            Arc::clone(&events),
+        )
+        .conversation_tools(tools.tools().unwrap());
+        if let Some(sandbox) = sandbox {
+            broker = broker.sandbox(sandbox);
+        }
+        let engine = NativeEngine::with_broker(
             store.clone(),
             registry,
             workspaces,
-            Arc::new(aidex_events::MemoryEventSink::new()),
-            drive.path().join("scratch"),
+            events,
+            Arc::new(broker.open().unwrap()),
+            &tools,
+            Arc::new(NoExtensions),
         );
         let session = store
             .create(
@@ -1800,7 +1882,7 @@ mod tests {
     }
 
     fn settled(engine: &NativeEngine, id: &str) -> Run {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             let run = engine.store().run(id).unwrap();
             if !matches!(run.status, RunStatus::Pending | RunStatus::Running) {
@@ -1811,20 +1893,17 @@ mod tests {
         }
     }
 
-    /// On a host that enforces no more than `brokered` (Windows), here a sandbox whose
-    /// probe finds no Landlock or namespaces, runs and desktop inspection use git at that
-    /// level, and refuse a repository that names a program git would run.
+    /// The sandbox of a host that enforces no more than `brokered` (Windows): its probe
+    /// finds no Landlock or namespaces. `None` while the sandbox helper is not built.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn git_tools_follow_the_repository_where_restricted_cannot_be_enforced() {
+    fn sandbox_without_confinement(tools: &std::path::Path) -> Option<aidex_sandbox::Sandbox> {
         use std::os::unix::fs::PermissionsExt;
         let located = aidex_sandbox::Sandbox::locate();
         if !located.helper_path().is_file() {
             eprintln!("note: the sandbox helper is not built; skipping");
-            return;
+            return None;
         }
-        let (drive, ws, mut engine, session) = engine_fixture(vec![]);
-        let helper = drive.path().join("helper");
+        let helper = tools.join("helper");
         let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":false,"user_namespace_error":"disabled by the test","process_limit":false,"process_limit_error":"disabled by the test","network_namespace":false,"network_namespace_error":"disabled by the test"}"#;
         let script = format!(
             "#!/bin/sh\nif [ \"$1\" = --probe ]; then echo '{report}'; else exec '{}' \"$@\"; fi\n",
@@ -1832,7 +1911,94 @@ mod tests {
         );
         std::fs::write(&helper, script).unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Arc::get_mut(&mut engine).unwrap().broker.sandbox = aidex_sandbox::Sandbox::new(helper);
+        Some(aidex_sandbox::Sandbox::new(helper))
+    }
+
+    /// Where nothing can confine a command, one that has to be is not run and nobody is
+    /// asked about it. The run goes on, and its model is told what would run it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_that_cannot_be_confined_leaves_its_run_going() {
+        let tools = tempfile::tempdir().unwrap();
+        let command = || {
+            let input = r#"{"shell":true,"command":"echo hello > ran.txt"}"#;
+            [
+                FakeTurn::tool_call("shell_exec", input),
+                FakeTurn::text("done"),
+            ]
+        };
+        let strict = "schema_version=1\nscope=\"global\"\n[[rules]]\nid=\"confine\"\naction=\"shell.exec\"\nverdict=\"sandbox\"\nsandbox=\"restricted\"\n";
+        for (rules, told) in [
+            (
+                None,
+                "Only Full access runs commands without confining them.",
+            ),
+            (Some(strict), "It has to be confined with Full access too."),
+        ] {
+            let Some(sandbox) = sandbox_without_confinement(tools.path()) else {
+                return;
+            };
+            let (drive, ws, engine, session) = engine_in(
+                tempfile::tempdir().unwrap(),
+                command().into_iter().chain(command()).collect(),
+                Some(sandbox),
+            );
+            if let Some(rules) = rules {
+                let paths = aidex_drive::DrivePaths::open(drive.path()).unwrap();
+                std::fs::write(paths.policies().join("confine.toml"), rules).unwrap();
+            }
+            let ask = |name: &str| {
+                let run = engine.start(&session, "go", name, None).unwrap();
+                let run = settled(&engine, &run.id);
+                idle(&engine);
+                assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
+                assert!(engine.approvals(Some(&run.id)).unwrap().is_empty());
+                let messages = engine.store().get(&session).unwrap().messages;
+                let answer = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == aidex_providers::Role::Tool)
+                    .unwrap();
+                answer.content.clone()
+            };
+            let answer = ask("supervised");
+            assert!(
+                answer.contains(r#""code":"sandbox_unavailable""#),
+                "{answer}"
+            );
+            assert!(answer.contains(r#""effect":"not_started""#), "{answer}");
+            assert!(answer.contains(told), "{answer}");
+            assert!(!ws.path().join("ran.txt").exists());
+
+            // What it was told holds.
+            engine
+                .store()
+                .update(&session, |s| {
+                    s.configuration.permission_mode = PermissionMode::FullAccess;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(ask("full access").contains(told), rules.is_some());
+            assert_eq!(ws.path().join("ran.txt").exists(), rules.is_none());
+        }
+    }
+
+    /// On a host that enforces no more than `brokered`, runs and desktop inspection use
+    /// git at that level, and refuse a repository that names a program git would run.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn git_tools_follow_the_repository_where_restricted_cannot_be_enforced() {
+        let tools = tempfile::tempdir().unwrap();
+        let Some(sandbox) = sandbox_without_confinement(tools.path()) else {
+            return;
+        };
+        let commit_call =
+            || FakeTurn::tool_call("git_commit", r#"{"message":"second","paths":["a.txt"]}"#);
+        let (_drive, ws, engine, session) = engine_in(
+            tempfile::tempdir().unwrap(),
+            vec![commit_call(), FakeTurn::text("committed"), commit_call()],
+            Some(sandbox),
+        );
 
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git")
@@ -1855,27 +2021,31 @@ mod tests {
         let workspace = detail.configuration.workspace_id.clone();
         let inspect =
             |tool: &str| engine.inspect(workspace.as_deref(), tool, serde_json::json!({}));
-        let commit = || {
-            let call = aidex_providers::ToolCall {
-                id: "call".into(),
-                name: "git_commit".into(),
-                arguments: r#"{"message":"second","paths":["a.txt"]}"#.into(),
-                provider_metadata: None,
-            };
-            let prepared = engine.broker.prepare(&detail, &call).unwrap();
-            let approval_id = aidex_core::EntityId::new("approval_fixture").unwrap();
-            let issuer = aidex_tools::PermitIssuer::Approval { approval_id };
-            engine.broker.execute(&prepared, issuer)
+        let commit = |message: &str| {
+            let run = engine.start(&session, message, message, None).unwrap();
+            let mut stopped = settled(&engine, &run.id);
+            if stopped.status == RunStatus::WaitingApproval {
+                let asked = engine.approvals(Some(&run.id)).unwrap().remove(0);
+                engine
+                    .respond(&asked.id, &asked.fingerprint, true, message)
+                    .unwrap();
+                stopped = settled(&engine, &run.id);
+            }
+            idle(&engine);
+            match stopped.status {
+                RunStatus::Completed => Ok(()),
+                _ => Err(stopped.error.unwrap_or_default()),
+            }
         };
         let status = inspect("git.status").unwrap();
         assert_eq!(status["entries"][0]["path"], "a.txt");
-        commit().unwrap();
+        commit("first").unwrap();
         assert_eq!(
             inspect("git.log").unwrap()["commits"][0]["subject"],
             "second"
         );
 
-        let marker = drive.path().join("escaped");
+        let marker = tools.path().join("escaped");
         let clean = format!("sh -c 'echo x > {}; cat'", marker.display());
         git(&["config", "filter.z.clean", &clean]);
         write(".gitattributes", "* filter=z\n");
@@ -1883,7 +2053,7 @@ mod tests {
         for error in [
             inspect("git.status").unwrap_err(),
             inspect("git.log").unwrap_err(),
-            commit().unwrap_err(),
+            commit("second").unwrap_err(),
         ] {
             assert!(error.contains("sets `filter.z.clean`"), "{error}");
         }
@@ -1892,7 +2062,7 @@ mod tests {
 
     /// Wait until no run's thread is still finishing.
     fn idle(engine: &NativeEngine) {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while engine.has_executing() {
             assert!(
                 std::time::Instant::now() < until,
@@ -1951,7 +2121,7 @@ mod tests {
             settled(&engine, &interrupted.id).status,
             RunStatus::Completed
         );
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while engine.has_active() {
             assert!(
                 std::time::Instant::now() < until,

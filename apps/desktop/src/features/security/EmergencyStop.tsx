@@ -95,8 +95,8 @@ export function EmergencyStop({ policy, onChanged }: Props) {
         <Notice tone="danger" variant="banner">
           <Stack gap={3} align="start">
             <Text as="span">
-              Emergency stop is on. Agent runtimes and online models stay off until you resume. Stopped runs do not start
-              again. Reason: {reason}
+              Emergency stop is on. No agent or tool runs, and no model is asked, until you resume. Stopped runs do not
+              start again. Reason: {reason}
             </Text>
             <Button
               variant="primary"
@@ -114,7 +114,7 @@ export function EmergencyStop({ policy, onChanged }: Props) {
           <DangerZone title="Emergency stop" titleLevel={2}>
             <DangerAction
               title="Stop everything now"
-              description="Ends every run, tool and agent runtime now, and cancels what waits for approval. Agent runtimes and online models stay off until you resume."
+              description="Ends every run, tool and agent runtime now, and cancels what waits for approval. No run starts again until you resume."
               actionLabel="Emergency stop"
               onAction={() => setConfirming(true)}
             />

@@ -168,7 +168,8 @@ fn fixture(turns: Vec<FakeTurn>, runtime: bool) -> Fixture {
         workspaces,
         events.clone(),
         drive.path().join("scratch"),
-    );
+    )
+    .unwrap();
     let configuration = if runtime {
         json!({"title":"fixture","workspace_id":workspace.id,"mode":"agent","runtime_id":"fixture-runtime","provider_id":RUNTIME_PROVIDER_ID,"model_id":"runtime-model","permission_mode":"supervised"})
     } else {

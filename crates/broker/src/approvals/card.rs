@@ -3,7 +3,7 @@
 use aidex_core::{EntityId, Timestamp};
 use aidex_events::redact_text;
 use aidex_policy::{ApprovalScope, redact_command};
-use aidex_tools::DiffKind;
+use aidex_tools::{DiffKind, ToolPlan};
 use serde_json::Value;
 
 use crate::{
@@ -75,6 +75,25 @@ pub(crate) fn effect(prepared: &Prepared, workspace: &ResolvedWorkspace) -> Stri
     redact_text(&effect).into_owned()
 }
 
+/// Most bytes of the arguments a card shows.
+const MAX_ARGUMENTS: usize = 4096;
+
+/// The arguments of a call without a command line or a preview.
+fn arguments(plan: &ToolPlan) -> Option<String> {
+    if plan.facts().command.is_some() || plan.preview().is_some() {
+        return None;
+    }
+    let text = redact_text(&plan.input().to_string()).into_owned();
+    if text.len() <= MAX_ARGUMENTS {
+        return Some(text);
+    }
+    let end = (0..=MAX_ARGUMENTS)
+        .rev()
+        .find(|end| text.is_char_boundary(*end))
+        .unwrap_or_default();
+    Some(format!("{} [cut]", &text[..end]))
+}
+
 /// Assemble the card for a pending approval.
 pub(crate) fn build(
     approval_id: &EntityId,
@@ -118,6 +137,11 @@ pub(crate) fn build(
             .command
             .as_ref()
             .map(|command| redact_text(&redact_command(command.line())).into_owned()),
+        arguments: invocation
+            .conversation
+            .is_some()
+            .then(|| arguments(plan))
+            .flatten(),
         secrets: prepared
             .credentials
             .iter()

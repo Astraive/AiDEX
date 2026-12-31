@@ -5,19 +5,21 @@ import { lockVault } from "./vault";
 
 /** The policy of a new drive, and an emergency stop that stays until it is lifted. */
 export function policyHandlers(state: DesktopState): Handlers<PolicyMethods> {
-  let stopped: string | undefined;
   return {
     "policy.show": () => ({
       settings: { profile: "balanced", host_trust: "known" },
       effective_profile: "balanced",
-      ...(stopped ? { emergency_stop: stopped } : {}),
+      ...(state.emergencyStop ? { emergency_stop: state.emergencyStop } : {}),
     }),
-    "emergency.stop": ({ lock_vault = false, reason }) => {
-      stopped = reason ?? "emergency stop requested by the local user";
+    "emergency.stop": ({
+      lock_vault = false,
+      reason = "emergency stop requested by the local user",
+    }) => {
+      state.emergencyStop = reason;
       if (lock_vault) lockVault(state);
       return {
         stopped_at: new Date().toISOString(),
-        reason: stopped,
+        reason,
         cancelled_approvals: [],
         revoked_approvals: [],
         cancelled_calls: 0,
@@ -28,8 +30,8 @@ export function policyHandlers(state: DesktopState): Handlers<PolicyMethods> {
       };
     },
     "emergency.resume": () => {
-      const resumed = stopped !== undefined;
-      stopped = undefined;
+      const resumed = state.emergencyStop !== undefined;
+      state.emergencyStop = undefined;
       return { resumed };
     },
   };

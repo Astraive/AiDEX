@@ -150,12 +150,6 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
       },
       "conversation.create": (config) => create(config),
       "conversation.fork": fork,
-      "conversation.pin": ({ id, pinned }) => {
-        const session = byId(id);
-        session.pinned = pinned;
-        announce(state, session);
-        return summary(session);
-      },
       "conversation.delete": ({ id }) => {
         const session = byId(id);
         requireIdle(session, "deleting session");

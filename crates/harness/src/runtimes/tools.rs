@@ -425,6 +425,7 @@ impl NativeEngine {
                 run.tool_outputs.push(ToolOutputRecord {
                     call_id: id.into(),
                     output: whole.into(),
+                    message_index: None,
                     external: true,
                 });
             }
@@ -610,6 +611,7 @@ mod tests {
         let of_runtime = |call: &str, n: usize| ToolOutputRecord {
             call_id: call.into(),
             output: "z".repeat(n * 1024 * 1024),
+            message_index: None,
             external: true,
         };
         let own = ToolOutputRecord {

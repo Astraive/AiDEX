@@ -16,11 +16,14 @@ export type FreeCall = { call: ToolCall; approval?: undefined };
 
 /** What the domains share. Records a single domain owns live in its own file. */
 export type DesktopState = {
-  readonly scenario: DesktopScenario;
+  /** Changes only when a drive is chosen. */
+  scenario: DesktopScenario;
   readonly theme: "dark" | "light";
   /** The drive holds no records. */
   readonly empty: boolean;
   vault: "missing" | "locked" | "unlocked";
+  /** The reason of an emergency stop in effect. */
+  emergencyStop?: string;
   /** Newest first. Runs, approvals and checkpoints are the ones inside their conversation. */
   conversations: SessionDetail[];
   /** What each run still has to handle, in order: it asks for one approval at a time. */
@@ -41,6 +44,14 @@ export function requireVault(state: DesktopState): void {
   if (state.vault === "locked") refuse("vault_locked", "the vault is locked", { reason: "locked" });
   if (state.vault === "missing")
     refuse("not_found", "no vault exists on this drive", { reason: "vault_not_found" });
+}
+
+/** No run starts or resumes during an emergency stop. */
+export function requireNoStop({ emergencyStop: reason }: DesktopState): void {
+  if (reason !== undefined)
+    refuse("policy_denied", `an emergency stop is in effect (${reason}); resume operations first`, {
+      reason: "emergency_stop",
+    });
 }
 
 /** The same handlers, answering only while the vault is unlocked. */
