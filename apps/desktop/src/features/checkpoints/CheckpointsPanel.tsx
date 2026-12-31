@@ -301,7 +301,10 @@ export function CheckpointsPanel({ threadId }: { threadId: string }) {
         title="Restore this file?"
         description={
           <>
-            <InlineCode>{path}</InlineCode> {effect}
+            <p>
+              <InlineCode>{path}</InlineCode>
+            </p>
+            <p>{effect}</p>
           </>
         }
         confirmLabel="Restore file"
