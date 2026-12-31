@@ -50,7 +50,7 @@ const catalog: RuntimeDriverInfo[] = [
 ];
 
 export function runtimeHandlers(state: DesktopState): Handlers<RuntimeMethods> {
-  let runtimes: RuntimeConfig[] = state.empty
+  let runtimes: RuntimeConfig[] = state.empty || state.scenario === "no-provider"
     ? []
     : [
         {
