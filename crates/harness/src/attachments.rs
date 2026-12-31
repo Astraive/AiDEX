@@ -563,8 +563,9 @@ pub(crate) fn placeholders_only(
 pub(crate) type Prefetched = HashMap<String, Arc<[u8]>>;
 
 impl NativeEngine {
-    /// The sent attachments of `run`'s transcript by transcript index: user
-    /// messages at or before the run's own message (child runs have none).
+    /// The sent attachments of `run`'s history ([`SessionDetail::history`]) by
+    /// index in it: user messages at or before the run's own message (child
+    /// runs have none).
     pub(crate) fn turn_attachments(
         &self,
         s: &SessionDetail,
@@ -577,8 +578,16 @@ impl NativeEngine {
         if run.parent_run_id.is_some() {
             return Ok(turn);
         }
-        // Root transcripts are the session history at begin plus the new
-        // user message, so transcript and history indices agree up to it.
+        // A root run's history is the conversation when it began plus its own
+        // messages, so the indices in both agree up to its first one.
+        let before = s.before(run);
+        let is_user = |index: usize| {
+            let own = || run.transcript.get(index - before.len());
+            before
+                .get(index)
+                .or_else(own)
+                .is_some_and(|message| message.role == Role::User)
+        };
         let own = run.message_index.or_else(|| {
             run.transcript
                 .iter()
@@ -589,14 +598,7 @@ impl NativeEngine {
             return Ok(turn);
         };
         let mut all = self.store.message_attachments(&s.id)?;
-        all.retain(|index, metas| {
-            *index <= own
-                && !metas.is_empty()
-                && run
-                    .transcript
-                    .get(*index)
-                    .is_some_and(|message| message.role == Role::User)
-        });
+        all.retain(|index, metas| *index <= own && !metas.is_empty() && is_user(*index));
         turn.by_position = all;
         Ok(turn)
     }

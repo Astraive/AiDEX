@@ -191,7 +191,7 @@ impl NativeEngine {
         } else {
             Vec::new()
         };
-        let mut messages = run.transcript.clone();
+        let mut messages = s.history(run);
         // A decision is not sent with messages.
         if operation != RuntimeOperation::Approval {
             let runtime = self.runtime_for(&s.configuration)?;
@@ -607,7 +607,7 @@ impl NativeEngine {
                         None if is_said => s.messages.push(message),
                         None => {}
                     }
-                    end_open_calls(&mut s.messages);
+                    s.end_open_calls();
                 }
             }
             Ok(())

@@ -510,7 +510,8 @@ impl NativeEngine {
                 &offer,
                 crate::context::instruction_budget(&primary.1),
             )?;
-            let start = messages.len().saturating_sub(run.transcript.len());
+            let history = s.before(&run).len() + run.transcript.len();
+            let start = messages.len().saturating_sub(history);
             let attachments = self.turn_attachments(&s, &run)?;
             let mut request = ChatRequest::new(
                 ModelId::new(&s.configuration.model_id).map_err(|e| e.to_string())?,

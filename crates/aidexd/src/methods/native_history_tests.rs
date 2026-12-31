@@ -15,6 +15,8 @@ const PAGE_BYTES: usize = 64 * 1024;
 
 struct Harness {
     _drive: tempfile::TempDir,
+    services: Arc<Services>,
+    session: String,
     router: Router,
     ctx: CallContext,
 }
@@ -64,6 +66,8 @@ impl Harness {
         crate::methods::vault::register(&mut router, &services).unwrap();
         Self {
             _drive: drive,
+            services,
+            session,
             router,
             ctx: CallContext::detached(ClientInfo::new("test", "1"), shutdown),
         }
@@ -217,4 +221,37 @@ fn approval_content_refuses_unknown_fields_unknown_ids_and_a_locked_vault() {
         h.ok("approval.preview", json!({"id": APPROVAL}))["exists"],
         true
     );
+}
+
+#[test]
+fn the_history_of_a_run_starts_with_what_was_said_before_it() {
+    let h = Harness::new(json!({}), json!(null));
+    let store = h.services.native().store();
+    let mut runs = Vec::new();
+    for (asked, said) in [("one", "1"), ("two", "2")] {
+        let run = store.begin(&h.session, asked, asked, None).unwrap();
+        store
+            .update(&h.session, |s| {
+                let reply = ChatMessage::assistant(said);
+                s.messages.push(reply.clone());
+                let run = s.runs.last_mut().unwrap();
+                run.transcript.push(reply);
+                run.status = aidex_native_sessions::RunStatus::Completed;
+                Ok(())
+            })
+            .unwrap();
+        runs.push(run.id);
+    }
+    for (run, expected) in runs
+        .iter()
+        .zip([&["one", "1"][..], &["one", "1", "two", "2"]])
+    {
+        let page = h.ok("history.list", json!({"run_id": run}));
+        let messages = page["messages"].as_array().unwrap();
+        let told: Vec<_> = messages.iter().map(|m| &m["content"]).collect();
+        assert_eq!(told, expected);
+        let last = json!({"run_id": run, "index": expected.len() - 1});
+        let read = h.ok("history.read", last);
+        assert_eq!(read["content"], expected[expected.len() - 1]);
+    }
 }

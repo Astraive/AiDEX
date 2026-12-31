@@ -44,11 +44,7 @@ fn scoped(
             Ok((detail.messages, extras))
         }
         (None, Some(run)) => Ok((
-            s.native()
-                .store()
-                .run(run)
-                .map_err(native_error)?
-                .transcript,
+            s.native().store().run_history(run).map_err(native_error)?,
             view::MessageExtras::default(),
         )),
         _ => Err(RpcError::invalid_params(

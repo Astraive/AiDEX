@@ -182,6 +182,7 @@ impl SessionStore {
             return Err("record identity mismatch".into());
         }
         self.body_reads.fetch_add(1, Ordering::Relaxed);
+        session.separate_transcripts();
         for run in &mut session.runs {
             let status: String = db
                 .query_row("SELECT status FROM runs WHERE id=?", [&run.id], |r| {
@@ -359,7 +360,7 @@ impl SessionStore {
             // without a result. They get it before the new message has its
             // place, which runs and attachments name by its index.
             if parent.is_none() && s.configuration.runs_externally() {
-                end_open_calls(&mut s.messages);
+                s.end_open_calls();
             }
             // Checked where the child is recorded: a parent cancelled or
             // settled since its caller looked never gains a child.
@@ -399,12 +400,6 @@ impl SessionStore {
                 content
             };
             let message = aidex_providers::ChatMessage::user(content);
-            let mut transcript = if parent.is_some() {
-                vec![]
-            } else {
-                s.messages.clone()
-            };
-            transcript.push(message.clone());
             let run = Run {
                 id: run_id,
                 session_id: id.into(),
@@ -414,7 +409,8 @@ impl SessionStore {
                 error: None,
                 created_at: now(),
                 updated_at: now(),
-                transcript,
+                transcript: vec![message.clone()],
+                own_transcript: parent.is_none(),
                 pending_calls: vec![],
                 effective_max_tokens: None,
                 estimated_input_tokens: None,
@@ -483,6 +479,12 @@ impl SessionStore {
             .into_iter()
             .find(|r| r.id == id)
             .ok_or("run not found".into())
+    }
+    /// The whole history of a run ([`SessionDetail::history`]).
+    pub fn run_history(&self, id: &str) -> Result<Vec<aidex_providers::ChatMessage>, StoreError> {
+        let session = self.get(&self.session_of(id)?)?;
+        let run = session.runs.iter().find(|r| r.id == id);
+        Ok(session.history(run.ok_or("run not found")?))
     }
     /// Use one step of the run's budget for an inference retry and count it in
     /// [`Run::inference_retries`], in one transaction. Refused, with nothing

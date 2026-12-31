@@ -715,10 +715,11 @@ impl NativeEngine {
             r.status = status;
             r.error = error;
             r.updated_at = now();
-            if matches!(
+            let cut_short = matches!(
                 status,
                 RunStatus::Failed | RunStatus::Cancelled | RunStatus::Interrupted
-            ) {
+            );
+            if cut_short {
                 for approval in &mut s.approvals {
                     if approval.run_id == id && approval.status == "pending" {
                         approval.status = "expired".into();
@@ -736,16 +737,17 @@ impl NativeEngine {
                         s.messages.push(message);
                     }
                 }
-                // The calls of an external runtime are not pending: it makes
-                // them itself.
-                if s.configuration.runs_externally() {
-                    end_open_calls(&mut r.transcript);
-                    if r.parent_run_id.is_none() {
-                        end_open_calls(&mut s.messages);
-                    }
-                }
+            }
+            // The calls of an external runtime are not pending: it makes them
+            // itself.
+            let cut_short = cut_short && s.configuration.runs_externally();
+            if cut_short {
+                end_open_calls(&mut r.transcript);
             }
             let result = r.clone();
+            if cut_short && result.parent_run_id.is_none() {
+                s.end_open_calls();
+            }
             // A finished child's native thread is never continued.
             let finished = match (&result.runtime_ref, runtime_id) {
                 (Some(reference), Some(runtime))

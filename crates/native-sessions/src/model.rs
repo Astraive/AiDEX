@@ -98,8 +98,15 @@ pub struct Run {
     pub error: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
+    /// What the run itself was asked, did and said. The messages before it are
+    /// those of the conversation, so that a long one is not saved with every run:
+    /// [`SessionDetail::history`] has both.
     #[serde(default)]
     pub transcript: Vec<ChatMessage>,
+    /// `transcript` is as described there. Older daemons saved it with the
+    /// messages before the run, and drop this field; the store reads both.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_transcript: bool,
     #[serde(default)]
     pub pending_calls: Vec<aidex_providers::ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,6 +171,9 @@ fn is_zero(value: &u32) -> bool {
 pub struct ToolOutputRecord {
     pub call_id: String,
     pub output: String,
+    /// The tool is one of an external runtime, not of AiDEX.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
 }
 /// Per-request options of a new run. Nothing here is persisted in the
 /// session configuration.
@@ -171,9 +181,6 @@ pub struct ToolOutputRecord {
 pub struct RunOptions {
     /// Invoked skill ids, already validated by the caller.
     pub skills: Vec<String>,
-    /// The tool is one of an external runtime, not of AiDEX.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub external: bool,
     /// Offer web tools in Chat mode for this run.
     pub web_search: bool,
     /// Staged attachment ids to send with the user message, in order (root
@@ -455,6 +462,45 @@ impl TaskGraph {
 }
 
 impl SessionDetail {
+    /// The messages of the conversation before `run`. A child run has none, since it
+    /// starts with its own request.
+    pub fn before(&self, run: &Run) -> &[ChatMessage] {
+        let start = run.message_index.filter(|_| run.own_transcript);
+        let start = start.unwrap_or(0).min(self.messages.len());
+        &self.messages[..start]
+    }
+    /// All a model knows in `run`: the conversation before it and its own messages.
+    pub fn history(&self, run: &Run) -> Vec<ChatMessage> {
+        [self.before(run), &run.transcript].concat()
+    }
+    /// Leave each root run its own messages, of a record an older daemon saved.
+    pub(crate) fn separate_transcripts(&mut self) {
+        let root = |run: &&mut Run| run.parent_run_id.is_none() && !run.own_transcript;
+        for run in self.runs.iter_mut().filter(root) {
+            let Some(start) = run.message_index else {
+                continue;
+            };
+            let asked = self.messages.get(..=start);
+            if asked.is_some() && run.transcript.get(..=start) == asked {
+                run.transcript.drain(..start);
+                run.own_transcript = true;
+            } else {
+                // Its own already, when that daemon only dropped the field.
+                let first = run.transcript.first();
+                run.own_transcript = first.is_some() && first == self.messages.get(start);
+            }
+        }
+    }
+    /// Give every call of the last root run that has no result one that says
+    /// so. Runs and attachments name messages by their index, so none is added
+    /// before that run.
+    pub fn end_open_calls(&mut self) {
+        let last = self.runs.iter().rfind(|run| run.parent_run_id.is_none());
+        let start = last.and_then(|run| run.message_index).unwrap_or(0);
+        let mut own = self.messages.split_off(start.min(self.messages.len()));
+        crate::end_open_calls(&mut own);
+        self.messages.append(&mut own);
+    }
     pub fn validate_task_graph(&self, graph: &TaskGraph) -> Result<(), String> {
         graph.validate()?;
         if self

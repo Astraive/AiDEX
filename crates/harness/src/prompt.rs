@@ -65,12 +65,13 @@ impl NativeEngine {
             messages.push(ChatMessage::system(s.configuration.instructions.clone()));
         }
         let project = self.project_instructions(s, &nonce, instruction_budget)?;
-        let names = result_names(&run.transcript);
+        let history = s.history(run);
+        let names = result_names(&history);
         let wraps_results = names
             .iter()
             .flatten()
             .any(|name| untrusted_trust(name).is_some())
-            || run.transcript.iter().any(is_child_results);
+            || history.iter().any(is_child_results);
         // Child runs work from their own prompt; invoked skills belong to the
         // user's root run.
         let invoked = if run.skills.is_empty() || run.parent_run_id.is_some() {
@@ -199,7 +200,7 @@ impl NativeEngine {
                 )));
             }
         }
-        messages.extend(run.transcript.iter().zip(&names).map(|(message, name)| {
+        messages.extend(history.iter().zip(&names).map(|(message, name)| {
             // A tool result reaches the model in its view (diff statistics in
             // place of an applied diff) before anything wraps it; history
             // keeps it whole.

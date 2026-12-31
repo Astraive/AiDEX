@@ -215,6 +215,29 @@ fn a_run_keeps_only_so_much_of_its_results() {
 }
 
 #[test]
+fn a_long_conversation_saves_its_results_once_for_its_run() {
+    let c = Conversation::new();
+    let long = "z".repeat(7_000);
+    for turn in 0..8 {
+        let run = c.begin(&format!("turn {turn}"));
+        for call in ["one", "two", "three"] {
+            c.session.call(call, Started);
+            c.session.result(call, &long);
+            c.session.call(call, Completed);
+        }
+        c.end(&run, "Done.");
+    }
+    let session = c.engine.store().get(&c.id).unwrap();
+    // In the conversation and in the run that made the call, and nowhere else.
+    let results = json!(session).to_string().matches(&long).count();
+    assert_eq!(results, 2 * 8 * 3);
+    // The last run knows all of it.
+    let last = &session.runs.last().unwrap().id;
+    let history = c.engine.store().run_history(last).unwrap();
+    assert_eq!(history, session.messages);
+}
+
+#[test]
 fn a_result_is_as_complete_as_before_when_something_else_answers() {
     let c = Conversation::new();
     let run = c.begin("begin");

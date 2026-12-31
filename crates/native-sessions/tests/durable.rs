@@ -3,7 +3,9 @@ use aidex_native_sessions::{
     SessionStore, TaskGraph, TaskGraphStatus, TaskNode, TaskNodeStatus, TaskRunRef,
     TaskVerification, WorkerRole,
 };
+use aidex_providers::{ChatMessage, Role, ToolCall};
 use aidex_vault::{KdfParams, SecretString, VaultService, VaultServiceConfig};
+use serde_json::json;
 use std::sync::Arc;
 
 fn fixture() -> (tempfile::TempDir, Arc<VaultService>, SessionStore) {
@@ -461,4 +463,149 @@ fn inference_retry_rejects_settled_task_child_without_changing_counters() {
     assert_eq!((saved_child.steps, saved_child.inference_retries), (0, 0));
     assert_eq!(saved.task_graphs[0].steps_used, 2);
     assert_eq!(saved.task_graphs[0].nodes[0].steps_used, 2);
+}
+
+fn message(role: Role, content: &str) -> ChatMessage {
+    let mut message = ChatMessage::user(content);
+    message.role = role;
+    message
+}
+/// Complete a run that says `reply`.
+fn answer(store: &SessionStore, session: &str, text: &str, command: &str, reply: &str) -> Run {
+    let run = store.begin(session, text, command, None).unwrap();
+    store
+        .update(session, |s| {
+            let reply = message(Role::Assistant, reply);
+            s.messages.push(reply.clone());
+            let run = s.runs.last_mut().unwrap();
+            run.transcript.push(reply);
+            run.status = RunStatus::Completed;
+            Ok(())
+        })
+        .unwrap();
+    store.run(&run.id).unwrap()
+}
+fn contents(messages: &[ChatMessage]) -> Vec<&str> {
+    messages.iter().map(|m| m.content.as_str()).collect()
+}
+
+#[test]
+fn a_record_grows_with_its_messages_and_not_with_its_turns() {
+    let (_drive, _vault, store) = fixture();
+    let session = store.create(config()).unwrap().id;
+    let long = "x".repeat(4_000);
+    for turn in 0..16 {
+        answer(&store, &session, "go on", &format!("c{turn}"), &long);
+    }
+    let detail = store.get(&session).unwrap();
+    // Each message is in the conversation and in its own run.
+    let size = serde_json::to_vec(&detail).unwrap().len();
+    assert!(size < 16 * 3 * long.len(), "{size}");
+    // A run still knows everything that was said before it.
+    for (turn, run) in detail.runs.iter().enumerate() {
+        assert_eq!(contents(&run.transcript), ["go on", &long]);
+        assert_eq!(detail.history(run), detail.messages[..2 * turn + 2]);
+    }
+    let last = &detail.runs[15].id;
+    assert_eq!(store.run_history(last).unwrap(), detail.messages);
+}
+#[test]
+fn the_history_of_a_child_run_is_its_own() {
+    let (_drive, _vault, store) = fixture();
+    let session = store.create(config()).unwrap().id;
+    answer(&store, &session, "one", "c1", "1");
+    let root = store.begin(&session, "two", "c2", None).unwrap();
+    let child = store.begin(&session, "part", "c3", Some(root.id.clone()));
+    let child = child.unwrap().id;
+    assert_eq!(contents(&store.run_history(&child).unwrap()), ["part"]);
+    let whole = store.run_history(&root.id).unwrap();
+    assert_eq!(contents(&whole), ["one", "1", "two"]);
+}
+#[test]
+fn runs_saved_by_an_older_daemon_are_read_with_their_own_messages() {
+    let (_drive, _vault, store) = fixture();
+    let session = store.create(config()).unwrap().id;
+    // The same words again and again, so that only their place tells them apart.
+    for command in ["c1", "c2", "c3", "c4"] {
+        answer(&store, &session, "again", command, "yes");
+    }
+    let new = store.get(&session).unwrap();
+    store
+        .update(&session, |s| {
+            // An older daemon saves what came before a run with it.
+            for (at, run) in s.runs.iter_mut().enumerate().take(3) {
+                run.transcript = s.messages[..2 * at + 2].to_vec();
+                run.own_transcript = false;
+            }
+            // One that only saved the conversation again drops the field.
+            s.runs[3].own_transcript = false;
+            Ok(())
+        })
+        .unwrap();
+    let read = store.get(&session).unwrap();
+    for (read, new) in read.runs.iter().zip(&new.runs) {
+        assert_eq!(contents(&read.transcript), ["again", "yes"]);
+        assert_eq!(json!(read), json!(new));
+    }
+
+    // Nothing is taken from one that does not begin as the conversation does.
+    let other = vec![message(Role::User, "other"), message(Role::User, "again")];
+    store
+        .update(&session, |s| {
+            s.runs[1].transcript = other.clone();
+            s.runs[1].own_transcript = false;
+            // As runs from before the index was saved.
+            s.runs[2].transcript = s.messages[..6].to_vec();
+            s.runs[2].message_index = None;
+            s.runs[2].own_transcript = false;
+            Ok(())
+        })
+        .unwrap();
+    let read = store.get(&session).unwrap();
+    assert_eq!(read.history(&read.runs[1]), other);
+    assert_eq!(read.history(&read.runs[2]), read.messages[..6]);
+}
+#[test]
+fn ending_open_calls_moves_no_message_that_a_run_names() {
+    let (_drive, _vault, store) = fixture();
+    let session = store.create(config()).unwrap().id;
+    let calls = |id: &str| {
+        let mut reply = message(Role::Assistant, "");
+        reply.tool_calls = vec![ToolCall {
+            id: id.into(),
+            name: "bash".into(),
+            arguments: "{}".into(),
+            provider_metadata: None,
+        }];
+        reply
+    };
+    // Two runs that ended without the result of their call.
+    for (text, call) in [("one", "a"), ("two", "b")] {
+        store.begin(&session, text, text, None).unwrap();
+        store
+            .update(&session, |s| {
+                s.messages.push(calls(call));
+                s.runs.last_mut().unwrap().status = RunStatus::Interrupted;
+                Ok(())
+            })
+            .unwrap();
+    }
+    // From here on another program answers.
+    store
+        .update(&session, |s| {
+            s.configuration.runtime_id = Some("fixture-runtime".into());
+            Ok(())
+        })
+        .unwrap();
+    store.begin(&session, "three", "three", None).unwrap();
+    let detail = store.get(&session).unwrap();
+    for (run, text) in detail.runs.iter().zip(["one", "two", "three"]) {
+        let index = run.message_index.unwrap();
+        assert_eq!(detail.messages[index].content, text);
+    }
+    let results = detail
+        .messages
+        .iter()
+        .filter_map(|m| m.tool_call_id.as_deref());
+    assert_eq!(results.collect::<Vec<_>>(), ["b"]);
 }
