@@ -37,21 +37,28 @@ function providerBadges(provider: WebProviderInfo): string[] {
 /** Web tab: the master switch, provider choice and setup, fetch and result limits, and a test search. */
 export function WebPanel() {
   const settings = useExtensionsQuery("web.settings.get");
+  return (
+    <Read query={readable(settings)} what="web search settings">
+      {(view) => <WebSettingsForm view={view} />}
+    </Read>
+  );
+}
+
+function WebSettingsForm({ view }: { view: WebSettingsView }) {
   const catalog = useExtensionsQuery("web.providers");
   const action = useAction();
   const enabledId = useId();
   const fetchId = useId();
   const maxId = useId();
-  const view = settings.data;
   const providers = catalog.data?.providers ?? [];
-  const provider = providers.find((entry) => entry.id === view?.provider);
+  const provider = providers.find((entry) => entry.id === view.provider);
 
   const patch = (label: string, changes: WebSettingsPatch) =>
     action.run(label, () => call("web.settings.set", changes));
 
   /** Switching provider reuses a key AiDEX already stored for it, so switching back needs no re-entry. */
   const chooseProvider = async (next: WebProviderInfo) => {
-    if (!view || next.id === view.provider) return;
+    if (next.id === view.provider) return;
     let secretName: string | undefined;
     if (next.accepts_key) {
       const name = defaultSecretName(next.id);
@@ -60,14 +67,6 @@ export function WebPanel() {
     }
     await patch("provider", { provider: next.id, ...(secretName ? { secret_name: secretName } : {}) });
   };
-
-  if (!view) {
-    return (
-      <Read query={readable(settings)} what="web search settings">
-        {() => null}
-      </Read>
-    );
-  }
 
   const problem = setupProblem(view, provider);
 
