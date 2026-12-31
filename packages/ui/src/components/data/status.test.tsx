@@ -25,6 +25,14 @@ describe("Meter", () => {
     assert.equal(spoken(<Meter label="Memory" value={96} />), "96%, critical");
   });
 
+  test("draws nothing when there is no limit", () => {
+    for (const max of [0, -5, Number.NaN]) {
+      const html = renderToStaticMarkup(<Meter label="Memory" value={3} max={max} />);
+      assert.match(html, /aria-valuenow="0"/);
+      assert.match(html, /aria-valuetext="0%"/);
+    }
+  });
+
   test("leaves the wording to a caller that fixes the tone", () => {
     assert.equal(spoken(<Meter label="Password strength" value={1} max={4} valueText="Weak" tone="danger" />), "Weak");
     assert.equal(spoken(<Meter label="Password strength" value={2} max={4} valueText="Fair" tone="warning" />), "Fair");

@@ -28,7 +28,7 @@ Theme-dependent values are tokens too, overridden for `html[data-theme="light"]`
 | Shell | `sidebar-width` 256, `sidebar-min-width` 208, `sidebar-max-width` 480, `topbar-height` 48, `main-min-width` 640 |
 | Pages | `page-max-width` 896, `-wide` 1024, `-full` 1152; `page-pad-top` 24, `page-pad-x` 24, `page-pad-x-narrow` 16, `page-pad-bottom` 48, `page-gap` 24 |
 | Chat | `chat-max-width` 736, `chat-lane-pad` 48, `chat-lane-pad-narrow` 12, `composer-editor-max` min(40vh, 208px) |
-| Floating surfaces | `popover-offset` 4, `popover-min-width` 160, `tooltip-max-width` 320, `dialog-width-md` 512, `-lg` 720, `-xl` 960, `toast-max-width` 360, `popup-shadow` 0 16px 40px -18px shadow |
+| Floating surfaces | `popover-min-width` 160, `tooltip-max-width` 320, `dialog-width-md` 512, `-lg` 720, `-xl` 960, `popup-shadow` 0 16px 40px -18px shadow |
 | Motion | `duration-fast` 120ms, `duration-base` 180ms, `duration-panel` 180ms (0ms when motion is reduced), `ease` |
 
 Body text is `text-md` with `line-height: var(--aidex-leading-body)`. Keep that leading unitless: many rules set only a font size and inherit it, and a px value would make larger headings overlap. The px `leading-*` steps are for rules whose own font size is fixed.
@@ -69,11 +69,7 @@ The shell frame is the same at every density, and so are text, icons, and radii.
 | --- | --- | --- |
 | `z-overlay` | 40 | drop overlays |
 | `z-sidebar-overlay` | 45 | the sidebar in overlay mode |
-| `z-dialog` | 50 | dialogs |
 | `z-dialog-media` | 60 | the image lightbox |
-| `z-toast` | 100 | toasts |
-| `z-popover` | 130 | popovers, menus, selects, CommandMenu, ModelPicker |
-| `z-tooltip` | 140 | tooltips |
 
 ## Breakpoints
 

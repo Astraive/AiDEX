@@ -185,22 +185,16 @@
   --aidex-composer-editor-max: min(40vh, 208px);
 
   /* Floating surfaces */
-  --aidex-popover-offset: 4px;
   --aidex-popover-min-width: 160px;
   --aidex-tooltip-max-width: 320px;
   --aidex-dialog-width-md: 512px;
   --aidex-dialog-width-lg: 720px;
   --aidex-dialog-width-xl: 960px;
-  --aidex-toast-max-width: 360px;
 
-  /* Stacking order, lowest first. Menus, selects, CommandMenu and ModelPicker use --aidex-z-popover. */
+  /* Stacking order, lowest first. */
   --aidex-z-overlay: 40;
   --aidex-z-sidebar-overlay: 45;
-  --aidex-z-dialog: 50;
   --aidex-z-dialog-media: 60;
-  --aidex-z-toast: 100;
-  --aidex-z-popover: 130;
-  --aidex-z-tooltip: 140;
 
   /* Motion */
   --aidex-duration-fast: 120ms;

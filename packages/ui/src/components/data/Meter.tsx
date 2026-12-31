@@ -61,7 +61,8 @@ export function Meter({
   // as the meter's name and value text.
   return (
     <MeterRoot
-      value={Math.min(toNonNegative(value), safeMax)}
+      // Without a limit there is nothing to be part of: the bar stays empty, as the 0% says.
+      value={max > 0 ? Math.min(toNonNegative(value), safeMax) : 0}
       max={safeMax}
       getValueLabel={() => spoken}
       data-tone={resolvedTone}

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LockIcon } from "../../icons/objects";
 import { WifiIcon } from "../../icons/system";
 import { AlertTriangleIcon, RefreshIcon } from "../../icons/interface";
@@ -39,6 +39,9 @@ const nothing = (data: unknown) => data === null || (Array.isArray(data) && data
  * "nothing here". In order: locked, then offline, then error, then loading, then empty. Loading shows
  * only while `data` is `undefined`: a result already read, empty or not, stays up during the next read.
  * Content from an earlier read stays up when a later one fails or goes offline, with the problem above it.
+ *
+ * "Try again" takes itself off the screen when it works. Keyboard focus then moves to the start of what
+ * was read, not to the top of the window.
  */
 export function AsyncView<Data>({
   data,
@@ -56,8 +59,35 @@ export function AsyncView<Data>({
   children,
 }: AsyncViewProps<Data>) {
   const failed = error !== null && error !== undefined;
-  const retry = onRetry ? (
-    <Button icon={<RefreshIcon />} onClick={onRetry} disabled={loading} focusableWhenDisabled>
+  // `waiting` holds from a press of "Try again" until focus has a place again; `retried` keeps that
+  // place rendered afterwards, so that focus is not dropped a second time.
+  const waiting = useRef(false);
+  const [retried, setRetried] = useState(false);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const start = useRef<HTMLSpanElement>(null);
+  const readAgain = onRetry
+    ? () => {
+        waiting.current = true;
+        setRetried(true);
+        onRetry();
+      }
+    : undefined;
+  useEffect(() => {
+    if (!waiting.current || loading) return;
+    // Still on the button, or moved on by the user: nothing to do yet, or nothing at all.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const target = start.current ?? retryButton.current;
+    if (!target) return;
+    waiting.current = false;
+    target.focus();
+  });
+  const landing = retried ? (
+    <span ref={start} tabIndex={-1} className="sr-only">
+      Loaded
+    </span>
+  ) : null;
+  const retry = readAgain ? (
+    <Button ref={retryButton} icon={<RefreshIcon />} onClick={readAgain} disabled={loading} focusableWhenDisabled>
       Try again
     </Button>
   ) : undefined;
@@ -107,13 +137,19 @@ export function AsyncView<Data>({
         </div>
       );
     }
-    return empty;
+    return (
+      <>
+        {landing}
+        {empty}
+      </>
+    );
   }
 
   return (
     <>
+      {landing}
       {offline || failed ? (
-        <InlineError onRetry={onRetry} retrying={loading} className="mb-(--aidex-space-3)">
+        <InlineError onRetry={readAgain} retrying={loading} className="mb-(--aidex-space-3)">
           {offline ? "You're offline. This may be out of date." : `This may be out of date. ${error}`.trim()}
         </InlineError>
       ) : null}
