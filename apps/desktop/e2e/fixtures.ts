@@ -151,18 +151,30 @@ type Navigation = { route: Route; navigate: (route: Route) => void };
  */
 export async function openRoute(page: Page, route: Route): Promise<void> {
   const shown = (target?: Route) => page.evaluate(async (target) => {
-    type Fiber = { memoizedProps?: { value?: unknown }; return: Fiber | null };
+    type Fiber = {
+      memoizedProps?: { value?: unknown } | null;
+      return: Fiber | null;
+      child: Fiber | null;
+      sibling: Fiber | null;
+      stateNode: { current: Fiber };
+    };
+    const within = (first: Fiber | null): Navigation | null => {
+      for (let fiber = first; fiber; fiber = fiber.sibling) {
+        const value = fiber.memoizedProps?.value as Partial<Navigation> | null | undefined;
+        if (value && typeof value.navigate === "function" && value.route) return value as Navigation;
+        const found = within(fiber.child);
+        if (found) return found;
+      }
+      return null;
+    };
     const find = (): Navigation | null => {
       const main = document.querySelector("main");
       const key = main && Object.keys(main).find((name) => name.startsWith("__reactFiber$"));
-      let fiber = key ? (main as unknown as Record<string, Fiber>)[key] : null;
-      while (fiber) {
-        const value = fiber.memoizedProps?.value as Partial<Navigation> | null | undefined;
-        if (value && typeof value.navigate === "function" && value.route)
-          return value as Navigation;
-        fiber = fiber.return;
-      }
-      return null;
+      let top = key ? (main as unknown as Record<string, Fiber>)[key] : undefined;
+      while (top?.return) top = top.return;
+      // React keeps two trees and swaps them. The way up may lead through the one that is out of date, so
+      // the search starts at the root, which knows the one on screen.
+      return top ? within(top.stateNode.current) : null;
     };
     if (target) find()?.navigate(target);
     await new Promise((resolve) => setTimeout(resolve, 50));
