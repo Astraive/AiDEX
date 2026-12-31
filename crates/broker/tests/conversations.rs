@@ -13,8 +13,9 @@ use std::{
 };
 
 use aidex_broker::{
-    ApprovalRefusal, Autonomy, BrokerError, BrokerOutcome, Conversation, ConversationAction,
-    ConversationHost, FailureStage, NO_WORKSPACE, Origin, PolicyChange, Principal, ToolInvocation,
+    ApprovalRefusal, Autonomy, Broker, BrokerError, BrokerOutcome, Conversation,
+    ConversationAction, ConversationHost, FailureStage, NO_WORKSPACE, Origin, PolicyChange,
+    Principal, ToolInvocation,
     approvals::{ApprovalCard, ApprovalFilter, ApprovalRecord, ApprovalResolution, ApprovalStatus},
     rules,
 };
@@ -801,6 +802,45 @@ fn a_conversation_acts_within_the_drives_policy() {
     assert!(refused.starts_with("policy denied: "), "{refused}");
     // Nothing recorded: neither is a tool call.
     assert!(f.names().is_empty());
+}
+
+#[test]
+fn a_call_stopped_right_before_it_starts_is_recorded_once_and_runs_nothing() {
+    /// Stops everything once the call is planned, when it only waits to start.
+    struct Stopping(Arc<Broker>);
+    impl ConversationHost for Stopping {
+        fn network_blocked(&self) -> Option<String> {
+            None
+        }
+        fn planned(&self, _ctx: &ToolContext, _plan: &ToolPlan) -> Result<(), String> {
+            let stopped = self.0.emergency_stop("fixture", &Principal::LocalUser);
+            stopped.map(|_| ()).map_err(|error| error.to_string())
+        }
+        fn waiting(&self, _card: &ApprovalCard, _fingerprint: &str) -> Result<(), String> {
+            panic!("nothing asks")
+        }
+        fn settled(&self, _record: &ApprovalRecord) -> Result<(), String> {
+            panic!("nothing asked")
+        }
+    }
+    let f = Fixture::new(Options::default());
+    let host = Arc::new(Stopping(Arc::clone(&f.broker)));
+    let mut invocation = call(
+        &Arc::new(Host::default()),
+        Autonomy::FullAccess,
+        "fs.write",
+        write("late"),
+    );
+    invocation.conversation = Some(Conversation::new(Autonomy::FullAccess, "call_stored", host));
+    let BrokerOutcome::Failed { failure, .. } = f.broker.submit(invocation).unwrap() else {
+        panic!("the stop wins")
+    };
+    assert_eq!(failure.reason, "cancelled");
+    assert!(!f.path("notes.txt").exists());
+    let names = f.names();
+    let count = |name: &str| names.iter().filter(|found| **found == name).count();
+    let counts = ["tool.requested", "tool.started", "tool.failed"].map(count);
+    assert_eq!(counts, [1, 0, 1], "{names:?}");
 }
 
 #[test]

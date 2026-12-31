@@ -257,14 +257,14 @@ impl Broker {
                 conversation: prepared.policy_stamp.is_some(),
             },
         );
-        // An emergency stop that began after the submission check still wins.
-        let result = match self.emergency.check() {
-            Ok(()) => {
-                self.registry
-                    .execute(ctx, plan, ExecutionPermit::for_plan(plan, issuer.clone()))
-            }
-            Err(_stopped) => Err(ToolError::Cancelled),
-        };
+        // An emergency stop that began after the submission check still wins: the call
+        // is cancelled, and the registry records that without starting it.
+        if self.emergency.check().is_err() {
+            ctx.cancel.cancel();
+        }
+        let result =
+            self.registry
+                .execute(ctx, plan, ExecutionPermit::for_plan(plan, issuer.clone()));
         self.active().remove(&call_id);
         drop(permit_guard);
         self.secrets.revoke(&issued);
