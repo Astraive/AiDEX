@@ -2,7 +2,7 @@ import { GridIcon } from "@aidex/ui/icons";
 import type { Register } from "../../app/feature";
 import { ExtensionsPage } from "./ExtensionsPage";
 
-const plugins = { id: "plugins", label: "Plugins", Icon: GridIcon };
+const plugins = { id: "plugins" as const, label: "Plugins", Icon: GridIcon };
 
 export const register: Register = () => ({
   pages: { extensions: ExtensionsPage },
