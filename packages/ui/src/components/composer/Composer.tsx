@@ -68,7 +68,7 @@ export type ComposerProps = {
    */
   onAttach?: (openFilePicker: () => void) => void;
   /**
-   * Files picked, pasted, or dropped. Setting it enables the attach button (a hidden
+   * Files picked, pasted, or dropped. Setting it adds the attach button (a hidden
    * `<input type="file" multiple>`), file paste, and dropping files on the composer. Pasted files
    * become files when the clipboard has no plain text, and a pasted image also when the clipboard's
    * HTML is just that image ("Copy image"); rich copies such as Excel cells paste as text
@@ -351,9 +351,9 @@ export function Composer({
                 actions={menuActions}
                 label={attachLabel}
               />
-            ) : (
+            ) : onAttach || onFiles ? (
               attachButton
-            )}
+            ) : null}
             {toolbarStart}
           </div>
           <div className="ml-auto flex min-w-0 shrink-0 items-center gap-(--aidex-control-gap-sm)">

@@ -86,6 +86,8 @@ export type SidebarBranchProps = {
   onDrop?: () => void;
   /** `ThreadRow`s, shown indented while open. */
   children: ReactNode;
+  /** The button that folds it, e.g. to move the focus to it. */
+  ref?: Ref<HTMLButtonElement>;
 };
 
 /** A project or space: a row that unfolds the threads in it. */
@@ -100,6 +102,7 @@ export function SidebarBranch({
   actions,
   onDrop,
   children,
+  ref,
 }: SidebarBranchProps) {
   const listId = useId();
   const drop = useRowDrop(onDrop);
@@ -107,6 +110,7 @@ export function SidebarBranch({
     <li className={cn(onDrop && DROP, drop.over && DROP_OVER)} {...drop.handlers}>
       <div className="group/menu-item relative">
         <SidebarMenuButton
+          ref={ref}
           type="button"
           isActive={active && !open}
           aria-expanded={open}
