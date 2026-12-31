@@ -118,7 +118,7 @@ export function ThreadItem({ thread, actions, onRename, onDelete, ref }: Props) 
 }
 
 /** A menu item that is disabled, and says why, while there is a reason. */
-function HeldMenuItem({ heldBecause, ...item }: MenuItemProps & { heldBecause: string | undefined }) {
+export function HeldMenuItem({ heldBecause, ...item }: MenuItemProps & { heldBecause: string | undefined }) {
   const held = heldBecause !== undefined;
   return (
     <Tooltip content={heldBecause} side="right" disabled={!held} describe={held}>

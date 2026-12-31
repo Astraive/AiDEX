@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Notice } from "@aidex/ui/components";
 import { Button, Stack, Text } from "@aidex/ui/primitives";
 import type { HistoryScope } from "@aidex/client/dto/sessions";
 import { usePoll } from "../../hooks/usePoll";
@@ -13,6 +12,7 @@ import {
   type TranscriptEnvironment,
 } from "../chat/transcript/TranscriptContext";
 import { useOpenLink } from "../chat/transcript/useOpenLink";
+import { Read } from "../settings/Read";
 import { pageRangeLabel } from "./pageRange";
 
 /** How often a live history page is re-read while its run is active. */
@@ -53,9 +53,15 @@ export function HistoryMessages({
   return (
     <TranscriptProvider value={environment}>
       <Stack gap={4}>
-        {history.error && <Notice tone="danger">{history.error.message}</Notice>}
-        {/* A page may hold a call without its result (or the reverse); those rows show no status. */}
-        <Transcript messages={history.data?.messages ?? []} options={{ running: false, complete: false }} />
+        <Read
+          query={history}
+          what="these messages"
+          isEmpty={(data) => data.total_messages === 0}
+          empty={<Text tone="muted">No messages yet.</Text>}
+        >
+          {/* A page may hold a call without its result (or the reverse); those rows show no status. */}
+          {(data) => <Transcript messages={data.messages} options={{ running: false, complete: false }} />}
+        </Read>
         <Stack direction="row" gap={2} align="center" wrap>
           <Button
             variant="outline"
