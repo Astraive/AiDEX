@@ -7,7 +7,7 @@ use crate::{NativeEngine, untrusted::bounded};
 use aidex_core::EntityId;
 use aidex_events::{EventKind, RiskLevel, ToolDetailPart, redact::redact_text};
 use aidex_native_sessions::{
-    Mode, RuntimeToolStatus, ToolOutputRecord, add_call_result, call_holder,
+    Mode, Run, RuntimeToolStatus, ToolOutputRecord, add_call_result, call_holder,
 };
 use aidex_providers::{ChatMessage, Role, ToolCall};
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ use std::{
 const RESULT_START: usize = 5 * 1024;
 const RESULT_END: usize = 2 * 1024;
 /// Most bytes the run keeps of one result, and of all of them, and most bytes
-/// all runs of a conversation keep: every change saves the conversation whole.
+/// all runtime runs of a conversation keep: every change saves it whole.
 const KEPT_BYTES: usize = 256 * 1024;
 const RUN_KEPT_BYTES: usize = 2 * 1024 * 1024;
 const SESSION_KEPT_BYTES: usize = 8 * 1024 * 1024;
@@ -412,7 +412,7 @@ impl NativeEngine {
             }
             let stored = short.as_deref().unwrap_or(whole);
             add_call_result(&mut run.transcript, id, stored);
-            drop_oldest(s.runs.iter_mut().map(|run| &mut run.tool_outputs));
+            drop_oldest(&mut s.runs);
             if turn.is_root() {
                 let at = add_call_result(&mut s.messages, id, stored);
                 turn.index = turn.index.map(|index| index + usize::from(index >= at));
@@ -462,16 +462,18 @@ impl NativeEngine {
         Ok(Some(id))
     }
 }
-/// Keep no more whole results than a conversation can have. The history still
-/// has the start and the end of those that go.
-fn drop_oldest<'a>(kept: impl Iterator<Item = &'a mut Vec<ToolOutputRecord>>) {
-    let kept: Vec<_> = kept.collect();
-    let bytes = kept.iter().flat_map(|run| run.iter());
-    let bytes: usize = bytes.map(|kept| kept.output.len()).sum();
-    let mut over = bytes.saturating_sub(SESSION_KEPT_BYTES);
-    for run in kept {
-        while over > 0 && !run.is_empty() {
-            over = over.saturating_sub(run.remove(0).output.len());
+/// Keep no more whole results of runtimes than a conversation can have. The
+/// history still has the start and the end of those that go. What AiDEX's own
+/// tools returned stays.
+fn drop_oldest(runs: &mut [Run]) {
+    let of_runtimes = |run: &&mut Run| run.runtime_ref.is_some();
+    let runs: Vec<_> = runs.iter_mut().filter(of_runtimes).collect();
+    let kept = runs.iter().flat_map(|run| &run.tool_outputs);
+    let kept: usize = kept.map(|kept| kept.output.len()).sum();
+    let mut over = kept.saturating_sub(SESSION_KEPT_BYTES);
+    for run in runs {
+        while over > 0 && !run.tool_outputs.is_empty() {
+            over = over.saturating_sub(run.tool_outputs.remove(0).output.len());
         }
     }
 }
@@ -574,26 +576,41 @@ mod tests {
         assert!(huge.len() < KEPT_BYTES + 100 && !is_whole(&huge, true));
     }
     #[test]
-    fn a_conversation_forgets_the_oldest_whole_results_first() {
+    fn a_conversation_forgets_the_oldest_whole_results_of_its_runtimes() {
         let megabytes = |call: &str, n: usize| ToolOutputRecord {
             call_id: call.into(),
             output: "z".repeat(n * 1024 * 1024),
         };
+        let run = |reference: serde_json::Value, kept: Vec<ToolOutputRecord>| -> Run {
+            let mut run: Run = serde_json::from_value(serde_json::json!({
+                "id": "run_1", "session_id": "session_1", "parent_run_id": null,
+                "status": "completed", "steps": 0, "error": null, "created_at": 0,
+                "updated_at": 0, "transcript": [], "pending_calls": [],
+                "runtime_ref": reference,
+            }))
+            .unwrap();
+            run.tool_outputs = kept;
+            run
+        };
+        let of_runtime = |kept| run(serde_json::json!({}), kept);
         let mut runs = [
-            vec![megabytes("a", 1), megabytes("b", 1)],
-            vec![],
-            vec![megabytes("c", 2)],
-            vec![megabytes("d", 4)],
+            // One of AiDEX itself.
+            run(serde_json::Value::Null, vec![megabytes("own", 9)]),
+            of_runtime(vec![megabytes("a", 1), megabytes("b", 1)]),
+            of_runtime(vec![]),
+            of_runtime(vec![megabytes("c", 2)]),
+            of_runtime(vec![megabytes("d", 4)]),
         ];
         let mut after = |call: &str, n: usize| {
-            runs[3].push(megabytes(call, n));
-            drop_oldest(runs.iter_mut());
-            let kept = runs.iter().flatten().map(|kept| kept.call_id.clone());
-            kept.collect::<Vec<_>>().concat()
+            runs[4].tool_outputs.push(megabytes(call, n));
+            drop_oldest(&mut runs);
+            let kept = runs.iter().flat_map(|run| &run.tool_outputs);
+            let kept: Vec<_> = kept.map(|kept| kept.call_id.as_str()).collect();
+            kept.join(" ")
         };
-        assert_eq!(after("-", 0), "abcd-");
-        assert_eq!(after("e", 1), "bcd-e");
-        assert_eq!(after("f", 2), "d-ef");
+        assert_eq!(after("-", 0), "own a b c d -");
+        assert_eq!(after("e", 1), "own b c d - e");
+        assert_eq!(after("f", 2), "own d - e f");
     }
     #[test]
     fn arguments_stay_json_without_their_credentials() {
