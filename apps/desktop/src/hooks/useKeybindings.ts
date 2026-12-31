@@ -4,7 +4,7 @@ import { useAppearance } from "../app/providers/appearance";
 import { useNavigation } from "../app/providers/navigation";
 import { usePreferences } from "../app/providers/preferences";
 import { formatKeyChord } from "../lib/keyChord";
-import { chordOf, commandFor, effectiveBindings, type Binding } from "../lib/keybindings";
+import { chordOf, commandFor, effectiveBindings, isPrintKey, type Binding } from "../lib/keybindings";
 import { isApplePlatform } from "../lib/platform";
 import { viewOf } from "../lib/places";
 import type { CommandId } from "../lib/shortcuts";
@@ -55,9 +55,13 @@ export function useCommandKeys(handlers: Partial<Record<CommandId, () => void>>)
     const handleKeyDown = (event: KeyboardEvent) => {
       // 229: the key belongs to an input method. AltGr types characters on many keyboards.
       if (event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (event.getModifierState?.("AltGraph") || isSecretField(event.target)) return;
+      if (event.getModifierState?.("AltGraph")) return;
       const { handlers, bindings, inThread } = latest.current;
-      const command = commandFor(event, bindings, { inThread, textFocus: isTextField(event.target) }, apple);
+      const command = isSecretField(event.target)
+        ? undefined
+        : commandFor(event, bindings, { inThread, textFocus: isTextField(event.target) }, apple);
+      // There is nothing to print here, so Mod+P never opens the print dialog.
+      if (!command && isPrintKey(event, apple)) event.preventDefault();
       const handler = command && handlers[command];
       if (!handler) return;
       event.preventDefault();

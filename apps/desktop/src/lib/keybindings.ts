@@ -51,14 +51,24 @@ const opposite: Partial<Record<KeybindingWhen, KeybindingWhen>> = {
 /** Whether two conditions can hold at the same time. */
 const overlap = (a: KeybindingWhen | undefined, b: KeybindingWhen | undefined) => !a || opposite[a] !== b;
 
-/** Keys that edit text or move around a dialog. The zoom keys are those of `zoomKeyAction`. */
+/** Moving by word, line or page, and selecting that way. */
+const CARET_KEYS = ["arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end"];
+const caretChords = (modifier: string) => CARET_KEYS.flatMap((key) => [`${modifier}+${key}`, `${modifier}+Shift+${key}`]);
+
+/**
+ * Keys that edit text or move around a dialog; Mod+Shift+V pastes as text. The zoom keys are those of
+ * `zoomKeyAction`.
+ */
 const RESERVED = [
   ..."cvxaz".split("").map((key) => `Mod+${key}`),
+  "Mod+Shift+v",
+  "Mod+insert",
   "Mod+Shift+z",
   "Mod+y",
-  "Mod+Shift+arrowup",
-  "Mod+Shift+arrowdown",
+  ...caretChords("Mod"),
 ];
+/** Option moves by word on Apple platforms, and with ⌘ and Shift it pastes as text. */
+const RESERVED_APPLE = [...caretChords("Alt"), "Mod+Alt+Shift+v"];
 const NEVER = new Set(["enter", "escape", "tab", "backspace", "delete", "dead", "unidentified", "+"]);
 
 /** Why `chord` cannot be a shortcut, or null when it can. */
@@ -69,6 +79,10 @@ export function chordProblem(chord: string, apple: boolean): string | null {
   const functionKey = /^f([1-9]|1[0-2])$/.test(parsed.key);
   if (!functionKey && !(parsed.mod || parsed.ctrl || parsed.meta || parsed.alt))
     return `Add ${apple ? "⌘, Ctrl" : "Ctrl"} or Alt, so that typing does not run it.`;
+  const onlyAlt = parsed.alt && !parsed.mod && !parsed.ctrl && !parsed.meta;
+  if (apple && onlyAlt && (parsed.key.length === 1 || parsed.key === "space"))
+    return "Option with this key types a character. Add ⌘ or Ctrl.";
+  const reserved = apple ? [...RESERVED, ...RESERVED_APPLE] : RESERVED;
   const zooms = zoomKeyAction(
     {
       key: parsed.key,
@@ -82,7 +96,7 @@ export function chordProblem(chord: string, apple: boolean): string | null {
     apple,
   );
   const signature = chordSignature(parsed, apple);
-  if (zooms || RESERVED.some((reserved) => chordSignature(parseKeyChord(reserved)!, apple) === signature))
+  if (zooms || reserved.some((chord) => chordSignature(parseKeyChord(chord)!, apple) === signature))
     return "That key is already used for editing or zoom.";
   return null;
 }
@@ -118,16 +132,27 @@ export function effectiveBindings(
   ];
 }
 
-/** The command a key press runs: the last binding that matches it, where it applies. */
+/**
+ * The command a key press runs: the last binding that matches what was typed, where it applies. Only
+ * when there is none does the physical key count, for layouts that type no Latin letter there.
+ */
 export function commandFor(
   event: KeyEventLike,
   bindings: readonly Binding[],
   context: KeyContext,
   apple: boolean,
 ): CommandId | undefined {
-  return bindings.findLast(
-    ({ chord, when }) => holds(when, context) && matchesKeyChord(event, parseKeyChord(chord)!, apple),
-  )?.command;
+  const find = (physical: boolean) =>
+    bindings.findLast(
+      ({ chord, when }) => holds(when, context) && matchesKeyChord(event, parseKeyChord(chord)!, apple, physical),
+    );
+  return (find(false) ?? find(true))?.command;
+}
+
+/** Mod+P, which a webview would answer with its print dialog. */
+export function isPrintKey(event: KeyEventLike, apple: boolean): boolean {
+  const chord = parseKeyChord("Mod+p")!;
+  return matchesKeyChord(event, chord, apple) || matchesKeyChord(event, chord, apple, true);
 }
 
 const signatureOf = (chord: string, apple: boolean) => chordSignature(parseKeyChord(chord)!, apple);

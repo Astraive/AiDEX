@@ -44,7 +44,11 @@ export function parseKeyChord(chord: string): KeyChord | null {
 
 export type KeyEventLike = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
-export function matchesKeyChord(event: KeyEventLike, chord: KeyChord, apple: boolean): boolean {
+/**
+ * Whether the press is this chord, by the key that was typed, or with `physical` by the key that was
+ * pressed. A binding for the typed key goes first; see `commandFor`.
+ */
+export function matchesKeyChord(event: KeyEventLike, chord: KeyChord, apple: boolean, physical = false): boolean {
   const meta = chord.meta || (chord.mod && apple);
   const ctrl = chord.ctrl || (chord.mod && !apple);
   if (
@@ -55,7 +59,8 @@ export function matchesKeyChord(event: KeyEventLike, chord: KeyChord, apple: boo
   )
     return false;
   // Synthetic events (e.g. autofill) can arrive without a key.
-  return (Boolean(event.key) && keyName(event.key) === chord.key) || physicalKey(event) === chord.key;
+  if (physical) return physicalKey(event, true) === chord.key;
+  return Boolean(event.key) && keyName(event.key) === chord.key;
 }
 
 /** `KeyboardEvent.key` as a chord writes it; a space cannot stand in a chord. */
@@ -65,12 +70,14 @@ const keyName = (key: string) => (key === " " ? "space" : key.toLowerCase());
  * The letter or digit of the physical key, where what was typed does not say which key is meant:
  * Shift on a digit, Option on macOS, a dead key, or a layout without Latin letters. A letter the
  * layout typed is taken as it is (on AZERTY, QWERTZ or Dvorak it sits elsewhere than on a US
- * keyboard), as is punctuation on a letter key and a zoom character on a digit key.
+ * keyboard), as is a zoom character on a digit key. Punctuation on a letter key is taken as it is
+ * too when recording (AZERTY types "," where US keyboards have M), but not with `fallback`, for a
+ * press that no binding took by what was typed (Thai types "?" on Ctrl+Shift+M).
  */
-function physicalKey({ key, code }: KeyEventLike): string | null {
+function physicalKey({ key, code }: KeyEventLike, fallback = false): string | null {
   const [, letter, digit] = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(code) ?? [];
   const typed = key ? keyName(key) : "";
-  if (letter) return /^[!-~]$/.test(typed) ? null : letter.toLowerCase();
+  if (letter) return (fallback ? /^[a-z0-9]$/ : /^[!-~]$/).test(typed) ? null : letter.toLowerCase();
   if (digit) return /^[a-z0-9=_-]$/.test(typed) ? null : digit;
   return null;
 }
@@ -101,6 +108,8 @@ export function chordSignature(chord: KeyChord, apple: boolean): string {
   return [meta, ctrl, chord.alt, chord.shift].map(Number).join("") + chord.key;
 }
 
+const ARROWS: Record<string, string> = { arrowup: "↑", arrowdown: "↓", arrowleft: "←", arrowright: "→" };
+
 /** Key caps for a chord, e.g. ["Ctrl", "Shift", "M"], with `Mod` shown as `modifierLabel`. */
 export function keyChordParts(chord: string, modifierLabel: string): string[] {
   const parsed = parseKeyChord(chord);
@@ -111,7 +120,8 @@ export function keyChordParts(chord: string, modifierLabel: string): string[] {
     ...(parsed.meta ? ["⌘"] : []),
     ...(parsed.alt ? ["Alt"] : []),
     ...(parsed.shift ? ["Shift"] : []),
-    parsed.key.length === 1 ? parsed.key.toUpperCase() : parsed.key[0].toUpperCase() + parsed.key.slice(1),
+    ARROWS[parsed.key] ??
+      (parsed.key.length === 1 ? parsed.key.toUpperCase() : parsed.key[0].toUpperCase() + parsed.key.slice(1)),
   ];
 }
 

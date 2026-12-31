@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { KeybindingRule } from "@aidex/client/dto/preferences";
-import { chordFromEvent, parseKeyChord, type KeyEventLike } from "./keyChord";
+import { chordFromEvent, formatKeyChord, parseKeyChord, type KeyEventLike } from "./keyChord";
 import {
   chordOf,
   chordProblem,
   commandFor,
   conflictsOf,
   effectiveBindings,
+  isPrintKey,
   withoutRules,
   withRule,
   type KeyContext,
@@ -217,5 +218,75 @@ describe("layouts that place letters elsewhere than a US keyboard", () => {
     assert.equal(chordFromEvent(ctrl("л", { code: "KeyK" }), false), "Mod+k");
     assert.equal(commandFor(ctrl("л", { code: "KeyK" }), bindings(), anywhere, false), "search");
     assert.equal(chordFromEvent(press("Dead", { altKey: true, code: "KeyE" }), true), "Alt+e");
+  });
+});
+
+describe("keys that are needed while typing", () => {
+  const word = ["arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end"];
+  const everywhere = [
+    ...["c", "v", "x", "a", "z", "y", "insert"].map((key) => `Mod+${key}`),
+    "Mod+Shift+z",
+    "Mod+Shift+v",
+    ...word.flatMap((key) => [`Mod+${key}`, `Mod+Shift+${key}`]),
+  ];
+  const onApple = [...word.flatMap((key) => [`Alt+${key}`, `Alt+Shift+${key}`]), "Mod+Alt+Shift+v"];
+
+  it("are each refused", () => {
+    for (const chord of everywhere)
+      for (const apple of [true, false]) assert.match(chordProblem(chord, apple) ?? "", /editing|zoom/, chord);
+    for (const chord of onApple) assert.match(chordProblem(chord, true) ?? "", /editing/, chord);
+  });
+
+  it("are refused when recorded", () => {
+    assert.ok(chordProblem(chordFromEvent(ctrl("ArrowLeft"), false)!, false));
+    assert.ok(chordProblem(chordFromEvent(ctrl("End", { shiftKey: true }), false)!, false));
+    assert.ok(chordProblem(chordFromEvent(ctrl("V", { code: "KeyV", shiftKey: true }), false)!, false));
+  });
+
+  it("include Option with a character on macOS only", () => {
+    const typed = chordFromEvent(press("˚", { altKey: true, code: "KeyK" }), true)!;
+    assert.equal(typed, "Alt+k");
+    assert.match(chordProblem(typed, true) ?? "", /types a character/);
+    for (const chord of ["Alt+Shift+k", "Alt+1", "Alt+space"]) assert.ok(chordProblem(chord, true), chord);
+    for (const chord of ["Alt+k", "Alt+Shift+k"]) assert.equal(chordProblem(chord, false), null, chord);
+    assert.equal(chordProblem("Mod+Alt+b", true), null);
+    assert.equal(chordProblem("Alt+F2", true), null);
+    // A rule saved on another computer does not run while a character is typed here.
+    const own = bindings([{ key: "Alt+k", command: "projects" }], shipped, true);
+    assert.equal(commandFor(press("˚", { altKey: true, code: "KeyK" }), own, anywhere, true), undefined);
+    const panel = press("∫", { altKey: true, metaKey: true, code: "KeyB" });
+    assert.equal(commandFor(panel, bindings([], shipped, true), thread, true), "panel");
+  });
+
+  it("show arrow keys as arrows", () => {
+    assert.equal(formatKeyChord("Mod+Alt+arrowleft", "Ctrl"), "Ctrl+Alt+←");
+    assert.equal(formatKeyChord("Alt+arrowup", "Ctrl"), "Alt+↑");
+  });
+});
+
+describe("punctuation typed on a letter key", () => {
+  it("goes to the physical key when no binding has what was typed (Thai)", () => {
+    const thai = ctrl("?", { code: "KeyM", shiftKey: true });
+    assert.equal(commandFor(thai, bindings(), thread, false), "model-picker");
+    // A binding for what was typed goes first.
+    const own = bindings([{ key: "Mod+Shift+?", command: "projects" }]);
+    assert.equal(commandFor(thai, own, thread, false), "projects");
+  });
+
+  it("stays what was typed on AZERTY", () => {
+    // The US M key types a comma, and M sits where US keyboards have the semicolon.
+    assert.equal(commandFor(ctrl(",", { code: "KeyM" }), bindings(), anywhere, false), "settings");
+    assert.equal(commandFor(ctrl("M", { code: "Semicolon", shiftKey: true }), bindings(), thread, false), "model-picker");
+    assert.equal(chordFromEvent(ctrl(",", { code: "KeyM" }), false), "Mod+,");
+  });
+});
+
+describe("Mod+P", () => {
+  it("is told apart from other keys, so that it never opens the print dialog", () => {
+    assert.ok(isPrintKey(ctrl("p"), false));
+    assert.ok(isPrintKey(press("p", { metaKey: true }), true));
+    assert.ok(isPrintKey(ctrl("з", { code: "KeyP" }), false));
+    for (const event of [press("p"), ctrl("p", { shiftKey: true }), ctrl("p", { altKey: true }), ctrl("o")])
+      assert.equal(isPrintKey(event, false), false);
   });
 });
