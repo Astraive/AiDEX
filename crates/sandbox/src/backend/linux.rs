@@ -253,12 +253,18 @@ fn list(proc: &Path, mark: &str, own: u32) -> Result<Vec<Listed>, String> {
         let Some(pid) = name.to_str().filter(|name| name.parse::<u32>().is_ok()) else {
             continue;
         };
-        let Some(stat) = read(&entry.path().join("stat"))? else {
+        let path = entry.path();
+        // Read before the state, which then tells whether to ask the other threads.
+        let mut environment = read(&path.join("environ"))?;
+        let Some(stat) = read(&path.join("stat"))? else {
             continue;
         };
-        let mut process = parse_stat(pid, &String::from_utf8_lossy(&stat))
+        let (mut process, first_thread_ended) = parse_stat(pid, &String::from_utf8_lossy(&stat))
             .ok_or_else(|| format!("reading process {pid}: unknown format"))?;
-        process.marked = read(&entry.path().join("environ"))?.is_some_and(|environment| {
+        if first_thread_ended && !process.ended {
+            environment = environment_of_threads(&path)?;
+        }
+        process.marked = environment.is_some_and(|environment| {
             environment
                 .split(|byte| *byte == 0)
                 // An environment ends with an empty entry, which marks nothing.
@@ -271,28 +277,53 @@ fn list(proc: &Path, mark: &str, own: u32) -> Result<Vec<Listed>, String> {
 
 /// Read a file of a process, as [`content`] tells.
 fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    content(fs::read(path)).map_err(|error| format!("reading {}: {error}", path.display()))
+    content(path, fs::read(path))
 }
 
-/// What a file of a process has. Nothing when the process has ended or hides the file from
-/// this user. Any other failure, as too many open files, says nothing about the process.
-fn content(read: io::Result<Vec<u8>>) -> io::Result<Option<Vec<u8>>> {
+/// The environment of the process at `path` as the threads that still run have it: one
+/// that has ended has none.
+fn environment_of_threads(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let path = path.join("task");
+    let Some(threads) = content(&path, fs::read_dir(&path))? else {
+        return Ok(None);
+    };
+    for thread in threads {
+        if let Some(thread) = content(&path, thread)?
+            && let Some(environment) = read(&thread.path().join("environ"))?
+            && !environment.is_empty()
+        {
+            return Ok(Some(environment));
+        }
+    }
+    Ok(None)
+}
+
+/// What was read at `path`, which belongs to a process. Nothing when the process has ended
+/// or hides it from this user. Any other failure, as too many open files, says nothing
+/// about the process.
+fn content<T>(path: &Path, read: io::Result<T>) -> Result<Option<T>, String> {
     match read {
         Ok(content) => Ok(Some(content)),
         Err(error) => match error.raw_os_error().map(Errno::from_raw) {
             Some(Errno::ENOENT | Errno::ESRCH | Errno::EACCES | Errno::EPERM) => Ok(None),
-            _ => Err(error),
+            _ => Err(format!("reading {}: {error}", path.display())),
         },
     }
 }
 
-/// Read the `stat` file of `pid`. Its fields after the parenthesised command: state ppid
-/// pgrp, and as the 20th the start in clock ticks since the system started.
-fn parse_stat(pid: &str, stat: &str) -> Option<Listed> {
+/// Read the `stat` file of `pid`, and tell whether its first thread has ended. Its fields
+/// after the parenthesised command: state ppid pgrp, as the 18th the number of threads,
+/// and as the 20th the start in clock ticks since the system started.
+fn parse_stat(pid: &str, stat: &str) -> Option<(Listed, bool)> {
     let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
     let (state, parent, group) = (fields.next()?, fields.next()?, fields.next()?);
-    let started = fields.nth(16)?.to_owned();
-    Listed::parse(pid, parent, group, state, started)
+    let threads: u64 = fields.nth(14)?.parse().ok()?;
+    let started = fields.nth(1)?.to_owned();
+    let mut process = Listed::parse(pid, parent, group, state, started)?;
+    // The state is the one of the first thread, and a program can go on without it.
+    let first_thread_ended = process.ended;
+    process.ended = first_thread_ended && threads <= 1;
+    Some((process, first_thread_ended))
 }
 
 /// Whether [`processes`] has the programs of other users too: the `hidepid` option of
@@ -347,15 +378,64 @@ mod tests {
         assert_eq!(find(), Some(listed));
     }
 
+    /// The `stat` file of a program in group 70 with the command `a) b`.
+    fn stat(pid: &str, state: &str, threads: u32) -> String {
+        format!("{pid} (a) b) {state} 1 70 70 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 4711 0 0")
+    }
+
+    /// The state in the list is the one of the first thread only.
+    #[test]
+    fn a_program_without_its_first_thread_still_runs() {
+        for (state, threads, ended) in [("S", 1, false), ("Z", 1, true), ("Z", 2, false)] {
+            let (process, first) = parse_stat("71", &stat("71", state, threads)).unwrap();
+            assert_eq!((process.ended, first), (ended, state == "Z"), "{state}");
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        let add = |pid: &str, state, threads, environments: [&[u8]; 2]| {
+            let path = folder.path().join(pid);
+            let first = path.join("task").join(pid);
+            let second = path.join("task").join("900");
+            for (path, environment) in [(&path, 0), (&first, 0), (&second, 1)] {
+                fs::create_dir_all(path).unwrap();
+                fs::write(path.join("environ"), environments[environment]).unwrap();
+            }
+            fs::write(path.join("stat"), stat(pid, state, threads)).unwrap();
+            second.join("environ")
+        };
+        let mark: &[u8] = b"HOME=/\0MARK=1\0";
+        add("70", "S", 2, [b"", mark]);
+        add("71", "Z", 1, [b"", b""]);
+        let thread = add("72", "Z", 2, [b"", mark]);
+        add("73", "Z", 2, [b"", b"MARK=2\0"]);
+        let list = || list(folder.path(), "MARK=1", 70);
+        let mut listed = list().unwrap();
+        listed.sort_by_key(|process| process.pid);
+        let found = listed.iter().map(|p| (p.pid, p.ended, p.marked));
+        let expected = [
+            // It has an environment of its own to show, and that is empty.
+            (70, false, false),
+            (71, true, false),
+            (72, false, true),
+            (73, false, false),
+        ];
+        assert_eq!(found.collect::<Vec<_>>(), expected);
+
+        // Not to know the environment is not the same as to have none.
+        fs::remove_file(&thread).unwrap();
+        fs::create_dir(&thread).unwrap();
+        let error = list().unwrap_err();
+        assert!(error.contains(thread.to_str().unwrap()), "{error}");
+    }
+
     /// A list that was read only in part must not pass for a whole one.
     #[test]
     fn a_process_that_cannot_be_read_makes_the_list_fail() {
         let folder = tempfile::tempdir().unwrap();
         let proc = folder.path();
         let add = |pid: &str, environment: &[u8]| {
-            let after = "S 1 70 70 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 4711 0 0";
             fs::create_dir(proc.join(pid)).unwrap();
-            fs::write(proc.join(pid).join("stat"), format!("{pid} (a) b) {after}")).unwrap();
+            fs::write(proc.join(pid).join("stat"), stat(pid, "S", 1)).unwrap();
             fs::write(proc.join(pid).join("environ"), environment).unwrap();
         };
         let marked = |mark| list(proc, mark, 70).unwrap().iter().any(|p| p.marked);
@@ -407,7 +487,8 @@ mod tests {
             (Errno::ENFILE, false),
             (Errno::ENOMEM, false),
         ] {
-            assert_eq!(content(Err(error.into())).is_ok(), left_out, "{error}");
+            let read = content::<()>(Path::new("/proc/1/stat"), Err(error.into()));
+            assert_eq!(read.is_ok(), left_out, "{error}");
         }
     }
 }

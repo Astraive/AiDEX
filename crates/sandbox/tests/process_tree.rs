@@ -332,6 +332,69 @@ fn a_detached_program_goes_on_until_a_stop() {
     assert!(marker_gone(&marker));
 }
 
+/// A program whose first thread ends at once, while another one goes on.
+#[cfg(target_os = "linux")]
+const WITHOUT_FIRST_THREAD: &str = r#"
+#include <pthread.h>
+#include <unistd.h>
+static void *go_on(void *unused) { sleep(600); return unused; }
+int main(void) {
+    pthread_t thread;
+    if (pthread_create(&thread, 0, go_on, 0)) return 1;
+    pthread_exit(0);
+}
+"#;
+
+/// Linux lists such a program as one that has ended, and shows no environment for it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_reaches_a_program_without_its_first_thread() {
+    let workspace = workspace();
+    let sandbox = sandbox();
+    let plan = sandbox
+        .negotiate(&request(SandboxLevel::Brokered, &workspace))
+        .expect("plan");
+    let program = workspace.work.join("program");
+    let source = program.with_extension("c");
+    std::fs::write(&source, WITHOUT_FIRST_THREAD).expect("source");
+    // Rust links this test with the same compiler, so every machine that builds it has it.
+    let built = std::process::Command::new("cc")
+        .arg("-pthread")
+        .args([source.as_path(), "-o".as_ref(), &program])
+        .status();
+    assert!(built.expect("cc").success());
+    let threads = |pid: &str| {
+        let threads = std::fs::read_dir(format!("/proc/{pid}/task"));
+        threads.map_or(0, Iterator::count)
+    };
+    // While its starter runs, and once nothing but the environment tells whose it is.
+    for (then, ends) in [("wait", false), ("exit 0", true)] {
+        let script = format!("'{}' > /dev/null 2>&1 & echo $!; {then}", program.display());
+        let process = sandbox
+            .spawn(&plan, with_own_groups(&script))
+            .expect("spawn");
+        let output = || String::from_utf8_lossy(&process.output_so_far().stdout.bytes).into_owned();
+        assert!(eventually(Duration::from_secs(20), || output().ends_with('\n')));
+        let pid = output().trim().to_owned();
+        let first_ended = || {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+            stat.expect("it runs").contains(") Z ")
+        };
+        assert!(eventually(Duration::from_secs(20), first_ended));
+        assert_eq!(threads(&pid), 2, "{then}");
+        if ends {
+            assert!(finish(&process).success());
+        }
+        let tree = process.tree_pids().expect("tree");
+        assert!(
+            tree.contains(&pid.parse().expect("pid")),
+            "{then}: {tree:?}"
+        );
+        process.kill_tree().expect("kill");
+        assert!(threads(&pid) < 2, "{then}: it goes on");
+    }
+}
+
 #[test]
 fn member_pids_lists_the_running_tree() {
     let workspace = workspace();
