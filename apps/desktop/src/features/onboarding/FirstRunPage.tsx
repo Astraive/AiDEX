@@ -4,7 +4,10 @@ import { FocusLayout } from "@aidex/ui/desktop";
 import { Button, Card, Container, Heading, Stack, Text } from "@aidex/ui/primitives";
 import { useThreads } from "../../app/providers/threads";
 import { useRpc } from "../../hooks/useRpc";
+import { ErrorKind } from "@aidex/client/errors";
+import { vaultHeadline } from "../home/readiness";
 import { useModels } from "../home/useReadiness";
+import { openUnlockScreen } from "../../lib/unlockScreen";
 import { useProviderCatalog } from "../model-manager/catalog/ProviderCatalog";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { LockedNotice } from "../system/LockedNotice";
@@ -15,6 +18,12 @@ import { ProjectStep } from "./ProjectStep";
 import { skippedSteps, skipStep } from "./progress";
 import { currentStep, SETUP_STEPS, stepLabel, type GuideStepId, type StepId } from "./steps";
 import { ThreadStep } from "./ThreadStep";
+
+const VAULT_COPY = {
+  locked: { title: "Unlock your drive", lead: "Setup goes on once it is open." },
+  missing: { title: "Create your passphrase", lead: "It encrypts the keys and threads AiDEX keeps on this drive." },
+  unavailable: { title: "Your drive's vault cannot be used", lead: "AiDEX cannot open it." },
+};
 
 type Props = {
   drive: string;
@@ -49,7 +58,12 @@ export function FirstRunPage({ drive, hasThread, onClose, onStarted }: Props) {
   const { projects } = useThreads();
   const models = useModels();
   // Read again whenever the vault locks, also from outside the app.
-  const locked = useRpc("vault.status").data?.state === "locked";
+  const vault = useRpc("vault.status");
+  const state = vault.data?.state;
+  // Every step after the passphrase saves something in the vault.
+  const blocked = state === "locked" || state === "missing" || state === "unavailable" ? state : null;
+  // A daemon without a vault service asks for no passphrase.
+  const unlocked = state === "unlocked" || vault.error?.kind === ErrorKind.methodNotFound;
   const [skipped, setSkipped] = useState(() => skippedSteps(sessionStorage, drive));
 
   const own = catalog.runtimes.filter(({ driver }) => driver === "omp");
@@ -82,12 +96,14 @@ export function FirstRunPage({ drive, hasThread, onClose, onStarted }: Props) {
   useEffect(() => {
     if (current === "finished") onClose();
   }, [current, onClose]);
+  const shown: StepId | null = blocked ? "passphrase" : step;
+  const copy = blocked ? VAULT_COPY[blocked] : step ? COPY[step] : null;
   const headingRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => headingRef.current?.focus(), [step]);
+  useEffect(() => headingRef.current?.focus(), [shown]);
 
   const done: Record<StepId, boolean> = {
     drive: true,
-    passphrase: true,
+    passphrase: unlocked,
     agent: facts.agent === true,
     model: facts.model === true,
     project: facts.project === true,
@@ -98,8 +114,8 @@ export function FirstRunPage({ drive, hasThread, onClose, onStarted }: Props) {
   };
   const steps: Step[] = SETUP_STEPS.map(({ id, title }) => ({
     title,
-    status: id === step ? "active" : done[id] ? "done" : "pending",
-    description: detail[id] ?? (!done[id] && id !== step && (skipped as ReadonlySet<StepId>).has(id) ? "Skipped for now" : undefined),
+    status: id === shown ? "active" : done[id] ? "done" : "pending",
+    description: detail[id] ?? (!done[id] && id !== shown && (skipped as ReadonlySet<StepId>).has(id) ? "Skipped for now" : undefined),
   }));
 
   const skip = () => {
@@ -114,16 +130,16 @@ export function FirstRunPage({ drive, hasThread, onClose, onStarted }: Props) {
         <Stack gap={6}>
           <Stack gap={3} align="center">
             <Brand size="lg" />
-            {step ? (
+            {shown && copy ? (
               <>
                 <Text tone="muted" align="center">
-                  {stepLabel(step)}
+                  {stepLabel(shown)}
                 </Text>
                 <Heading ref={headingRef} tabIndex={-1} level={1} size="title" align="center">
-                  {COPY[step].title}
+                  {copy.title}
                 </Heading>
                 <Text tone="secondary" align="center">
-                  {COPY[step].lead}
+                  {copy.lead}
                 </Text>
               </>
             ) : (
@@ -133,13 +149,24 @@ export function FirstRunPage({ drive, hasThread, onClose, onStarted }: Props) {
             )}
           </Stack>
           <CoreStatusNotice requires="daemon" />
-          {locked ? <LockedNotice>The drive is locked. Unlock it to go on with setup.</LockedNotice> : null}
-          {step && !locked ? (
+          {blocked === "locked" ? (
+            <LockedNotice>The drive is locked. Unlock it to go on with setup.</LockedNotice>
+          ) : blocked ? (
+            <Card>
+              <Stack gap={4}>
+                <Text>{vaultHeadline(blocked)}, so nothing can be set up on it.</Text>
+                <Button variant="primary" size="lg" align="center" fullWidth onClick={openUnlockScreen}>
+                  {blocked === "missing" ? "Create a passphrase" : "See what is wrong"}
+                </Button>
+              </Stack>
+            </Card>
+          ) : null}
+          {step && !blocked ? (
             <Card>
               {step === "agent" ? (
                 <AgentStep runtime={agent} />
               ) : step === "model" ? (
-                <ModelStep problems={models.problems} onDialog={setHolding} />
+                <ModelStep problems={models.problems} unlisted={models.unlisted} onDialog={setHolding} />
               ) : step === "project" ? (
                 <ProjectStep />
               ) : (
@@ -148,7 +175,7 @@ export function FirstRunPage({ drive, hasThread, onClose, onStarted }: Props) {
             </Card>
           ) : null}
           <Stack direction="row" gap={2} justify="center" wrap>
-            {step && step !== "thread" ? (
+            {step && !blocked && step !== "thread" ? (
               <Button variant="ghost" onClick={skip}>
                 Skip this step
               </Button>

@@ -100,10 +100,12 @@ export function UnlockPage({ onContinue }: Props) {
     : lost
       ? { step: "passphrase" as const, title: "Your recovery key was not saved", lead: "It cannot be shown again." }
       : state === "missing"
-        ? { step: "passphrase" as const, title: "Create your passphrase", lead: "It protects everything on your drive." }
+        ? { step: "passphrase" as const, title: "Create your passphrase", lead: "It encrypts the keys and threads AiDEX keeps on this drive. Your project files are not encrypted." }
         : state === "locked"
           ? { step: null, title: "Unlock your drive", lead: "Your encrypted AI workspace" }
-          : state === "unlocked" || (!vault.error && daemonRunning)
+          : state === "unavailable"
+            ? { step: null, title: "Your drive's vault cannot be used", lead: "AiDEX cannot open it." }
+            : state === "unlocked" || (!vault.error && daemonRunning)
             ? { step: null, title: "Opening your drive", lead: "Checking the vault." }
             : { step: null, title: "Your drive is not ready", lead: "AiDEX cannot read its vault yet." };
 

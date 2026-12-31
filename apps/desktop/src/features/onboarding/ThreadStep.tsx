@@ -8,7 +8,7 @@ import { useThreads } from "../../app/providers/threads";
 import { ConversationModelPicker } from "../chat/ConversationModelPicker";
 import { describeCurrentModel } from "../chat/currentModel";
 import { resolveConversationModel } from "../chat/resolveConversationModel";
-import { keyHeadline } from "../home/readiness";
+import { blockedReason } from "../home/readiness";
 import { useReadiness } from "../home/useReadiness";
 import { useProviderCatalog } from "../model-manager/catalog/ProviderCatalog";
 import { parseModelKey } from "../model-manager/catalog/modelKeys";
@@ -41,15 +41,12 @@ export function ThreadStep({ onStarted }: { onStarted: (page: "chat" | "agent") 
   const canAgent = !!projectId && tools;
   const mode: ConversationMode = external ? "agent" : (chosenMode ?? (canAgent ? "agent" : "chat"));
   const blocked =
-    ready.kind === "key"
-      ? `${keyHeadline(ready.problem)}.`
-      : ready.kind === "none"
-        ? "Add a model first."
-        : resolved.state !== "ready"
+    blockedReason(ready) ??
+    (resolved.state !== "ready"
           ? "Choose a model."
           : mode === "agent" && !canAgent
             ? "Choose a project to start an agent."
-            : undefined;
+            : undefined);
 
   const start = async (text: string) => {
     setError(undefined);

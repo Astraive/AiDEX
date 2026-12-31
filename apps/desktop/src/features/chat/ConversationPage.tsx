@@ -54,7 +54,7 @@ import { approvalDecision } from "../approvals/approvalDecision";
 import { useDecisionFocus } from "../approvals/useDecisionFocus";
 import { HistoryMessages } from "../sessions/HistoryMessages";
 import { HomeStart } from "../home/HomeStart";
-import { keyHeadline } from "../home/readiness";
+import { blockedReason, type Readiness } from "../home/readiness";
 import { useReadiness } from "../home/useReadiness";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { LockedNotice } from "../system/LockedNotice";
@@ -101,6 +101,7 @@ import { ModelStateNotice } from "./ModelStateNotice";
 import {
   needsLocalCatalog,
   resolveConversationModel,
+  type ConversationModelState,
   type ResolvedConversationModel,
 } from "./resolveConversationModel";
 import {
@@ -120,6 +121,14 @@ const modeLabels: Record<ConversationMode, string> = {
   plan: "Plan",
   agent: "Agent",
 };
+/** Whether the start screen already says what the model notice would. */
+function saysWhy(ready: Readiness, state: ConversationModelState): boolean {
+  if (ready.kind === "key" || ready.kind === "unlisted" || ready.kind === "unread" || ready.kind === "vault")
+    return true;
+  // With no model chosen it asks to add or choose one, as the notice would.
+  return state === "none" && ready.kind !== "ready" && ready.kind !== "loading";
+}
+
 /** Why external runtimes cannot take attachments (the attach button's tooltip and drop overlay). */
 const EXTERNAL_ATTACH_REASON = "Attachments work with AiDEX native models";
 const loadingSession: ResolvedConversationModel = {
@@ -1052,7 +1061,7 @@ export function ConversationPage({
       suggestions={composerMenu.suggestions}
       menu={composerMenu.menu}
       onSubmit={
-        resolved.state === "ready" && ready.kind !== "key" ? (text) => void submit(text) : undefined
+        resolved.state === "ready" && ready.kind !== "key" && ready.kind !== "vault" ? (text) => void submit(text) : undefined
       }
       disabled={busy || running || attachments.sending}
       onFiles={addFiles}
@@ -1070,11 +1079,7 @@ export function ConversationPage({
       submitBlockedReason={
         locked
           ? "Unlock the drive to send a message."
-          : ready.kind === "key"
-            ? `${keyHeadline(ready.problem)}.`
-            : ready.kind === "none"
-              ? "Add a model to send a message."
-              : attachmentBlock
+          : (blockedReason(ready) ?? attachmentBlock)
       }
       placeholder={mode === "chat" ? "Message AiDEX…" : "Describe the task…"}
       attachments={
@@ -1214,7 +1219,7 @@ export function ConversationPage({
             status={inference}
             onRefresh={catalog.refreshInference}
           />
-          {daemonRunning && !locked && (!route.id || session.data) && !(atStart && (ready.kind === "key" || ready.kind === "none")) && (
+          {daemonRunning && !locked && (!route.id || session.data) && !(atStart && saysWhy(ready, resolved.state)) && (
             <ModelStateNotice
               state={resolved.state}
               name={modelName}

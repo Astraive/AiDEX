@@ -4,10 +4,13 @@ import { Button, Heading, Stack, StatusIndicator, Text } from "@aidex/ui/primiti
 import { useNavigation } from "../../app/providers/navigation";
 import { useThreads } from "../../app/providers/threads";
 import { useNow } from "../../hooks/useNow";
+import { useRpc } from "../../hooks/useRpc";
 import { lastActivity, threadRoute, threadState, threadTitle } from "../../lib/threads";
+import { openUnlockScreen } from "../../lib/unlockScreen";
+import { useProviderCatalog } from "../model-manager/catalog/ProviderCatalog";
 import { providerSelectionId } from "../model-manager/providers/selection";
 import { useFirstRun } from "../onboarding/FirstRunContext";
-import { keyHeadline, type Readiness } from "./readiness";
+import { keyHeadline, unlistedHeadline, vaultHeadline, type Readiness, type Unlisted } from "./readiness";
 
 const SHOWN = 4;
 
@@ -29,17 +32,59 @@ export function HomeStart({ ready, projectId, onPickProject }: Props) {
   return (
     <Stack gap={6}>
       <Start ready={ready} />
+      <ContinueSetup />
       <RecentThreads />
       <Projects selected={projectId} onPick={onPickProject} />
     </Stack>
   );
 }
 
+/** Leads back into the guide for as long as the drive has no thread, however it was left. */
+function ContinueSetup() {
+  const { reopen } = useFirstRun();
+  // Every thread, archived ones included.
+  if (useRpc("conversation.list", { limit: 1 }).data?.total_sessions !== 0) return null;
+  return (
+    <Stack direction="row" justify="center">
+      <Button variant="outline" onClick={reopen}>
+        Continue setup
+      </Button>
+    </Stack>
+  );
+}
+
+const UNLISTED_HINTS: Record<Unlisted["reason"], string> = {
+  offline: "Turn the network back on, or use a local model.",
+  failed: "Check your connection and the provider settings, or choose another model.",
+  empty: "Check the provider settings, or add another model.",
+};
+
 function Start({ ready }: { ready: Readiness }) {
   const { navigate } = useNavigation();
-  const { reopen } = useFirstRun();
+  const catalog = useProviderCatalog();
   const providers = (id?: string) =>
     navigate({ page: "models", tab: "providers", ...(id ? { id: providerSelectionId("provider", id) } : {}) });
+  const local = (
+    <Button variant="outline" onClick={() => navigate({ page: "models", tab: "local" })}>
+      Use a local model
+    </Button>
+  );
+  if (ready.kind === "vault") {
+    const missing = ready.problem === "missing";
+    return (
+      <EmptyState
+        icon={<KeyIcon />}
+        title={vaultHeadline(ready.problem)}
+        titleLevel={2}
+        description="AiDEX cannot save keys or threads until the drive has a working vault."
+        actions={
+          <Button variant="primary" onClick={openUnlockScreen}>
+            {missing ? "Create a passphrase" : "See what is wrong"}
+          </Button>
+        }
+      />
+    );
+  }
   if (ready.kind === "key") {
     const { problem } = ready;
     return (
@@ -56,6 +101,59 @@ function Start({ ready }: { ready: Readiness }) {
       />
     );
   }
+  if (ready.kind === "unlisted") {
+    const { provider } = ready;
+    return (
+      <EmptyState
+        icon={<KeyIcon />}
+        title={unlistedHeadline(provider)}
+        titleLevel={2}
+        description={UNLISTED_HINTS[provider.reason]}
+        actions={
+          <>
+            <Button variant="primary" onClick={() => void catalog.refresh().catch(() => undefined)}>
+              Try again
+            </Button>
+            <Button variant="outline" onClick={() => providers(provider.providerId)}>
+              Provider settings
+            </Button>
+            {local}
+          </>
+        }
+      />
+    );
+  }
+  if (ready.kind === "unread")
+    return (
+      <EmptyState
+        icon={<KeyIcon />}
+        title="Your models could not be read"
+        titleLevel={2}
+        description={ready.message}
+        actions={
+          <Button variant="primary" onClick={catalog.reload}>
+            Try again
+          </Button>
+        }
+      />
+    );
+  if (ready.kind === "agent-down")
+    return (
+      <EmptyState
+        icon={<KeyIcon />}
+        title={`${ready.name} cannot run yet`}
+        titleLevel={2}
+        description="Check it in the provider settings, or add a model."
+        actions={
+          <>
+            <Button variant="primary" onClick={() => providers()}>
+              Provider settings
+            </Button>
+            {local}
+          </>
+        }
+      />
+    );
   if (ready.kind === "none")
     return (
       <EmptyState
@@ -68,12 +166,7 @@ function Start({ ready }: { ready: Readiness }) {
             <Button variant="primary" onClick={() => providers()}>
               Add a provider key
             </Button>
-            <Button variant="outline" onClick={() => navigate({ page: "models", tab: "local" })}>
-              Use a local model
-            </Button>
-            <Button variant="ghost" onClick={reopen}>
-              Set up step by step
-            </Button>
+            {local}
           </>
         }
       />
@@ -171,7 +264,9 @@ function Projects({ selected, onPick }: { selected: string; onPick: (id: string)
             );
           })}
         </List>
-      ) : null}
+      ) : (
+        <Text tone="secondary">No projects yet.</Text>
+      )}
     </Stack>
   );
 }
