@@ -295,10 +295,10 @@ for (const theme of ["dark", "light"] as const) {
     await settled(page);
     await main(page).getByRole("textbox", { name: "Query" }).fill("x");
     const run = main(page).getByRole("button", { name: "Test search" });
-    if (await run.isEnabled()) {
-      await run.click();
-      await expect(main(page)).toContainText("The provider returned no results");
-    }
+    await run.click();
+    const nothing = main(page).getByText("The provider returned no results");
+    await expect(nothing).toBeVisible();
+    await nothing.scrollIntoViewIfNeeded();
     await shoot(page, "web-empty", theme);
   });
 
