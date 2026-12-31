@@ -12,12 +12,12 @@ use std::{
     process::Command,
     sync::atomic::{AtomicU32, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use aidex_sandbox::{
-    EnforcementPlan, ManagedProcess, ProcessRegistry, Sandbox, SandboxError, SandboxLevel,
-    StopReason,
+    DEFAULT_TERMINATION_GRACE, EnforcementPlan, ManagedProcess, ProcessRegistry, Sandbox,
+    SandboxError, SandboxLevel, StopReason,
 };
 use common::{HELPER, eventually, finish, processes_with_marker, request, shell, workspace};
 use nix::unistd::getuid;
@@ -212,6 +212,12 @@ fn rerun(test: &str, wrapper: &[&str]) {
     );
 }
 
+/// A stop looks once for what an earlier one has already waited for, and that may take a
+/// moment to end.
+fn stopped_soon(process: &ManagedProcess) -> bool {
+    eventually(LIMIT, || process.kill_tree().is_ok())
+}
+
 fn not_stopped(result: Result<(), SandboxError>) -> String {
     match result {
         Err(error @ SandboxError::NotStopped(_)) => error.to_string(),
@@ -248,7 +254,7 @@ fn a_stop_names_a_program_of_another_user_that_goes_on() {
         let message = not_stopped(process.kill_tree());
         assert!(left.iter().all(|pid| message.contains(pid)), "{message}");
         stubborn.end();
-        process.kill_tree().expect("nothing is left");
+        assert!(stopped_soon(process), "nothing is left");
     });
 }
 
@@ -276,7 +282,7 @@ fn a_program_of_another_user_that_starts_others_is_named_too() {
         assert!(message.len() < 200, "too long for a message: {message}");
         // It was seen as a whole, so the stop knows when all of it has ended.
         stubborn.end();
-        stubborn.process.kill_tree().expect("nothing is left");
+        assert!(stopped_soon(&stubborn.process), "nothing is left");
     });
 }
 
@@ -296,7 +302,7 @@ fn a_stop_knows_what_a_program_left_that_ended_by_itself() {
         let message = not_stopped(process.kill_tree());
         assert!(left.iter().all(|pid| message.contains(pid)), "{message}");
         stubborn.end();
-        process.kill_tree().expect("nothing is left");
+        assert!(stopped_soon(process), "nothing is left");
     });
 }
 
@@ -334,6 +340,39 @@ fn a_program_that_cannot_be_stopped_does_not_hold_up_the_others() {
             assert!(report.is_clean(), "{report:?}");
             assert_eq!(report.terminated.len(), 4, "{report:?}");
         });
+    });
+}
+
+/// As when a vault is locked: all trees are stopped, and then each once more.
+#[test]
+fn several_trees_that_cannot_be_stopped_share_one_wait() {
+    let name = "several_trees_that_cannot_be_stopped_share_one_wait";
+    with_other_user(name, |sandbox, user| {
+        let workspace = workspace();
+        let plan = sandbox
+            .negotiate(&request(SandboxLevel::Brokered, &workspace))
+            .expect("plan");
+        let stubborn = [(); 4].map(|()| Stubborn::start(sandbox, &plan, user));
+        let marker = marker();
+        let script = format!("sleep {marker} & sleep {marker}; wait");
+        let other = sandbox.spawn(&plan, shell(&plan, &script)).expect("spawn");
+
+        let started = Instant::now();
+        let trees = stubborn.iter().map(|stubborn| &stubborn.process);
+        let mut first = ManagedProcess::kill_trees(trees.chain([&other]));
+        let second = stubborn.each_ref().map(|s| s.process.kill_tree());
+        let elapsed = started.elapsed();
+        assert_eq!(first.pop(), Some(Ok(())));
+        assert!(processes_with_marker(&marker).is_empty());
+        assert_eq!(first.len(), stubborn.len());
+        for (stubborn, results) in stubborn.iter().zip(first.into_iter().zip(second)) {
+            let left = user.programs(&stubborn.marker);
+            for message in [results.0, results.1].map(not_stopped) {
+                assert!(left.iter().all(|pid| message.contains(pid)), "{message}");
+            }
+        }
+        // In turn, the first round alone takes four times as long as one tree may take.
+        assert!(elapsed < DEFAULT_TERMINATION_GRACE * 4, "{elapsed:?}");
     });
 }
 

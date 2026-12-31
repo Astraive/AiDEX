@@ -204,7 +204,7 @@ fn stop(
 
 /// Do `work` for every item at the same time, each on a `thread` of its own. The results
 /// have the order of the items.
-fn side_by_side<T: Sync, R: Send>(
+pub(crate) fn side_by_side<T: Sync, R: Send>(
     items: &[T],
     thread: impl Fn() -> thread::Builder,
     work: impl Fn(&T) -> R + Sync,

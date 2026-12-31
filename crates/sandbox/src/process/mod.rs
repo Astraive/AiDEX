@@ -7,6 +7,7 @@ use std::{
     io::Write,
     process::ChildStdin,
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -19,6 +20,7 @@ pub(crate) use output::{Stream, StreamBuffer};
 use crate::{
     DEFAULT_TERMINATION_GRACE, EnforcementPlan, ProcessRegistry, Requirement, SandboxError,
     backend::{Reach, TreeHandle},
+    registry::side_by_side,
     request::serialize_duration_ms,
 };
 
@@ -333,13 +335,28 @@ impl ManagedProcess {
     /// On Unix this returns once all of them have ended. It fails with
     /// [`SandboxError::NotStopped`] when one still runs after
     /// [`DEFAULT_TERMINATION_GRACE`], for example because it belongs to another user, or
-    /// when the system did not tell in time what runs. Until then the caller waits, and
-    /// again at every later call as long as something still runs.
+    /// when the system did not tell in time what runs. A later call does not wait again
+    /// for a program of another user that this one has waited for: it looks whether that
+    /// has ended by now.
     pub fn kill_tree(&self) -> Result<(), SandboxError> {
-        self.shared.kill(
-            KillReason::Requested,
-            Instant::now() + DEFAULT_TERMINATION_GRACE,
-        )
+        self.kill_tree_until(Instant::now() + DEFAULT_TERMINATION_GRACE)
+    }
+
+    /// [`Self::kill_tree`] for several trees at the same time. They share one
+    /// [`DEFAULT_TERMINATION_GRACE`], so a tree that cannot be stopped does not hold up the
+    /// others. The results have the order of `processes`.
+    pub fn kill_trees<'a>(
+        processes: impl IntoIterator<Item = &'a Self>,
+    ) -> Vec<Result<(), SandboxError>> {
+        let processes: Vec<_> = processes.into_iter().collect();
+        let deadline = Instant::now() + DEFAULT_TERMINATION_GRACE;
+        side_by_side(&processes, thread::Builder::new, |process| {
+            process.kill_tree_until(deadline)
+        })
+    }
+
+    fn kill_tree_until(&self, deadline: Instant) -> Result<(), SandboxError> {
+        self.shared.kill(KillReason::Requested, deadline)
     }
 
     /// Copy of the output captured so far.
