@@ -30,6 +30,8 @@ const records: Partial<Record<string, string[]>> = {
   checkpoints: ["session_AGENT"],
   "agent-config": ["native"],
   model: ["anthropic/claude-sonnet"],
+  space: ["spc_01LAUNCH", "spc_01OFFSITE", "spc_MISSING"],
+  "space-create": ["session_NOTES"],
 };
 
 /** Every page the app declares, on its own, with each record, and on each tab. */

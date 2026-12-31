@@ -389,7 +389,7 @@ test("rows say what a thread is doing", async ({ page, open }) => {
   await expect(thread(page, "Summarize sprint notes")).not.toContainText(/Working|Needs|Failed|Finished|Paused/);
 });
 
-test("what has no feature yet is absent, and spaces show once there is one", async ({ page, open }) => {
+test("what has no feature yet is absent, and a new space shows at once", async ({ page, open }) => {
   await open({ scenario: "live" });
   await enterWorkspace(page);
   const nav = mainNavigation(page);
@@ -404,7 +404,7 @@ test("what has no feature yet is absent, and spaces show once there is one", asy
     await expect(nav.getByRole("button", { name })).toHaveCount(0);
 
   await openRoute(page, { page: "chat", id: "session_CHAT" });
-  await expect(nav.getByRole("group", { name: "Spaces" })).toHaveCount(0);
+  await expect(nav.getByRole("group", { name: "Spaces" })).not.toContainText("Client work");
   const space = (await elsewhere(page, "space.create", { name: "Client work" })) as { id: string };
   await elsewhere(page, "space.add_conversation", { space_id: space.id, session_id: "session_CHAT" });
   await expect(nav.getByRole("group", { name: "Spaces" }).getByRole("button", { name: "Client work", exact: true })).toBeVisible();

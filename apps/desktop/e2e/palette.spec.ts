@@ -210,7 +210,7 @@ test("a locked drive says that messages were not searched", async ({ page, open 
 });
 
 for (const width of [1440, 800])
-  test(`an empty space picked on a settings page is shown in the sidebar (${width}px)`, async ({ page, open }) => {
+  test(`a space picked on a settings page opens (${width}px)`, async ({ page, open }) => {
     await start(page, open);
     const elsewhere = (method: string, params: Record<string, unknown>) =>
       page.evaluate(
@@ -222,9 +222,6 @@ for (const width of [1440, 800])
         [method, params] as const,
       );
     await elsewhere("space.create", { name: "Garden plans" });
-    // A change to a thread has the app read its lists again.
-    await openRoute(page, { page: "chat", id: "session_CHAT" });
-    await elsewhere("conversation.mark_read", { id: "session_CHAT", unread: true, command_id: "news" });
     await settled(page);
     await shortcuts(page);
     // Narrower, the sidebar lies over the page and closes as pages change.
@@ -235,9 +232,7 @@ for (const width of [1440, 800])
     await expect(palette(page).getByRole("option", { name: /Garden plans/ })).toBeVisible();
     await page.keyboard.press("Enter");
     await expect(palette(page)).toHaveCount(0);
-    await settled(page);
-    await expect(page.getByRole("button", { name: /^Garden plans/ }).first()).toBeVisible();
-    await expect(title(page, "Shortcuts")).toHaveCount(0);
+    await expect(title(page, "Garden plans")).toBeFocused();
   });
 
 test("the palette toggles the panel of a thread", async ({ page, open }) => {
