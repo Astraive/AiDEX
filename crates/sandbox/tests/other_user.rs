@@ -273,6 +273,7 @@ fn a_program_of_another_user_that_starts_others_is_named_too() {
         assert!(message.contains("still running"), "{message}");
         let left = user.programs(&stubborn.marker);
         assert!(left.iter().any(|pid| message.contains(pid)), "{message}");
+        assert!(message.len() < 200, "too long for a message: {message}");
         // It was seen as a whole, so the stop knows when all of it has ended.
         stubborn.end();
         stubborn.process.kill_tree().expect("nothing is left");

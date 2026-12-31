@@ -33,6 +33,9 @@ const MAX_LOOKS: usize = 16;
 const FIRST_WAIT: Duration = Duration::from_millis(5);
 const LONGEST_WAIT: Duration = Duration::from_millis(100);
 
+/// How many of the programs that still run a message names.
+const NAMED: usize = 5;
+
 /// The helper (and, after `exec`, the target) leads a new process group.
 pub(crate) fn configure(command: &mut Command, id: &EntityId) {
     command.process_group(0).env(MARK, id.as_str());
@@ -179,15 +182,28 @@ fn retry(deadline: Instant, mut attempt: impl FnMut() -> Result<(), String>) -> 
     }
 }
 
-fn still_running(left: &[u32]) -> String {
-    let ids: Vec<String> = left.iter().map(ToString::to_string).collect();
-    match &ids[..] {
-        [id] => format!("a program is still running (process {id})"),
-        ids => format!(
-            "{} programs are still running (processes {})",
-            ids.len(),
-            ids.join(", ")
-        ),
+/// Tell what still runs. Names a few, and first the ones that none of the others started:
+/// they are what a person has to end.
+fn still_running(left: &[Listed]) -> String {
+    let ids: BTreeSet<i32> = left.iter().map(|program| program.pid).collect();
+    let mut order: Vec<(bool, i32)> = left
+        .iter()
+        .map(|program| (ids.contains(&program.parent), program.pid))
+        .collect();
+    order.sort_unstable();
+    let named: Vec<String> = order
+        .iter()
+        .take(NAMED)
+        .map(|(_, p)| p.to_string())
+        .collect();
+    let (count, named) = (order.len(), named.join(", "));
+    match count {
+        1 => format!("a program is still running (process {named})"),
+        ..=NAMED => format!("{count} programs are still running (processes {named})"),
+        _ => {
+            let more = count - NAMED;
+            format!("{count} programs are still running (processes {named} and {more} more)")
+        }
     }
 }
 
@@ -268,7 +284,7 @@ impl TreeHandle {
             }
             send(group, &found.programs, Signal::SIGKILL);
             killed = true;
-            let left = ids(&mem::take(&mut found).programs);
+            let left = mem::take(&mut found).programs;
             paused.map_err(|reason| unchecked(&reason))?;
             if !left.is_empty() {
                 return Err(still_running(&left));
@@ -476,24 +492,27 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_tree_is_followed_through_other_groups() {
-        let process = |pid: i32, parent, group| Listed {
+    fn program(pid: i32, parent: i32, group: i32) -> Listed {
+        Listed {
             pid,
             parent,
             group,
             ended: false,
             started: String::new(),
             marked: false,
-        };
+        }
+    }
+
+    #[test]
+    fn a_tree_is_followed_through_other_groups() {
         let listed = [
             // Listed before its parent.
-            process(9, 8, 9),
-            process(5, 1, 5),
-            process(6, 5, 5),
-            process(8, 6, 8),
-            process(20, 1, 20),
-            process(21, 20, 20),
+            program(9, 8, 9),
+            program(5, 1, 5),
+            program(6, 5, 5),
+            program(8, 6, 8),
+            program(20, 1, 20),
+            program(21, 20, 20),
         ];
         let tree = descendants(&listed, |process| process.group == 5);
         assert_eq!(tree, BTreeSet::from([5, 6, 8, 9]));
@@ -571,13 +590,27 @@ mod tests {
 
     #[test]
     fn a_failed_stop_names_what_still_runs() {
+        let left = |programs: &[(i32, i32)]| {
+            let listed = programs
+                .iter()
+                .map(|(pid, parent)| program(*pid, *parent, *pid));
+            still_running(&listed.collect::<Vec<_>>())
+        };
+        assert_eq!(left(&[(7, 1)]), "a program is still running (process 7)");
+        // The one that started the other comes first.
         assert_eq!(
-            still_running(&[7]),
-            "a program is still running (process 7)"
+            left(&[(7, 9), (9, 1)]),
+            "2 programs are still running (processes 9, 7)"
         );
+        let mut many = vec![(3, 90), (90, 1), (4, 3), (5, 90), (6, 90)];
         assert_eq!(
-            still_running(&[7, 9]),
-            "2 programs are still running (processes 7, 9)"
+            left(&many),
+            "5 programs are still running (processes 90, 3, 4, 5, 6)"
+        );
+        many.extend((100..240).map(|pid| (pid, 90)));
+        assert_eq!(
+            left(&many),
+            "145 programs are still running (processes 90, 3, 4, 5, 6 and 140 more)"
         );
     }
 
@@ -707,17 +740,12 @@ mod tests {
             let group = tree.pgid;
             show(&mut tree, move |mut listed, runs, asked| {
                 // Both are in the group, so no signal is sent to these ids.
-                let program = |pid, parent, started| Listed {
-                    pid,
-                    parent,
-                    group,
-                    ended: false,
-                    started,
-                    marked: false,
-                };
                 if runs {
-                    listed.push(program(STARTER, group, String::new()));
-                    listed.push(program(SHORT, STARTER, asked.to_string()));
+                    listed.push(program(STARTER, group, group));
+                    listed.push(Listed {
+                        started: asked.to_string(),
+                        ..program(SHORT, STARTER, group)
+                    });
                 }
                 Ok(listed)
             });
