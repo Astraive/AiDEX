@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AidexMessage, ChatSession } from "@aidex/client/chat";
 import { toAidexError } from "@aidex/client/errors";
+import { errorText } from "../../../lib/errorText";
 import { reasonOf } from "../attachments/attachmentFiles";
 import type { useConversationAttachments } from "../attachments/useConversationAttachments";
 import { arrivedAttachments, textOf } from "./deliver";
@@ -37,7 +38,7 @@ export function useUnsent({ session, messages, error, attachments: { draft, item
     try {
       await session.resend();
     } catch (caught) {
-      onError(toAidexError(caught).message);
+      onError(errorText(caught));
     } finally {
       setIsSending(false);
     }

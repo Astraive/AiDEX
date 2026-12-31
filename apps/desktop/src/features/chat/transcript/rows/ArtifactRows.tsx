@@ -5,7 +5,7 @@ import { ClipboardCheckIcon, CopyIcon, DownloadIcon, FileTextIcon } from "@aidex
 import { Button, IconButton } from "@aidex/ui/primitives";
 import { toolDetails } from "@aidex/client/chat";
 import type { ArtifactMeta, ArtifactToolResult, PlanToolResult } from "@aidex/client/dto/artifacts";
-import { toAidexError } from "@aidex/client/errors";
+import { errorText } from "../../../../lib/errorText";
 import { useToast } from "../../../../app/providers/toast";
 import { jsonStringField, parseJson } from "../../../../lib/jsonText";
 import { artifactFileName, downloadText, readArtifact } from "../../artifacts/artifactContent";
@@ -92,7 +92,7 @@ function usePlanText(part: ToolPart, meta: ArtifactMeta | undefined): { markdown
     let isCurrent = true;
     readArtifact(id, 512 * 1024).then(
       (data) => isCurrent && setRead({ markdown: data.encoding === "utf8" ? data.text : "" }),
-      (caught) => isCurrent && setRead({ error: toAidexError(caught).message }),
+      (caught) => isCurrent && setRead({ error: errorText(caught) }),
     );
     return () => {
       isCurrent = false;

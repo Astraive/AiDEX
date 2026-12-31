@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState, type ReactNode, type Ref } from
 import { MessageScroller, type MessageScrollerHandle } from "@aidex/ui/chat";
 import type { AidexMessage, ChatSession } from "@aidex/client/chat";
 import type { Approval } from "@aidex/client/dto/sessions";
-import { toAidexError } from "@aidex/client/errors";
+import { errorText } from "../../../lib/errorText";
 import type { TranscriptDividerSpec } from "../continuation/transcriptDividers";
 import { TranscriptRow } from "./TranscriptRow";
 import { isWorkRow, transcriptItems, type TranscriptItem } from "./transcriptItems";
@@ -33,7 +33,7 @@ export function ThreadTranscript({ session, messages, approvals, dividers, older
   const renderItem = useCallback((item: TranscriptItem) => <TranscriptRow item={item} />, []);
   const loadOlder = () => {
     setOlderError(undefined);
-    session.loadOlder().catch((caught) => setOlderError(toAidexError(caught).message));
+    session.loadOlder().catch((caught) => setOlderError(errorText(caught)));
   };
   return (
     <MessageScroller

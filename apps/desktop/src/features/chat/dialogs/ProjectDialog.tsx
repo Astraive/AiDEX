@@ -15,7 +15,7 @@ export function ProjectDialog({ open, onClose, setup, changes, isDisabled }: Pro
       <Stack gap={4} align="stretch">
         {changes.error || projectsError ? (
           <Notice tone="danger" role="alert">
-            {changes.error ?? `Projects could not be read: ${projectsError}`}
+            {changes.error ?? projectsError}
           </Notice>
         ) : null}
         <Select

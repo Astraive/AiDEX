@@ -3,7 +3,7 @@ import { Notice } from "@aidex/ui/components";
 import { PencilIcon, RotateCcwIcon } from "@aidex/ui/icons";
 import { Button, Stack } from "@aidex/ui/primitives";
 import type { AidexMessage } from "@aidex/client/chat";
-import { toAidexError } from "@aidex/client/errors";
+import { errorText } from "../../../lib/errorText";
 import { SentAttachments } from "../attachments/SentAttachments";
 import { isConnectionError } from "../chats/chatConnection";
 import { textOf } from "../thread/deliver";
@@ -24,7 +24,7 @@ export function UnsentMessage({ message, error, isBusy, onSendAgain, onEdit }: P
   const reason =
     error === undefined || isConnectionError(error)
       ? "The connection was lost before AiDEX could tell whether it has this message. Sending it again is safe: it is never answered twice."
-      : `This message was not sent. ${toAidexError(error).message}`;
+      : `This message was not sent. ${errorText(error)}`;
   return (
     <Stack gap={3} role="group" aria-label="Message that was not sent">
       {attachments.length ? <SentAttachments attachments={attachments} /> : null}

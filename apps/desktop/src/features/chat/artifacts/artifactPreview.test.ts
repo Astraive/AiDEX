@@ -30,7 +30,7 @@ test("a re-read after a lock starts locked out, never with the old content", () 
 test("a read refused as vault_locked keeps nothing; other failures show their message", () => {
   assert.deepEqual(previewFailed("artifact_a", 2, locked), { id: "artifact_a", locks: 2, status: "locked" });
   const missing = previewFailed("artifact_a", 2, { kind: "not_found", message: "gone" });
-  assert.deepEqual(shownPreview(missing, "artifact_a", 2), { status: "failed", message: "gone" });
+  assert.deepEqual(shownPreview(missing, "artifact_a", 2), { status: "failed", message: "Gone." });
 });
 
 test("retries while locked out stay locked out until a read answers after the unlock", () => {

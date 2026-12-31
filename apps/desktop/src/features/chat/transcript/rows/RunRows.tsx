@@ -7,9 +7,9 @@ import type { RunUsage } from "@aidex/client/chat";
 import type { Question } from "@aidex/client/dto/events";
 import type { RuntimeAnswer } from "@aidex/client/dto/runtimeSession";
 import type { Run } from "@aidex/client/dto/sessions";
-import { toAidexError } from "@aidex/client/errors";
 import { call } from "@aidex/client/rpc";
 import { useToast } from "../../../../app/providers/toast";
+import { asSentence, errorText } from "../../../../lib/errorText";
 import { count } from "../../../../lib/toolDescriptions";
 import { ApprovalRequestCard } from "../../../approvals/ApprovalRequestCard";
 import type { TranscriptItem } from "../transcriptItems";
@@ -93,7 +93,7 @@ export function QuestionRow({ item: { request } }: Row<"question">) {
       const session_id = scope.session_id ?? "";
       await call("runtime.session.answer", { session_id, request_id: request.request_id, reply: answer });
     } catch (caught) {
-      setError(toAidexError(caught).message);
+      setError(errorText(caught));
       setIsBusy(false);
     }
   };
@@ -170,8 +170,8 @@ export function EndRow({ item: { run, usage, text, isLatest } }: Row<"end">) {
     <Stack gap={2}>
       {stopped ? (
         <Notice tone={run.status === "failed" ? "danger" : "info"}>
-          {run.status === "failed" && run.error ? run.error : stopped}
-          {run.status !== "failed" && run.error ? ` ${run.error}` : ""}
+          {run.status === "failed" && run.error ? asSentence(run.error) : stopped}
+          {run.status !== "failed" && run.error ? ` ${asSentence(run.error)}` : ""}
         </Notice>
       ) : null}
       {actions?.resume || actions?.retry ? (

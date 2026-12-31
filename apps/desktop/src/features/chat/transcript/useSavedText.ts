@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ToolDetails } from "@aidex/client/chat";
-import { toAidexError } from "@aidex/client/errors";
 import type { ContentChunk, HistoryScope } from "@aidex/client/dto/sessions";
 import { call } from "@aidex/client/rpc";
+import { errorText } from "../../../lib/errorText";
 
 /** Most text read at once: more than what almost every result and message holds. */
 const READ_BYTES = 512 * 1024;
@@ -46,7 +46,7 @@ export function useSavedText(source: TextSource | undefined, excerpt: string | u
         next = chunk.next_offset;
       }
     } catch (caught) {
-      error = toAidexError(caught).message;
+      error = errorText(caught);
     }
     if (wanted.current !== of) return;
     setRead({ key: of, text, next, error });

@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { toAidexError } from "@aidex/client/errors";
+import { errorText } from "../../../lib/errorText";
 import { useToast } from "../../../app/providers/toast";
 import { downloadArtifact } from "./artifactContent";
 
@@ -8,7 +8,7 @@ export function useArtifactDownload(): (id: string) => void {
   const notify = useToast();
   return useCallback(
     (id: string) => {
-      downloadArtifact(id).catch((caught) => notify(toAidexError(caught).message, "danger"));
+      downloadArtifact(id).catch((caught) => notify(errorText(caught), "danger"));
     },
     [notify],
   );

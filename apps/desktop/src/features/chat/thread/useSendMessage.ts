@@ -3,10 +3,10 @@ import type { ChatSession, SentWith } from "@aidex/client/chat";
 import type { AttachmentRef } from "@aidex/client/dto/attachments";
 import type { ConversationMode, SessionConfig } from "@aidex/client/dto/sessions";
 import type { SkillId, SkillSummary } from "@aidex/client/dto/skills";
-import { toAidexError } from "@aidex/client/errors";
 import { call } from "@aidex/client/rpc";
 import { useNavigation } from "../../../app/providers/navigation";
 import { useToast } from "../../../app/providers/toast";
+import { errorText } from "../../../lib/errorText";
 import { isExternalRuntime } from "../../model-manager/catalog/modelKeys";
 import { attachmentSendBlock } from "../attachments/attachmentFiles";
 import type { useConversationAttachments } from "../attachments/useConversationAttachments";
@@ -147,9 +147,8 @@ export function useSendMessage(options: Options) {
       return true;
     } catch (caught) {
       attachments.draft.release();
-      const { message } = toAidexError(caught);
-      if (isShown.current) changes.setError(message);
-      else notify(`The message was not sent: ${message}`, "danger");
+      if (isShown.current) changes.setError(errorText(caught));
+      else notify(`The message was not sent. ${errorText(caught)}`, "danger");
       return false;
     } finally {
       setIsSending(false);

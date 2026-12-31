@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog, Notice } from "@aidex/ui/components";
 import { Button, Grid, Select, Stack, TextArea, TextField } from "@aidex/ui/primitives";
-import { toAidexError } from "@aidex/client/errors";
+import { errorText } from "../../lib/errorText";
 import {
   MAX_STEPS,
   MAX_TOKENS,
@@ -72,7 +72,7 @@ export function ConversationSettingsDialog({
       await onSave(settingsOf(draft));
       onClose();
     } catch (caught) {
-      setError(toAidexError(caught).message);
+      setError(errorText(caught));
     } finally {
       setSaving(false);
     }

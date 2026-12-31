@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { Dialog, Notice } from "@aidex/ui/components";
 import { Button, ChoiceCardGroup, Select, Stack, Text, TextArea } from "@aidex/ui/primitives";
-import { toAidexError } from "@aidex/client/errors";
 import type { PermissionMode } from "@aidex/client/dto/sessions";
 import type { Workspace } from "@aidex/client/dto/workspace";
+import { errorText } from "../../../lib/errorText";
 import type { ConversationModelState } from "../resolveConversationModel";
 import {
   carriedAttachmentWarning,
@@ -19,6 +19,7 @@ export type ContinueAsAgentDialogProps = {
   onClose: () => void;
   workspaces: readonly Workspace[];
   /** Why the projects could not be read, so an unread list is not shown as no projects. */
+  /** Why the projects are not there, in words for people. */
   workspacesError?: string;
   /** Preferred projects in order: the conversation's own, then the default for new chats. */
   workspaceIds: readonly (string | null | undefined)[];
@@ -96,7 +97,7 @@ export function ContinueAsAgentDialog({
     try {
       await (target === "here" ? onContinueHere : onContinueInNewChat)(choice);
     } catch (caught) {
-      setError(toAidexError(caught).message);
+      setError(errorText(caught));
     } finally {
       setPending(null);
     }
@@ -130,7 +131,7 @@ export function ContinueAsAgentDialog({
     >
       <Stack gap={4}>
         {workspacesError ? (
-          <Notice tone="danger">Projects could not be read: {workspacesError}</Notice>
+          <Notice tone="danger">{workspacesError}</Notice>
         ) : available.length === 0 ? (
           <Notice tone="info">Add a project so the agent has files to work in.</Notice>
         ) : (

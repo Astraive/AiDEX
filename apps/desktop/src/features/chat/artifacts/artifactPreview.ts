@@ -4,6 +4,7 @@
 // read before the vault's latest lock (`useVaultLocks`) is never shown, and a read refused as
 // `vault_locked` keeps nothing.
 import { ErrorKind } from "@aidex/client/errors";
+import { asSentence } from "../../../lib/errorText";
 import type { ArtifactData } from "./artifactContent";
 
 /**
@@ -45,7 +46,7 @@ export function previewRead(id: string, locks: number, data: ArtifactData): Prev
 export function previewFailed(id: string, locks: number, error: { kind?: string; message: string }): PreviewState {
   return error.kind === ErrorKind.vaultLocked
     ? { id, locks, status: "locked" }
-    : { id, locks, status: "failed", message: error.message };
+    : { id, locks, status: "failed", message: asSentence(error.message) };
 }
 
 /**

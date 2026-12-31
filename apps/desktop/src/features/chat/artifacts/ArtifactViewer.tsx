@@ -14,6 +14,7 @@ import type { ArtifactMeta } from "@aidex/client/dto/artifacts";
 import { usePoll } from "../../../hooks/usePoll";
 import { useRpc } from "../../../hooks/useRpc";
 import { useVaultLocks } from "../../../hooks/useVaultLocks";
+import { errorText } from "../../../lib/errorText";
 import {
   PREVIEW_LIMIT_BYTES,
   imageDataUrl,
@@ -94,7 +95,7 @@ export function ArtifactViewer({ id, meta: knownMeta, onOpenLink, onDownload, on
 
   const meta = knownMeta ?? fetched.data;
   const data = preview.status === "ready" ? preview.data : undefined;
-  const error = fetched.error?.message ?? (preview.status === "failed" ? preview.message : undefined);
+  const error = (fetched.error && errorText(fetched.error)) ?? (preview.status === "failed" ? preview.message : undefined);
   const facts = meta
     ? [
         artifactKindLabel(meta.kind),

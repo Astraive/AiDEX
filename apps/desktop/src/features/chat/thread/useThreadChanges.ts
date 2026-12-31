@@ -1,8 +1,8 @@
 import { useState } from "react";
 import type { ChatSession } from "@aidex/client/chat";
 import type { ConversationMode, PermissionMode, SessionConfig } from "@aidex/client/dto/sessions";
-import { toAidexError } from "@aidex/client/errors";
 import { call } from "@aidex/client/rpc";
+import { errorText } from "../../../lib/errorText";
 import { usePreferences } from "../../../app/providers/preferences";
 import { useToast } from "../../../app/providers/toast";
 import { modelTargetOf, parseModelKey } from "../../model-manager/catalog/modelKeys";
@@ -31,7 +31,7 @@ export function useThreadChanges(setup: ThreadSetup, session: ChatSession | unde
       await action();
       return true;
     } catch (caught) {
-      setError(toAidexError(caught).message);
+      setError(errorText(caught));
       return false;
     } finally {
       setIsBusy(false);

@@ -8,6 +8,7 @@ export type ProjectFileDialogProps = {
   open: boolean;
   onClose: () => void;
   /** Why the projects could not be read, so an unread list is not shown as no projects. */
+  /** Why the projects are not there, in words for people. */
   workspacesError?: string;
   workspaces: readonly Workspace[];
   /** Preselected project: the conversation's own, when it has one. */
@@ -50,7 +51,7 @@ export function ProjectFileDialog({
     <Dialog open={open} title="Attach a project file" onClose={onClose}>
       <Stack gap={3}>
         {workspacesError ? (
-          <Notice tone="danger">Projects could not be read: {workspacesError}</Notice>
+          <Notice tone="danger">{workspacesError}</Notice>
         ) : available.length === 0 ? (
           <Text tone="muted">Add a project to attach files from it.</Text>
         ) : (

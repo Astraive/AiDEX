@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Approval } from "@aidex/client/dto/sessions";
-import { toAidexError } from "@aidex/client/errors";
+import { errorText } from "../../lib/errorText";
 import { checkDecision } from "./approvalDecision";
 import { useDecisionFocus } from "./useDecisionFocus";
 
@@ -52,7 +52,7 @@ export function useDecisions({ pendingIds, respond, onNoneLeft, onLost }: Option
         return true;
       } catch (caught) {
         focus.cancel();
-        set(shown.id, { error: toAidexError(caught).message });
+        set(shown.id, { error: errorText(caught) });
         return false;
       }
     },

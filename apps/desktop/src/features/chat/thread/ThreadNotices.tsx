@@ -1,6 +1,7 @@
 import { Notice } from "@aidex/ui/components";
 import { useAidexStatus } from "../../../hooks/useAidexStatus";
 import { useRpc } from "../../../hooks/useRpc";
+import { asSentence } from "../../../lib/errorText";
 import { useProviderCatalog } from "../../model-manager/catalog/ProviderCatalog";
 import { LOCAL_PROVIDER_ID } from "../../model-manager/catalog/providerAccounts";
 import { LocalInferenceNotice } from "../../model-manager/LocalInferenceNotice";
@@ -36,8 +37,7 @@ export function ThreadNotices({ setup, error, isLocked }: Props) {
   const installed = local.data?.models;
   const ownId = model?.kind === "native" && model.providerId === LOCAL_PROVIDER_ID ? model.modelId : undefined;
   const suggestedId = inference?.model_id ?? local.data?.settings?.model_id;
-  const problem =
-    error ?? catalog.error ?? (setup.projectsError ? `Projects could not be read: ${setup.projectsError}` : undefined);
+  const problem = error ?? (catalog.error ? asSentence(catalog.error) : setup.projectsError);
   return (
     <>
       <CoreStatusNotice requires="daemon" />

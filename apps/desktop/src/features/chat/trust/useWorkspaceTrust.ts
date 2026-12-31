@@ -3,6 +3,7 @@ import type { WorkspaceTrust } from "@aidex/client/dto/runtime";
 import type { SessionConfig } from "@aidex/client/dto/sessions";
 import { toAidexError } from "@aidex/client/errors";
 import { call } from "@aidex/client/rpc";
+import { errorText } from "../../../lib/errorText";
 import { isExternalRuntime } from "../../model-manager/catalog/modelKeys";
 import { needsDecision } from "./trustItems";
 
@@ -65,7 +66,7 @@ export function useWorkspaceTrust() {
         const failure = toAidexError(caught);
         const now = failure.code === "conflict" ? await read(id, workspace_id).catch(() => undefined) : undefined;
         if (now) setQuestion({ ...question, trust: now });
-        setError(now ? "The files changed just now. This is the list as it is now." : failure.message);
+        setError(now ? "The files changed just now. This is the list as it is now." : errorText(failure));
       } finally {
         setIsSaving(false);
       }

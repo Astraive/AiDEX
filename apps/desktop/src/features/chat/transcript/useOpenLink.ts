@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { safeExternalUrl } from "@aidex/ui/components";
 import { call } from "@aidex/client/rpc";
-import { toAidexError } from "@aidex/client/errors";
+import { errorText } from "../../../lib/errorText";
 import { useToast } from "../../../app/providers/toast";
 
 /**
@@ -17,7 +17,7 @@ export function useOpenLink(): (url: string) => void {
         notify("Only http and https links can be opened.", "danger");
         return;
       }
-      call("web.open", { url }).catch((caught) => notify(toAidexError(caught).message, "danger"));
+      call("web.open", { url }).catch((caught) => notify(errorText(caught), "danger"));
     },
     [notify],
   );

@@ -198,7 +198,7 @@ test("an answer that does not arrive leaves the request open and says why", asyn
   await answer(deny(page));
   await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.fail("approval.respond"));
   await letGo(page);
-  await expect(transcript(page).getByRole("alert")).toContainText("database disk image is malformed");
+  await expect(transcript(page).getByRole("alert")).toContainText("Database disk image is malformed.");
   await answer(deny(page));
   await expect(transcript(page).getByText("Denied")).toBeVisible();
 });

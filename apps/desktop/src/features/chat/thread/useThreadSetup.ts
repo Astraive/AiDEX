@@ -4,6 +4,7 @@ import type { ConversationMode, PermissionMode, SessionConfig } from "@aidex/cli
 import { usePreferences } from "../../../app/providers/preferences";
 import { usePoll } from "../../../hooks/usePoll";
 import { useRpc } from "../../../hooks/useRpc";
+import { errorText } from "../../../lib/errorText";
 import { isExternalRuntime, modelTargetOf, parseModelKey, type ModelTarget } from "../../model-manager/catalog/modelKeys";
 import { useProviderCatalog } from "../../model-manager/catalog/ProviderCatalog";
 import { describeCurrentModel } from "../currentModel";
@@ -47,6 +48,8 @@ export function useThreadSetup({ threadId, conversation, initialMode }: Options)
   // changes to its model, mode, and project are refused.
   usePoll(workspaces.refetch, 5000, { enabled: !!workspaces.error });
   const projects = workspaces.data?.workspaces;
+  /** Why they are not there, in words for people. */
+  const projectsError = workspaces.error ? `Projects could not be read. ${errorText(workspaces.error)}` : undefined;
   const [chosen, setChosen] = useState<NewThread>(() => ({ workspaceId: preferences.pendingWorkspaceId ?? undefined }));
 
   const isLoading = !!threadId && !conversation;
@@ -105,11 +108,7 @@ export function useThreadSetup({ threadId, conversation, initialMode }: Options)
     if (isLoading) throw new Error("The thread is still loading.");
     // The project of the thread is not known yet, and a write would take it away.
     if (threadId && !projects)
-      throw new Error(
-        workspaces.error
-          ? `Projects could not be read: ${workspaces.error.message}`
-          : "Projects are still loading. Try again in a moment.",
-      );
+      throw new Error(projectsError ?? "Projects are still loading. Try again in a moment.");
     const target = changes.target ?? currentTarget();
     // The daemon refuses what a runtime does not offer, but only on the next run.
     const toRuntime = isExternalRuntime(target.runtime_id);
@@ -139,7 +138,7 @@ export function useThreadSetup({ threadId, conversation, initialMode }: Options)
     workspaceId,
     project: projectOf(workspaceId),
     projects,
-    projectsError: workspaces.error?.message,
+    projectsError,
     projectOf,
     resolved,
     model,

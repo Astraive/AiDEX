@@ -2,7 +2,7 @@
 // saved through an anchor download, like artifacts.
 import { useCallback, useState } from "react";
 import { call } from "@aidex/client/rpc";
-import { toAidexError } from "@aidex/client/errors";
+import { errorText } from "../../../lib/errorText";
 import { useToast } from "../../../app/providers/toast";
 import { artifactFileName, saveBlob } from "../artifacts/artifactContent";
 import { readAttachmentBytes } from "./attachmentImages";
@@ -23,7 +23,7 @@ export function useAttachmentDownload(): { download: (id: string) => void; downl
     (id: string) => {
       setDownloading((current) => new Set(current).add(id));
       downloadAttachment(id)
-        .catch((caught) => notify(toAidexError(caught).message, "danger"))
+        .catch((caught) => notify(errorText(caught), "danger"))
         .finally(() =>
           setDownloading((current) => {
             const next = new Set(current);

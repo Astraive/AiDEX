@@ -3,6 +3,7 @@ import { ThreadMessage } from "@aidex/ui/desktop";
 import { AlertTriangleIcon, ChatIcon, LockIcon, LockOpenIcon, RefreshIcon } from "@aidex/ui/icons";
 import { Button } from "@aidex/ui/primitives";
 import type { ChatSessionState } from "@aidex/client/chat";
+import { errorText } from "../../../lib/errorText";
 import { openUnlockScreen } from "../../../lib/unlockScreen";
 
 type Props = {
@@ -37,7 +38,7 @@ export function ThreadBody({ isNew, isLocked, state, hasRows, onRetry, children 
       <ThreadMessage
         icon={<AlertTriangleIcon size={28} />}
         title="This thread could not be opened"
-        description={state.error?.message}
+        description={state.error && errorText(state.error)}
         action={
           <Button variant="outline" icon={<RefreshIcon />} onClick={onRetry}>
             Try again

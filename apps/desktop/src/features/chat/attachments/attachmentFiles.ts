@@ -11,6 +11,7 @@ import {
   type AttachmentErrorReason,
 } from "@aidex/client/dto/attachments";
 import type { ModelInput } from "@aidex/client/dto/models";
+import { asSentence } from "../../../lib/errorText";
 
 /** The format a file's first bytes announce. */
 export type SniffedFormat =
@@ -328,13 +329,6 @@ export function reasonOf(data: unknown): AttachmentErrorReason | undefined {
   return typeof reason === "string" ? (reason as AttachmentErrorReason) : undefined;
 }
 
-function sentence(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) return "The upload failed.";
-  const capital = trimmed[0].toUpperCase() + trimmed.slice(1);
-  return /[.!?…]$/.test(capital) ? capital : `${capital}.`;
-}
-
 /**
  * The message for a failed upload or project attach of `name`: refusals with a reason read as the
  * intake refusals do; a locked vault asks to unlock; anything else keeps the daemon's message.
@@ -367,7 +361,7 @@ export function uploadFailureMessage(
     case "invalid_name":
       return `'${name}' has a name AiDEX can't store. Rename the file and attach it again.`;
     default:
-      return sentence(error.message);
+      return asSentence(error.message) || "The upload failed.";
   }
 }
 

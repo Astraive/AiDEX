@@ -7,6 +7,7 @@ import type { ArtifactMeta } from "@aidex/client/dto/artifacts";
 import { usePoll } from "../../../hooks/usePoll";
 import { useRpc } from "../../../hooks/useRpc";
 import { useVaultLocks } from "../../../hooks/useVaultLocks";
+import { errorText } from "../../../lib/errorText";
 import type { ArtifactRef } from "../transcript/TranscriptContext";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { LOCKED_RETRY_MS } from "./artifactPreview";
@@ -100,7 +101,7 @@ function ArtifactList({
   // vault is unlocked while the dialog stays open.
   usePoll(list.refetch, LOCKED_RETRY_MS, { enabled: list.error?.kind === ErrorKind.vaultLocked });
   const artifacts = list.data?.artifacts ?? [];
-  if (list.error) return <Notice tone="danger">{list.error.message}</Notice>;
+  if (list.error) return <Notice tone="danger">{errorText(list.error)}</Notice>;
   if (list.loading && !list.data) return <Text tone="muted">Loading artifacts…</Text>;
   if (!list.data) return null;
   if (!artifacts.length && offset === 0)

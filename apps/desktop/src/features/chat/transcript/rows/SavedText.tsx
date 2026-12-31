@@ -8,7 +8,7 @@ export function MissingText({ saved: { loading, error, readMore } }: { saved: Sa
   if (loading) return <Text tone="muted">Loading the rest…</Text>;
   return (
     <>
-      {error ? <Notice tone="danger">The rest could not be read: {error}</Notice> : null}
+      {error ? <Notice tone="danger">The rest could not be read. {error}</Notice> : null}
       {readMore ? (
         <Button variant="ghost" size="sm" onClick={readMore}>
           {error ? "Try again" : "Show more"}

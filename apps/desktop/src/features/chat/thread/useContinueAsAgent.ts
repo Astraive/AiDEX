@@ -1,11 +1,11 @@
 import { useRef } from "react";
 import type { ChatSession } from "@aidex/client/chat";
 import type { SessionConfig } from "@aidex/client/dto/sessions";
-import { toAidexError } from "@aidex/client/errors";
 import { call } from "@aidex/client/rpc";
 import { useNavigation } from "../../../app/providers/navigation";
 import { usePreferences } from "../../../app/providers/preferences";
 import { useToast } from "../../../app/providers/toast";
+import { errorText } from "../../../lib/errorText";
 import { modelTargetOf, parseModelKey } from "../../model-manager/catalog/modelKeys";
 import { useChats } from "../chats/ChatsProvider";
 import { forkTitle, type AgentContinuation } from "../continuation/agentContinuation";
@@ -47,8 +47,7 @@ export function useContinueAsAgent({ setup, changes, session, onNotSent }: Optio
       return true;
     } catch (caught) {
       onNotSent(instruction);
-      const { message } = toAidexError(caught);
-      notify(`Switched to Agent, but the first instruction was not sent (${message}). It is in the composer.`, "danger");
+      notify(`Switched to Agent, but the first instruction was not sent. It is in the composer. ${errorText(caught)}`, "danger");
       return false;
     }
   };
@@ -75,7 +74,7 @@ export function useContinueAsAgent({ setup, changes, session, onNotSent }: Optio
       } catch (caught) {
         // The new thread is there; its composer gets the instruction to send again.
         preferences.setPendingPrompt(instruction);
-        notify(`The new thread is open, but its first instruction was not sent: ${toAidexError(caught).message}`, "danger");
+        notify(`The new thread is open, but its first instruction was not sent. ${errorText(caught)}`, "danger");
       }
     navigate({ page: "agent", id: fork.id });
   };
