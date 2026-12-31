@@ -1,0 +1,173 @@
+//! The pseudo-terminal between AiDEX and a shell: a thread that reads what the programs
+//! write, and one that writes what the user types.
+
+use std::{
+    io::{Read, Write},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
+    thread,
+};
+
+use portable_pty::{MasterPty, PtySize};
+
+use crate::{Size, TerminalError, locked, output::Output};
+
+/// How much input waits for the programs to read it.
+pub(crate) const MAX_INPUT: usize = 1024 * 1024;
+
+pub(crate) struct Line {
+    /// `None` once the line is closed.
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    input: Mutex<Sender<Vec<u8>>>,
+    waiting: Arc<AtomicUsize>,
+}
+
+impl Line {
+    /// Read from `master` into `output`, and be ready to write to it.
+    pub(crate) fn start(
+        master: Box<dyn MasterPty + Send>,
+        output: &Arc<Output>,
+    ) -> Result<Self, String> {
+        let reader = master.try_clone_reader().map_err(|e| e.to_string())?;
+        let writer = master.take_writer().map_err(|e| e.to_string())?;
+        let output = Arc::clone(output);
+        let (input, typed) = channel();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let written = Arc::clone(&waiting);
+        spawn("aidex-terminal-read", move || read(reader, &output))?;
+        spawn("aidex-terminal-write", move || {
+            write(writer, &typed, &written);
+        })?;
+        Ok(Self {
+            master: Mutex::new(Some(master)),
+            input: Mutex::new(input),
+            waiting,
+        })
+    }
+
+    /// Queue `input`: a program that does not read must not hold the caller up.
+    pub(crate) fn write(&self, input: &[u8]) -> Result<(), TerminalError> {
+        let queue = locked(&self.input);
+        if self.waiting.load(Ordering::SeqCst) + input.len() > MAX_INPUT {
+            return Err(TerminalError::InputFull { limit: MAX_INPUT });
+        }
+        self.waiting.fetch_add(input.len(), Ordering::SeqCst);
+        queue
+            .send(input.to_vec())
+            .map_err(|_| TerminalError::Exited)
+    }
+
+    pub(crate) fn resize(&self, size: Size) -> Result<(), TerminalError> {
+        let master = locked(&self.master);
+        let master = master.as_ref().ok_or(TerminalError::Exited)?;
+        master
+            .resize(size.into())
+            .map_err(|error| TerminalError::Start(error.to_string()))
+    }
+
+    /// Let go of the pseudo-terminal. On Windows this tells the programs in it to end,
+    /// and it can take until they did, so nobody waits for it.
+    pub(crate) fn close(&self) {
+        if let Some(master) = locked(&self.master).take() {
+            // Without a new thread it is dropped here.
+            let _ = spawn("aidex-terminal-close", move || drop(master));
+        }
+    }
+}
+
+pub(crate) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(work)
+        .map(drop)
+        .map_err(|error| format!("cannot start a thread: {error}"))
+}
+
+/// Ends when no program has the terminal open any more.
+fn read(mut reader: Box<dyn Read + Send>, output: &Output) {
+    let mut buffer = vec![0; 32 * 1024];
+    let mut greeting = Greeting::new(cfg!(windows));
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => output.add(greeting.pass(&buffer[..read])),
+        }
+    }
+    output.close();
+}
+
+fn write(mut writer: Box<dyn Write + Send>, typed: &Receiver<Vec<u8>>, waiting: &AtomicUsize) {
+    if cfg!(windows) && writer.write_all(Greeting::ANSWER).is_err() {
+        return;
+    }
+    while let Ok(input) = typed.recv() {
+        let written = writer.write_all(&input).and_then(|()| writer.flush());
+        waiting.fetch_sub(input.len(), Ordering::SeqCst);
+        if written.is_err() {
+            break;
+        }
+    }
+}
+
+impl From<Size> for PtySize {
+    fn from(size: Size) -> Self {
+        Self {
+            rows: size.rows,
+            cols: size.cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+}
+
+/// Windows first asks where the cursor is and starts nothing before it has the answer,
+/// but no client is there yet. It is told that the screen is empty, and the question is
+/// kept from clients, whose answer would arrive as input. Other systems ask nothing.
+struct Greeting {
+    expected: bool,
+    rest: Vec<u8>,
+}
+
+impl Greeting {
+    const QUESTION: &'static [u8] = b"\x1b[6n";
+    const ANSWER: &'static [u8] = b"\x1b[1;1R";
+
+    fn new(expected: bool) -> Self {
+        Self {
+            expected,
+            rest: Vec::new(),
+        }
+    }
+
+    /// `output` without the first question.
+    fn pass<'a>(&'a mut self, output: &'a [u8]) -> &'a [u8] {
+        let question = Self::QUESTION;
+        let mut places = output.windows(question.len());
+        match places.position(|place| self.expected && place == question) {
+            None => output,
+            Some(at) => {
+                self.expected = false;
+                self.rest = [&output[..at], &output[at + question.len()..]].concat();
+                &self.rest
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_question_of_the_system_is_kept_from_clients() {
+        let mut windows = Greeting::new(true);
+        assert_eq!(windows.pass(b"\x1b[?25h"), b"\x1b[?25h");
+        assert_eq!(windows.pass(b"a\x1b[6nb"), b"ab");
+        assert_eq!(windows.pass(b"\x1b[6n"), b"\x1b[6n");
+        let mut other = Greeting::new(false);
+        assert_eq!(other.pass(b"\x1b[6n"), b"\x1b[6n");
+    }
+}

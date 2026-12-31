@@ -28,6 +28,7 @@ members = [
     "crates/tools",
     "crates/harness",
     "crates/storage",
+    "crates/terminal",
     "crates/updater",
     "crates/vault",
     "crates/web",
