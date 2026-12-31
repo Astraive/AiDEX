@@ -244,6 +244,14 @@ impl SessionStore {
         Ok(())
     }
     pub fn create(&self, configuration: SessionConfig) -> Result<SessionDetail, StoreError> {
+        self.create_with(configuration, |_, _| Ok(()))
+    }
+    /// A new conversation and what `beside` stores for its id, or neither.
+    pub(crate) fn create_with(
+        &self,
+        configuration: SessionConfig,
+        beside: impl FnOnce(&Connection, &str) -> Result<(), StoreError>,
+    ) -> Result<SessionDetail, StoreError> {
         configuration.validate()?;
         let s = SessionDetail {
             id: id("session")?,
@@ -262,6 +270,7 @@ impl SessionStore {
         let mut db = self.db.lock().map_err(|_| "session store poisoned")?;
         let tx = db.transaction().map_err(|e| e.to_string())?;
         self.save(&tx, &s)?;
+        beside(&tx, &s.id)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(s)
     }

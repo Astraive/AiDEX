@@ -2,7 +2,7 @@
 //! most. Only ids are stored, beside the conversations, so a conversation says
 //! nothing about its space and an older build keeps reading it.
 use super::{SpaceError, store::exists};
-use crate::{SessionStore, SessionSummary, StoreError};
+use crate::{SessionConfig, SessionDetail, SessionStore, SessionSummary, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// The conversations of a space, oldest first.
@@ -58,6 +58,23 @@ pub(super) fn require_no_run(
 }
 
 impl SessionStore {
+    /// A new conversation that is in the space from the start.
+    pub fn create_in_space(
+        &self,
+        space_id: &str,
+        configuration: SessionConfig,
+    ) -> Result<SessionDetail, StoreError> {
+        self.create_with(configuration, |db, session_id| {
+            exists(db, space_id)?;
+            db.execute(
+                "INSERT INTO space_members(session_id,space_id) VALUES(?1,?2)",
+                params![session_id, space_id],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+    }
+
     /// Put a conversation in a space, taking it out of the one it is in. Neither
     /// its configuration nor its history changes.
     pub fn add_to_space(

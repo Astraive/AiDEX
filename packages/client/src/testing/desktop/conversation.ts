@@ -44,8 +44,13 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
       ? summaryOf(session)
       : { id: session.id, status: session.runs.at(-1)?.status ?? "idle", locked: true };
 
-  const create = (config: SessionConfig, messages: SessionDetail["messages"] = []) => {
+  const create = (
+    config: SessionConfig,
+    messages: SessionDetail["messages"] = [],
+    space_id?: string,
+  ) => {
     const session = conversation(`session_NEW${++created}`, config, Date.now(), { messages });
+    if (space_id !== undefined) metaOf(session).space_id = space_id;
     state.conversations = [session, ...state.conversations];
     announce(state, session);
     return session;
@@ -70,10 +75,8 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
     requireIdle(source, "forking the conversation");
 
     const messages = forkMessages(source.messages);
-    const copy = create(config, messages);
+    const copy = create(config, messages, metaOf(source).space_id);
     copy.forked_from = { session_id: source.id, message_count: messages.length };
-    const { space_id } = metaOf(source);
-    if (space_id) metaOf(copy).space_id = space_id;
     if (command !== undefined) forks.set(command, { request, id: copy.id });
     return copy;
   };
@@ -148,7 +151,11 @@ export function conversationHandlers(state: DesktopState): Handlers<Conversation
           complete: true,
         };
       },
-      "conversation.create": (config) => create(config),
+      "conversation.create": ({ space_id, ...config }) => {
+        if (space_id === undefined) return create(config);
+        find(state.spaces, ({ id }) => id === space_id, "space");
+        return create(config, [], space_id);
+      },
       "conversation.fork": fork,
       "conversation.pin": ({ id, pinned }) => {
         const session = byId(id);

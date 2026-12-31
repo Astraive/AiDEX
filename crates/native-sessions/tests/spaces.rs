@@ -1,8 +1,8 @@
 //! Spaces: sealed records beside the conversations they group.
 use aidex_native_sessions::{
     AttachmentSource, ForkRequest, INLINE_ATTACHMENT_BYTES, MAX_SPACES, MetaChange,
-    NATIVE_RECORD_KEY_SECRET, NewAttachment, SessionConfig, SessionStore, SpaceChange,
-    SpaceConversations, SpaceError, SpaceMemoryMode,
+    NATIVE_RECORD_KEY_SECRET, NewAttachment, SessionConfig, SessionDetail, SessionStore,
+    SpaceChange, SpaceConversations, SpaceError, SpaceMemoryMode,
 };
 use aidex_vault::{KdfParams, SecretName, SecretString, VaultService, VaultServiceConfig};
 use rusqlite::Connection;
@@ -282,6 +282,23 @@ fn a_conversation_is_in_one_space_and_keeps_its_own_configuration() {
 }
 
 #[test]
+fn a_conversation_starts_in_a_space_or_not_at_all() {
+    let (fixture, store) = Fixture::new();
+    let space = create(&store, "Space");
+    let started = store.create_in_space(&space, config("chat")).unwrap();
+    assert_eq!(space_of(&store, &started.id), Some(space.clone()));
+    assert_eq!(store.space(&space).unwrap().conversations, 1);
+    // The configuration a run starts from is that of any other conversation.
+    let plain = store.create(config("chat")).unwrap();
+    let written = |session: &SessionDetail| json!(session.configuration);
+    assert_eq!(written(&started), written(&plain));
+
+    let gone = store.create_in_space("spc_gone", config("chat"));
+    assert_eq!(gone.unwrap_err(), "space not found");
+    assert_eq!(fixture.count("sessions"), 2);
+}
+
+#[test]
 fn a_conversation_does_not_change_spaces_during_a_run() {
     let (_fixture, store) = Fixture::new();
     let [first, second] = ["First", "Second"].map(|name| create(&store, name));
@@ -512,10 +529,11 @@ fn a_space_that_cannot_be_read_is_named_and_can_be_deleted() {
     let list = store.list_spaces().unwrap();
     assert_eq!(list.spaces.len(), 1);
     assert_eq!(list.unreadable, std::slice::from_ref(&damaged));
-    assert_eq!(
-        store.space(&damaged).unwrap_err(),
-        SpaceError::Store("space authentication failed".into())
-    );
+    assert_eq!(store.space(&damaged).unwrap_err(), SpaceError::Unreadable);
+    let archived = store.archive_space(&damaged, true);
+    assert_eq!(archived.unwrap_err(), SpaceError::Unreadable);
+    let renamed = store.update_space(&damaged, 1, SpaceChange::default());
+    assert_eq!(renamed.unwrap_err(), SpaceError::Unreadable);
     // Its name is unknown, so it stops no other.
     create(&store, "Damaged");
     store

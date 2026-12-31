@@ -1,4 +1,5 @@
 import type { Approval, SessionDetail, ToolCall } from "../../dto/sessions";
+import type { Space } from "../../dto/spaces";
 import type { EventLog } from "../events";
 import { refuse, type HandlerTable } from "../handlers";
 import type { DesktopScenario } from "./options";
@@ -13,6 +14,9 @@ export type PendingCall = {
 /** A call that runs without asking. */
 export type FreeCall = { call: ToolCall; approval?: undefined };
 
+/** What the daemon seals of a space. What depends on the conversations in it is added to an answer. */
+export type SpaceRecord = Omit<Space, "conversations" | "delete_fingerprint">;
+
 /** What the domains share. Records a single domain owns live in its own file. */
 export type DesktopState = {
   readonly scenario: DesktopScenario;
@@ -24,6 +28,10 @@ export type DesktopState = {
   conversations: SessionDetail[];
   /** What each run still has to handle, in order: it asks for one approval at a time. */
   readonly pendingCalls: Map<string, (PendingCall | FreeCall)[]>;
+  /** Newest first. */
+  spaces: SpaceRecord[];
+  /** Ids of spaces whose record does not open any more. */
+  readonly spoiledSpaces: Set<string>;
   readonly events: EventLog;
 };
 

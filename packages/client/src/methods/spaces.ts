@@ -5,7 +5,8 @@ export type SpaceMember = { space_id: string; session_id: string };
 
 /**
  * Spaces and which conversation is in which. `conversation.list {space_id}` lists the conversations
- * of one. A refusal names what to do about it in `data.reason`.
+ * of one, and `conversation.create {space_id}` starts one there. A refusal names its `SpaceRefusal` in
+ * `data.reason`.
  */
 export type SpacesMethods = {
   "space.list": { params: undefined; result: SpaceList };

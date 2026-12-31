@@ -10,7 +10,7 @@ Transport, error codes and the other domains are in [README.md](README.md).
 | Method | Params | Result |
 | --- | --- | --- |
 | `conversation.list` | `{offset?, limit?, archived?, snoozed?, settled?, unread?, workspace_id?, space_id?}` or none (`limit` 1-100, default 100) | `{sessions: [ConversationSummary...], total_sessions, offset, next_offset, truncated}`, newest first; see below |
-| `conversation.create` | `SessionConfig` | `Conversation`; a blank title becomes "New conversation" |
+| `conversation.create` | `SessionConfig & {space_id?}` | `Conversation`; a blank title becomes "New conversation"; with `space_id` it starts in that space (see [spaces.md](spaces.md)), and `not_found` creates nothing |
 | `conversation.get` | `{id, message_offset?, message_limit?}` (`message_limit` 1-100, default 100; default: the newest messages) | `Conversation` |
 | `conversation.pin` | `{id, pinned}` | `ConversationSummary` |
 | `conversation.rename` | `{id, title, command_id}` | `ConversationSummary`; `title` is one line of 1-512 bytes |

@@ -16,7 +16,11 @@ import type {
 /** Conversations, their messages and history, and the runs that answer them. */
 export type ConversationMethods = {
   "conversation.list": { params: ConversationListParams | undefined; result: ConversationList };
-  "conversation.create": { params: SessionConfig; result: SessionDetail };
+  /** With `space_id` it starts in that space, or not at all when there is none with that id. */
+  "conversation.create": {
+    params: SessionConfig & { space_id?: string };
+    result: SessionDetail;
+  };
   "conversation.fork": { params: ConversationForkParams; result: SessionDetail };
   "conversation.get": {
     params: { id: string; message_offset?: number; message_limit?: number };

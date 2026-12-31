@@ -369,7 +369,13 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         Ok(result)
     })?;
     let s = services.clone();
-    router.register("conversation.create", move |_, p| {
+    router.register("conversation.create", move |_, mut p| {
+        // Beside the configuration, which a conversation keeps: the space it starts in.
+        let space = p.as_object_mut().and_then(|p| p.remove("space_id"));
+        let space: Option<String> = space
+            .filter(|space| !space.is_null())
+            .map(parse_params)
+            .transpose()?;
         let mut config: SessionConfig = parse_params(p)?;
         config.validate().map_err(native_error)?;
         validate_workspace(&s, &config)?;
@@ -379,7 +385,12 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         if config.title.trim().is_empty() {
             config.title = "New conversation".into();
         }
-        let created = s.native().store().create(config).map_err(native_error)?;
+        let store = s.native().store();
+        let created = match space {
+            Some(space) => store.create_in_space(&space, config),
+            None => store.create(config),
+        }
+        .map_err(native_error)?;
         let workspace = created.configuration.workspace_id.as_deref();
         super::conversation_changed(&s, &created.id, workspace);
         view::session(&created, None, None, &view::MessageExtras::default())

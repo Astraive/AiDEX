@@ -59,9 +59,23 @@ export type Space = SpaceSummary & {
 export type SpaceList = {
   /** Newest first, archived ones included. */
   spaces: SpaceSummary[];
-  /** Ids of spaces that cannot be read; they can still be deleted. */
+  /** Ids of spaces that are damaged or of a newer daemon. All that works is to delete them. */
   unreadable: string[];
 };
+
+/** `data.reason` of a refused `space.*` call. */
+export type SpaceRefusal =
+  /** A setting breaks its rule; `data.field` names it. */
+  | "invalid_space"
+  | "name_taken"
+  | "too_many_spaces"
+  /** There is a later revision than the one that was read. */
+  | "space_changed"
+  /** Other conversations would be deleted than the user confirmed. */
+  | "confirmation_required"
+  | "run_active"
+  /** The space is one `space.list` names as `unreadable`. */
+  | "unreadable";
 
 /** Settings to change. Those left out stay as they are; `defaults` is replaced whole. */
 export type SpaceSettings = {

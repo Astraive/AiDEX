@@ -60,6 +60,13 @@ pub enum EventKind {
     #[serde(rename = "conversation.changed")]
     ConversationChanged {},
 
+    // --- space.* (scope: global) ---
+    /// The space was created, changed, archived or deleted: read the spaces
+    /// again, and which conversations are in them. It says nothing more, because
+    /// the log is not encrypted.
+    #[serde(rename = "space.changed")]
+    SpaceChanged { space_id: EntityId },
+
     // --- task.* ---
     #[serde(rename = "task.created")]
     TaskCreated {
@@ -532,6 +539,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "session.interrupted",
     "session.checkpointed",
     "conversation.changed",
+    "space.changed",
     "task.created",
     "task.started",
     "task.completed",
@@ -626,6 +634,7 @@ impl EventKind {
             Self::SessionInterrupted { .. } => "session.interrupted",
             Self::SessionCheckpointed { .. } => "session.checkpointed",
             Self::ConversationChanged {} => "conversation.changed",
+            Self::SpaceChanged { .. } => "space.changed",
             Self::TaskCreated { .. } => "task.created",
             Self::TaskStarted { .. } => "task.started",
             Self::TaskCompleted { .. } => "task.completed",

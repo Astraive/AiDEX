@@ -48,10 +48,11 @@ defaults or the memory mode to a run yet.
 later one, it is `conflict` with `data.reason = "space_changed"` and
 `data.revision`: read the space again.
 
-A conversation is in one space at most. It does not enter or leave one while it
-has an active run (`conflict`, `run_active`); neither is a space deleted while
-one of its conversations has one. A fork starts in the space of its source, and
-deleting a conversation takes it out of its space.
+A conversation is in one space at most. `conversation.create {space_id}` starts
+one in a space, and `space.add_conversation` moves one there. It does not enter
+or leave one while it has an active run (`conflict`, `run_active`); neither is a
+space deleted while one of its conversations has one. A fork starts in the space
+of its source, and deleting a conversation takes it out of its space.
 
 `space.delete` keeps the conversations, in no space, unless `conversations` is
 `"delete"`. That needs the space's current `delete_fingerprint` as
@@ -62,6 +63,22 @@ nothing is deleted. A client asks the user before it sends the fingerprint. An
 empty space needs none. The conversations go as with `conversation.delete`, in
 one transaction with the space. An `unreadable` space can be deleted too.
 
-Refusals carry `data.reason`: `invalid_space` (`invalid_params`, with the
-`field`), and with `conflict` also `name_taken` and `too_many_spaces` (a drive
-holds at most 500).
+`space.create`, `update`, `archive` and `delete` publish `space.changed` with the
+`space_id`, so every open window can read the spaces again, and which
+conversations are in them. `space.add_conversation`, `space.remove_conversation`
+and each conversation deleted with its space publish `conversation.changed`. The
+events say nothing else, because the event log is not encrypted.
+
+## Refusals
+
+A refusal has `data.reason`:
+
+| `reason` | Code | When |
+| --- | --- | --- |
+| `invalid_space` | `invalid_params` | a setting breaks its rule; `field` names it |
+| `name_taken` | `conflict` | another space has the name |
+| `too_many_spaces` | `conflict` | the drive holds 500 spaces already |
+| `space_changed` | `conflict` | the space has a later `revision` |
+| `confirmation_required` | `conflict` | other `conversations` would be deleted than were confirmed |
+| `run_active` | `conflict` | a conversation concerned has an active run |
+| `unreadable` | `conflict` | `space.get`, `update` or `archive` of a space `space.list` names as `unreadable`: it is damaged, or a newer daemon saved it |

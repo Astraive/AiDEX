@@ -72,15 +72,15 @@ fn open(cipher: &XChaCha20Poly1305, id: &str, sealed: &[u8]) -> Result<Space, St
     Ok(space)
 }
 
-fn load(db: &Connection, cipher: &XChaCha20Poly1305, id: &str) -> Result<Space, StoreError> {
+fn load(db: &Connection, cipher: &XChaCha20Poly1305, id: &str) -> Result<Space, SpaceError> {
     let sealed: Vec<u8> = db
         .query_row("SELECT payload FROM spaces WHERE id=?", [id], |row| {
             row.get(0)
         })
         .optional()
         .map_err(|e| e.to_string())?
-        .ok_or("space not found")?;
-    open(cipher, id, &sealed)
+        .ok_or_else(|| "space not found".to_owned())?;
+    open(cipher, id, &sealed).map_err(|_| SpaceError::Unreadable)
 }
 
 fn save(db: &Connection, cipher: &XChaCha20Poly1305, space: &Space) -> Result<(), StoreError> {

@@ -29,7 +29,7 @@ import { runtimeSessionHandlers } from "./runtimeSession";
 import { scmHandlers } from "./scm";
 import { settingsHandlers } from "./settings";
 import { skillsHandlers } from "./skills";
-import { spacesHandlers } from "./spaces";
+import { liveSpaces, spacesHandlers } from "./spaces";
 import type { DesktopState } from "./state";
 import { terminalHandlers } from "./terminal";
 import { themesHandlers } from "./themes";
@@ -55,6 +55,8 @@ export type DesktopHost = {
   endSubscriptions: (reason: string) => void;
   /** Lock the vault from outside the app, as the idle lock does. */
   lockVault: () => void;
+  /** From now on the drive cannot read this space, as when it is damaged or a newer daemon saved it. */
+  spoilSpace: (id: string) => void;
   /** Answer `method` with `result` from now on. */
   respond: <M extends RpcMethod>(method: M, result: RpcResult<M>) => void;
   /** Fail the next `times` calls of `method` (default 1), after `answered` more were answered. */
@@ -70,12 +72,18 @@ const loadsRecords = (method: string): boolean =>
 export function createDesktopHost(options: DesktopOptions, sink: EventSink): DesktopHost {
   const scenario = options.scenario ?? "live";
   const empty = scenario === "empty" || scenario === "setup";
+  const { conversations, pendingCalls } = empty
+    ? { conversations: [], pendingCalls: new Map() }
+    : liveRecords();
   const state: DesktopState = {
     scenario,
     theme: options.theme ?? "dark",
     empty,
     vault: scenario === "setup" ? "missing" : scenario === "locked" ? "locked" : "unlocked",
-    ...(empty ? { conversations: [], pendingCalls: new Map() } : liveRecords()),
+    conversations,
+    pendingCalls,
+    spaces: empty ? [] : liveSpaces(conversations),
+    spoiledSpaces: new Set(),
     events: createEventLog(sink, () => state.vault === "unlocked"),
   };
   const chat = createChat(state);
@@ -178,6 +186,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     deliver: state.events.deliver,
     endSubscriptions: (reason) => state.events.endSubscriptions(reason),
     lockVault: () => void lockVault(state),
+    spoilSpace: (id) => void state.spoiledSpaces.add(id),
     respond: (method, result) => void replies.set(method, result),
     fail: (method, { times = 1, answered = 0 } = {}) => void failures.set(method, { times, answered }),
     chat: chat.script,

@@ -1,24 +1,154 @@
 import type { SessionDetail } from "../../dto/sessions";
-import type { Space, SpaceSettings, SpaceSummary } from "../../dto/spaces";
+import type { Space, SpaceDefaults, SpaceSettings, SpaceSummary } from "../../dto/spaces";
 import type { SpaceMember, SpacesMethods } from "../../methods/spaces";
 import { find, refuse, type Handlers } from "../handlers";
 import { summaryOf } from "./conversationMeta";
 import { metaOf } from "./meta";
 import { announce, isActive } from "./runs";
-import { whileUnlocked, type DesktopState } from "./state";
+import { msAgo, whileUnlocked, type DesktopState, type SpaceRecord } from "./state";
 
-/** What the daemon seals; what depends on the conversations is added to an answer. */
-type SpaceRecord = Omit<Space, "conversations" | "delete_fingerprint">;
+// The rules of crates/native-sessions/src/spaces/model.rs. Only the settings a change has are checked.
+const COLORS = ["accent", "chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "chart-6"];
+const NO_DEFAULTS: SpaceDefaults = {
+  provider_id: null,
+  model_id: null,
+  runtime_id: null,
+  mode: null,
+};
 
 const invalid = (field: string, rule: string): never =>
   refuse("invalid_params", `${field}: ${rule}`, { reason: "invalid_space", field });
+/** As the daemon counts them: a character outside the basic plane is one. */
+const charactersIn = (text: string): number => [...text].length;
+const isId = (value: string): boolean => /^[\w.:-]{1,128}$/.test(value);
+
+/** What does not even have the form of the params, which the daemon refuses before it reads the space. */
+function requireForm(value: object, fields: readonly string[], what: string): void {
+  const unknown = Object.keys(value).find((field) => !fields.includes(field));
+  if (unknown !== undefined) refuse("invalid_params", `unknown field \`${unknown}\` in ${what}`);
+}
+
+const FIELDS = [
+  "name",
+  "icon",
+  "color",
+  "instructions",
+  "defaults",
+  "workspace_ids",
+  "memory_mode",
+] as const satisfies readonly (keyof SpaceSettings)[];
+
+function requireSettings(settings: SpaceSettings): void {
+  requireForm(settings, FIELDS, "the settings of a space");
+  const { defaults, memory_mode } = settings;
+  if (defaults) requireForm(defaults, Object.keys(NO_DEFAULTS), "the defaults of a space");
+  if (defaults?.mode && !["chat", "plan", "agent"].includes(defaults.mode))
+    refuse("invalid_params", `unknown mode \`${defaults.mode}\``);
+  if (memory_mode && !["shared", "isolated"].includes(memory_mode))
+    refuse("invalid_params", `unknown memory mode \`${memory_mode}\``);
+}
+
+/** The settings as they are saved, or the refusal of the first that breaks its rule. */
+function checked(settings: SpaceSettings): Partial<SpaceRecord> {
+  requireSettings(settings);
+  const given = Object.entries(settings).filter(([, value]) => value != null);
+  const next = Object.fromEntries(given) as Partial<SpaceRecord>;
+  const { icon, color, instructions, workspace_ids } = next;
+  if (next.name !== undefined) {
+    next.name = next.name.trim();
+    const length = charactersIn(next.name);
+    if (!length || length > 64 || /\p{Cc}/u.test(next.name))
+      invalid("name", "one line of 1-64 characters");
+  }
+  if (icon !== undefined && !/^[a-z0-9-]{1,32}$/.test(icon))
+    invalid("icon", "1-32 lowercase letters, digits or `-`");
+  if (color !== undefined && !COLORS.includes(color))
+    invalid("color", `one of ${COLORS.join(", ")}`);
+  if (instructions !== undefined && charactersIn(instructions) > 8000)
+    invalid("instructions", "at most 8000 characters");
+  if (next.defaults) {
+    const defaults = { ...NO_DEFAULTS, ...next.defaults };
+    const { provider_id, model_id, runtime_id } = defaults;
+    if ((provider_id === null) !== (model_id === null))
+      invalid("defaults", "provider_id and model_id are set together");
+    if (provider_id !== null && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(provider_id))
+      invalid("defaults", "invalid provider id");
+    if (model_id !== null && !/^[\w.:/@+-]{1,256}$/.test(model_id))
+      invalid("defaults", "invalid model id");
+    if (runtime_id !== null && !isId(runtime_id)) invalid("defaults", "invalid runtime id");
+    next.defaults = defaults;
+  }
+  if (workspace_ids) {
+    const distinct = new Set(workspace_ids).size === workspace_ids.length;
+    if (!distinct || workspace_ids.length > 32 || !workspace_ids.every(isId))
+      invalid("workspace_ids", "at most 32 different project ids");
+  }
+  return next;
+}
+
+/** The spaces of the `live` drive: two with a thread, and one that was archived. */
+export function liveSpaces(conversations: readonly SessionDetail[]): SpaceRecord[] {
+  const seed = (
+    id: string,
+    name: string,
+    daysAgo: number,
+    session: string | undefined,
+    settings: Partial<SpaceRecord>,
+  ): SpaceRecord => {
+    const inside = conversations.find((conversation) => conversation.id === session);
+    if (inside) metaOf(inside).space_id = id;
+    const created_at = msAgo(60 * 24 * daysAgo);
+    return { ...blank(id, created_at), name, ...settings };
+  };
+  return [
+    seed("spc_01RESEARCH", "Graph research", 6, "session_STORES", {
+      icon: "flask",
+      color: "chart-4",
+      instructions: "Name the source of every number. Prefer papers to blog posts.",
+      workspace_ids: ["wsp_01LATTICE", "wsp_01NOTES"],
+    }),
+    seed("spc_01LAUNCH", "Product launch", 12, "session_RELEASE", {
+      icon: "sparkles",
+      color: "chart-2",
+      instructions:
+        "Write for customers, not for engineers.\nUse short sentences and no jargon. The product is called AiDEX.",
+      defaults: { ...NO_DEFAULTS, mode: "plan" },
+      workspace_ids: ["wsp_01AIDEX"],
+    }),
+    seed("spc_01OFFSITE", "Team offsite", 40, undefined, {
+      icon: "home",
+      color: "chart-5",
+      archived_at: msAgo(60 * 24 * 9),
+    }),
+  ];
+}
+
+const blank = (id: string, time: number): SpaceRecord => ({
+  id,
+  name: "",
+  icon: "layers",
+  color: "accent",
+  instructions: "",
+  defaults: NO_DEFAULTS,
+  workspace_ids: [],
+  memory_mode: "shared",
+  revision: 1,
+  created_at: time,
+  updated_at: time,
+});
 
 export function spacesHandlers(state: DesktopState): Handlers<SpacesMethods> {
-  // Newest first, like the daemon's list.
-  let spaces: SpaceRecord[] = [];
   let created = 0;
 
-  const byId = (id: string) => find(spaces, (space) => space.id === id, "space");
+  const byId = (id: string) => find(state.spaces, (space) => space.id === id, "space");
+  /** The space, unless its record does not open any more. */
+  const readable = (id: string) => {
+    if (state.spoiledSpaces.has(byId(id).id))
+      refuse("conflict", "the space cannot be read", { reason: "unreadable" });
+    return byId(id);
+  };
+  const changed = (space_id: string) =>
+    state.events.emit({ type: "space.changed", data: { space_id } });
   const members = (id: string) =>
     state.conversations.filter((session) => metaOf(session).space_id === id);
   const answer = (space: SpaceRecord): Space => {
@@ -44,31 +174,19 @@ export function spacesHandlers(state: DesktopState): Handlers<SpacesMethods> {
 
   /** The space with these settings, or a refusal that leaves it as it was. */
   const apply = (space: SpaceRecord, settings: SpaceSettings): SpaceRecord => {
-    const given = Object.fromEntries(
-      Object.entries(settings).filter(([, value]) => value !== undefined),
-    ) as SpaceSettings;
-    const { defaults, ...rest } = given;
-    const next: SpaceRecord = { ...space, ...rest };
-    if (defaults) {
-      next.defaults = {
-        provider_id: null,
-        model_id: null,
-        runtime_id: null,
-        mode: null,
-        ...defaults,
-      };
-    }
-    next.name = next.name.trim();
-    if (!next.name || next.name.length > 64) invalid("name", "one line of 1-64 characters");
-    if (next.instructions.length > 8000) invalid("instructions", "at most 8000 characters");
-    const taken = spaces.some(
-      ({ id, name }) => id !== space.id && name.toLowerCase() === next.name.toLowerCase(),
+    const next = { ...space, ...checked(settings) };
+    const taken = state.spaces.some(
+      ({ id, name }) =>
+        id !== space.id &&
+        !state.spoiledSpaces.has(id) &&
+        name.toLowerCase() === next.name.toLowerCase(),
     );
     if (taken) refuse("conflict", "another space has this name", { reason: "name_taken" });
     return next;
   };
   const save = (space: SpaceRecord): Space => {
-    spaces = spaces.map((existing) => (existing.id === space.id ? space : existing));
+    state.spaces = state.spaces.map((existing) => (existing.id === space.id ? space : existing));
+    changed(space.id);
     return answer(space);
   };
 
@@ -90,30 +208,26 @@ export function spacesHandlers(state: DesktopState): Handlers<SpacesMethods> {
   };
 
   return whileUnlocked<Handlers<SpacesMethods>>(state, {
-    "space.list": () => ({ spaces: spaces.map(summary), unreadable: [] }),
-    "space.get": ({ id }) => answer(byId(id)),
+    "space.list": () => ({
+      spaces: state.spaces.filter(({ id }) => !state.spoiledSpaces.has(id)).map(summary),
+      unreadable: state.spaces.flatMap(({ id }) => (state.spoiledSpaces.has(id) ? [id] : [])),
+    }),
+    "space.get": ({ id }) => answer(readable(id)),
     "space.create": (settings) => {
-      const now = Date.now();
-      const blank: SpaceRecord = {
-        id: `spc_NEW${created + 1}`,
-        name: "",
-        icon: "layers",
-        color: "accent",
-        instructions: "",
-        defaults: { provider_id: null, model_id: null, runtime_id: null, mode: null },
-        workspace_ids: [],
-        memory_mode: "shared",
-        revision: 1,
-        created_at: now,
-        updated_at: now,
-      };
-      const space = apply(blank, settings);
+      const space = apply(blank(`spc_NEW${created + 1}`, Date.now()), {
+        ...settings,
+        name: settings.name ?? "",
+      });
+      if (state.spaces.length >= 500)
+        refuse("conflict", "a drive holds at most 500 spaces", { reason: "too_many_spaces" });
       created += 1;
-      spaces = [space, ...spaces];
+      state.spaces = [space, ...state.spaces];
+      changed(space.id);
       return answer(space);
     },
     "space.update": ({ id, expected_revision, patch }) => {
-      const space = byId(id);
+      requireSettings(patch);
+      const space = readable(id);
       if (space.revision !== expected_revision) {
         refuse("conflict", "the space was changed since it was read", {
           reason: "space_changed",
@@ -121,11 +235,11 @@ export function spacesHandlers(state: DesktopState): Handlers<SpacesMethods> {
         });
       }
       const next = apply(space, patch);
-      if (JSON.stringify(next) === JSON.stringify(space)) return answer(space);
+      if (JSON.stringify(next) === JSON.stringify(space)) return save(space);
       return save({ ...next, revision: space.revision + 1, updated_at: Date.now() });
     },
     "space.archive": ({ id, archived = true }) => {
-      const { archived_at, ...space } = byId(id);
+      const { archived_at, ...space } = readable(id);
       return save(archived ? { ...space, archived_at: archived_at ?? Date.now() } : space);
     },
     "space.delete": (params) => {
@@ -145,7 +259,10 @@ export function spacesHandlers(state: DesktopState): Handlers<SpacesMethods> {
       }
       for (const session of sessions) delete metaOf(session).space_id;
       state.conversations = state.conversations.filter((session) => !gone.includes(session));
-      spaces = spaces.filter(({ id }) => id !== space.id);
+      state.spaces = state.spaces.filter(({ id }) => id !== space.id);
+      state.spoiledSpaces.delete(space.id);
+      for (const session of gone) announce(state, session);
+      changed(space.id);
       return {
         deleted: true,
         conversations_kept: sessions.length - gone.length,

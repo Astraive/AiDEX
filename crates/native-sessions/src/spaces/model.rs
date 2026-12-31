@@ -154,6 +154,8 @@ pub enum SpaceError {
     },
     /// A conversation cannot enter or leave a space during a run.
     RunActive,
+    /// The space is there, but damaged or of a newer build.
+    Unreadable,
     /// Any other failure, in the words of the store.
     Store(StoreError),
 }
@@ -187,6 +189,9 @@ impl fmt::Display for SpaceError {
             ),
             Self::RunActive => f.write_str(
                 "cancel the active run of the conversation before changing which space it is in",
+            ),
+            Self::Unreadable => f.write_str(
+                "the space cannot be read: it is damaged, or a newer version of AiDEX saved it",
             ),
             Self::Store(error) => f.write_str(error),
         }

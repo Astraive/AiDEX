@@ -71,6 +71,9 @@ pub fn samples(text: &str) -> Vec<EventKind> {
             label: Some(t()),
         },
         EventKind::ConversationChanged {},
+        EventKind::SpaceChanged {
+            space_id: id("spc_1"),
+        },
         EventKind::TaskCreated {
             task_id: id("task_1"),
             parent_task_id: Some(id("task_0")),

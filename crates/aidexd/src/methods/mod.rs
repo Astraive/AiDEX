@@ -99,6 +99,16 @@ pub(crate) fn conversation_changed(
     }
 }
 
+/// Tell every window that a space is different now, or gone. As with
+/// [`conversation_changed`], an event that could not be stored does not fail the
+/// method.
+pub(crate) fn space_changed(services: &Services, space: &str) {
+    if let Ok(space_id) = EntityId::new(space) {
+        let event = EventKind::SpaceChanged { space_id };
+        let _ = services.events().append(EventScope::global(), event);
+    }
+}
+
 /// Register every built-in and domain method.
 pub(crate) fn register_all(
     router: &mut Router,

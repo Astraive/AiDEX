@@ -7,6 +7,7 @@ use crate::{
     methods::{
         conversation_changed,
         native::{forget_conversation_snapshots, native_error},
+        space_changed,
     },
     router::{Router, RouterError},
     rpc::{expect_no_params, parse_params, to_result},
@@ -73,6 +74,7 @@ fn refusal(error: SpaceError) -> RpcError {
             json!({"reason": "confirmation_required", "conversations": conversations}),
         ),
         SpaceError::RunActive => (ErrorCode::Conflict, json!({"reason": "run_active"})),
+        SpaceError::Unreadable => (ErrorCode::Conflict, json!({"reason": "unreadable"})),
         SpaceError::Store(message) => return native_error(message),
     };
     RpcError::new(code, message).with_data(data)
@@ -92,7 +94,9 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
     let s = services.clone();
     router.register("space.create", move |_, p| {
         let settings: SpaceChange = parse_params(p)?;
-        to_result(&s.native().store().create_space(settings).map_err(refusal)?)
+        let created = s.native().store().create_space(settings).map_err(refusal)?;
+        space_changed(&s, &created.space.id);
+        to_result(&created)
     })?;
     let s = services.clone();
     router.register("space.update", move |_, p| {
@@ -100,15 +104,19 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         let updated = s
             .native()
             .store()
-            .update_space(&p.id, p.expected_revision, p.patch);
-        to_result(&updated.map_err(refusal)?)
+            .update_space(&p.id, p.expected_revision, p.patch)
+            .map_err(refusal)?;
+        space_changed(&s, &p.id);
+        to_result(&updated)
     })?;
     let s = services.clone();
     router.register("space.archive", move |_, p| {
         let p: Archive = parse_params(p)?;
         let archived = p.archived.unwrap_or(true);
         let space = s.native().store().archive_space(&p.id, archived);
-        to_result(&space.map_err(refusal)?)
+        let space = space.map_err(refusal)?;
+        space_changed(&s, &p.id);
+        to_result(&space)
     })?;
     let s = services.clone();
     router.register("space.delete", move |_, p| {
@@ -124,7 +132,10 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
             .map_err(refusal)?;
         for conversation in &gone.deleted {
             forget_conversation_snapshots(&s, conversation);
+            let workspace = conversation.configuration.workspace_id.as_deref();
+            conversation_changed(&s, &conversation.id, workspace);
         }
+        space_changed(&s, &p.id);
         to_result(&json!({
             "deleted": true,
             "conversations_kept": gone.kept,
@@ -342,6 +353,131 @@ mod tests {
         assert!(left.get("space_id").is_none());
         let gone = json!({"space_id": second, "session_id": "session_gone"});
         assert_eq!(f.refused("space.add_conversation", gone).0, "not_found");
+    }
+
+    #[test]
+    fn a_conversation_is_created_in_a_space_that_exists() {
+        let f = Fixture::new();
+        let space = f.create("space.create", json!({"name": "Space"}));
+        let config = |space: Value| {
+            json!({
+                "title": "Plan", "provider_id": "fixture", "model_id": "small", "space_id": space
+            })
+        };
+        let inside = f.create("conversation.create", config(json!(space)));
+        assert_eq!(
+            f.conversations(json!({"space_id": space})),
+            [inside.as_str()]
+        );
+        let outside = f.create("conversation.create", config(Value::Null));
+        assert_eq!(
+            f.refused("conversation.create", config(json!("spc_gone")))
+                .0,
+            "not_found"
+        );
+        assert_eq!(
+            f.refused("conversation.create", config(json!(7))).0,
+            "invalid_params"
+        );
+        let mut all = f.conversations(Value::Null);
+        all.sort_by_key(|id| id.to_string());
+        let mut expected = [json!(inside), json!(outside)];
+        expected.sort_by_key(|id| id.to_string());
+        assert_eq!(all, expected);
+    }
+
+    #[test]
+    fn every_change_of_a_space_is_published_without_what_it_says() {
+        let f = Fixture::new();
+        let seen = std::cell::Cell::new(aidex_events::Cursor::ZERO);
+        let published = || {
+            let mut changes = aidex_events::EventFilter::all().with_kind("space");
+            changes = changes.with_kind("conversation");
+            let page = f
+                .services
+                .events()
+                .replay(&changes, seen.get(), 100)
+                .unwrap();
+            seen.set(page.next_cursor);
+            let events = page.events.into_iter();
+            events
+                .map(|e| {
+                    let scope = serde_json::to_value(e.scope).unwrap();
+                    (scope, serde_json::to_value(e.event).unwrap())
+                })
+                .collect::<Vec<_>>()
+        };
+        let space = f.create("space.create", json!({"name": "Private name"}));
+        let changed = || {
+            let event = json!({"type": "space.changed", "data": {"space_id": space}});
+            (json!({}), event)
+        };
+        assert_eq!(published(), [changed()]);
+        let patch = json!({"instructions": "Private text"});
+        for (method, params) in [
+            (
+                "space.update",
+                json!({"id": space, "expected_revision": 1, "patch": patch}),
+            ),
+            ("space.archive", json!({"id": space})),
+        ] {
+            f.ok(method, params);
+            assert_eq!(published(), [changed()], "{method}");
+        }
+        let taken = json!({"name": "PRIVATE NAME"});
+        assert_eq!(f.refused("space.create", taken).0, "conflict");
+        assert_eq!(published(), []);
+
+        let inside = f.conversation("inside");
+        let member = json!({"space_id": space, "session_id": inside});
+        f.ok("space.add_conversation", member);
+        published();
+        let fingerprint = f.ok("space.get", json!({"id": space}))["delete_fingerprint"].clone();
+        let confirmed = json!({
+            "id": space, "conversations": "delete", "fingerprint": fingerprint
+        });
+        f.ok("space.delete", confirmed);
+        let conversation = (
+            json!({"workspace_id": "workspace_chat", "session_id": inside}),
+            json!({"type": "conversation.changed", "data": {}}),
+        );
+        assert_eq!(published(), [conversation, changed()]);
+    }
+
+    #[test]
+    fn a_space_that_cannot_be_read_says_so_and_can_be_deleted() {
+        let f = Fixture::new();
+        let [good, damaged] =
+            ["Good", "Damaged"].map(|name| f.create("space.create", json!({"name": name})));
+        let database = f.services.paths().sessions().join("native.sqlite3");
+        // The record of another space does not open here.
+        rusqlite::Connection::open(database)
+            .unwrap()
+            .execute(
+                "UPDATE spaces SET payload=(SELECT payload FROM spaces WHERE id=?1) WHERE id=?2",
+                [&good, &damaged],
+            )
+            .unwrap();
+        assert_eq!(
+            f.ok("space.list", Value::Null)["unreadable"],
+            json!([damaged])
+        );
+        for (method, params) in [
+            ("space.get", json!({"id": damaged})),
+            (
+                "space.update",
+                json!({"id": damaged, "expected_revision": 1, "patch": {"name": "New"}}),
+            ),
+            ("space.archive", json!({"id": damaged})),
+        ] {
+            assert_eq!(
+                f.refused(method, params),
+                ("conflict", json!({"reason": "unreadable"})),
+                "{method}"
+            );
+        }
+        f.ok("space.delete", json!({"id": damaged}));
+        assert_eq!(f.ok("space.list", Value::Null)["unreadable"], json!([]));
     }
 
     #[test]
