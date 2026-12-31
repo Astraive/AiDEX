@@ -10,7 +10,6 @@ import { register as changes } from "../features/changes/register";
 import { register as chat } from "../features/chat/register";
 import { register as checkpoints } from "../features/checkpoints/register";
 import { register as context } from "../features/context/register";
-import { register as diffs } from "../features/diffs/register";
 import { register as drive } from "../features/drive/register";
 import { register as editor } from "../features/editor/register";
 import { register as extensions } from "../features/extensions/register";
@@ -28,7 +27,6 @@ import { register as sessions } from "../features/sessions/register";
 import { register as settings } from "../features/settings/register";
 import { register as spaces } from "../features/spaces/register";
 import { register as system } from "../features/system/register";
-import { register as tasks } from "../features/tasks/register";
 import { register as terminal } from "../features/terminal/register";
 import { register as themes } from "../features/themes/register";
 import { register as usage } from "../features/usage/register";
@@ -48,13 +46,11 @@ export const registry = {
   // The panel beside the thread, tab by tab.
   changes,
   checkpoints,
-  diffs,
   files,
   editor,
   terminal,
   plan,
   agent,
-  tasks,
   artifacts,
   context,
   // The sidebar from top to bottom.
