@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { SpaceLookPicker } from "@aidex/ui/components/spaces";
 import { TextArea, TextField } from "@aidex/ui/primitives";
 import { INSTRUCTIONS_LIMIT, lengthOf, type SpaceDraft } from "./spaceDraft";
@@ -12,10 +13,17 @@ type FieldProps = {
 };
 
 /** The name, the icon and the color. */
-export function SpaceIdentityFields({ draft, onChange, error, disabled }: FieldProps) {
+export function SpaceIdentityFields({
+  draft,
+  onChange,
+  error,
+  disabled,
+  nameRef,
+}: FieldProps & { nameRef?: Ref<HTMLInputElement> }) {
   return (
     <>
       <TextField
+        ref={nameRef}
         label="Name"
         value={draft.name}
         error={error}

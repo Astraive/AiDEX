@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Space } from "@aidex/client/dto/spaces";
-import { changesBetween, draftOf, EMPTY_DRAFT, isChanged, problemsOf, rebase } from "./spaceDraft";
+import { changesBetween, draftOf, EMPTY_DRAFT, formOf, isChanged, problemsOf, rebase } from "./spaceDraft";
 
 const space: Space = {
   id: "spc_1",
@@ -53,6 +53,18 @@ describe("the settings of a space in the form", () => {
     assert.deepEqual(rebased.projects, []);
     assert.equal(rebased.instructions, "Use tables.");
     assert.deepEqual(changesBetween(draftOf(latest), rebased), { instructions: "Use tables." });
+  });
+
+  it("keeps what was typed while the space is read again, and follows the space otherwise", () => {
+    const later: Space = { ...space, revision: 4, name: "Launch day" };
+    const untouched = { base: space, draft: draftOf(space) };
+    assert.deepEqual(formOf(space, undefined), untouched);
+    assert.deepEqual(formOf(later, untouched), { base: later, draft: draftOf(later) });
+    const typed = { base: space, draft: { ...draftOf(space), instructions: "Use tables." } };
+    assert.equal(formOf(later, typed), typed);
+    // Just saved, and the page has not read the space again.
+    const saved = { base: later, draft: draftOf(later) };
+    assert.equal(formOf(space, saved), saved);
   });
 
   it("says what keeps it from being saved, with characters counted as AiDEX Core does", () => {

@@ -7,19 +7,23 @@ import { Badge, Button, Split, Stack, TabPanel, Tabs, Text } from "@aidex/ui/pri
 import { ErrorKind } from "@aidex/client/errors";
 import { useNavigation } from "../../app/providers/navigation";
 import { useThreads } from "../../app/providers/threads";
-import { useRpc } from "../../hooks/useRpc";
-import { tabOf } from "../../lib/routes";
+import { useFocusAfter } from "../../hooks/useFocusAfter";
+import { tabOf, type PageTab } from "../../lib/routes";
+import { createStore } from "../../lib/store";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { LockedNotice } from "../system/LockedNotice";
 import { AddThreadsDialog } from "./AddThreadsDialog";
 import { DeleteSpaceDialog } from "./DeleteSpaceDialog";
-import { SpaceComposer, type PendingThread } from "./SpaceComposer";
+import { NOTHING_WRITTEN } from "./pendingThread";
+import { SpaceComposer } from "./SpaceComposer";
+import { isChanged } from "./spaceDraft";
 import { SpaceMenu } from "./SpaceMenu";
 import { SpaceOverview } from "./SpaceOverview";
-import { SpaceSettings } from "./SpaceSettings";
+import { SpaceSettings, type SettingsEdit } from "./SpaceSettings";
 import { SpacesPage } from "./SpacesPage";
 import { SpaceThreads } from "./SpaceThreads";
 import { refusalOf, SPACE_PURPOSE, spaceProblem } from "./spaceText";
+import { useSpace } from "./useSpace";
 import { useSpaceActions } from "./useSpaceActions";
 
 const TABS_ID = "space-tabs";
@@ -36,21 +40,31 @@ export function SpacePage() {
 /** The home of a space: a new thread in it, the threads there are, and what they share. */
 function OneSpace({ id }: { id: string }) {
   const { route, navigate, replace } = useNavigation();
-  const { allSpaces, threads } = useThreads();
+  const { allSpaces } = useThreads();
   const tab = tabOf(route, "space");
-  const read = useRpc("space.get", { id });
-  const { refetch } = read;
-  // Read again with the lists: this space may have changed, here or in another window.
-  useEffect(refetch, [allSpaces, threads.items, refetch]);
-  const pending = useRef<PendingThread>({ text: "" });
+  const { space, error, loading, refetch } = useSpace(id);
+  // What the user is in the middle of outlives the tab it is on.
+  const [pending] = useState(() => createStore(NOTHING_WRITTEN));
+  const [edit] = useState(() => createStore<SettingsEdit>({ busy: false }));
+  const shown = useRef<PageTab<"space">>(undefined);
+  useEffect(() => {
+    shown.current = tab;
+    return () => {
+      shown.current = undefined;
+    };
+  }, [tab]);
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const actions = useSpaceActions();
 
-  const space = read.data;
   // The list has the name already, so the title is there from the start.
   const summary = space ?? allSpaces?.spaces.find((one) => one.id === id);
   const archived = summary?.archived_at !== undefined;
+  // "Try again" and "Restore" go with their notices once they worked.
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useFocusAfter(error !== null, titleRef);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  useFocusAfter(archived, fieldRef);
 
   const dialogs = (
     <DeleteSpaceDialog
@@ -61,11 +75,32 @@ function OneSpace({ id }: { id: string }) {
   );
   const allSpacesButton = <Button onClick={() => navigate({ page: "spaces" })}>All spaces</Button>;
 
-  if (read.error || !summary) {
-    const unreadable = read.error !== null && refusalOf(read.error) === "unreadable";
-    let content: ReactNode = <Text tone="muted">Loading…</Text>;
-    if (read.error?.is(ErrorKind.vaultLocked)) content = <LockedNotice>Unlock the drive to open this space.</LockedNotice>;
-    else if (read.error?.is("not_found"))
+  const failure = error ? (
+    <Notice tone="danger" role="alert">
+      <Stack gap={3} align="start">
+        <Text as="span">
+          {space ? "The space could not be read again, so this may be out of date: " : "The space could not be read: "}
+          {spaceProblem(error)}
+        </Text>
+        <Button icon={<RefreshIcon />} onClick={refetch}>
+          Try again
+        </Button>
+      </Stack>
+    </Notice>
+  ) : null;
+
+  if (!summary || (error && !space)) {
+    let content: ReactNode = failure ?? (loading ? <Text tone="muted">Loading…</Text> : null);
+    if (error?.is(ErrorKind.vaultLocked)) {
+      const { form } = edit.get();
+      const unsaved = pending.get().text.trim() || (form && isChanged(form.base, form.draft));
+      content = (
+        <LockedNotice>
+          Unlock the drive to open this space.
+          {unsaved ? " AiDEX starts over for that, so what you have not sent or saved here is lost." : null}
+        </LockedNotice>
+      );
+    } else if (error?.is("not_found"))
       content = (
         <EmptyState
           icon={<LayersIcon />}
@@ -75,7 +110,7 @@ function OneSpace({ id }: { id: string }) {
           actions={allSpacesButton}
         />
       );
-    else if (unreadable)
+    else if (error && refusalOf(error) === "unreadable")
       content = (
         <EmptyState
           icon={<LayersIcon />}
@@ -92,21 +127,10 @@ function OneSpace({ id }: { id: string }) {
           }
         />
       );
-    else if (read.error)
-      content = (
-        <Notice tone="danger" role="alert">
-          <Stack gap={3} align="start">
-            <Text as="span">The space could not be read: {spaceProblem(read.error)}</Text>
-            <Button icon={<RefreshIcon />} onClick={refetch}>
-              Try again
-            </Button>
-          </Stack>
-        </Notice>
-      );
     return (
       <PageFrame>
         <Stack gap={5}>
-          <PageHeader title="Space" />
+          <PageHeader title="Space" titleRef={titleRef} />
           <CoreStatusNotice requires="daemon" />
           {content}
         </Stack>
@@ -125,7 +149,9 @@ function OneSpace({ id }: { id: string }) {
           description={SPACE_PURPOSE}
           status={archived ? <Badge tone="neutral">Archived</Badge> : null}
           actions={<SpaceMenu space={summary} actions={actions} onDelete={() => setDeleting(true)} onItsPage />}
+          titleRef={titleRef}
         />
+        {failure}
         <Tabs
           id={TABS_ID}
           label="Space sections"
@@ -138,7 +164,14 @@ function OneSpace({ id }: { id: string }) {
           {!space ? (
             <Text tone="muted">Loading…</Text>
           ) : tab === "settings" ? (
-            <SpaceSettings space={space} onSaved={refetch} actions={actions} onDelete={() => setDeleting(true)} />
+            <SpaceSettings
+              space={space}
+              edit={edit}
+              shown={shown}
+              onSaved={refetch}
+              actions={actions}
+              onDelete={() => setDeleting(true)}
+            />
           ) : (
             <Stack gap={6}>
               {archived ? (
@@ -151,7 +184,7 @@ function OneSpace({ id }: { id: string }) {
                   </Stack>
                 </Notice>
               ) : (
-                <SpaceComposer space={space} pending={pending} />
+                <SpaceComposer space={space} pending={pending} shown={shown} fieldRef={fieldRef} />
               )}
               <Split emphasis="start">
                 <SpaceThreads space={space} onAdd={archived ? undefined : () => setAdding(true)} />

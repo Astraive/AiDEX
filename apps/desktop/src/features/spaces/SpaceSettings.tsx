@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useRef, useSyncExternalStore, type FormEvent, type RefObject } from "react";
 import { DangerAction, DangerZone, Notice, SettingRow, SettingsSection } from "@aidex/ui/components";
 import { Button, CheckboxGroup, Select, Stack, Text } from "@aidex/ui/primitives";
 import type { Space } from "@aidex/client/dto/spaces";
@@ -6,59 +6,83 @@ import { toAidexError } from "@aidex/client/errors";
 import { call } from "@aidex/client/rpc";
 import { useThreads } from "../../app/providers/threads";
 import { useToast } from "../../app/providers/toast";
+import { useFocusAfter } from "../../hooks/useFocusAfter";
 import { useInferenceStatus } from "../../hooks/useInferenceStatus";
+import type { PageTab } from "../../lib/routes";
+import type { Store } from "../../lib/store";
 import { ConversationModelPicker } from "../chat/ConversationModelPicker";
 import { describeCurrentModel } from "../chat/currentModel";
 import { resolveConversationModel } from "../chat/resolveConversationModel";
 import { useProviderCatalog } from "../model-manager/catalog/ProviderCatalog";
-import { changesBetween, draftOf, isChanged, problemsOf, rebase, type SpaceDraft } from "./spaceDraft";
+import {
+  changesBetween,
+  draftOf,
+  formOf,
+  isChanged,
+  problemsOf,
+  rebase,
+  type SpaceDraft,
+  type SpaceForm,
+} from "./spaceDraft";
 import { SpaceIdentityFields, SpaceInstructionsField } from "./SpaceFields";
 import { refusalOf, spaceProblem } from "./spaceText";
 import type { SpaceActions } from "./useSpaceActions";
 
+/** What the user typed into the settings. The page keeps it: a look at the threads or a failed read loses nothing. */
+export type SettingsEdit = {
+  form?: SpaceForm;
+  busy: boolean;
+  failure?: { message: string; field?: "name" };
+};
+
 type Props = {
   /** As it was read last; it may have changed in another window since the form was filled. */
   space: Space;
+  edit: Store<SettingsEdit>;
+  /** The tab on screen now, also after this one was left. */
+  shown: RefObject<PageTab<"space"> | undefined>;
   onSaved: () => void;
   actions: SpaceActions;
   onDelete: () => void;
 };
 
 /** What all threads of the space share, and what becomes of the space itself. */
-export function SpaceSettings({ space, onSaved, actions, onDelete }: Props) {
+export function SpaceSettings({ space, edit, shown, onSaved, actions, onDelete }: Props) {
   const { projects, refresh } = useThreads();
   const notify = useToast();
-  // The form and the state of the space it was filled from.
-  const [{ base, draft }, setForm] = useState({ base: space, draft: draftOf(space) });
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<{ message: string; field?: "name" }>();
+  const { form, busy, failure } = useSyncExternalStore(edit.subscribe, edit.get, edit.get);
+  const update = (next: Partial<SettingsEdit>) => edit.set({ ...edit.get(), ...next });
+  const { base, draft } = formOf(space, form);
   const changed = isChanged(base, draft);
   // Right after saving it is the other way round, until the space is read again.
   const behind = space.revision > base.revision;
 
-  // As long as nothing was typed, the form shows what is saved, wherever that was changed.
-  useEffect(() => {
-    if (behind && !changed && !busy) setForm({ base: space, draft: draftOf(space) });
-  }, [behind, changed, busy, space]);
-
+  const fill = (next: SpaceForm) => update({ form: next, failure: undefined });
   const change = (next: Partial<SpaceDraft>) => {
-    setForm((form) => ({ ...form, draft: { ...form.draft, ...next } }));
-    setFailure(undefined);
+    const now = formOf(space, edit.get().form);
+    fill({ base: now.base, draft: { ...now.draft, ...next } });
   };
   const problems = problemsOf(draft);
+  // The fields are disabled while saving, also the name if that is where the user pressed Enter.
+  const nameRef = useRef<HTMLInputElement>(null);
+  useFocusAfter(busy, nameRef);
+  // Either answer takes the question about the other window away, and its buttons with it.
+  const answer = (next: SpaceDraft) => {
+    fill({ base: space, draft: next });
+    nameRef.current?.focus();
+  };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy || !changed || Object.keys(problems).length) return;
-    setBusy(true);
-    setFailure(undefined);
+    if (edit.get().busy || !changed || Object.keys(problems).length) return;
+    update({ busy: true, failure: undefined });
     try {
       const saved = await call("space.update", {
         id: base.id,
         expected_revision: base.revision,
         patch: changesBetween(draftOf(base), draft),
       });
-      setForm({ base: saved, draft: draftOf(saved) });
+      update({ form: { base: saved, draft: draftOf(saved) } });
       notify("Space saved");
       onSaved();
     } catch (caught) {
@@ -66,12 +90,15 @@ export function SpaceSettings({ space, onSaved, actions, onDelete }: Props) {
       // With the later state read again, the notice about it offers both ways on.
       if (refusalOf(error) === "space_changed") onSaved();
       else
-        setFailure({
-          message: spaceProblem(error),
-          ...(refusalOf(error) === "name_taken" && { field: "name" as const }),
+        update({
+          failure: {
+            message: spaceProblem(error),
+            ...(refusalOf(error) === "name_taken" && { field: "name" as const }),
+          },
         });
+      if (shown.current !== "settings") notify(`${base.name} was not saved: ${spaceProblem(error)}`, "danger");
     } finally {
-      setBusy(false);
+      update({ busy: false });
       refresh();
     }
   };
@@ -81,15 +108,15 @@ export function SpaceSettings({ space, onSaved, actions, onDelete }: Props) {
     <Stack gap={5}>
       <form onSubmit={(event) => void save(event)} noValidate aria-label="Space settings">
         <Stack gap={5}>
-          {behind && changed ? (
+          {behind && changed && !busy ? (
             <Notice tone="warning" variant="banner" role="alert">
               <Stack gap={3} align="start">
                 <Text as="span">The space was changed in another window. Your changes here are not saved yet.</Text>
                 <Stack direction="row" gap={2} wrap>
-                  <Button size="sm" onClick={() => setForm({ base: space, draft: rebase(base, draft, space) })}>
+                  <Button size="sm" onClick={() => answer(rebase(base, draft, space))}>
                     Keep my changes
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setForm({ base: space, draft: draftOf(space) })}>
+                  <Button size="sm" variant="ghost" onClick={() => answer(draftOf(space))}>
                     Discard them
                   </Button>
                 </Stack>
@@ -102,6 +129,7 @@ export function SpaceSettings({ space, onSaved, actions, onDelete }: Props) {
               onChange={change}
               error={failure?.field === "name" ? failure.message : problems.name}
               disabled={busy}
+              nameRef={nameRef}
             />
           </SettingsSection>
           <SettingsSection title="Shared with every thread" titleLevel={2}>
@@ -174,10 +202,8 @@ export function SpaceSettings({ space, onSaved, actions, onDelete }: Props) {
             <Button
               variant="ghost"
               disabled={!changed || busy}
-              onClick={() => {
-                setFailure(undefined);
-                setForm({ base: space, draft: draftOf(space) });
-              }}
+              focusableWhenDisabled
+              onClick={() => fill({ base: space, draft: draftOf(space) })}
             >
               Discard changes
             </Button>

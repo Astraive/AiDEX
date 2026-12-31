@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { Composer, Notice } from "@aidex/ui/components";
 import { ChatIcon, ChevronDownIcon, FolderIcon } from "@aidex/ui/icons";
 import {
@@ -13,7 +13,7 @@ import {
   Stack,
   Text,
 } from "@aidex/ui/primitives";
-import type { ConversationMode, SessionConfig } from "@aidex/client/dto/sessions";
+import type { ConversationMode } from "@aidex/client/dto/sessions";
 import type { Space } from "@aidex/client/dto/spaces";
 import { toAidexError } from "@aidex/client/errors";
 import { call } from "@aidex/client/rpc";
@@ -21,8 +21,10 @@ import { useNavigation } from "../../app/providers/navigation";
 import { usePreferences } from "../../app/providers/preferences";
 import { useThreads } from "../../app/providers/threads";
 import { useToast } from "../../app/providers/toast";
+import { useFocusAfter } from "../../hooks/useFocusAfter";
 import { useInferenceStatus } from "../../hooks/useInferenceStatus";
-import { startsThread } from "../../lib/routes";
+import { startsThread, type PageTab } from "../../lib/routes";
+import type { Store } from "../../lib/store";
 import { ConversationModelPicker } from "../chat/ConversationModelPicker";
 import { PERMISSION_LABELS } from "../chat/continuation/permissions";
 import { describeCurrentModel } from "../chat/currentModel";
@@ -30,52 +32,41 @@ import { resolveConversationModel } from "../chat/resolveConversationModel";
 import { buildSessionConfig, configurationChanged, runtimePermission } from "../chat/sessionConfig";
 import { useProviderCatalog } from "../model-manager/catalog/ProviderCatalog";
 import { modelTargetOf, parseModelKey } from "../model-manager/catalog/modelKeys";
+import { NOTHING_WRITTEN, threadToRetry, type PendingThread } from "./pendingThread";
 import { defaultModelKey } from "./spaceDraft";
 import { spaceProblem } from "./spaceText";
 
-/** What the user wrote here. The page keeps it, so that a look at the settings of the space loses nothing. */
-export type PendingThread = {
-  text: string;
-  /** The thread of a message that was not sent: trying again must not start a second one. */
-  created?: { id: string; config: SessionConfig };
-  /** Sent again under the same id, a message that did arrive is not sent twice. */
-  command?: { text: string; id: string };
-};
-
 type Props = {
   space: Space;
-  pending: RefObject<PendingThread>;
+  pending: Store<PendingThread>;
+  /** The tab on screen now, also after this one was left. */
+  shown: RefObject<PageTab<"space"> | undefined>;
+  fieldRef: RefObject<HTMLTextAreaElement | null>;
 };
 
 const MODES: Record<ConversationMode, string> = { chat: "Chat", plan: "Plan", agent: "Agent" };
 const NO_PROJECT = "none";
 
 /** Starts a thread in the space, with the model, the mode and the projects of the space to start from. */
-export function SpaceComposer({ space, pending }: Props) {
+export function SpaceComposer({ space, pending, shown, fieldRef }: Props) {
   const { route, navigate } = useNavigation();
   const arriving = useRef(startsThread(route));
-  const { projects, refresh } = useThreads();
+  const { threads, projects, refresh } = useThreads();
   const preferences = usePreferences();
   const catalog = useProviderCatalog();
   const inference = useInferenceStatus().data;
   const notify = useToast();
-  const [text, setText] = useState(pending.current.text);
-  // What the user picked here instead of what the space starts from.
-  const [picked, setPicked] = useState<{ mode?: ConversationMode; modelKey?: string; projectId?: string }>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const field = useRef<HTMLTextAreaElement>(null);
-  const mounted = useRef(true);
+  const { text, picked, busy, error } = useSyncExternalStore(pending.subscribe, pending.get, pending.get);
+  const change = (next: Partial<PendingThread>) => pending.set({ ...pending.get(), ...next });
+  const pick = (next: PendingThread["picked"]) => change({ picked: { ...picked, ...next } });
   useEffect(() => {
-    mounted.current = true;
     // Whoever came to start a thread arrived before the space was read, when there was no field to type in.
     const { activeElement } = document;
     const nothingChosen = activeElement === document.body || activeElement?.tagName === "H1";
-    if (arriving.current && nothingChosen) field.current?.focus();
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+    if (arriving.current && nothingChosen) fieldRef.current?.focus();
+  }, [fieldRef]);
+  // A message that was not sent is still there to go on with.
+  useFocusAfter(busy, fieldRef);
 
   const resolved = resolveConversationModel({
     draftKey: picked.modelKey ?? defaultModelKey(space.defaults),
@@ -113,16 +104,10 @@ export function SpaceComposer({ space, pending }: Props) {
             ? `Choose a project. ${mode === "plan" ? "A plan" : "An agent"} works in one.`
             : undefined;
 
-  const write = (next: string) => {
-    setText(next);
-    pending.current.text = next;
-  };
-
   const submit = async () => {
     const content = text.trim();
-    if (busy || !content || blocked || !target) return;
-    setBusy(true);
-    setError(undefined);
+    if (pending.get().busy || !content || blocked || !target) return;
+    change({ busy: true, error: undefined });
     try {
       const config = buildSessionConfig({
         session: undefined,
@@ -134,28 +119,22 @@ export function SpaceComposer({ space, pending }: Props) {
         target: modelTargetOf(target),
         permission,
       });
-      const { created } = pending.current;
-      let id = created?.id;
-      if (!created || !id) {
-        ({ id } = await call("conversation.create", { ...config, space_id: space.id }));
-      } else if (configurationChanged(created.config, config)) {
-        await call("agent.configuration.set", { session_id: id, configuration: config });
+      const before = await threadToRetry(pending.get(), content, space.id, threads.items);
+      if (before && (configurationChanged(before.config, config) || before.config.title !== config.title)) {
+        await call("agent.configuration.set", { session_id: before.id, configuration: config });
       }
-      pending.current.created = { id, config };
-      const { command } = pending.current;
-      const command_id = command?.text === content ? command.id : crypto.randomUUID();
-      pending.current.command = { text: content, id: command_id };
+      const { id } = before ?? (await call("conversation.create", { ...config, space_id: space.id }));
+      const command_id = before?.text === content ? before.command_id : crypto.randomUUID();
+      change({ tried: { id, config, text: content, command_id } });
       await call(mode === "agent" ? "agent.start" : "message.send", { session_id: id, content, command_id });
-      pending.current = { text: "" };
+      pending.set(NOTHING_WRITTEN);
       refresh();
-      if (mounted.current) navigate({ page: mode === "agent" ? "agent" : "chat", id });
+      if (shown.current === "threads") navigate({ page: mode === "agent" ? "agent" : "chat", id });
       else notify(`Message sent to “${config.title}”.`);
     } catch (caught) {
       const problem = spaceProblem(toAidexError(caught));
-      if (mounted.current) setError(problem);
-      else notify(`The message was not sent: ${problem}`, "danger");
-    } finally {
-      setBusy(false);
+      change({ busy: false, error: problem });
+      if (shown.current !== "threads") notify(`The message was not sent: ${problem}`, "danger");
       refresh();
     }
   };
@@ -169,11 +148,11 @@ export function SpaceComposer({ space, pending }: Props) {
       ) : null}
       <Composer
         size="compact"
-        textareaRef={field}
+        textareaRef={fieldRef}
         label={`New thread in ${space.name}`}
         placeholder={mode === "chat" ? `New thread in ${space.name}…` : "Describe the task…"}
         value={text}
-        onValueChange={write}
+        onValueChange={(next) => change({ text: next })}
         onSubmit={() => void submit()}
         submitBlockedReason={blocked}
         submitLabel="Start thread"
@@ -190,7 +169,7 @@ export function SpaceComposer({ space, pending }: Props) {
                 }
               />
               <MenuPopup align="start">
-                <MenuRadioGroup value={mode} onValueChange={(next) => setPicked({ ...picked, mode: next as ConversationMode })}>
+                <MenuRadioGroup value={mode} onValueChange={(next) => pick({ mode: next as ConversationMode })}>
                   {Object.entries(MODES).map(([value, label]) => (
                     <MenuRadioItem key={value} value={value} closeOnSelect>
                       {label}
@@ -202,7 +181,7 @@ export function SpaceComposer({ space, pending }: Props) {
             <ConversationModelPicker
               value={resolved.key}
               current={model}
-              onSelect={(modelKey) => setPicked({ ...picked, modelKey })}
+              onSelect={(modelKey) => pick({ modelKey })}
               disabled={busy}
             />
             <Menu>
@@ -223,7 +202,7 @@ export function SpaceComposer({ space, pending }: Props) {
               <MenuPopup align="start">
                 <MenuRadioGroup
                   value={project?.id ?? NO_PROJECT}
-                  onValueChange={(next) => setPicked({ ...picked, projectId: next as string })}
+                  onValueChange={(next) => pick({ projectId: next as string })}
                 >
                   <MenuRadioItem value={NO_PROJECT} closeOnSelect>
                     No project

@@ -86,6 +86,18 @@ export function rebase(space: Space, draft: SpaceDraft, latest: Space): SpaceDra
   return { ...draftOf(latest), ...mine };
 }
 
+/** The form of a space's settings, and the state of the space it was filled from. */
+export type SpaceForm = { base: Space; draft: SpaceDraft };
+
+/**
+ * What the form shows: what was typed into it before, or what is saved as long as nothing was, wherever that
+ * was changed. Right after saving, `typed` is what was saved, until the space is read again.
+ */
+export const formOf = (space: Space, typed: SpaceForm | undefined): SpaceForm =>
+  typed && (isChanged(typed.base, typed.draft) || typed.base.revision > space.revision)
+    ? typed
+    : { base: space, draft: draftOf(space) };
+
 /** AiDEX Core counts a character outside the basic plane as one, and so must the form. */
 export const lengthOf = (text: string): number => [...text].length;
 
