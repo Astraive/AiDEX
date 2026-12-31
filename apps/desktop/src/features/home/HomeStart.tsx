@@ -40,12 +40,6 @@ function Start({ ready }: { ready: Readiness }) {
   const { reopen } = useFirstRun();
   const providers = (id?: string) =>
     navigate({ page: "models", tab: "providers", ...(id ? { id: providerSelectionId("provider", id) } : {}) });
-  const finish = (
-    <Button variant="ghost" onClick={reopen}>
-      Set up step by step
-    </Button>
-  );
-
   if (ready.kind === "key") {
     const { problem } = ready;
     return (
@@ -55,12 +49,9 @@ function Start({ ready }: { ready: Readiness }) {
         titleLevel={2}
         description={`${problem.missing ? "Add the key" : "Replace the key"} to use ${problem.name}, or choose another model.`}
         actions={
-          <>
-            <Button variant="primary" onClick={() => providers(problem.providerId)}>
-              {problem.missing ? "Add the key" : "Replace the key"}
-            </Button>
-            {finish}
-          </>
+          <Button variant="primary" onClick={() => providers(problem.providerId)}>
+            {problem.missing ? "Add the key" : "Replace the key"}
+          </Button>
         }
       />
     );
@@ -80,7 +71,9 @@ function Start({ ready }: { ready: Readiness }) {
             <Button variant="outline" onClick={() => navigate({ page: "models", tab: "local" })}>
               Use a local model
             </Button>
-            {finish}
+            <Button variant="ghost" onClick={reopen}>
+              Set up step by step
+            </Button>
           </>
         }
       />

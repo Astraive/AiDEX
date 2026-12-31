@@ -3,9 +3,11 @@ import { Brand, StepList, type Step } from "@aidex/ui/components";
 import { FocusLayout } from "@aidex/ui/desktop";
 import { Button, Card, Container, Heading, Stack, Text } from "@aidex/ui/primitives";
 import { useThreads } from "../../app/providers/threads";
+import { useRpc } from "../../hooks/useRpc";
 import { useModels } from "../home/useReadiness";
 import { useProviderCatalog } from "../model-manager/catalog/ProviderCatalog";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
+import { LockedNotice } from "../system/LockedNotice";
 import { ompVersionText } from "../model-manager/catalog/omp";
 import { AgentStep } from "./AgentStep";
 import { ModelStep } from "./ModelStep";
@@ -46,15 +48,18 @@ export function FirstRunPage({ drive, hasThread, onClose, onStarted }: Props) {
   const catalog = useProviderCatalog();
   const { projects } = useThreads();
   const models = useModels();
+  // Read again whenever the vault locks, also from outside the app.
+  const locked = useRpc("vault.status").data?.state === "locked";
   const [skipped, setSkipped] = useState(() => skippedSteps(sessionStorage, drive));
 
-  const agent = catalog.runtimes.find(({ driver, enabled }) => driver === "omp" && enabled);
+  const own = catalog.runtimes.filter(({ driver }) => driver === "omp");
+  const agent = own.find(({ enabled }) => enabled) ?? own[0];
   const health = agent ? catalog.runtimeHealth[agent.id] : undefined;
   const agentReady = catalog.runtimesError
     ? false
     : !catalog.read.runtimes
       ? undefined
-      : !agent
+      : !agent?.enabled
         ? false
         : health?.state === "ready"
           ? health.health.installed && health.health.protocol_ready
@@ -94,7 +99,7 @@ export function FirstRunPage({ drive, hasThread, onClose, onStarted }: Props) {
   const steps: Step[] = SETUP_STEPS.map(({ id, title }) => ({
     title,
     status: id === step ? "active" : done[id] ? "done" : "pending",
-    description: detail[id] ?? (!done[id] && id !== step && skipped.has(id as never) ? "Skipped for now" : undefined),
+    description: detail[id] ?? (!done[id] && id !== step && (skipped as ReadonlySet<StepId>).has(id) ? "Skipped for now" : undefined),
   }));
 
   const skip = () => {
@@ -128,7 +133,8 @@ export function FirstRunPage({ drive, hasThread, onClose, onStarted }: Props) {
             )}
           </Stack>
           <CoreStatusNotice requires="daemon" />
-          {step ? (
+          {locked ? <LockedNotice>The drive is locked. Unlock it to go on with setup.</LockedNotice> : null}
+          {step && !locked ? (
             <Card>
               {step === "agent" ? (
                 <AgentStep runtime={agent} />

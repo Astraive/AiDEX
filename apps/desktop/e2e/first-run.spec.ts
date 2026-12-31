@@ -147,6 +147,14 @@ test("a locked drive asks only for its passphrase, then goes on to the workspace
   await expect(mainNavigation(page)).toBeVisible();
 });
 
+test("a drive that locks during setup says so and leads back to its passphrase", async ({ page, open }) => {
+  await open({ scenario: "empty", persist: true });
+  await expect(heading(page)).toHaveText("Check Oh My Pi");
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
+  await expect(main(page)).toContainText("The drive is locked.");
+  await expect(page.getByRole("button", { name: "Add Oh My Pi" })).toHaveCount(0);
+});
+
 test("without a drive the path starts by choosing one", async ({ page, open }) => {
   await open({ scenario: "no-drive", persist: true });
   await expect(heading(page)).toHaveText("Choose your AiDEX drive");

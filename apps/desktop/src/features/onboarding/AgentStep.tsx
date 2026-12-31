@@ -45,7 +45,24 @@ export function AgentStep({ runtime }: { runtime: RuntimeConfig | undefined }) {
   const summary = runtime ? runtimeSummary(runtime, health, "Oh My Pi") : null;
   return (
     <Stack gap={4}>
-      {runtime && summary ? (
+      {runtime && !runtime.enabled ? (
+        <>
+          <Text tone="secondary">Oh My Pi is turned off on this drive.</Text>
+          <Button
+            variant="primary"
+            size="lg"
+            align="center"
+            fullWidth
+            disabled={actions.busy !== null}
+            onClick={async () => {
+              await actions.run("enable", () => call("runtime.update", { ...runtime, enabled: true }));
+              catalog.reload();
+            }}
+          >
+            Turn it on
+          </Button>
+        </>
+      ) : runtime && summary ? (
         <>
           <Notice tone={report && !report.protocol_ready ? "warning" : "info"} role="status">
             {health?.state === "loading" ? "Checking Oh My Pi…" : summary.headline}
