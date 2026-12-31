@@ -505,9 +505,7 @@ fn cli_paused() -> RpcError {
 pub(crate) fn launches_paused() -> RpcError {
     error(RuntimeError {
         code: "offline_refused".into(),
-        message: "External runtimes do not run while offline, while the vault is locked, or \
-                  during an emergency stop"
-            .into(),
+        message: "External runtimes do not run while offline or while the vault is locked".into(),
     })
 }
 

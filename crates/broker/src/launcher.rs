@@ -4,20 +4,19 @@
 
 use std::{
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use aidex_core::EntityId;
-use aidex_events::{EventKind, EventScope, EventSink, ProcessStream};
+use aidex_events::{EventKind, EventScope, EventSink};
 use aidex_sandbox::{
-    CapturedOutput, CommandSpec, EnforcementPlan, Mount, MountAccess, NetworkMode, ResourceLimits,
-    Sandbox, SandboxError, SandboxLevel, SandboxRequest,
+    BackendCapabilities, CommandSpec, EnforcementPlan, Mount, MountAccess, NetworkMode,
+    Requirement, ResourceLimits, Sandbox, SandboxError, SandboxLevel, SandboxRequest,
 };
 use aidex_tools::{
     CancelToken, LaunchError, LaunchOutcome, LaunchRequest, PlanFingerprint, ProcessLauncher,
@@ -26,6 +25,8 @@ use aidex_tools::{
 
 use crate::{
     audit::events_level,
+    output::stream,
+    scratch::CallScratch,
     secrets::{IssuedSecret, Secrets},
 };
 
@@ -33,10 +34,12 @@ use crate::{
 const POLL: Duration = Duration::from_millis(20);
 /// How often captured output is forwarded as live `process.output` events.
 const OUTPUT_INTERVAL: Duration = Duration::from_millis(100);
-/// Largest `process.output` chunk.
-const MAX_CHUNK: usize = 8 * 1024;
+/// Most live processes one call of a conversation may have, where the host can bound
+/// them.
+const MAX_PROCESSES: u32 = 64;
 
 /// What the broker permitted for one plan.
+#[derive(Clone)]
 pub(crate) struct LaunchGrant {
     pub session_id: EntityId,
     pub workspace_id: EntityId,
@@ -44,6 +47,22 @@ pub(crate) struct LaunchGrant {
     pub level: SandboxLevel,
     /// Secret handles resolved into the environment at launch.
     pub secrets: Vec<IssuedSecret>,
+    /// The call belongs to a conversation ([`crate::Conversation`]): confined processes
+    /// never get a network, and their number is capped.
+    pub conversation: bool,
+    /// Where the call's `sandbox.*` and `process.*` events go.
+    pub events: Arc<dyn EventSink>,
+}
+
+/// The process cap to request on this host. It guards against runaway forks; it is
+/// not an isolation boundary, so a host that cannot apply it (macOS, Linux as root,
+/// or Linux without unprivileged user namespaces) runs the tool without it instead
+/// of refusing every process. The capability report states the gap. The timeout
+/// still ends the process tree, with the limits the sandbox README lists.
+fn process_limit(host: &BackendCapabilities) -> Option<u32> {
+    host.enforcement(Requirement::ProcessCountLimit)
+        .satisfies(Requirement::ProcessCountLimit)
+        .then_some(MAX_PROCESSES)
 }
 
 /// Network mode for a launch: `normal` (governed by broker policy) when the tool
@@ -63,10 +82,26 @@ pub(crate) fn network_mode(level: SandboxLevel, needs_network: bool) -> NetworkM
 pub struct SandboxLauncher {
     sandbox: Sandbox,
     scratch_root: PathBuf,
-    events: Arc<dyn EventSink>,
     secrets: Secrets,
     grants: Mutex<HashMap<PlanFingerprint, LaunchGrant>>,
-    sequence: AtomicU64,
+    /// Launches of conversations under way ([`Self::conversations_ended`]).
+    conversations: AtomicUsize,
+}
+
+/// Counts one launch of a conversation while it lives.
+struct Running<'a>(&'a AtomicUsize);
+
+impl<'a> Running<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl std::fmt::Debug for SandboxLauncher {
@@ -92,20 +127,32 @@ impl Drop for PermitGuard<'_> {
 }
 
 impl SandboxLauncher {
-    pub(crate) fn new(
-        sandbox: Sandbox,
-        scratch_root: PathBuf,
-        events: Arc<dyn EventSink>,
-        secrets: Secrets,
-    ) -> Self {
+    pub(crate) fn new(sandbox: Sandbox, scratch_root: PathBuf, secrets: Secrets) -> Self {
         Self {
             sandbox,
             scratch_root,
-            events,
             secrets,
             grants: Mutex::new(HashMap::new()),
-            sequence: AtomicU64::new(0),
+            conversations: AtomicUsize::new(0),
         }
+    }
+
+    /// Where the scratch folders of calls are made.
+    pub(crate) fn scratch_root(&self) -> &Path {
+        &self.scratch_root
+    }
+
+    /// Wait until no process of a conversation is left, at most `limit`. Their calls
+    /// must have been cancelled. `false` when one is still running.
+    pub(crate) fn conversations_ended(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while self.conversations.load(Ordering::SeqCst) > 0 {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(POLL);
+        }
+        true
     }
 
     pub fn sandbox(&self) -> &Sandbox {
@@ -137,17 +184,6 @@ impl SandboxLauncher {
         count
     }
 
-    /// A fresh scratch directory for one launch or check.
-    fn scratch(&self, label: &str) -> Result<PathBuf, String> {
-        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
-        let dir = self
-            .scratch_root
-            .join(format!("{label}-{}-{sequence}", std::process::id()));
-        fs::create_dir_all(&dir)
-            .map_err(|error| format!("cannot create scratch directory: {error}"))?;
-        Ok(dir)
-    }
-
     /// The sandbox request for running in `root` at `level`.
     fn request(
         level: SandboxLevel,
@@ -177,37 +213,43 @@ impl SandboxLauncher {
         needs_network: bool,
         wall_timeout: Duration,
     ) -> Result<EnforcementPlan, String> {
-        let scratch = self.scratch("check")?;
+        let scratch = CallScratch::create(&self.scratch_root)?;
         let limits = ResourceLimits {
             wall_timeout: Some(wall_timeout),
             ..ResourceLimits::default()
         };
-        let request = Self::request(level, root, root, &scratch, access, needs_network, limits);
-        let result = self
-            .sandbox
+        let request = Self::request(
+            level,
+            root,
+            root,
+            scratch.path(),
+            access,
+            needs_network,
+            limits,
+        );
+        self.sandbox
             .negotiate(&request)
-            .map_err(|error| error.to_string());
-        let _ = fs::remove_dir_all(&scratch);
-        result
-    }
-
-    fn emit(&self, scope: &EventScope, event: EventKind) -> bool {
-        self.events.emit(scope.clone(), event).is_ok()
+            .map_err(|error| error.to_string())
     }
 
     fn run(
         &self,
         request: &LaunchRequest,
         cancel: &CancelToken,
-        level: SandboxLevel,
-        secrets: &[IssuedSecret],
+        grant: &LaunchGrant,
         scratch: &Path,
     ) -> Result<LaunchOutcome, LaunchError> {
         let scope =
             EventScope::session(request.workspace_id().clone(), request.session_id().clone());
+        let emit = |event| grant.events.emit(scope.clone(), event).is_ok();
+        let level = grant.level.max(request.minimum_level());
         let limits = ResourceLimits {
             wall_timeout: Some(request.timeout()),
             max_output_bytes: request.max_output_bytes(),
+            max_processes: grant
+                .conversation
+                .then(|| process_limit(self.sandbox.capabilities()))
+                .flatten(),
             ..ResourceLimits::default()
         };
         let mut sandbox_request = Self::request(
@@ -216,7 +258,7 @@ impl SandboxLauncher {
             request.cwd(),
             scratch,
             request.workspace_access(),
-            request.network(),
+            request.network() && !grant.conversation,
             limits,
         );
         for (name, value) in request.env() {
@@ -225,7 +267,7 @@ impl SandboxLauncher {
         // Secret values exist only here, in the request handed to the sandbox.
         let secret_env = self
             .secrets
-            .environment(secrets)
+            .environment(&grant.secrets)
             .map_err(LaunchError::Denied)?;
         for (name, value) in secret_env.0 {
             sandbox_request = sandbox_request.with_env(name, value);
@@ -233,24 +275,18 @@ impl SandboxLauncher {
         let plan = match self.sandbox.negotiate(&sandbox_request) {
             Ok(plan) => plan,
             Err(error) => {
-                self.emit(
-                    &scope,
-                    EventKind::SandboxNegotiated {
-                        level: events_level(level),
-                        enforced: false,
-                    },
-                );
+                emit(EventKind::SandboxNegotiated {
+                    level: events_level(level),
+                    enforced: false,
+                });
                 return Err(LaunchError::Sandbox(error));
             }
         };
         drop(sandbox_request);
-        if !self.emit(
-            &scope,
-            EventKind::SandboxNegotiated {
-                level: events_level(plan.level),
-                enforced: true,
-            },
-        ) {
+        if !emit(EventKind::SandboxNegotiated {
+            level: events_level(plan.level),
+            enforced: true,
+        }) {
             return Err(LaunchError::Denied(
                 "sandbox.negotiated could not be recorded".into(),
             ));
@@ -272,14 +308,11 @@ impl SandboxLauncher {
             .spawn(&plan, command)
             .map_err(LaunchError::Sandbox)?;
         let process_id = process.id().clone();
-        if !self.emit(
-            &scope,
-            EventKind::ProcessStarted {
-                process_id: process_id.clone(),
-                command_summary: request.display().to_owned(),
-                sandbox_level: events_level(plan.level),
-            },
-        ) {
+        if !emit(EventKind::ProcessStarted {
+            process_id: process_id.clone(),
+            command_summary: request.display().to_owned(),
+            sandbox_level: events_level(plan.level),
+        }) {
             let _ = process.kill_tree();
             let _ = process.wait();
             return Err(LaunchError::Denied(
@@ -287,7 +320,7 @@ impl SandboxLauncher {
             ));
         }
         let publish = !request.private_output();
-        let mut streamed = [0usize; 2];
+        let mut streamed = [0; 2];
         let mut last_output = Instant::now();
         let mut kill_requested = false;
         let status = loop {
@@ -305,60 +338,39 @@ impl SandboxLauncher {
             }
             if publish && last_output.elapsed() >= OUTPUT_INTERVAL {
                 last_output = Instant::now();
-                self.stream(&scope, &process_id, &process.output_so_far(), &mut streamed);
+                let output = process.output_so_far();
+                stream(
+                    grant.events.as_ref(),
+                    &scope,
+                    &process_id,
+                    &output,
+                    &mut streamed,
+                    false,
+                );
             }
         };
         let output = process.take_output();
         if publish {
-            self.stream(&scope, &process_id, &output, &mut streamed);
+            stream(
+                grant.events.as_ref(),
+                &scope,
+                &process_id,
+                &output,
+                &mut streamed,
+                true,
+            );
         }
-        self.emit(
-            &scope,
-            EventKind::ProcessExited {
-                process_id: process_id.clone(),
-                exit_code: status.code,
-                signal: status.signal,
-            },
-        );
+        emit(EventKind::ProcessExited {
+            process_id: process_id.clone(),
+            exit_code: status.code,
+            signal: status.signal,
+        });
         Ok(LaunchOutcome {
             process_id: Some(process_id),
             sandbox_level: plan.level,
             status,
             output,
         })
-    }
-
-    /// Forward output captured since the last call as live `process.output` events
-    /// (redacted and bounded by the event sink).
-    fn stream(
-        &self,
-        scope: &EventScope,
-        process_id: &EntityId,
-        output: &CapturedOutput,
-        streamed: &mut [usize; 2],
-    ) {
-        for (index, (stream, capture)) in [
-            (ProcessStream::Stdout, &output.stdout),
-            (ProcessStream::Stderr, &output.stderr),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let bytes = &capture.bytes;
-            while streamed[index] < bytes.len() {
-                let end = (streamed[index] + MAX_CHUNK).min(bytes.len());
-                let chunk = String::from_utf8_lossy(&bytes[streamed[index]..end]).into_owned();
-                streamed[index] = end;
-                let _ = self.events.emit(
-                    scope.clone(),
-                    EventKind::ProcessOutput {
-                        process_id: process_id.clone(),
-                        stream,
-                        chunk,
-                    },
-                );
-            }
-        }
     }
 }
 
@@ -372,26 +384,75 @@ impl ProcessLauncher for SandboxLauncher {
         request: &LaunchRequest,
         cancel: &CancelToken,
     ) -> Result<LaunchOutcome, LaunchError> {
-        let (level, secrets) = {
-            let grants = self.lock();
-            let grant = grants.get(&request.plan_fingerprint()).ok_or_else(|| {
+        let grant = self
+            .lock()
+            .get(&request.plan_fingerprint())
+            .cloned()
+            .ok_or_else(|| {
                 LaunchError::Denied("the broker issued no permit for this plan".into())
             })?;
-            if &grant.session_id != request.session_id()
-                || &grant.workspace_id != request.workspace_id()
-            {
-                return Err(LaunchError::Denied(
-                    "the permit was issued for another session or workspace".into(),
-                ));
-            }
-            (
-                grant.level.max(request.minimum_level()),
-                grant.secrets.clone(),
-            )
-        };
-        let scratch = self.scratch("run").map_err(LaunchError::Io)?;
-        let result = self.run(request, cancel, level, &secrets, &scratch);
-        let _ = fs::remove_dir_all(&scratch);
-        result
+        if &grant.session_id != request.session_id()
+            || &grant.workspace_id != request.workspace_id()
+        {
+            return Err(LaunchError::Denied(
+                "the permit was issued for another session or workspace".into(),
+            ));
+        }
+        let _running = grant
+            .conversation
+            .then(|| Running::new(&self.conversations));
+        let scratch = CallScratch::create(&self.scratch_root).map_err(LaunchError::Io)?;
+        self.run(request, cancel, &grant, scratch.path())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aidex_sandbox::{BackendKind, Capability, Enforcement, HelperStatus};
+
+    fn host(enforcement: Enforcement) -> BackendCapabilities {
+        BackendCapabilities {
+            version: 1,
+            backend: BackendKind::Unsupported,
+            os: std::env::consts::OS,
+            helper: HelperStatus::Missing {
+                path: PathBuf::new(),
+                reason: "fixture".into(),
+            },
+            capabilities: vec![Capability {
+                requirement: Requirement::ProcessCountLimit,
+                enforcement,
+                limitations: Vec::new(),
+            }],
+            max_level: None,
+            facts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_process_cap_is_requested_only_where_the_host_can_apply_it() {
+        let mechanism = || "fixture".to_string();
+        for applied in [
+            Enforcement::Enforced {
+                mechanism: mechanism(),
+            },
+            Enforcement::Watchdog {
+                mechanism: mechanism(),
+                interval_ms: 25,
+            },
+        ] {
+            assert_eq!(process_limit(&host(applied)), Some(MAX_PROCESSES));
+        }
+        for missing in [
+            Enforcement::NotEnforced {
+                reason: mechanism(),
+            },
+            Enforcement::Unavailable {
+                reason: mechanism(),
+            },
+        ] {
+            assert_eq!(process_limit(&host(missing)), None);
+        }
     }
 }

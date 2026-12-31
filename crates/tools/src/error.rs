@@ -167,6 +167,8 @@ pub enum ToolError {
         problem: ScmProblem,
         message: String,
     },
+    /// A tool the embedder registered refused the call or failed, with why.
+    Extension(String),
     /// A workspace failure not covered above (root unavailable, metadata errors).
     Workspace(WorkspaceError),
     /// The `tool.started` event could not be recorded, so nothing was executed.
@@ -201,6 +203,7 @@ impl ToolError {
             Self::Cancelled
             | Self::LauncherUnavailable
             | Self::SandboxRequired(_)
+            | Self::Extension(_)
             | Self::TimedOut { .. } => ServiceErrorCode::Unavailable,
             Self::SourceControl { problem, .. } => problem.code(),
             Self::Launch(error) => error.code(),
@@ -241,6 +244,7 @@ impl ToolError {
             Self::SandboxRequired(_) => "sandbox_required",
             Self::GitRefused(_) => "git_refused",
             Self::SourceControl { problem, .. } => problem.reason(),
+            Self::Extension(_) => "extension_tool_failed",
             Self::Workspace(error) => error.reason(),
             Self::Events(_) => "events",
             Self::Crashed => "crashed",
@@ -370,7 +374,7 @@ impl fmt::Display for ToolError {
                  cannot enforce: {reason}"
             ),
             Self::GitRefused(reason) => write!(f, "git refused: {reason}"),
-            Self::SourceControl { message, .. } => f.write_str(message),
+            Self::SourceControl { message, .. } | Self::Extension(message) => f.write_str(message),
             Self::Workspace(error) => error.fmt(f),
             Self::Events(error) => write!(f, "the tool event could not be recorded: {error}"),
             Self::Crashed => f.write_str(

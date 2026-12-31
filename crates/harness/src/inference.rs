@@ -144,7 +144,7 @@ impl NativeEngine {
         pdf_page_tokens: u32,
     ) -> Result<ChatResponse, ProviderError> {
         let index = turn.index;
-        if cancel.is_stopped() {
+        if cancel.is_stopped() || self.halted(cancel) {
             return Err(ProviderError::Cancelled);
         }
         self.store
@@ -350,7 +350,7 @@ impl NativeEngine {
             request.model.clone(),
         );
         let (provider, model) = primary;
-        self.broker.authorize_native(
+        self.authorize(
             &run.session_id,
             config,
             aidex_policy::Action::ModelInvoke,
@@ -403,7 +403,7 @@ impl NativeEngine {
                 let (fallback_provider, fallback_model) = self
                     .validate_model(&target_fallback, config)
                     .map_err(|e| e.to_string())?;
-                self.broker.authorize_native(
+                self.authorize(
                     &run.session_id,
                     config,
                     aidex_policy::Action::ModelInvoke,

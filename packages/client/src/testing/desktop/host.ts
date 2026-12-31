@@ -66,6 +66,44 @@ export type DesktopHost = {
   chat: ChatScript;
 };
 
+/** Calls whose effect a drive keeps, replayed in the next load under `persist`. */
+const LASTING: ReadonlySet<string> = new Set([
+  "vault.init",
+  "vault.unlock",
+  "vault.lock",
+  "vault.secret.set",
+  "runtime.add",
+  "provider.add",
+  "model.use",
+  "settings.set",
+  "workspace.add",
+  "workspace.create_drive",
+  "workspace.select",
+  "conversation.create",
+]);
+const KEPT = "aidex-mock-changes";
+const LOCKED = "aidex-mock-locked";
+
+const locks: Pick<Storage, "getItem" | "setItem" | "removeItem"> =
+  typeof sessionStorage === "undefined"
+    ? { getItem: () => null, setItem: () => undefined, removeItem: () => undefined }
+    : sessionStorage;
+
+function keptChanges(persist = false) {
+  const past: [string, unknown][] = persist ? JSON.parse(locks.getItem(KEPT) ?? "[]") : [];
+  const changes = [...past];
+  return {
+    past,
+    add(method: string, params: unknown) {
+      if (method === "vault.lock") locks.setItem(LOCKED, "yes");
+      if (method === "vault.unlock") locks.removeItem(LOCKED);
+      if (!persist) return;
+      changes.push([method, params]);
+      locks.setItem(KEPT, JSON.stringify(changes));
+    },
+  };
+}
+
 /** Reads that load records; the `errors` scenario fails them. */
 const loadsRecords = (method: string): boolean =>
   /list|providers|get$/.test(method) && !/^(settings|appearance|vault)\./.test(method);
@@ -129,6 +167,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
   const failures = new Map<string, { times: number; answered: number }>();
   const calls: string[] = [];
   let pending = 0;
+  const kept = keptChanges(options.persist);
 
   const rpc = (method: string, params: unknown): unknown => {
     requireDaemon(state);
@@ -146,7 +185,9 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     }
     if (scenario === "errors" && loadsRecords(method))
       refuse("internal", "database disk image is malformed");
-    return handler(params ?? undefined);
+    const result = handler(params ?? undefined);
+    if (LASTING.has(method)) kept.add(method, params);
+    return result;
   };
   const answer = (command: string, args: Record<string, unknown>): unknown => {
     switch (command) {
@@ -162,12 +203,21 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
         return state.events.unsubscribe(String(args.subscription));
       default: {
         const handler = commands[command];
-        if (handler) return handler(args);
+        if (handler) {
+          const result = handler(args);
+          if (command === "select_drive") kept.add(command, args);
+          return result;
+        }
         console.error(`[mock host] no answer for command ${command}`);
         return reject({ code: "internal", kind: "internal", message: `unknown command ${command}` });
       }
     }
   };
+
+  // What an earlier load of the page changed, made again before this one asks.
+  for (const [method, params] of kept.past) (methods[method] ?? commands[method])?.(params);
+  // A locked drive stays locked over a reload, which is how the app returns to the unlock screen.
+  if (locks.getItem(LOCKED)) state.vault = "locked";
 
   return {
     calls,

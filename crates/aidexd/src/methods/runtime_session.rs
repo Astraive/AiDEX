@@ -16,7 +16,7 @@ use crate::{
     services::Services,
 };
 use aidex_events::Question;
-use aidex_harness::{Delivery, RuntimeSessionState};
+use aidex_harness::{Delivery, EMERGENCY_STOP, RuntimeSessionState};
 use aidex_native_sessions::{RuntimeCapabilities, RuntimeError, RuntimeReply};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -98,6 +98,7 @@ fn refused(error: RuntimeError) -> RpcError {
     let code = match error.code.as_str() {
         "no_running_turn" | "question_closed" => ErrorCode::Conflict,
         "effort_unsupported" | "model_invalid" => ErrorCode::InvalidArgument,
+        EMERGENCY_STOP => ErrorCode::PolicyDenied,
         _ => return super::runtime::error(error),
     };
     RpcError::new(code, error.message).with_data(json!({"reason": error.code}))

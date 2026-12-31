@@ -10,7 +10,6 @@ import type {
   SendParams,
   SessionConfig,
   SessionDetail,
-  SessionSummary,
 } from "../dto/sessions";
 
 /** Conversations, their messages and history, and the runs that answer them. */
@@ -43,10 +42,6 @@ export type ConversationMethods = {
   "conversation.delete": {
     params: { id: string };
     result: { deleted: boolean };
-  };
-  "conversation.pin": {
-    params: { id: string; pinned: boolean };
-    result: SessionSummary;
   };
   "message.send": { params: SendParams; result: Run };
   "agent.start": { params: SendParams; result: Run };

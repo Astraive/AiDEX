@@ -186,6 +186,7 @@ dependencies = [
 name = "aidex-harness"
 version = "0.1.0"
 dependencies = [
+ "aidex-broker",
  "aidex-core",
  "aidex-events",
  "aidex-native-sessions",

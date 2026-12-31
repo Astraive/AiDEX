@@ -101,6 +101,9 @@ export function conversationMetaHandlers(state: DesktopState): Handlers<Conversa
       session.title = name;
       meta.updated_at = Date.now();
     }, "rename"),
+    "conversation.pin": change(({ pinned }, _, session) => {
+      session.pinned = pinned;
+    }, "pin"),
     "conversation.archive": change((_, meta) => {
       meta.archived_at ??= Date.now();
     }, "archive"),

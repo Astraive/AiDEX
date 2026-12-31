@@ -136,7 +136,7 @@ impl NativeEngine {
         let s = self.store.get(&run.session_id)?;
         // An SDK may route to a cloud model whatever the session names, so
         // every launch is evaluated as a remote model invocation.
-        self.broker.authorize_native(
+        self.authorize(
             &run.session_id,
             &s.configuration,
             aidex_policy::Action::ModelInvoke,
@@ -148,7 +148,6 @@ impl NativeEngine {
             .as_ref()
             .map(|id| {
                 let h = self
-                    .broker
                     .workspaces
                     .handle(&EntityId::new(id).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
@@ -247,7 +246,7 @@ impl NativeEngine {
         if self.stopping(&run) {
             return Err(RUN_STOPPING.into());
         }
-        // The paused process ended since it asked (its wall timeout, a
+        // The paused process ended since it asked (its time limit, a
         // crash): the decision cannot reach it, so it is not recorded. The
         // approval expires with the run's interruption, and an explicit
         // resume continues the run from its saved reference.
@@ -951,6 +950,8 @@ impl NativeEngine {
                     arguments: arguments.clone(),
                     fingerprint,
                     status: "pending".into(),
+                    expires_at: None,
+                    review: None,
                     preview: None,
                     runtime_id: Some(turn.descriptor.id.clone()),
                     runtime_request_id: Some(request_id.clone()),

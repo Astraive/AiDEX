@@ -9,6 +9,7 @@
  * - `stopped`: the drive is there but its daemon is not running and will not start
  * - `errors`: the drive answers, but reading records fails
  * - `slow`: no command ever answers
+ * - `no-provider`: the `live` drive, whose only provider has no key, so no model is listed
  */
 export const desktopScenarios = [
   "live",
@@ -19,6 +20,7 @@ export const desktopScenarios = [
   "stopped",
   "errors",
   "slow",
+  "no-provider",
 ] as const;
 
 export type DesktopScenario = (typeof desktopScenarios)[number];
@@ -28,4 +30,6 @@ export type DesktopOptions = {
   scenario?: DesktopScenario;
   /** The saved theme (default `dark`). */
   theme?: "dark" | "light";
+  /** Keep what the page changed across a reload, as a drive does (in `sessionStorage`). */
+  persist?: boolean;
 };

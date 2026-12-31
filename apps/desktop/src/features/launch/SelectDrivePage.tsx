@@ -47,7 +47,9 @@ export function SelectDrivePage({ onSkip }: Props) {
                 Choose your AiDEX drive
               </Heading>
               <Text variant="lead" tone="secondary" align="center">
-                AiDEX looks for the drive it runs from, then for AIDEX_DRIVE_ROOT. Neither was found.
+                {loading && !status && !error
+                  ? "AiDEX looks for the drive it runs from."
+                  : "AiDEX was not started from its drive, and no drive is set for this computer."}
               </Text>
             </Stack>
           </Stack>
