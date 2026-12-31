@@ -20,9 +20,11 @@ use std::{
 /// Most bytes of a result in the history: its first and its last part.
 const RESULT_START: usize = 5 * 1024;
 const RESULT_END: usize = 2 * 1024;
-/// Most bytes the run keeps of one result, and of all of them.
+/// Most bytes the run keeps of one result, and of all of them, and most bytes
+/// all runs of a conversation keep: every change saves the conversation whole.
 const KEPT_BYTES: usize = 256 * 1024;
 const RUN_KEPT_BYTES: usize = 2 * 1024 * 1024;
+const SESSION_KEPT_BYTES: usize = 8 * 1024 * 1024;
 /// Most bytes of the arguments of one call.
 const ARGUMENT_BYTES: usize = 64 * 1024;
 /// Most bytes of a tool's name.
@@ -410,6 +412,7 @@ impl NativeEngine {
             }
             let stored = short.as_deref().unwrap_or(whole);
             add_call_result(&mut run.transcript, id, stored);
+            drop_oldest(s.runs.iter_mut().map(|run| &mut run.tool_outputs));
             if turn.is_root() {
                 let at = add_call_result(&mut s.messages, id, stored);
                 turn.index = turn.index.map(|index| index + usize::from(index >= at));
@@ -457,6 +460,19 @@ impl NativeEngine {
             })?;
         }
         Ok(Some(id))
+    }
+}
+/// Keep no more whole results than a conversation can have. The history still
+/// has the start and the end of those that go.
+fn drop_oldest<'a>(kept: impl Iterator<Item = &'a mut Vec<ToolOutputRecord>>) {
+    let kept: Vec<_> = kept.collect();
+    let bytes = kept.iter().flat_map(|run| run.iter());
+    let bytes: usize = bytes.map(|kept| kept.output.len()).sum();
+    let mut over = bytes.saturating_sub(SESSION_KEPT_BYTES);
+    for run in kept {
+        while over > 0 && !run.is_empty() {
+            over = over.saturating_sub(run.remove(0).output.len());
+        }
     }
 }
 fn set_arguments(messages: &mut [ChatMessage], id: &str, arguments: &str) {
@@ -556,6 +572,28 @@ mod tests {
         assert!(is_whole(&long, true) && !is_whole(&short, false));
         let huge = result(&"x".repeat(KEPT_BYTES + 1), false, false);
         assert!(huge.len() < KEPT_BYTES + 100 && !is_whole(&huge, true));
+    }
+    #[test]
+    fn a_conversation_forgets_the_oldest_whole_results_first() {
+        let megabytes = |call: &str, n: usize| ToolOutputRecord {
+            call_id: call.into(),
+            output: "z".repeat(n * 1024 * 1024),
+        };
+        let mut runs = [
+            vec![megabytes("a", 1), megabytes("b", 1)],
+            vec![],
+            vec![megabytes("c", 2)],
+            vec![megabytes("d", 4)],
+        ];
+        let mut after = |call: &str, n: usize| {
+            runs[3].push(megabytes(call, n));
+            drop_oldest(runs.iter_mut());
+            let kept = runs.iter().flatten().map(|kept| kept.call_id.clone());
+            kept.collect::<Vec<_>>().concat()
+        };
+        assert_eq!(after("-", 0), "abcd-");
+        assert_eq!(after("e", 1), "bcd-e");
+        assert_eq!(after("f", 2), "d-ef");
     }
     #[test]
     fn arguments_stay_json_without_their_credentials() {
