@@ -19,7 +19,7 @@ type Props = {
 
 const copyByMethod = {
   password: {
-    noun: "password",
+    noun: "passphrase",
     FieldIcon: LockIcon,
     switchLabel: "Use recovery key",
     SwitchIcon: KeyIcon,
@@ -28,7 +28,7 @@ const copyByMethod = {
   recoveryKey: {
     noun: "recovery key",
     FieldIcon: KeyIcon,
-    switchLabel: "Use password",
+    switchLabel: "Use passphrase",
     SwitchIcon: LockIcon,
     autoComplete: "off",
   },
@@ -65,15 +65,15 @@ export function UnlockForm({ onSubmit, busy = false, error }: Props) {
       <Stack gap={7}>
         <MediaItem
           media={<IconBadge tone="accent" icon={<LockIcon />} />}
-          title="Unlock your workspace"
+          title={`Enter your ${copy.noun}`}
           titleLevel={2}
-          description={`Enter your vault ${copy.noun} to unlock the secrets on this drive.`}
+          description="It unlocks the secrets on this drive."
         />
         <Stack gap={4}>
           <PasswordField
             key={method}
             ref={fieldRef}
-            label={`Workspace ${copy.noun}`}
+            label={`Vault ${copy.noun}`}
             labelVisibility="hidden"
             placeholder={`Enter your ${copy.noun}`}
             leadingIcon={<copy.FieldIcon />}
@@ -89,7 +89,7 @@ export function UnlockForm({ onSubmit, busy = false, error }: Props) {
             }}
           />
           <Button type="submit" variant="tonal" size="lg" align="center" fullWidth disabled={busy} trailing={<ArrowRightIcon />}>
-            {busy ? "Unlocking…" : "Unlock Workspace"}
+            {busy ? "Unlocking…" : "Unlock"}
           </Button>
           <Divider label="or" />
           <Button variant="outline" size="lg" align="center" fullWidth icon={<copy.SwitchIcon />} onClick={switchMethod}>

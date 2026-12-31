@@ -15,7 +15,8 @@ export type FreeCall = { call: ToolCall; approval?: undefined };
 
 /** What the domains share. Records a single domain owns live in its own file. */
 export type DesktopState = {
-  readonly scenario: DesktopScenario;
+  /** Changes only when a drive is chosen. */
+  scenario: DesktopScenario;
   readonly theme: "dark" | "light";
   /** The drive holds no records. */
   readonly empty: boolean;
