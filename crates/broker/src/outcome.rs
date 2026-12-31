@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    Origin,
+    Conversation, Origin,
     approvals::{ApprovalCard, CardDiff},
     intent::{CombinedDecision, IntentDecision},
 };
@@ -32,6 +32,8 @@ pub struct ToolInvocation {
     /// Ends the call at any time, also before it runs; the broker makes its own token
     /// when `None`.
     pub cancel: Option<CancelToken>,
+    /// The encrypted conversation the call belongs to; `None` for every other caller.
+    pub conversation: Option<Conversation>,
 }
 
 impl ToolInvocation {
@@ -51,6 +53,7 @@ impl ToolInvocation {
             origin,
             call_id: None,
             cancel: None,
+            conversation: None,
         }
     }
 
@@ -68,6 +71,12 @@ impl ToolInvocation {
         self.cancel = Some(cancel);
         self
     }
+
+    /// Run the call as part of a conversation, under its permission mode.
+    pub fn in_conversation(mut self, conversation: Conversation) -> Self {
+        self.conversation = Some(conversation);
+        self
+    }
 }
 
 /// Input may contain file content or credentials: never printed.
@@ -80,6 +89,7 @@ impl fmt::Debug for ToolInvocation {
             .field("tool_id", &self.tool_id)
             .field("origin", &self.origin)
             .field("call_id", &self.call_id)
+            .field("conversation", &self.conversation)
             .finish_non_exhaustive()
     }
 }
@@ -92,6 +102,18 @@ pub struct PermitInfo {
     pub sandbox: SandboxLevel,
 }
 
+/// How far a call that failed had come.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FailureStage {
+    /// Nothing started, and the caller can correct the call (its input, or a file it
+    /// got wrong).
+    Correctable,
+    /// Nothing started.
+    Refused,
+    /// The tool had started: it may have had effects.
+    Started,
+}
+
 /// A tool that was permitted but failed, or input the tool rejected.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ToolFailure {
@@ -100,6 +122,8 @@ pub struct ToolFailure {
     pub code: ServiceErrorCode,
     /// Redacted message naming the caller's own inputs.
     pub message: String,
+    #[serde(skip)]
+    pub stage: FailureStage,
 }
 
 /// The result of [`crate::Broker::submit`] or

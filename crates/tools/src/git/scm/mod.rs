@@ -63,12 +63,17 @@ const NETWORK_LOCK: &str = ".git-network";
 /// The read-only source control tools.
 pub fn read_tools() -> Result<ToolRegistry, ToolError> {
     let mut registry = ToolRegistry::new();
+    register_reads(&mut registry)?;
+    Ok(registry)
+}
+
+/// Add the read-only source control tools to `registry`.
+pub fn register_reads(registry: &mut ToolRegistry) -> Result<(), ToolError> {
     registry.register(Box::new(snapshot::status_tool()?))?;
     registry.register(Box::new(diff::list_tool()?))?;
     registry.register(Box::new(diff::file_tool()?))?;
     registry.register(Box::new(branches::list_tool()?))?;
-    registry.register(Box::new(push::preview_tool()?))?;
-    Ok(registry)
+    registry.register(Box::new(push::preview_tool()?))
 }
 
 /// Add the source control tools that change something to `registry`.

@@ -198,6 +198,7 @@ export function AllThreadsPage() {
                         void call("conversation.pin", {
                           id: session.id,
                           pinned: !session.pinned,
+                          command_id: crypto.randomUUID(),
                         })
                           .then(refresh)
                           .catch((caught) =>

@@ -8,7 +8,7 @@ use aidex_policy::{Action, ApprovalScope, SandboxLevel};
 use aidex_tools::{DiffKind, DiffPreview};
 use serde::{Deserialize, Serialize};
 
-use crate::{BrokerError, Origin, Principal};
+use crate::{BrokerError, Origin, Principal, conversation::REVIEW};
 
 /// Most bytes of unified diff text kept per file on a card.
 const MAX_CARD_DIFF_BYTES: usize = 32 * 1024;
@@ -285,6 +285,10 @@ pub struct ApprovalCard {
     /// The redacted command line for process-running tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The redacted arguments, as JSON of at most 4 KiB, of a call nothing else on the
+    /// card describes: one to an MCP server, for example.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<SecretNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,6 +299,26 @@ pub struct ApprovalCard {
     /// Extra cautions (for example a remote URL that embeds credentials).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+impl ApprovalCard {
+    /// The card as it is kept outside an encrypted conversation: who asked for which
+    /// tool, how risky it is, and until when, but not what for.
+    pub(crate) fn without_details(&self) -> Self {
+        Self {
+            summary: REVIEW.into(),
+            effect: "shown in its conversation".into(),
+            reason: String::new(),
+            targets: Vec::new(),
+            command: None,
+            arguments: None,
+            secrets: Vec::new(),
+            diff_preview: None,
+            session_grant: None,
+            warnings: Vec::new(),
+            ..self.clone()
+        }
+    }
 }
 
 /// A session grant created by `approve_session`.

@@ -51,7 +51,6 @@ impl NativeEngine {
         })];
         if let Some(workspace) = workspace {
             let handle = self
-                .broker
                 .workspaces
                 .handle(&EntityId::new(workspace).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;

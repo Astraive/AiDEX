@@ -124,7 +124,7 @@ pub enum Commands {
     Mcp(McpArgs),
     /// Emergency stop: freeze tools, cancel approvals, kill managed processes.
     Stop(StopArgs),
-    /// Resume tool execution after an emergency stop.
+    /// Let agents and tools run again after an emergency stop.
     Resume(ResumeArgs),
     /// Build, inspect, or cancel the workspace's local search index.
     Index(IndexArgs),

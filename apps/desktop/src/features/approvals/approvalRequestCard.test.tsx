@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Approval } from "@aidex/client/dto/sessions";
 import { folderDelete } from "@aidex/client/testing";
+import { formatDateTime } from "@aidex/ui/components";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
 
 const approval: Approval = {
@@ -50,6 +51,17 @@ test("the card says what is asked, shows the file, and keeps the raw request clo
 test("without a diff the raw request starts open", () => {
   const html = render({ ...approval, preview: null });
   assert.ok(html.includes('aria-expanded="true"'));
+});
+
+test("a pending request says when it expires, if it does", () => {
+  const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+  const words = (value: Partial<Approval>) => render({ ...approval, ...value }).replaceAll("<!-- -->", "");
+  const tomorrow = inMinutes(24 * 60);
+  assert.ok(words({ expires_at: tomorrow }).includes(`Expires ${formatDateTime(new Date(tomorrow))}`));
+  // The one that is close counts down.
+  assert.match(words({ expires_at: inMinutes(10) }), /Expires in (10:00|9:5\d)/);
+  assert.doesNotMatch(words({ status: "denied", expires_at: tomorrow }), /Expire/);
+  assert.doesNotMatch(words({}), /Expire/);
 });
 
 const button = (html: string, label: string): string =>

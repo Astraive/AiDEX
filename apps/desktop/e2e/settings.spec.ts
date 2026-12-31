@@ -268,7 +268,9 @@ test("an emergency stop asks first, stops everything, and can be resumed", async
 
   await main(page).getByRole("button", { name: "Emergency stop" }).click();
   await dialog.getByRole("button", { name: "Stop everything" }).click();
-  await expect(main(page)).toContainText("Emergency stop is on");
+  await expect(main(page)).toContainText(
+    "Emergency stop is on. No agent or tool runs, and no model is asked, until you resume.",
+  );
   await expect(main(page)).toContainText("Stopped 2 processes");
   await main(page).getByRole("button", { name: "Resume" }).click();
   await expect(main(page)).not.toContainText("Emergency stop is on");

@@ -75,6 +75,8 @@ export function ApprovalRequestCard({
         context={showRun ? approval.run_id : undefined}
         workspace={workspace}
         scope="once"
+        // An external runtime sets no end.
+        expiresAt={approval.expires_at}
         sections={isLoading ? [] : request.sections}
         files={isLoading ? [] : request.diffs}
         details={

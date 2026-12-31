@@ -10,7 +10,7 @@ import type { Run, SendParams, SessionDetail } from "../../dto/sessions";
 import type { RuntimeSessionMethods } from "../../methods/runtimeSession";
 import { find, refuse, type Handlers } from "../handlers";
 import { endRun, isActive, reportQuestion, scopeOf } from "./runs";
-import { whileUnlocked, type DesktopState } from "./state";
+import { requireNoStop, whileUnlocked, type DesktopState } from "./state";
 
 const LIVE = "omp";
 const EFFORTS = ["low", "medium", "high"];
@@ -82,6 +82,7 @@ export function runtimeSessionHandlers(
       if (!content.trim() || !command_id)
         refuse("invalid_argument", "A message needs text", { reason: "invalid_request" });
       const session = live(session_id);
+      requireNoStop(state);
       const run = runningTurn(session);
       const waits = waitsFor(run.id);
       const given = waits.commands.get(command_id);

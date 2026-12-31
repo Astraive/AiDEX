@@ -270,6 +270,27 @@ describe("the runs of a conversation", () => {
     assert.equal((await run()).status, "running");
   });
 
+  it("neither start nor resume until an emergency stop is lifted", async () => {
+    const { chat, call, refusal } = openRun("session_APPROVAL");
+    chat.finish("run_APPROVAL", { status: "interrupted" });
+    const message = { session_id: "session_CHAT", content: "Go on", command_id: "c1" };
+    const first = await call("message.send", message);
+    chat.finish(first.id);
+    await call("emergency.stop", {});
+    const next = { ...message, command_id: "c2" };
+    for (const refused of [
+      await refusal("message.send", next),
+      await refusal("run.resume", { id: "run_APPROVAL" }),
+    ]) {
+      assert.equal(refused.kind, "policy_denied");
+      assert.deepEqual(refused.data, { reason: "emergency_stop" });
+    }
+    assert.equal((await call("message.send", message)).id, first.id);
+    await call("emergency.resume", undefined);
+    assert.equal((await call("run.resume", { id: "run_APPROVAL" })).status, "pending");
+    assert.equal((await call("message.send", next)).status, "running");
+  });
+
   it("keep their conversation from being changed under them", async () => {
     const { call, refusal, session } = openRun("session_AGENT");
     const { checkpoints } = await session();

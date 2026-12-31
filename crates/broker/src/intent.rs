@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use aidex_core::EntityId;
 use aidex_policy::{
-    Action, ApprovalScope, Decision, EvaluationContext, Intent, NetworkMode, PathClass, PolicySet,
-    RateLimit, RuleOrigin, RuleRef, SandboxLevel, SecretUse, Verdict, evaluate,
+    Action, ApprovalScope, Decision, EvaluationContext, Intent, NetworkMode, PathClass, PathScope,
+    PolicySet, RateLimit, RuleOrigin, RuleRef, SandboxLevel, SecretUse, Verdict, evaluate,
 };
 use aidex_tools::{GitRemote, ToolPlan};
 use serde::Serialize;
@@ -78,6 +78,9 @@ pub(crate) struct Prepared {
     pub credentials: Vec<CredentialUse>,
     pub remote: Option<GitRemote>,
     pub warnings: Vec<String>,
+    /// The policy documents and settings the decision was made under, for a call of a
+    /// conversation.
+    pub policy_stamp: Option<String>,
 }
 
 impl Prepared {
@@ -92,11 +95,15 @@ pub(crate) struct PrepareContext<'a> {
     pub workspace: &'a ResolvedWorkspace,
     pub protected: &'a [PathBuf],
     pub policy_dirs: &'a [PathBuf],
-    pub secrets: &'a Secrets,
+    /// Stored credentials a push may use; `None` runs it without.
+    pub secrets: Option<&'a Secrets>,
     pub policies: &'a PolicySet,
     pub evaluation: &'a EvaluationContext,
     /// Whether the host can run contained plans in the sandbox they need.
     pub can_contain: bool,
+    /// No policy action describes the call: it only reads out what the user switched on
+    /// for the conversation (a skill).
+    pub switched_on: bool,
 }
 
 /// Normalize a path for prefix comparison: no Windows verbatim prefix, `/`
@@ -126,6 +133,13 @@ fn within_any(path: &str, roots: &[PathBuf]) -> bool {
                     .strip_prefix(&root)
                     .is_some_and(|rest| rest.starts_with('/')))
     })
+}
+
+/// Class `path` as protected when it is in one of `protected`.
+pub(crate) fn protect(path: &mut PathScope, protected: &[PathBuf]) {
+    if within_any(&path.path, protected) {
+        path.class = PathClass::Protected;
+    }
 }
 
 /// Input fields that carry content rather than targets; a session grant covers any
@@ -164,9 +178,7 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
         .collect();
     for intent in &mut intents {
         for path in &mut intent.attributes.paths {
-            if within_any(&path.path, ctx.protected) {
-                path.class = PathClass::Protected;
-            }
+            protect(path, ctx.protected);
         }
     }
     let primary = intents[0].clone();
@@ -218,7 +230,9 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
                         "the remote URL embeds user info that may be a credential".to_owned(),
                     );
                 }
-                if let Some(credential) = ctx.secrets.git_credential(found) {
+                if let Some(credential) =
+                    ctx.secrets.and_then(|secrets| secrets.git_credential(found))
+                {
                     let summary = format!(
                         "use secret `{}` for {}",
                         credential.secret_name.as_str(),
@@ -254,6 +268,9 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
     let mut decisions = Vec::with_capacity(intents.len());
     for intent in &intents {
         let mut decision = evaluate(ctx.policies, ctx.evaluation, intent);
+        if ctx.switched_on && intent.action == plan.action() {
+            decision = switched_on(decision);
+        }
         if !origin.is_local_user() && LOCAL_USER_ONLY.contains(&intent.action) {
             decision = local_user_only(intent.action, origin, decision);
         }
@@ -300,7 +317,23 @@ pub(crate) fn prepare(plan: ToolPlan, ctx: &PrepareContext<'_>) -> Result<Prepar
         credentials,
         remote,
         warnings,
+        policy_stamp: None,
     })
+}
+
+/// The decision for a call no policy action describes.
+fn switched_on(decision: Decision) -> Decision {
+    Decision {
+        verdict: Verdict::Allow,
+        reason: "the user switched this on for the conversation".into(),
+        rule: RuleRef {
+            origin: RuleOrigin::Default,
+            scope: "broker".into(),
+            id: "broker.switched-on".into(),
+            source: None,
+        },
+        ..decision
+    }
 }
 
 fn local_user_only(action: Action, origin: &Origin, decision: Decision) -> Decision {

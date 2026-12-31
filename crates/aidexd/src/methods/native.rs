@@ -71,7 +71,8 @@ const START_REASONS: [&str; 3] = [
 /// `invalid_params` with `data.reason` (`skill_unavailable`,
 /// `attachments_unsupported`, `context_too_large_for_runtime`, or an
 /// attachment reason such as `attachment_unavailable`); a web switch that
-/// cannot be honoured is `unavailable` with `"web_unavailable"`.
+/// cannot be honoured is `unavailable` with `"web_unavailable"`. Anything else
+/// maps as in [`native_error`].
 pub(crate) fn start_error(message: String) -> RpcError {
     for reason in START_REASONS {
         if let Some(detail) = message
@@ -111,12 +112,6 @@ fn check_send_attachments(p: &SendParams) -> Result<Vec<String>, RpcError> {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PinParams {
-    pub id: String,
-    pub pinned: bool,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ConfigurationParams {
     pub session_id: String,
     pub configuration: SessionConfig,
@@ -150,6 +145,11 @@ pub struct CheckpointParams {
     pub expected_digest: Option<String>,
 }
 pub(crate) fn native_error(message: String) -> RpcError {
+    if let Some((aidex_harness::EMERGENCY_STOP, detail)) = message.split_once(": ") {
+        let detail = aidex_events::redact_text(detail).into_owned();
+        return RpcError::new(ErrorCode::PolicyDenied, detail)
+            .with_data(json!({"reason": aidex_harness::EMERGENCY_STOP}));
+    }
     let code = if message.contains("vault is locked") || message.contains("vault exists") {
         ErrorCode::VaultLocked
     } else if message.contains("policy denied") {
@@ -168,9 +168,10 @@ pub(crate) fn native_error(message: String) -> RpcError {
 /// runtime sync was refused leaves the engine without it. Best effort: the
 /// engine reports a runtime it still lacks. Refused while the runtime's
 /// account is being changed (`runtime_busy`), and, for a run on an external
-/// runtime that could resume, while vendor processes may not start (offline,
-/// an emergency stop): `offline_refused` up front, rather than a run that goes
-/// `pending` only for its runtime to refuse it back to `interrupted`.
+/// runtime that could resume, while vendor processes may not start (offline):
+/// `offline_refused` up front, rather than a run that goes `pending` only for
+/// its runtime to refuse it back to `interrupted`. An emergency stop, which
+/// stops them too, is left to the engine: it refuses every run the same way.
 fn ensure_run_runtime(services: &Services, run_id: &str) -> Result<(), RpcError> {
     let store = services.native().store();
     if let Ok(run) = store.run(run_id)
@@ -183,6 +184,7 @@ fn ensure_run_runtime(services: &Services, run_id: &str) -> Result<(), RpcError>
                 | aidex_native_sessions::RunStatus::WaitingApproval
         ) && super::runtime::uses_external_runtime(&detail.configuration)
             && !services.runtime_gate_open()
+            && services.broker().emergency_reason().is_none()
         {
             return Err(super::runtime::launches_paused());
         }
@@ -412,27 +414,6 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
             super::conversation_changed(&s, &detail.id, workspace);
         }
         to_result(&json!({"deleted":deleted}))
-    })?;
-    let s = services.clone();
-    router.register("conversation.pin", move |_, p| {
-        let p: PinParams = parse_params(p)?;
-        let workspace = s
-            .native()
-            .store()
-            .update(&p.id, |detail| {
-                detail.pinned = p.pinned;
-                Ok(detail.configuration.workspace_id.clone())
-            })
-            .map_err(native_error)?;
-        super::conversation_changed(&s, &p.id, workspace.as_deref());
-        to_result(
-            &s.native()
-                .store()
-                .list()
-                .map_err(native_error)?
-                .into_iter()
-                .find(|s| s.id == p.id),
-        )
     })?;
     for method in ["message.send", "agent.start"] {
         let s = services.clone();

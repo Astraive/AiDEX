@@ -52,6 +52,25 @@ describe("the mock host's runtime sessions", () => {
     assert.deepEqual(left, []);
   });
 
+  it("takes no message until an emergency stop is lifted", async () => {
+    const { id, call, refusal } = await onOmp();
+    await call("runtime.session.send", message(id, "begin"));
+    await call("emergency.stop", {});
+    for (const method of [
+      "runtime.session.steer",
+      "runtime.session.queue",
+      "runtime.session.send",
+    ] as const) {
+      const refused = await refusal(method, message(id, "later"));
+      assert.equal(refused.kind, "policy_denied", method);
+      assert.deepEqual(refused.data, { reason: "emergency_stop" });
+    }
+    await call("emergency.resume", undefined);
+    await call("runtime.session.queue", message(id, "later"));
+    const { queued } = await call("runtime.session.get", { session_id: id });
+    assert.deepEqual(queued, ["later"]);
+  });
+
   it("keeps a model and an effort with the conversation", async () => {
     const { id, call, refusal } = await onOmp();
     await call("runtime.session.set_effort", { session_id: id, effort: "high" });
