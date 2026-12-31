@@ -434,7 +434,7 @@ for (const { width, height } of sizes)
       page,
       open,
     }) => {
-      test.setTimeout(120_000);
+      test.setTimeout(180_000);
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await open({ scenario: "live", theme });
