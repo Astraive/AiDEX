@@ -46,6 +46,7 @@ pub(crate) fn contain(child: &Child, id: &EntityId) -> Result<TreeHandle, Sandbo
         pgid,
         list: Box::new(move || platform::processes(&mark)),
         lists_everyone: platform::lists_everyone,
+        pause_one: |pid| kill(Pid::from_raw(pid), Signal::SIGSTOP),
         seen: Mutex::default(),
         missed: OnceLock::new(),
     })
@@ -195,6 +196,8 @@ pub(crate) struct TreeHandle {
     list: List,
     /// Whether `list` has the programs of other users too.
     lists_everyone: fn() -> Result<bool, String>,
+    /// Pauses one process.
+    pause_one: fn(i32) -> nix::Result<()>,
     /// The id and start of every program a look has found in the tree. What a stop could
     /// not end is known by it to a later one, even when nothing else tells it any more.
     seen: Mutex<BTreeMap<i32, String>>,
@@ -286,7 +289,7 @@ impl TreeHandle {
             let more = listed
                 .iter()
                 .filter(|program| !found.contains(program))
-                .filter(|p| kill(Pid::from_raw(p.pid), Signal::SIGSTOP) != Err(Errno::EPERM))
+                .filter(|program| (self.pause_one)(program.pid) != Err(Errno::EPERM))
                 .count();
             *found = listed;
             if more == 0 {
@@ -639,22 +642,32 @@ mod tests {
         assert!(!detached.runs());
     }
 
-    /// Programs that start others faster than they can be paused.
     #[test]
     fn a_tree_that_changes_at_every_look_does_not_count_as_stopped() {
-        let (mut child, mut tree) = unmarked();
-        let group = tree.pgid;
-        show(&mut tree, move |mut listed, _, asked| {
-            // Each time the program looks like one that has just started.
-            for process in listed.iter_mut().filter(|p| p.group == group) {
-                process.started = asked.to_string();
-            }
-            Ok(listed)
-        });
+        let changing = || {
+            let (child, mut tree) = unmarked();
+            let group = tree.pgid;
+            show(&mut tree, move |mut listed, _, asked| {
+                // Each time the program looks like one that has just started.
+                for process in listed.iter_mut().filter(|p| p.group == group) {
+                    process.started = asked.to_string();
+                }
+                Ok(listed)
+            });
+            (child, tree)
+        };
+        // Programs that start others faster than they can be paused.
+        let (mut child, tree) = changing();
         for reach in [Reach::Tree, Reach::Strays] {
             let error = failure(tree.kill(reach, soon()));
             assert!(error.ends_with("new programs kept starting"), "{error}");
         }
+        assert!(!child.wait().unwrap().success());
+
+        // A program of another user goes on, so waiting for it is of no use.
+        let (mut child, mut tree) = changing();
+        tree.pause_one = |_| Err(Errno::EPERM);
+        tree.kill(Reach::Tree, later()).unwrap();
         assert!(!child.wait().unwrap().success());
     }
 
