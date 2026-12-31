@@ -216,6 +216,31 @@ fn a_run_keeps_only_so_much_of_its_results() {
 }
 
 #[test]
+fn whole_results_of_calls_that_overlap_are_found() {
+    let c = Conversation::new();
+    let run = c.begin("begin");
+    c.session.call("first", Started);
+    c.session.text("Meanwhile");
+    for (call, result) in [("second", "s"), ("first", "f")] {
+        c.session.call(call, Started);
+        c.session.result(call, &result.repeat(10_000));
+        c.session.call(call, Completed);
+    }
+    c.end(&run, "Done.");
+    let session = c.engine.store().get(&c.id).unwrap();
+    let results = session.messages.iter().enumerate();
+    let results = results.filter_map(|(at, m)| Some((at, m.tool_call_id.as_ref()?)));
+    let whole = results.map(|(at, id)| {
+        let output = c.engine.tool_output(&run.id, id, Some(at)).unwrap();
+        assert!(output.complete);
+        output.content
+    });
+    // The first call's reply is before the second's, and its result with it.
+    let expected = ["f", "s"].map(|result| result.repeat(10_000));
+    assert_eq!(whole.collect::<Vec<_>>(), expected);
+}
+
+#[test]
 fn a_long_conversation_saves_its_results_once_for_its_run() {
     let c = Conversation::new();
     let long = "z".repeat(7_000);

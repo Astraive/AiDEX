@@ -418,23 +418,24 @@ impl NativeEngine {
     ) -> Result<(), String> {
         let id = open.id.as_str();
         self.store.update(&turn.run.session_id, |s| {
-            let run = turn.active_in(&mut s.runs)?;
             let short = shortened_result(whole);
+            let stored = short.as_deref().unwrap_or(whole);
+            let run = turn.active_in(&mut s.runs)?;
+            add_call_result(&mut run.transcript, id, stored);
+            let at = turn.is_root().then(|| s.add_call_result(id, stored));
+            if let Some(at) = at {
+                turn.index = turn.index.map(|index| index + usize::from(index >= at));
+            }
+            let run = turn.active_in(&mut s.runs)?;
             let kept: usize = run.tool_outputs.iter().map(|kept| kept.output.len()).sum();
             if short.is_some() && kept + whole.len() <= RUN_KEPT_BYTES {
                 run.tool_outputs.push(ToolOutputRecord {
                     call_id: id.into(),
                     output: whole.into(),
-                    message_index: None,
+                    message_index: at,
                     external: true,
                 });
-            }
-            let stored = short.as_deref().unwrap_or(whole);
-            add_call_result(&mut run.transcript, id, stored);
-            drop_oldest(&mut s.runs);
-            if turn.is_root() {
-                let at = add_call_result(&mut s.messages, id, stored);
-                turn.index = turn.index.map(|index| index + usize::from(index >= at));
+                drop_oldest(&mut s.runs);
             }
             Ok(())
         })?;

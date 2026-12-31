@@ -3,7 +3,7 @@ use aidex_providers::{ChatMessage, Role};
 use std::collections::HashSet;
 
 /// The result of a call whose end the runtime never reported.
-const UNFINISHED: &str = "Tool execution did not complete successfully. Inspect the \
+pub(crate) const UNFINISHED: &str = "Tool execution did not complete successfully. Inspect the \
                           workspace before retrying; effects may be unknown.";
 
 /// Where the reply with the call `id` is.
@@ -21,18 +21,17 @@ pub fn add_call_result(messages: &mut Vec<ChatMessage>, id: &str, result: &str) 
     messages.insert(after, ChatMessage::tool_result(id, result));
     after
 }
+/// The calls in `messages` that have no result, by their ids.
+pub(crate) fn open_calls(messages: &[ChatMessage]) -> Vec<String> {
+    let answers = messages.iter().filter_map(|m| m.tool_call_id.as_ref());
+    let answered: HashSet<_> = answers.collect();
+    let calls = messages.iter().flat_map(|message| &message.tool_calls);
+    let open = calls.filter(|call| !answered.contains(&call.id));
+    open.map(|call| call.id.clone()).collect()
+}
 /// Give every call in `messages` that has no result one that says so.
 pub fn end_open_calls(messages: &mut Vec<ChatMessage>) {
-    let answered: HashSet<_> = messages
-        .iter()
-        .filter_map(|message| message.tool_call_id.clone())
-        .collect();
-    let calls = messages.iter().flat_map(|message| &message.tool_calls);
-    let open: Vec<_> = calls
-        .filter(|call| !answered.contains(&call.id))
-        .map(|call| call.id.clone())
-        .collect();
-    for id in open {
+    for id in open_calls(messages) {
         add_call_result(messages, &id, UNFINISHED);
     }
 }

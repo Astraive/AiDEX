@@ -517,15 +517,26 @@ impl SessionDetail {
             }
         }
     }
+    /// Put the result of a call where [`add_call_result`](crate::add_call_result)
+    /// does in the conversation. The records of later results still name theirs.
+    pub fn add_call_result(&mut self, id: &str, result: &str) -> usize {
+        let at = crate::add_call_result(&mut self.messages, id, result);
+        let outputs = self.runs.iter_mut().flat_map(|run| &mut run.tool_outputs);
+        for index in outputs.filter_map(|output| output.message_index.as_mut()) {
+            *index += usize::from(*index >= at);
+        }
+        at
+    }
     /// Give every call of the last root run that has no result one that says
     /// so. Runs and attachments name messages by their index, so none is added
     /// before that run.
     pub fn end_open_calls(&mut self) {
         let last = self.runs.iter().rfind(|run| run.parent_run_id.is_none());
         let start = last.and_then(|run| run.message_index).unwrap_or(0);
-        let mut own = self.messages.split_off(start.min(self.messages.len()));
-        crate::end_open_calls(&mut own);
-        self.messages.append(&mut own);
+        let own = &self.messages[start.min(self.messages.len())..];
+        for id in crate::calls::open_calls(own) {
+            self.add_call_result(&id, crate::calls::UNFINISHED);
+        }
     }
     pub fn validate_task_graph(&self, graph: &TaskGraph) -> Result<(), String> {
         graph.validate()?;
