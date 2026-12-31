@@ -209,6 +209,15 @@ export function chunk(
   };
 }
 
+const MINUTE_MS = 60_000;
+
+/**
+ * When a request for `tool_name` expires that is asked now: a push after the time its policy rule
+ * says, what only the permission mode asks for after a day.
+ */
+export const expiresAt = (tool_name: string): string =>
+  new Date(Date.now() + (tool_name === "git_push" ? 10 : 24 * 60) * MINUTE_MS).toISOString();
+
 /** A request waiting for an answer, whose `args` and `preview` are given whole. */
 export function approval(
   id: string,
@@ -232,6 +241,7 @@ export function approval(
     arguments_truncated: request.cut,
     fingerprint: `${id}-fingerprint`,
     status: "pending",
+    expires_at: expiresAt(tool_name),
     preview: shown.value,
     preview_truncated: shown.cut,
     runtime_id: null,

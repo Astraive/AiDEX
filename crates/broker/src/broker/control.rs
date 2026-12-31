@@ -122,31 +122,16 @@ impl Broker {
         revoked: &[ApprovalRecord],
         reason: &str,
     ) -> Result<(), BrokerError> {
-        let mut pending = self.pending();
-        for record in cancelled.iter().chain(revoked) {
-            pending.remove(&record.approval_id);
-        }
-        drop(pending);
-        for record in cancelled {
-            self.audit.after(
-                &EventScope::session(record.workspace_id.clone(), record.session_id.clone()),
-                EventKind::ApprovalCancelled {
-                    approval_id: record.approval_id.clone(),
-                    stored_call_id: None,
-                },
-            )?;
-        }
-        for record in revoked {
-            self.audit.after(
-                &EventScope::session(record.workspace_id.clone(), record.session_id.clone()),
-                EventKind::ApprovalRevoked {
-                    approval_id: record.approval_id.clone(),
-                    reason: Some(reason.to_owned()),
-                    stored_call_id: None,
-                },
-            )?;
-        }
-        Ok(())
+        let cancelled = self.withdraw_all(cancelled, |record| EventKind::ApprovalCancelled {
+            approval_id: record.approval_id.clone(),
+            stored_call_id: None,
+        });
+        let revoked = self.withdraw_all(revoked, |record| EventKind::ApprovalRevoked {
+            approval_id: record.approval_id.clone(),
+            reason: Some(reason.to_owned()),
+            stored_call_id: None,
+        });
+        cancelled.and(revoked)
     }
 
     /// Emergency stop (spec §48): freeze new tool execution until
@@ -171,6 +156,10 @@ impl Broker {
             .registry()
             .shutdown(StopReason::EmergencyStop);
         self.launcher.withdraw_all();
+        self.views
+            .sandbox()
+            .registry()
+            .terminate_all(StopReason::EmergencyStop);
         let revoked_handles = self
             .secrets
             .vault()
@@ -178,7 +167,6 @@ impl Broker {
         let now = self.clock.now();
         let cancelled = self.store.cancel_pending(None, &now, "emergency stop")?;
         let revoked = self.store.revoke_active(None, by, &now, "emergency stop")?;
-        self.pending().clear();
         let report = EmergencyReport {
             stopped_at: now,
             reason: reason.to_owned(),
@@ -190,7 +178,9 @@ impl Broker {
             revoked_handles,
             vault_locked: false,
         };
-        self.record_stopped(&cancelled, &revoked, "emergency stop")?;
+        let recorded = self.record_stopped(&cancelled, &revoked, "emergency stop");
+        self.pending().clear();
+        recorded?;
         self.audit.after(
             &EventScope::global(),
             EventKind::EmergencyStopped {
@@ -216,6 +206,8 @@ impl Broker {
             call.cancel.cancel();
         }
         self.launcher.withdraw_all();
+        self.views.withdraw_all();
+        self.views.sandbox().registry().shutdown(reason);
         self.sandbox().registry().shutdown(reason).terminated.len()
     }
 

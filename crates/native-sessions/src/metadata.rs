@@ -11,6 +11,7 @@ const REMEMBERED_COMMANDS: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MetaChange {
     Rename(String),
+    Pin(bool),
     Archive,
     Unarchive,
     /// Snooze until this time (Unix milliseconds); `None` wakes it.
@@ -57,6 +58,11 @@ impl SessionStore {
                 }
                 let mut session = self.load(&tx, session_id)?;
                 session.configuration.title = title.to_owned();
+                self.save(&tx, &session)?;
+            }
+            MetaChange::Pin(pinned) => {
+                let mut session = self.load(&tx, session_id)?;
+                session.pinned = *pinned;
                 self.save(&tx, &session)?;
             }
             MetaChange::Archive => meta.archived_at = meta.archived_at.or(Some(time)),

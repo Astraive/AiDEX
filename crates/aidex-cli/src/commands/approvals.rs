@@ -1,5 +1,6 @@
 //! `aidex approvals`, `aidex approve`, `aidex deny`: review and decide the
-//! execution broker's approval requests through the daemon's `approval.*` methods.
+//! execution broker's approval requests, those of AiDEX's own agent included, through
+//! the daemon's `broker.approval.*` methods.
 //!
 //! Approving always shows the card first and asks for confirmation unless `--yes`
 //! is given; the default answer denies the request. Without a terminal (or with
@@ -118,7 +119,11 @@ pub fn run(args: ApprovalsArgs, output: Output) -> Result<Exit, CliError> {
         Some(ApprovalsCommand::Revoke { id, reason }) => {
             let record: ApprovalRecord = call(drive, REVOKE, json!({"id": id, "reason": reason}))?;
             output.emit(&record, || {
-                println!("Revoked {} ({})", record.approval_id, record.card.summary);
+                println!(
+                    "Revoked {} ({})",
+                    record.approval_id,
+                    render::summary(&record)
+                );
             })?;
             Ok(Exit::Success)
         }
@@ -190,17 +195,21 @@ pub fn approve(args: ApproveArgs, output: Output) -> Result<Exit, CliError> {
     output.emit(&record, || {
         if approved {
             println!(
-                "Approved {} {} ({}); the requester can now continue it",
+                "Approved {} {} ({}); it can run now",
                 record.approval_id,
                 if args.session {
                     "for this session"
                 } else {
                     "once"
                 },
-                record.card.summary
+                render::summary(&record)
             );
         } else {
-            println!("Denied {} ({})", record.approval_id, record.card.summary);
+            println!(
+                "Denied {} ({})",
+                record.approval_id,
+                render::summary(&record)
+            );
         }
     })?;
     Ok(Exit::Success)
@@ -213,7 +222,11 @@ pub fn deny(args: DenyArgs, output: Output) -> Result<Exit, CliError> {
         json!({"id": args.id, "decision": "deny"}),
     )?;
     output.emit(&record, || {
-        println!("Denied {} ({})", record.approval_id, record.card.summary);
+        println!(
+            "Denied {} ({})",
+            record.approval_id,
+            render::summary(&record)
+        );
     })?;
     Ok(Exit::Success)
 }

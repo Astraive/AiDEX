@@ -114,19 +114,30 @@ const presets = [
 ];
 
 export function modelsHandlers(state: DesktopState): Handlers<ModelsMethods> {
-  const models = state.empty ? [] : liveModels;
-  let providers = state.empty
+  // Only a provider the drive has lists models.
+  const listed = () =>
+    liveModels.filter(({ model: { provider_id } }) =>
+      providers.some(({ descriptor }) => descriptor.id === provider_id),
+    );
+  const unkeyed: ProviderFailure = {
+    provider_id: "anthropic",
+    kind: "credential_unavailable",
+    message: "the vault has no key for this provider",
+  };
+  let providers = state.scenario === "no-provider"
+    ? [account("anthropic", "Anthropic", "anthropic", 0, unkeyed)]
+    : state.empty
     ? []
     : [
         account("anthropic", "Anthropic", "anthropic", 3),
         account("openai", "OpenAI", "openai-responses", 2),
         account("openrouter", "OpenRouter", "openai-compatible", 0, unauthorized),
       ];
-  let selected: ModelRef | null = state.empty ? null : liveModels[0].model;
+  let selected: ModelRef | null = state.empty || state.scenario === "no-provider" ? null : liveModels[0].model;
   let network: NetworkStatus = { network: "online", offline: false };
 
   const defaultModel = () => {
-    const found = models.find(
+    const found = listed().find(
       ({ model: { provider_id, model_id } }) =>
         provider_id === selected?.provider_id && model_id === selected.model_id,
     );
@@ -146,10 +157,12 @@ export function modelsHandlers(state: DesktopState): Handlers<ModelsMethods> {
 
   return {
     "model.list": (params) => ({
-      models: models.filter(
-        ({ model: { provider_id } }) => !params?.provider_id || provider_id === params.provider_id,
+      models: listed().filter(
+        ({ model: { provider_id } }) =>
+          (!params?.provider_id || provider_id === params.provider_id) &&
+          !(state.scenario === "no-provider" && provider_id === unkeyed.provider_id),
       ),
-      failures: state.empty ? [] : [unauthorized],
+      failures: state.scenario === "no-provider" ? [unkeyed] : state.empty ? [] : [unauthorized],
       default_model: selected,
       network: network.network,
     }),

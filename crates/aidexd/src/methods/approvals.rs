@@ -1,6 +1,9 @@
-//! `broker.approval.*` methods over the execution broker's approval store. (The
-//! native harness's run approvals are `approval.list|respond|arguments` in
-//! `methods/native.rs`; they are a separate store.)
+//! `broker.approval.*` methods over the execution broker's approval store, which has
+//! one record for every tool call that asks: those of `tool.*` clients and those of the
+//! native agent. `approval.list|respond|arguments` in `methods/native.rs` show and
+//! answer the native agent's requests with what its encrypted conversation keeps of
+//! them, under the same ids; answering one through either method decides the same
+//! record and continues the run. (Requests of external runtimes are only there.)
 //!
 //! Every IPC client is the local user (authenticated loopback); remote devices
 //! will resolve approvals through the remote protocol (#29), recorded with their
@@ -13,7 +16,7 @@ use crate::{
     services::Services,
 };
 use aidex_broker::{
-    BrokerError, Principal,
+    ApprovalRefusal, BrokerError, Principal,
     approvals::{ApprovalFilter, ApprovalResolution, ApprovalStatus},
 };
 use aidex_core::EntityId;
@@ -87,6 +90,55 @@ pub(crate) fn entity(field: &str, value: &str) -> Result<EntityId, RpcError> {
         .map_err(|error| RpcError::invalid_params(format!("{field}: {error}")))
 }
 
+/// `record` with everything it asks, for a request of a conversation that waits while
+/// the vault is unlocked: the broker's database, which is not encrypted, has no details.
+fn with_details(services: &Services, record: ApprovalRecord) -> ApprovalRecord {
+    match services.native().request(record.approval_id.as_str()) {
+        Some(card) => ApprovalRecord { card, ..record },
+        None => record,
+    }
+}
+
+/// Answer a request of the native agent for its run, which then continues. The result
+/// says in full what was answered.
+fn answer_run(
+    services: &Services,
+    id: &EntityId,
+    decision: ApprovalResolution,
+) -> Result<ApprovalRecord, RpcError> {
+    let approved = match decision {
+        ApprovalResolution::ApproveOnce => true,
+        ApprovalResolution::Deny => false,
+        ApprovalResolution::ApproveSession => {
+            return Err(broker_error(&BrokerError::Approval {
+                approval_id: id.clone(),
+                refusal: ApprovalRefusal::ScopeNotOffered,
+                message: "a conversation is asked about every call; approve this one once".into(),
+            }));
+        }
+    };
+    let asked = services.native().request(id.as_str());
+    let answered = services.native().answer_approval(id.as_str(), approved);
+    // The broker's record says best why an answer came too late.
+    let record = services
+        .broker()
+        .approval(id)
+        .map_err(|error| broker_error(&error))?;
+    match answered {
+        Ok(_) => Ok(match asked {
+            Some(card) => ApprovalRecord { card, ..record },
+            None => record,
+        }),
+        Err(error) if record.status() == ApprovalStatus::Pending => {
+            Err(super::native::native_error(error))
+        }
+        Err(_) => services
+            .broker()
+            .resolve_approval(id, decision, &Principal::LocalUser)
+            .map_err(|error| broker_error(&error)),
+    }
+}
+
 pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<(), RouterError> {
     let shared = Arc::clone(services);
     router.register(LIST, move |_context, params| {
@@ -116,7 +168,10 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         let approvals = shared
             .broker()
             .list_approvals(&filter)
-            .map_err(|error| broker_error(&error))?;
+            .map_err(|error| broker_error(&error))?
+            .into_iter()
+            .map(|record| with_details(&shared, record))
+            .collect();
         to_result(&ApprovalList { approvals })
     })?;
 
@@ -127,7 +182,7 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
             .broker()
             .approval(&entity("id", &params.id)?)
             .map_err(|error| broker_error(&error))?;
-        to_result(&record)
+        to_result(&with_details(&shared, record))
     })?;
 
     let shared = Arc::clone(services);
@@ -137,9 +192,13 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
             .decision
             .parse()
             .map_err(|error: BrokerError| RpcError::invalid_params(error.to_string()))?;
+        let id = entity("id", &params.id)?;
+        if shared.broker().in_conversation(&id) {
+            return to_result(&answer_run(&shared, &id, decision)?);
+        }
         let record = shared
             .broker()
-            .resolve_approval(&entity("id", &params.id)?, decision, &Principal::LocalUser)
+            .resolve_approval(&id, decision, &Principal::LocalUser)
             .map_err(|error| broker_error(&error))?;
         to_result(&record)
     })?;

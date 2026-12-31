@@ -11,14 +11,17 @@ mod exec;
 mod mcp;
 mod plan;
 mod specs;
+mod tools;
 
 pub(crate) use mcp::{McpBinding, McpTarget};
-pub(crate) use plan::ExtensionPlan;
+pub(crate) use tools::Calling;
+pub use tools::ConversationTools;
 
 use crate::{NativeEngine, engine::relock, extensions::SkillEntry};
 use aidex_core::CancelToken;
 use aidex_events::RiskLevel;
-use aidex_native_sessions::{Mode, Run, SessionDetail};
+use aidex_native_sessions::{Mode, PermissionMode, Run, SessionDetail};
+use serde_json::{Value, json};
 
 pub(crate) const WEB_SEARCH: &str = "web_search";
 pub(crate) const WEB_FETCH: &str = "web_fetch";
@@ -47,8 +50,8 @@ pub(crate) fn untrusted_trust(name: &str) -> Option<&'static str> {
     }
 }
 
-/// A harness-level tool resolved from a model call name.
-#[derive(Clone, Debug)]
+/// A harness-level tool.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ExtTool {
     WebSearch,
     WebFetch,
@@ -56,12 +59,23 @@ pub(crate) enum ExtTool {
     ArtifactCreate,
     ArtifactUpdate,
     PlanPropose,
-    Mcp(McpBinding),
+    /// Any tool of any MCP server.
+    Mcp,
 }
 
 impl ExtTool {
-    /// Event tool id (dotted form).
-    pub(crate) fn tool_id(&self) -> &'static str {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::WebSearch,
+        Self::WebFetch,
+        Self::SkillLoad,
+        Self::ArtifactCreate,
+        Self::ArtifactUpdate,
+        Self::PlanPropose,
+        Self::Mcp,
+    ];
+
+    /// The id the broker knows it by (dotted form).
+    pub(crate) fn tool_id(self) -> &'static str {
         match self {
             Self::WebSearch => "web.search",
             Self::WebFetch => "web.fetch",
@@ -69,15 +83,79 @@ impl ExtTool {
             Self::ArtifactCreate => "artifact.create",
             Self::ArtifactUpdate => "artifact.update",
             Self::PlanPropose => "plan.propose",
-            Self::Mcp(_) => "mcp.call",
+            Self::Mcp => "mcp.call",
         }
     }
 
-    pub(crate) fn risk(&self) -> RiskLevel {
+    pub(crate) fn risk(self) -> RiskLevel {
         match self {
-            Self::WebFetch | Self::Mcp(_) => RiskLevel::Medium,
+            Self::WebFetch | Self::Mcp => RiskLevel::Medium,
             _ => RiskLevel::Low,
         }
+    }
+}
+
+/// A harness-level tool resolved from the name in a model's call.
+#[derive(Clone, Debug)]
+pub(crate) struct Resolved {
+    pub tool: ExtTool,
+    /// The server's tool, for [`ExtTool::Mcp`].
+    pub binding: Option<McpBinding>,
+}
+
+impl From<ExtTool> for Resolved {
+    fn from(tool: ExtTool) -> Self {
+        Self {
+            tool,
+            binding: None,
+        }
+    }
+}
+
+impl Resolved {
+    /// The broker's input for a call with `arguments`: those of an MCP call go to the
+    /// server as they are, next to where they go.
+    pub(crate) fn input(&self, arguments: Value) -> Value {
+        match &self.binding {
+            Some(binding) => json!({
+                "server": binding.server_id,
+                "tool": binding.tool,
+                "arguments": arguments,
+            }),
+            None => arguments,
+        }
+    }
+
+    /// Whether `mode` asks before the call, whatever the policy says.
+    pub(crate) fn asks(&self, mode: PermissionMode) -> bool {
+        match (&self.binding, self.tool) {
+            (Some(binding), _) => mode != PermissionMode::FullAccess && !binding.auto_approve,
+            // Reading an arbitrary page is reviewed in Supervised mode; Auto and Full
+            // access allow it.
+            (None, ExtTool::WebFetch) => matches!(
+                mode,
+                PermissionMode::Supervised | PermissionMode::AutoAcceptEdits
+            ),
+            _ => false,
+        }
+    }
+
+    /// What an approval shows besides the arguments.
+    pub(crate) fn preview(&self, input: &Value) -> Option<Value> {
+        if let Some(binding) = &self.binding {
+            return Some(json!({
+                "tool": "mcp.call",
+                "server": binding.server_id,
+                "server_name": binding.server_name,
+                "server_tool": binding.tool,
+            }));
+        }
+        if self.tool != ExtTool::WebFetch {
+            return None;
+        }
+        let url = input.get("url")?.as_str()?.trim();
+        let (host, _) = plan::url_target(url).ok()?;
+        Some(json!({"tool": "web.fetch", "url": url, "host": host}))
     }
 }
 
@@ -164,7 +242,7 @@ impl NativeEngine {
         run: &Run,
         name: &str,
         cancel: &CancelToken,
-    ) -> Option<Result<ExtTool, String>> {
+    ) -> Option<Result<Resolved, String>> {
         let known = matches!(
             name,
             WEB_SEARCH | WEB_FETCH | SKILL_LOAD | ARTIFACT_CREATE | ARTIFACT_UPDATE | PLAN_PROPOSE
@@ -187,26 +265,27 @@ impl NativeEngine {
                 .extensions
                 .web()
                 .search_ready()
-                .then_some(ExtTool::WebSearch),
+                .then_some(ExtTool::WebSearch.into()),
             WEB_FETCH => {
                 let web = self.extensions.web();
-                (web.search_ready() && web.fetch_enabled).then_some(ExtTool::WebFetch)
+                (web.search_ready() && web.fetch_enabled).then_some(ExtTool::WebFetch.into())
             }
-            SKILL_LOAD => Some(ExtTool::SkillLoad),
-            ARTIFACT_CREATE => Some(ExtTool::ArtifactCreate),
-            ARTIFACT_UPDATE => Some(ExtTool::ArtifactUpdate),
-            PLAN_PROPOSE => (mode == Mode::Plan).then_some(ExtTool::PlanPropose),
+            SKILL_LOAD => Some(ExtTool::SkillLoad.into()),
+            ARTIFACT_CREATE => Some(ExtTool::ArtifactCreate.into()),
+            ARTIFACT_UPDATE => Some(ExtTool::ArtifactUpdate.into()),
+            PLAN_PROPOSE => (mode == Mode::Plan).then_some(ExtTool::PlanPropose.into()),
             // The server tool offered under this name, if it is still listed:
             // a fresh binding may give the name to another server's tool.
             _ if mode == Mode::Agent => self.offered_target(&run.id, name).and_then(|target| {
                 mcp::bind(self.extensions.mcp_toolsets(workspace, cancel))
                     .into_iter()
                     .find(|b| b.server_id == target.server_id && b.tool == target.tool)
-                    .map(|binding| {
-                        ExtTool::Mcp(McpBinding {
+                    .map(|binding| Resolved {
+                        tool: ExtTool::Mcp,
+                        binding: Some(McpBinding {
                             name: target.name,
                             ..binding
-                        })
+                        }),
                     })
             }),
             _ => None,

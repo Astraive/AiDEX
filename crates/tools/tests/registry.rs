@@ -468,4 +468,6 @@ fn cancelled_calls_do_not_execute() {
         ToolError::Cancelled
     ));
     assert!(!fixture.path().join("a.txt").exists());
+    // It has an end in the event log, but no start.
+    assert_eq!(fixture.events.names(), ["tool.failed"]);
 }

@@ -165,7 +165,10 @@ impl Services {
                 ServicesError::new("workspace", error.code(), error.to_string())
             })?);
         let vault = Arc::new(vault);
-        let broker = open_broker(&paths, &events, &workspaces, &vault)?;
+        // The native agent's web, skill, artifact, plan, and MCP tools: the broker runs
+        // them for the engine opened below.
+        let conversation_tools = aidex_harness::ConversationTools::new();
+        let broker = open_broker(&paths, &events, &workspaces, &vault, &conversation_tools)?;
         spawn_approval_expiry(&broker, &shutdown);
         // Model notifications are recorded as typed `model.*` events; remote provider
         // calls and their credentials pass the broker's policy.
@@ -225,12 +228,15 @@ impl Services {
             offline: Arc::clone(models.offline()),
             events: Arc::new(events.clone()),
         });
-        let native = aidex_harness::NativeEngine::with_extensions(
+        // Every tool call of a native run goes through the drive's one broker, which
+        // keeps the record of every approval.
+        let native = aidex_harness::NativeEngine::with_broker(
             private_sessions,
             models.registry().clone(),
             workspaces.clone(),
             Arc::new(events.clone()),
-            runtime.join("native-processes"),
+            Arc::clone(&broker),
+            &conversation_tools,
             extensions,
         );
         // External runtimes are optional: the daemon starts without them and
@@ -456,18 +462,20 @@ fn open_broker(
     events: &EventLog,
     workspaces: &Arc<WorkspaceRegistry>,
     vault: &Arc<VaultService>,
+    conversation_tools: &aidex_harness::ConversationTools,
 ) -> Result<Arc<Broker>, ServicesError> {
     let broker_error = |error: aidex_broker::BrokerError| {
+        ServicesError::new("broker", error.code(), error.to_string())
+    };
+    let tool_error = |error: aidex_tools::ToolError| {
         ServicesError::new("broker", error.code(), error.to_string())
     };
     let config = BrokerConfig::for_drive(paths).map_err(broker_error)?;
     let sink: Arc<dyn EventSink> = Arc::new(events.clone());
     let broker = Broker::builder(config, Arc::clone(workspaces) as _, sink)
         .vault(Arc::clone(vault))
-        .registry(
-            scm::broker_tools()
-                .map_err(|error| ServicesError::new("broker", error.code(), error.to_string()))?,
-        )
+        .registry(scm::broker_tools().map_err(tool_error)?)
+        .conversation_tools(conversation_tools.tools().map_err(tool_error)?)
         .open()
         .map_err(broker_error)?;
     Ok(Arc::new(broker))
