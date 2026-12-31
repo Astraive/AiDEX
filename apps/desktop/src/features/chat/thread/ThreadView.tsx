@@ -16,12 +16,13 @@ import { useWebSearchToggle } from "../composer/useWebSearchToggle";
 import { draftWithInstruction, type AgentContinuation } from "../continuation/agentContinuation";
 import { transcriptDividers } from "../continuation/transcriptDividers";
 import { ThreadDialogs, type ThreadDialog } from "../dialogs/ThreadDialogs";
-import { latestRun, pendingApprovals } from "../status/runView";
+import { latestRun, openQuestions, pendingApprovals } from "../status/runView";
 import { ThreadStatus } from "../status/ThreadStatus";
 import { UnsentMessage } from "../status/UnsentMessage";
 import { useRunFollowing } from "../status/useRunFollowing";
 import { ThreadTranscript } from "../transcript/ThreadTranscript";
 import { DecisionsProvider, TranscriptProvider, type Decisions } from "../transcript/TranscriptContext";
+import { questionId } from "../transcript/transcriptItems";
 import { useWorkspaceTrust } from "../trust/useWorkspaceTrust";
 import { WorkspaceTrustDialog } from "../trust/WorkspaceTrustDialog";
 import { useConversationExtensions } from "../useConversationExtensions";
@@ -32,8 +33,8 @@ import { useArrivalPrompt } from "./useArrivalPrompt";
 import { useContinueAsAgent } from "./useContinueAsAgent";
 import { EXTERNAL_ATTACH_REASON, useSendMessage, type SendOptions } from "./useSendMessage";
 import { useThreadChanges } from "./useThreadChanges";
-import { useThreadSetup } from "./useThreadSetup";
 import { useThreadFocus } from "./useThreadFocus";
+import { useThreadSetup } from "./useThreadSetup";
 import { useTranscriptEnvironment } from "./useTranscriptEnvironment";
 import { useUnsent } from "./useUnsent";
 
@@ -106,7 +107,7 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
 
   const pending = useMemo(() => pendingApprovals(conversation), [conversation]);
   const answers = useDecisions({
-    pendingIds: pending.map(({ id }) => id),
+    pendingIds: [...pending.map(({ id }) => id), ...openQuestions(messages).map(questionId)],
     respond: async (shown, approved) => session?.respond(shown, approved),
     onNoneLeft: focusComposer,
     onLost: changes.setError,

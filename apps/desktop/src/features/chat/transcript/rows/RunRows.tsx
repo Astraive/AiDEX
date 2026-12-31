@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Notice, TranscriptDivider } from "@aidex/ui/components";
 import { QuestionCard, SubagentList, TodoList, ToolTrace, TraceOutput, UsageLine, type QuestionAnswers } from "@aidex/ui/chat";
 import { ArrowRightLeftIcon, CopyIcon, GitBranchIcon, RotateCcwIcon, TerminalIcon } from "@aidex/ui/icons";
@@ -7,12 +6,12 @@ import type { RunUsage } from "@aidex/client/chat";
 import type { Question } from "@aidex/client/dto/events";
 import type { RuntimeAnswer } from "@aidex/client/dto/runtimeSession";
 import type { Run } from "@aidex/client/dto/sessions";
-import { call } from "@aidex/client/rpc";
 import { useToast } from "../../../../app/providers/toast";
-import { asSentence, errorText } from "../../../../lib/errorText";
+import { asSentence } from "../../../../lib/errorText";
 import { count } from "../../../../lib/toolDescriptions";
 import { ApprovalRequestCard } from "../../../approvals/ApprovalRequestCard";
-import type { TranscriptItem } from "../transcriptItems";
+import { DECISION_ATTRIBUTE } from "../../../approvals/useDecisionFocus";
+import { questionId, type TranscriptItem } from "../transcriptItems";
 import { useDecisions, useTranscript } from "../TranscriptContext";
 
 type Row<T extends TranscriptItem["type"]> = { item: Extract<TranscriptItem, { type: T }> };
@@ -83,29 +82,20 @@ function answersOf(questions: readonly Question[], answers: QuestionAnswers): Ru
 
 /** Questions of the agent. The run goes on once they are answered, and only it says that they are. */
 export function QuestionRow({ item: { request } }: Row<"question">) {
-  const { scope } = useTranscript();
-  const [isBusy, setIsBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const reply = async (answer: { type: "answers"; answers: RuntimeAnswer[] } | { type: "cancelled" }) => {
-    setIsBusy(true);
-    setError(undefined);
-    try {
-      const session_id = scope.session_id ?? "";
-      await call("runtime.session.answer", { session_id, request_id: request.request_id, reply: answer });
-    } catch (caught) {
-      setError(errorText(caught));
-      setIsBusy(false);
-    }
-  };
+  const decisions = useDecisions();
+  const id = questionId(request);
   return (
-    <QuestionCard
-      requestId={request.request_id}
-      questions={request.questions.map((question) => ({ ...question, allowOther: question.options.length > 0 }))}
-      busy={isBusy}
-      error={error}
-      onAnswer={(answers) => void reply({ type: "answers", answers: answersOf(request.questions, answers) })}
-      onCancel={() => void reply({ type: "cancelled" })}
-    />
+    <Stack {...{ [DECISION_ATTRIBUTE]: id }}>
+      <QuestionCard
+        requestId={request.request_id}
+        questions={request.questions.map((question) => ({ ...question, allowOther: question.options.length > 0 }))}
+        busy={decisions?.isBusy(id)}
+        error={decisions?.errorOf(id)}
+        unavailable={decisions ? decisions.unavailable : READ_ONLY}
+        onAnswer={(answers) => decisions?.reply(request, { type: "answers", answers: answersOf(request.questions, answers) })}
+        onCancel={() => decisions?.reply(request, { type: "cancelled" })}
+      />
+    </Stack>
   );
 }
 

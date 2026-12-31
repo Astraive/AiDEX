@@ -1,5 +1,6 @@
 // What a thread is doing, and how much of that reaches this window. Pure, so the rules can be tested.
 import type { AidexMessage, ChatSessionState } from "@aidex/client/chat";
+import type { QuestionRequest } from "@aidex/client/dto/events";
 import type { Approval, Run } from "@aidex/client/dto/sessions";
 import { isBusy } from "../../../lib/threads";
 import { isAnswering, type AnswerStatus } from "../chats/chatConnection";
@@ -38,6 +39,10 @@ export function pendingApprovals(conversation: RunFacts["conversation"]): Approv
   return conversation?.approvals.filter(({ status, run_id }) => status === "pending" && !over.has(run_id)) ?? [];
 }
 
+/** What the run of the newest message asked, and nobody answered yet. */
+export const openQuestions = (messages: readonly AidexMessage[]): readonly QuestionRequest[] =>
+  messages.at(-1)?.metadata?.live?.questions ?? [];
+
 export function runView(facts: RunFacts): RunView {
   const run = latestRun(facts);
   const isActive = run !== undefined && isBusy(run);
@@ -45,7 +50,6 @@ export function runView(facts: RunFacts): RunView {
   const isFollowed = isAnswering(facts.status);
   if (!isActive) return { state: isFollowed ? "sending" : "idle" };
   if (!isFollowed) return { state: "away", run };
-  const questions = facts.messages.at(-1)?.metadata?.live?.questions?.length ?? 0;
-  const waiting = pendingApprovals(facts.conversation).length + questions;
+  const waiting = pendingApprovals(facts.conversation).length + openQuestions(facts.messages).length;
   return { state: waiting > 0 || run.status === "waiting_approval" ? "waiting" : "working", run, waiting };
 }

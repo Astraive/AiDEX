@@ -1,5 +1,7 @@
 import { createContext, useContext } from "react";
 import type { ArtifactMeta, PlanStatus } from "@aidex/client/dto/artifacts";
+import type { QuestionRequest } from "@aidex/client/dto/events";
+import type { RuntimeReply } from "@aidex/client/dto/runtimeSession";
 import type { Approval, HistoryScope, Run } from "@aidex/client/dto/sessions";
 import type { SkillSummary } from "@aidex/client/dto/skills";
 
@@ -52,9 +54,9 @@ export function useTranscript(): TranscriptEnvironment {
   return environment;
 }
 
-/** The answers to the requests of a thread. Its own context, so that deciding draws no other row anew. */
+/** The answers to the requests and questions of a thread. Its own context, so that deciding draws no other row anew. */
 export type Decisions = {
-  /** The request that takes the focus when it appears: the first one that waits. */
+  /** The approval that takes the focus when it appears: the first one that waits. */
   first?: string;
   /** The project the thread works in. */
   workspace?: { name: string; path?: string };
@@ -65,6 +67,7 @@ export type Decisions = {
   errorOf: (id: string) => string | undefined;
   /** `shown`: the request as it was on the screen. */
   decide: (shown: Approval, approved: boolean) => void;
+  reply: (request: QuestionRequest, reply: RuntimeReply) => void;
 };
 
 const DecisionsContext = createContext<Decisions | null>(null);

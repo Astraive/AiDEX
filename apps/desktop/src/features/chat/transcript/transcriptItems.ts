@@ -21,6 +21,9 @@ import { isBusy } from "../../../lib/threads";
 import { sameValue } from "./sameValue";
 import { resultOf, toolKindOf, type RunPhase, type ToolPart } from "./toolKinds";
 
+/** What the questions of a request go by, as a row and among everything that waits for an answer. */
+export const questionId = ({ request_id }: Pick<QuestionRequest, "request_id">): string => `question:${request_id}`;
+
 export type ToolItem = {
   type: "tool";
   part: ToolPart;
@@ -137,7 +140,7 @@ function addLive(add: (key: string, item: Item) => void, live: LiveRun | undefin
   if (live?.todos?.some(({ items }) => items.length)) add("todos", { type: "todos", phases: live.todos });
   if (live?.subagents?.length) add("subagents", { type: "subagents", subagents: live.subagents });
   if (phase !== "over")
-    for (const request of live?.questions ?? []) add(`question:${request.request_id}`, { type: "question", request });
+    for (const request of live?.questions ?? []) add(questionId(request), { type: "question", request });
 }
 
 const textOf = ({ parts }: AidexMessage): string =>
