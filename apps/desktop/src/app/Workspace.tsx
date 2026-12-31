@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { ProviderCatalogProvider } from "../features/model-manager/catalog/ProviderCatalog";
+import { FirstRunGate } from "../features/onboarding/FirstRunGate";
 import { MainLayout } from "../layouts/MainLayout";
 import { viewOf } from "../lib/places";
 import { screenKeyOf } from "../lib/routes";
@@ -54,9 +55,11 @@ function WorkspaceScreens() {
   const Page = pages[route.page];
   const emptyThread = viewOf(route) === "thread" && !route.id;
   return (
-    <MainLayout onNewSession={startNewSession}>
-      {/* Keyed by screen so local state resets when the same page opens another workspace, agent, or model. */}
-      <Page key={emptyThread ? `${screenKeyOf(route)}:${started}` : screenKeyOf(route)} />
-    </MainLayout>
+    <FirstRunGate>
+      <MainLayout onNewSession={startNewSession}>
+        {/* Keyed by screen so local state resets when the same page opens another workspace, agent, or model. */}
+        <Page key={emptyThread ? `${screenKeyOf(route)}:${started}` : screenKeyOf(route)} />
+      </MainLayout>
+    </FirstRunGate>
   );
 }

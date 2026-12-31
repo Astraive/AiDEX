@@ -13,7 +13,10 @@ import { Workspace } from "./Workspace";
 
 type Stage = "drive" | "unlock" | "workspace";
 
-/** Launch flow: find the drive, start Core, unlock the vault, then enter chat. */
+/**
+ * Launch flow: find the drive, start Core, create or unlock the vault, then the workspace, which guides a
+ * new drive to its first thread. A step that needs nothing from the user is passed by itself.
+ */
 export function App() {
   // HTML5 drops reach the page (`dragDropEnabled: false`), so a file dropped anywhere outside a drop
   // target must never navigate the window to it.
