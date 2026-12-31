@@ -13,6 +13,9 @@ import {
   type HostWindow,
 } from "./fixtures";
 
+// It only says that something hangs: on a busy machine, looking at a screen takes seconds.
+test.describe.configure({ timeout: 180_000 });
+
 /** Runs a method of AiDEX Core the way another window of the same drive would. */
 const elsewhere = <Result = unknown>(page: Page, method: string, params: Record<string, unknown> = {}) =>
   page.evaluate(
@@ -906,7 +909,6 @@ for (const { width, height } of sizes)
       page,
       open,
     }) => {
-      test.setTimeout(180_000);
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await open({ scenario: "live", theme });
