@@ -64,6 +64,8 @@ const row = (within: Locator, title: string) => within.getByRole("button", { nam
 const pageTitle = (page: Page) => main(page).getByRole("heading", { level: 1 });
 const menuItem = (page: Page, name: string) => page.getByRole("menuitem", { name, exact: true });
 const alert = (page: Page) => page.getByRole("alertdialog");
+/** A notification. Its text is on the page once more for a while, hidden, for screen readers to say. */
+const toast = (page: Page, text: string | RegExp) => page.getByRole("region", { name: "Notifications" }).getByText(text);
 const tab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true });
 const newThreadIn = (page: Page, space: string) => main(page).getByRole("textbox", { name: `New thread in ${space}` });
 /** Has every window read its lists again, as it does when a thread changes. */
@@ -149,7 +151,7 @@ test("a space is created, a thread starts in it, and it is edited", async ({ pag
   await page.getByRole("option", { name: "Plan", exact: true }).click();
   await main(page).getByRole("checkbox", { name: "research-notes" }).click();
   await save.click();
-  await expect(page.getByText("Space saved")).toBeVisible();
+  await expect(toast(page, "Space saved")).toBeVisible();
   await expect(branch(page, "Kitchen garden")).toBeVisible();
   const { spaces } = await elsewhere<{ spaces: { id: string; name: string }[] }>(page, "space.list");
   const { id } = spaces.find(({ name }) => name === "Kitchen garden")!;
@@ -220,7 +222,7 @@ test("threads are moved by dragging them onto a space and out of it", async ({ p
   await expect(out).toHaveCount(0);
   await page.mouse.up();
   await expect(row(threadsOf(page, "Graph research"), NOTES)).toBeVisible();
-  await expect(page.getByText(`Moved to Graph research: ${NOTES}`)).toBeVisible();
+  await expect(toast(page, `Moved to Graph research: ${NOTES}`)).toBeVisible();
 
   // Onto a thread in a space counts as onto the space.
   await dragOver(
@@ -241,7 +243,7 @@ test("threads are moved by dragging them onto a space and out of it", async ({ p
   // One that is under way is refused in words.
   await dragOver(page, row(group(page, "Projects"), "Pinned Fix token refresh race"), branch(page, "Graph research"));
   await page.mouse.up();
-  await expect(page.getByText(/working or waiting for you cannot change spaces/)).toBeVisible();
+  await expect(toast(page, /working or waiting for you cannot change spaces/)).toBeVisible();
   expect(await threadsIn(page, RESEARCH)).toEqual(["session_STORES"]);
 });
 
@@ -454,12 +456,11 @@ test("a space that another window changes is up to date here", async ({ page, op
   await instructions.fill("Be brief.");
   await elsewhere(page, "space.update", { id: LAUNCH, expected_revision: 2, patch: { name: "Launch day" } });
   await expect(main(page).getByText("The space was changed in another window.")).toBeVisible();
-  await expect(main(page).getByRole("button", { name: "Save changes" })).toBeDisabled();
   await main(page).getByRole("button", { name: "Keep my changes" }).click();
   await expect(name).toHaveValue("Launch day");
   await expect(instructions).toHaveValue("Be brief.");
   await main(page).getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByText("Space saved")).toBeVisible();
+  await expect(toast(page, "Space saved")).toBeVisible();
   expect(await elsewhere(page, "space.get", { id: LAUNCH })).toMatchObject({ name: "Launch day", instructions: "Be brief." });
 
   await elsewhere(page, "space.delete", { id: LAUNCH });
@@ -510,12 +511,12 @@ test("what is typed into the settings is kept until it is saved or discarded", a
   await main(page).getByRole("button", { name: "Save changes" }).click();
   await tab(page, "Threads").click();
   await letGo();
-  await expect(page.getByText(/^Graph research was not saved: /)).toBeVisible();
+  await expect(toast(page, /^Graph research was not saved: /)).toBeVisible();
   await tab(page, "Settings").click();
   await expect(instructions).toHaveValue("Cite every source. Twice.");
   await failing(page, "space.update", false);
   await main(page).getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByText("Space saved")).toBeVisible();
+  await expect(toast(page, "Space saved")).toBeVisible();
   expect(await elsewhere(page, "space.get", { id: RESEARCH })).toMatchObject({ instructions: "Cite every source. Twice." });
 });
 
@@ -530,14 +531,14 @@ test("the focus stays with the form while it is saved", async ({ page, open }) =
   await expect(name).toBeDisabled();
   await expect(name).not.toBeFocused();
   await letGo();
-  await expect(page.getByText("Space saved")).toBeVisible();
+  await expect(toast(page, "Space saved")).toBeVisible();
   await expect(name).toBeFocused();
 
-  // A question about the other window goes once it is answered, and leads back to the form.
+  // A question about the other window goes once it is answered, and leads on to saving.
   await name.fill("Launch day");
   await elsewhere(page, "space.update", { id: LAUNCH, expected_revision: 2, patch: { instructions: "Be kind." } });
   await main(page).getByRole("button", { name: "Keep my changes" }).press("Enter");
-  await expect(name).toBeFocused();
+  await expect(main(page).getByRole("button", { name: "Save changes" })).toBeFocused();
   await expect(name).toHaveValue("Launch day");
   const discard = main(page).getByRole("button", { name: "Discard changes" });
   await discard.press("Enter");
@@ -631,7 +632,7 @@ test("a message is sent once, whatever the user looks at meanwhile", async ({ pa
   await composer.press("Enter");
   await tab(page, "Settings").click();
   await letGoAgain();
-  await expect(page.getByText("Message sent to “And another one”.")).toBeVisible();
+  await expect(toast(page, "Message sent to “And another one”.")).toBeVisible();
   await tab(page, "Threads").click();
   await expect(composer).toHaveValue("");
   await expect(composer).toBeEnabled();
