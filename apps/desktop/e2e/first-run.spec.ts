@@ -131,7 +131,7 @@ test("a step left for later stays left, and setup can be left and resumed", asyn
   await shoot(page, "home-no-model");
   await page.reload();
   await expect(main(page).getByRole("heading", { name: "No model is ready yet" })).toBeVisible();
-  await page.getByRole("button", { name: "Set up step by step" }).click();
+  await page.getByRole("button", { name: "Continue setup" }).click();
   await expect(heading(page)).toHaveText("Check Oh My Pi");
 });
 
@@ -169,6 +169,195 @@ test("without a drive the path starts by choosing one", async ({ page, open }) =
   await expect(mainNavigation(page)).toBeVisible();
   await page.reload();
   await expect(mainNavigation(page)).toBeVisible();
+});
+
+/** Answers these calls with these from the start of the next load. */
+async function answers(page: Page, replies: Record<string, unknown>) {
+  await page.addInitScript((given) => {
+    const host = (window as HostWindow).__AIDEX_MOCK_HOST__!;
+    for (const [method, reply] of Object.entries(given)) host.respond(method as never, reply as never);
+  }, replies);
+  await page.reload();
+}
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const state = (page: Page, name: string) => main(page).getByRole("heading", { name, exact: true });
+const nothingReady = "No model is ready yet";
+
+/** From the first step of an empty drive: Oh My Pi, no model, one project. */
+async function ompAndProject(page: Page) {
+  await button(page, "Add Oh My Pi").click();
+  await expect(heading(page)).toHaveText("Add a model");
+  await button(page, "Skip this step").click();
+  await page.getByRole("textbox", { name: "Project name" }).fill("notes");
+  await button(page, "Add project").click();
+  await expect(heading(page)).toHaveText("Start your first thread");
+}
+
+async function chooseFirstModel(page: Page) {
+  await page.getByRole("button", { name: /^Model:/ }).click();
+  await page.getByRole("option").first().click();
+}
+
+test("a drive left without a vault says so instead of ticking the passphrase", async ({ page, open }) => {
+  await open({ scenario: "setup", persist: true });
+  await button(page, "Continue without a vault").click();
+  await expect(heading(page)).toHaveText("Create your passphrase");
+  await expect(main(page)).toContainText("Step 2 of 6");
+  await expect(main(page)).toContainText("This drive has no vault yet");
+  await expect(button(page, "Add Oh My Pi")).toHaveCount(0);
+  await expect(button(page, "Skip this step")).toHaveCount(0);
+  await shoot(page, "no-vault");
+
+  await button(page, "Skip setup").click();
+  await expect(state(page, "This drive has no vault yet")).toBeVisible();
+  await expect(state(page, nothingReady)).toHaveCount(0);
+  await button(page, "Continue setup").click();
+  await button(page, "Create a passphrase").click();
+  await expect(button(page, "Create vault")).toBeVisible();
+});
+
+test("a vault that cannot be used is named in the heading", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await answers(page, {
+    "vault.status": { state: "unavailable", reason: "vault_corrupt", message: "the vault file cannot be read" },
+  });
+  await expect(heading(page)).toHaveText("Your drive's vault cannot be used");
+  await expect(main(page)).not.toContainText("Checking the vault");
+});
+
+test("a drive with only Oh My Pi can send with it", async ({ page, open }) => {
+  await open({ scenario: "empty", persist: true });
+  await ompAndProject(page);
+  await expect(main(page)).not.toContainText("Add a model first");
+
+  await button(page, "Skip setup").click();
+  await expect(state(page, "What would you like to work on?")).toBeVisible();
+  await expect(state(page, nothingReady)).toHaveCount(0);
+  await expect(main(page)).toContainText("Choose a model below to start.");
+  await expect(main(page)).not.toContainText("Choose a model to start chatting");
+  await main(page).getByRole("list", { name: "Projects" }).getByRole("button", { name: /^notes/ }).click();
+  await chooseFirstModel(page);
+  await page.getByRole("textbox", { name: "Message" }).fill("Hi");
+  await expect(button(page, "Send")).toBeEnabled();
+
+  await button(page, "Continue setup").click();
+  await button(page, "Skip this step").click();
+  await page.getByRole("textbox", { name: "Message" }).fill("Hi");
+  await button(page, "Send").click();
+  await expect.poll(() => calls(page)).toContain("agent.start");
+});
+
+for (const [kind, title] of [
+  ["offline_refused", "AiDEX is offline, so Anthropic cannot list its models"],
+  ["unavailable", "Anthropic could not list its models"],
+] as const)
+  test(`a provider with a key that is ${kind} is not reported as missing`, async ({ page, open }) => {
+    await open({ scenario: "live" });
+    await answers(page, {
+      "model.list": {
+        models: [],
+        failures: [{ provider_id: "anthropic", kind, message: "no answer" }],
+        default_model: { provider_id: "anthropic", model_id: "claude-sonnet" },
+        network: "online",
+      },
+      "runtime.list": { runtimes: [] },
+    });
+    await expect(state(page, title)).toBeVisible();
+    await expect(state(page, nothingReady)).toHaveCount(0);
+    await expect(button(page, "Try again")).toBeVisible();
+    await shoot(page, `home-${kind}`);
+  });
+
+test("setup says why a provider lists nothing", async ({ page, open }) => {
+  await open({ scenario: "empty", persist: true });
+  await answers(page, {
+    "model.list": {
+      models: [],
+      failures: [{ provider_id: "anthropic", kind: "unavailable", message: "no answer" }],
+      default_model: null,
+      network: "online",
+    },
+  });
+  await button(page, "Skip this step").click();
+  await expect(main(page)).toContainText("anthropic could not list its models.");
+});
+
+test("home says models could not be read rather than that none is set up", async ({ page, open, problems }) => {
+  await open({ scenario: "errors" });
+  await expect(state(page, "Your models could not be read")).toBeVisible();
+  await expect(state(page, nothingReady)).toHaveCount(0);
+  await expect(button(page, "Try again")).toBeVisible();
+  problems.length = 0;
+});
+
+test("setup left at the project step can be continued from home", async ({ page, open }) => {
+  await open({ scenario: "empty", persist: true });
+  await button(page, "Add Oh My Pi").click();
+  await addProviderKey(page);
+  await expect(heading(page)).toHaveText("Open a project");
+  await button(page, "Skip setup").click();
+  await expect(main(page)).toContainText("No projects yet.");
+  await page.reload();
+  await button(page, "Continue setup").click();
+  await expect(heading(page)).toHaveText("Open a project");
+});
+
+test("following a link of the guide comes back to it", async ({ page, open }) => {
+  await open({ scenario: "empty", persist: true });
+  await answers(page, {
+    "model.list": {
+      models: [],
+      failures: [{ provider_id: "anthropic", kind: "unauthorized", message: "401" }],
+      default_model: null,
+      network: "online",
+    },
+  });
+  await button(page, "Add Oh My Pi").click();
+  const link = page.getByRole("button", { name: "Open anthropic settings" });
+  await link.click();
+  await expect(mainNavigation(page)).toHaveAccessibleName("Settings");
+  await button(page, "Back to AiDEX").click();
+  await expect(heading(page)).toHaveText("Add a model");
+  await link.click();
+  await expect(mainNavigation(page)).toHaveAccessibleName("Settings");
+  await reloadKeeps(page, "Add a model");
+});
+
+test("a first message that could not be sent leaves setup unfinished", async ({ page, open }) => {
+  await open({ scenario: "empty", persist: true });
+  await ompAndProject(page);
+  await chooseFirstModel(page);
+  await page.getByRole("textbox", { name: "Message" }).fill("Hi there");
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.fail("conversation.create", { times: 5 }));
+  await button(page, "Send").click();
+  await expect(main(page).getByRole("alert")).toBeVisible();
+  await expect(button(page, "Continue setup")).toBeVisible();
+  await reloadKeeps(page, "Start your first thread");
+});
+
+test("a project that was created but not selected is not asked for again", async ({ page, open }) => {
+  await open({ scenario: "empty", persist: true });
+  await button(page, "Skip this step").click();
+  await button(page, "Skip this step").click();
+  await expect(heading(page)).toHaveText("Open a project");
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.fail("workspace.select"));
+  await page.getByRole("textbox", { name: "Project name" }).fill("notes");
+  await button(page, "Add project").click();
+  await expect(heading(page)).toHaveText("Start your first thread");
+  await expect(page.getByRole("combobox", { name: "Project" })).toContainText("notes");
+});
+
+test("a drive that does not list its threads still opens", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await page.addInitScript(() => {
+    const host = (window as HostWindow).__AIDEX_MOCK_HOST__!;
+    const invoke = host.invoke.bind(host);
+    host.invoke = (command, args) =>
+      args?.method === "conversation.list" ? new Promise(() => undefined) : invoke(command, args);
+  });
+  await page.reload();
+  await expect(mainNavigation(page)).toBeVisible({ timeout: 30_000 });
 });
 
 for (const theme of ["dark", "light"] as const)

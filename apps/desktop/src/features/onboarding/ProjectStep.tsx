@@ -28,9 +28,10 @@ export function ProjectStep() {
         source === "drive"
           ? await call("workspace.create_drive", { name: name.trim() })
           : await call("workspace.add", { path: path.trim(), ...(name.trim() ? { name: name.trim() } : {}) });
+      // The project exists from here on, whatever happens to selecting it: adding it again is refused.
+      refresh();
       await call("workspace.select", { id_or_name: project.id });
       preferences.setWorkspaceId(project.id);
-      refresh();
     } catch (caught) {
       setError(toAidexError(caught).message);
     } finally {
