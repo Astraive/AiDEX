@@ -20,6 +20,7 @@ export { IconBadge, type IconBadgeProps } from "./IconBadge";
 export { IconButton, type IconButtonProps, type IconButtonSize, type IconButtonVariant } from "./IconButton";
 export { Kbd, type KbdProps } from "./Kbd";
 export { hasModalLayer, layerCount } from "./openLayers";
+export { ignoreHeldKey } from "./returnFocus";
 export {
   Menu,
   MenuCheckboxItem,

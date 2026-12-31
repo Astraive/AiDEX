@@ -19,12 +19,13 @@ type Options = {
 type Answer = { error?: string };
 
 /**
- * Answers requests one by one. Nothing is decided here: a request stays as it is, with its buttons off,
- * until it is known that it does not wait any more, or that the answer was refused.
+ * Answers requests one by one: `decide` an approval, `answer` anything else that waits with an id. Nothing is
+ * decided here: a request stays as it is, with its buttons off, until it is known that it does not wait any
+ * more, or that the answer was refused.
  */
 export function useDecisions({ pendingIds, respond, onNoneLeft, onLost }: Options) {
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(new Map());
-  const focus = useDecisionFocus(pendingIds, onNoneLeft);
+  const { begin } = useDecisionFocus(pendingIds, onNoneLeft);
   const latest = useRef({ respond, onLost });
   latest.current = { respond, onLost };
 
@@ -42,29 +43,36 @@ export function useDecisions({ pendingIds, respond, onNoneLeft, onLost }: Option
     for (const [, { error }] of gone) if (error !== undefined) latest.current.onLost(error);
   }, [key, answers]);
 
-  const decide = useCallback(
-    async (shown: Approval, approved: boolean): Promise<boolean> => {
-      set(shown.id, {});
-      focus.begin(shown.id);
+  const answer = useCallback(
+    async (id: string, send: () => Promise<unknown>): Promise<boolean> => {
+      set(id, {});
+      begin(id);
       try {
-        checkDecision(shown, approved);
-        await latest.current.respond(shown, approved);
+        await send();
         return true;
       } catch (caught) {
-        focus.cancel();
-        set(shown.id, { error: errorText(caught) });
+        set(id, { error: errorText(caught) });
         return false;
       }
     },
-    [set, focus.begin, focus.cancel],
+    [set, begin],
+  );
+  const decide = useCallback(
+    (shown: Approval, approved: boolean) =>
+      answer(shown.id, async () => {
+        checkDecision(shown, approved);
+        await latest.current.respond(shown, approved);
+      }),
+    [answer],
   );
 
   return useMemo(
     () => ({
       decide,
+      answer,
       isBusy: (id: string): boolean => answers.has(id) && answers.get(id)?.error === undefined,
       errorOf: (id: string): string | undefined => answers.get(id)?.error,
     }),
-    [decide, answers],
+    [decide, answer, answers],
   );
 }

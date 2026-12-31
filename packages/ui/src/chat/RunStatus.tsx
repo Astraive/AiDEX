@@ -16,8 +16,11 @@ export type RunStatusProps = {
   label: string;
   /** What the label does not say, e.g. "The work goes on." */
   detail?: string;
-  /** How long it has been going on, e.g. "1m 05s". Not read out, because it changes all the time. */
-  elapsed?: string;
+  /**
+   * How long it has been going on, e.g. "1m 05s". Not read out, because it changes all the time. A component
+   * that keeps the time itself draws only the time anew.
+   */
+  elapsed?: ReactNode;
   /** What can be done about it, such as a Stop button. */
   actions?: ReactNode;
 };

@@ -33,6 +33,7 @@ import { useContinueAsAgent } from "./useContinueAsAgent";
 import { EXTERNAL_ATTACH_REASON, useSendMessage, type SendOptions } from "./useSendMessage";
 import { useThreadChanges } from "./useThreadChanges";
 import { useThreadSetup } from "./useThreadSetup";
+import { useThreadFocus } from "./useThreadFocus";
 import { useTranscriptEnvironment } from "./useTranscriptEnvironment";
 import { useUnsent } from "./useUnsent";
 
@@ -62,14 +63,8 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
   const trust = useWorkspaceTrust();
 
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const stopRef = useRef<HTMLButtonElement>(null);
   const scrollerRef = useRef<MessageScrollerHandle>(null);
-  /** The message field, or Stop while a run keeps the field off. */
-  const focusComposer = () => {
-    const field = textareaRef.current;
-    (field && !field.disabled ? field : stopRef.current)?.focus({ preventScroll: true });
-  };
+  const { textareaRef, stopRef, focusComposer } = useThreadFocus();
 
   const { send, isSending, attachmentBlock } = useSendMessage({
     session,
