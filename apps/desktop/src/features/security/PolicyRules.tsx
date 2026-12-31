@@ -8,7 +8,7 @@ import type { PermissionMode } from "@aidex/client/dto/sessions";
 import { usePreferences } from "../../app/providers/preferences";
 import { shellNeedsFullAccessFrom, useShellNeedsFullAccess } from "../chat/continuation/engineCapabilities";
 import { PERMISSION_LABELS, permissionChoices, permissionDescription } from "../chat/continuation/permissions";
-import { fullAccessText } from "./fullAccess";
+import { fullAccessHeldBy, fullAccessText } from "./fullAccess";
 
 type Props = { execution: ExecutionStatus | undefined; policy: PolicyStatus | undefined };
 
@@ -29,6 +29,9 @@ export function PolicyRules({ execution, policy }: Props) {
   const context = { shellNeedsFullAccess: capabilities ? shellNeedsFullAccessFrom(capabilities) : assumed };
   const current: PermissionMode = settings.permission_mode ?? "supervised";
   const choices = permissionChoices(context, current);
+  // What Full access allows depends on the drive and the computer; the notice below says it, and the
+  // short line would promise too much.
+  const isHeld = current === "full_access" && (!policy || fullAccessHeldBy(policy) !== null);
 
   const change = async (mode: PermissionMode) => {
     setSaving(true);
@@ -53,7 +56,7 @@ export function PolicyRules({ execution, policy }: Props) {
         ) : null}
         <SettingRow
           title="Default permission for new conversations"
-          description={permissionDescription(current, context)}
+          description={isHeld ? undefined : permissionDescription(current, context)}
           controlId={PERMISSION_ID}
           control={
             <Select
