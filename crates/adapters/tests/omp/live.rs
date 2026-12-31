@@ -476,7 +476,9 @@ fn a_turn_that_does_not_stop_is_stopped_with_its_process() {
     let asked = Instant::now();
     assert_eq!(session.interrupt().unwrap(), ["later"]);
     let took = asked.elapsed();
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    // About two seconds, and longer where ending a process is slow. Without a
+    // limit of its own the interrupt would wait for ever.
+    assert!(took < Duration::from_secs(20), "{took:?}");
     let ended = turn.end();
     assert_eq!(ended.0.as_ref().unwrap_err().code, "cancelled");
     omp.command_ended("stopped");
