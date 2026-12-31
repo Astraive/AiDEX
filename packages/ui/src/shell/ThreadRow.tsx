@@ -5,6 +5,7 @@ import type { ReactNode, Ref } from "react";
 import { SidebarMenuButton, SidebarMenuItem } from "#components/ui/sidebar";
 import { AlertTriangleIcon, PauseIcon, PinIcon, XCircleIcon } from "../icons/interface";
 import { CheckCircleIcon } from "../icons/actions";
+import { dragProps, type RowDrag } from "./rowDrag";
 import { RowActions } from "./SidebarRow";
 
 /** What the thread needs or is doing. The words say it; the icon and color only help the eye. */
@@ -28,6 +29,8 @@ export type ThreadRowProps = {
   onSelect: () => void;
   /** One small icon button that opens the thread's menu; it takes the place of the time while it shows. */
   menu?: ReactNode;
+  /** Lets the row be dragged onto a `SidebarBranch` or `SidebarDrop` with an `onDrop`. The menu needs the same for the keyboard. */
+  drag?: RowDrag;
   /** The button that opens the thread, e.g. to move the focus to it. */
   ref?: Ref<HTMLButtonElement>;
 };
@@ -54,11 +57,12 @@ export function ThreadRow({
   active = false,
   onSelect,
   menu,
+  drag,
   ref,
 }: ThreadRowProps) {
   const tone = status && TONES[status.tone];
   return (
-    <SidebarMenuItem>
+    <SidebarMenuItem {...dragProps(drag)}>
       <SidebarMenuButton
         ref={ref}
         type="button"

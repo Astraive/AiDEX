@@ -50,6 +50,41 @@ test("a folded project says that a thread in it needs the user, also while its a
   await expect(project).toHaveAccessibleName("lattice-graph Needs approval");
 });
 
+test("a dragged thread is taken by what has a place for it, and by nothing else", async ({ gallery }) => {
+  const nav = sidebar(gallery);
+  const thread = nav.getByRole("button", { name: /^Run the tests/ });
+  const other = nav.getByRole("listitem").filter({ has: button(gallery, "New thread in lattice-graph") });
+  const drop = nav.getByRole("listitem").filter({ hasText: /^No project$/ });
+  await expect(drop).toHaveCount(0);
+
+  const dragOver = async (target: Locator) => {
+    await thread.hover();
+    await gallery.mouse.down();
+    await target.hover();
+    await target.hover();
+  };
+  await dragOver(other.first());
+  await expect(drop).toBeVisible();
+  await expect(other.first()).toHaveCSS("outline-style", "solid");
+  await expect(drop).toHaveCSS("outline-style", "dashed");
+  await gallery.mouse.up();
+  await expect(nav.getByText("Moved Run the tests into lattice-graph")).toBeVisible();
+  await expect(drop).toHaveCount(0);
+  await expect(other.first()).toHaveCSS("outline-style", "none");
+
+  await thread.dragTo(nav.getByRole("button", { name: /^old-drive/ }));
+  await expect(nav.getByText("Moved Run the tests into lattice-graph")).toBeVisible();
+
+  await thread.hover();
+  await gallery.mouse.down();
+  await other.first().hover();
+  await drop.hover();
+  await drop.hover();
+  await expect(other.first()).toHaveCSS("outline-style", "dashed");
+  await gallery.mouse.up();
+  await expect(nav.getByText("Moved Run the tests out")).toBeVisible();
+});
+
 test("the sidebar is resized with the arrow keys and by dragging, and a double-click resets it", async ({ gallery }) => {
   const handle = separator(gallery, "Resize sidebar");
   await handle.focus();

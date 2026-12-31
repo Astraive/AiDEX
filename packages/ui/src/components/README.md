@@ -12,7 +12,8 @@ Product-level components shared across desktop, installer, and mobile. Each fami
 - `ModelPicker/`: the provider-grouped model picker (`ModelPicker`, `ModelPickerTrigger`). Pure search ranking lives in `search.ts` and view derivation in `view.ts`, so both stay testable without a DOM.
 - `diff/`: `CodeDiff`, with its renderer loaded on demand.
 - `terminal/`: `Terminal`.
-- `spaces/` and `plugins/`: empty until their screens are built.
+- `spaces/`: a space's icon in its color (`SpaceIcon`), the pickers for both (`SpaceLookPicker`), the top of its page, and its instructions in short. The icons and colors, by the names the daemon saves, are in `spaceLook.ts`.
+- `plugins/`: empty until its screens are built.
 - `installer/`: the installer's window and step track, exported as `@aidex/ui/installer`.
 - `ui/`: vendored UI SDK sources that the other families wrap. Not exported; see `ui/README.md`.
 

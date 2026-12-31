@@ -9,6 +9,7 @@ The desktop frame and what is in it, plus page headings (`PageHeader`, `SectionH
 | `SidebarStatus` | A name and its state in the footer, e.g. the drive |
 | `SidebarGroup`, `SidebarNote` | A titled list of rows that can fold, and a quiet line for "nothing here" or an error |
 | `SidebarLink`, `SidebarBranch`, `ThreadRow` | A page or action, a project or space that unfolds its threads, and a thread |
+| `SidebarDrop` | A place to drop a dragged row, e.g. to take it out of a space |
 | `SidePanel` | The panel's tabs, full-width switch, close button and scrolling body |
 | `ShellHeader` | The bar over the main region: crumbs and icon buttons |
 
@@ -37,5 +38,7 @@ A closed sidebar stays mounted, hidden and inert. A closed panel is not rendered
 ## Status of a thread
 
 `ThreadRow` takes the status as a tone and words, and always shows both: attention (amber), working (accent, pulsing), paused (grey), failed (red), finished (green). News is a bold title, a dot, and the word "Unread" for screen readers. The menu button takes the place of the time on hover and focus, and is always there where nothing can hover.
+
+A `ThreadRow` with `drag` can be dragged. While one is, give the branches that take it an `onDrop`, and show a `SidebarDrop` for what is no branch: both are outlined, and the one under the pointer is filled. The same must be possible from the row's menu, since dragging needs a pointer.
 
 A folded `SidebarBranch` hides those rows, so pass it as `attention` that one of them needs the user, e.g. "Needs approval".

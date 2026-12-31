@@ -24,6 +24,14 @@ export {
   type SidebarTitleProps,
 } from "./ShellSidebar";
 export { SidebarGroup, SidebarNote, type SidebarGroupProps } from "./SidebarGroup";
-export { SidebarBranch, SidebarLink, type SidebarBranchProps, type SidebarLinkProps } from "./SidebarRow";
+export {
+  SidebarBranch,
+  SidebarDrop,
+  SidebarLink,
+  type SidebarBranchProps,
+  type SidebarDropProps,
+  type SidebarLinkProps,
+} from "./SidebarRow";
+export { type RowDrag } from "./rowDrag";
 export { SidePanel, type SidePanelProps } from "./SidePanel";
 export { ThreadRow, type ThreadRowProps, type ThreadStatus } from "./ThreadRow";

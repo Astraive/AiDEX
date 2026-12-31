@@ -8,6 +8,7 @@ import { Overlays } from "./Overlays";
 import { Pinned } from "./Pinned";
 import { Settings } from "./Settings";
 import { Shell } from "./Shell";
+import { Spaces } from "./Spaces";
 import { Vendored } from "./Vendored";
 
 /** Pages for one part of the package, opened by their address, e.g. `/#controls`; the rest share the first one. */
@@ -15,6 +16,7 @@ const pages: Record<string, ComponentType> = {
   "#controls": Controls,
   "#overlays": Overlays,
   "#shell": Shell,
+  "#spaces": Spaces,
   "#chat": lazy(() => import("./chat/Chat")),
   "#transcript": lazy(() => import("./chat/Transcript")),
 };

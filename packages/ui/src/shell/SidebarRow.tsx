@@ -5,6 +5,7 @@ import { useId, type ReactNode, type Ref } from "react";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "#components/ui/sidebar";
 import { AlertTriangleIcon } from "../icons/interface";
 import { Kbd } from "../primitives/Kbd";
+import { useRowDrop } from "./rowDrag";
 import { Disclosure } from "./SidebarGroup";
 
 export type SidebarLinkProps = {
@@ -81,6 +82,8 @@ export type SidebarBranchProps = {
   attention?: string;
   /** At most two small icon buttons, one of them a menu; see `RowActions`. */
   actions?: ReactNode;
+  /** Takes the row that is being dragged, dropped on the branch or anything in it. Set it only while it can. */
+  onDrop?: () => void;
   /** `ThreadRow`s, shown indented while open. */
   children: ReactNode;
 };
@@ -95,11 +98,13 @@ export function SidebarBranch({
   note,
   attention,
   actions,
+  onDrop,
   children,
 }: SidebarBranchProps) {
   const listId = useId();
+  const drop = useRowDrop(onDrop);
   return (
-    <li>
+    <li className={cn(onDrop && DROP, drop.over && DROP_OVER)} {...drop.handlers}>
       <div className="group/menu-item relative">
         <SidebarMenuButton
           type="button"
@@ -137,6 +142,35 @@ export function SidebarBranch({
     </li>
   );
 }
+
+export type SidebarDropProps = {
+  /** What dropping a row here does, e.g. "Remove from space". */
+  label: string;
+  icon?: ReactNode;
+  onDrop: () => void;
+};
+
+/** A place to drop a row, shown only while one that it takes is being dragged. */
+export function SidebarDrop({ label, icon, onDrop }: SidebarDropProps) {
+  const drop = useRowDrop(onDrop);
+  return (
+    <li
+      className={cn(
+        "flex min-h-(--aidex-row-md) items-center gap-(--aidex-space-2) px-(--aidex-space-2) text-(length:--aidex-text-label) text-muted-foreground [&>svg]:size-4 [&>svg]:shrink-0",
+        DROP,
+        drop.over && DROP_OVER,
+      )}
+      {...drop.handlers}
+    >
+      {icon}
+      <span className="min-w-0 truncate">{label}</span>
+    </li>
+  );
+}
+
+/** Where a dragged row can go, and where it goes when it is let go now. */
+const DROP = "rounded-md outline-1 -outline-offset-1 outline-dashed outline-input";
+const DROP_OVER = "bg-(--aidex-color-accent-soft) outline-2 outline-solid outline-primary";
 
 /** While the row's two actions show, the name keeps clear of them. */
 const ROOM_FOR_TWO =

@@ -22,6 +22,7 @@ import {
   SIDEBAR_DEFAULT_WIDTH,
   SidebarBranch,
   sidebarDockViewport,
+  SidebarDrop,
   SidebarFooter,
   SidebarGroup,
   SidebarLink,
@@ -70,6 +71,8 @@ export function Shell() {
   const [project, setProject] = useState(true);
   const [otherProject, setOtherProject] = useState(false);
   const [current, setCurrent] = useState(PROJECT_THREADS[0].title);
+  const [dragged, setDragged] = useState<string>();
+  const [moved, setMoved] = useState<string>();
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const panelToggle = useRef<HTMLButtonElement>(null);
 
@@ -80,6 +83,7 @@ export function Shell() {
         {...thread}
         active={current === thread.title}
         onSelect={() => setCurrent(thread.title)}
+        drag={{ onStart: () => setDragged(thread.title), onEnd: () => setDragged(undefined) }}
         menu={
           <Menu>
             <MenuTrigger
@@ -150,12 +154,15 @@ export function Shell() {
                 open={otherProject}
                 onOpenChange={setOtherProject}
                 actions={<IconButton size="sm" label="New thread in lattice-graph" icon={<PlusIcon />} />}
+                onDrop={dragged ? () => setMoved(`${dragged} into lattice-graph`) : undefined}
               >
                 {rows([{ title: "Plan the graph sync", status: { tone: "attention", label: "Needs approval" } }])}
               </SidebarBranch>
               <SidebarBranch label="old-drive" note="Unavailable" icon={<FolderIcon />} open={false} onOpenChange={() => {}}>
                 {null}
               </SidebarBranch>
+              {dragged ? <SidebarDrop label="No project" onDrop={() => setMoved(`${dragged} out`)} /> : null}
+              {moved ? <SidebarNote>Moved {moved}</SidebarNote> : null}
             </SidebarGroup>
             <SidebarGroup title="Chats">
               {rows([{ title: "Explain exFAT journaling", time: "1d", pinned: true }])}
