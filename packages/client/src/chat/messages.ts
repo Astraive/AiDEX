@@ -48,6 +48,8 @@ export type ProcessOutput = {
   text: string;
   /** Only the end is kept: the start was left out. */
   truncated: boolean;
+  /** The `toolCallId` of the call that ran while it printed. */
+  call: string;
 };
 
 export type AidexData = { notice: RunNotice; process: ProcessOutput };

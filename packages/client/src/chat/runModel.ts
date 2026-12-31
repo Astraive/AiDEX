@@ -424,14 +424,19 @@ export class RunModel {
     if (known?.kind === "process") {
       const text = known.output.text + chunk;
       const kept = text.slice(-OUTPUT_LIMIT);
-      known.output = { process_id, text: kept, truncated: known.output.truncated || kept !== text };
+      known.output = { ...known.output, text: kept, truncated: known.output.truncated || kept !== text };
       return;
     }
-    const isOpen =
-      this.#calls.some(({ result }) => !result) ||
-      [...this.#followed.values()].some(({ state }) => state === "running");
-    if (isOpen)
-      this.#mark({ kind: "process", output: { process_id, text: chunk, truncated: false } });
+    const call = this.#runningCall();
+    if (call !== undefined)
+      this.#mark({ kind: "process", output: { process_id, text: chunk, truncated: false, call } });
+  }
+
+  /** The call that runs now, by the id of its events or, when none was heard of, the one it is saved with. */
+  #runningCall(): string | undefined {
+    const [event] = [...this.#followed].findLast(([, { state }]) => state === "running") ?? [];
+    // A run makes its calls in order, so of the saved ones it is the first without a result.
+    return event ?? this.#calls.find(({ result }) => !result)?.id;
   }
 
   #know(approval: string, about: Asked): void {
@@ -606,7 +611,9 @@ export class RunModel {
         return { part: { type: "data-notice", id: mark.id, data: mark.notice }, aside: true };
       case "process": {
         const { output } = mark;
-        return { part: { type: "data-process", id: output.process_id, data: output }, aside: true };
+        // The call can be saved, and get that id, after it began to print.
+        const data = { ...output, call: this.#savedIds.get(output.call) ?? output.call };
+        return { part: { type: "data-process", id: output.process_id, data }, aside: true };
       }
     }
   }

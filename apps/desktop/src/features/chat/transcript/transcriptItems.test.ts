@@ -78,14 +78,28 @@ test("a request that belongs to no call shown has its own row, once", () => {
   assert.equal(only(early, "approval")[0].key, only(items, "approval")[0].key);
 });
 
+test("calls are made in order: the first one that is open runs, and those after it have not begun", () => {
+  const parts = [tool("c1", "fs_read", { output: "{}" }), tool("c2", "shell_exec"), tool("c3", "shell_exec"), tool("c4", "web_search")];
+  const phases = (list: AidexPart[]) =>
+    transcriptItems({ messages: [answer(list)] }).flatMap((item) => ("phase" in item ? [item.phase] : []));
+  assert.deepEqual(phases(parts), ["active", "active", "queued", "queued"]);
+  // An agent that makes calls side by side says of each that it asked for it.
+  const beside = ["c1", "c2"].map((id) => tool(id, "fs_read", { details: { progress: { state: "requested" } } }));
+  assert.deepEqual(phases(beside), ["active", "active"]);
+});
+
 test("what a command prints shows at the command until its result is there", () => {
-  const output = { type: "data-process", id: "p1", data: { process_id: "p1", text: "1 pass", truncated: false } } as AidexPart;
+  const data = { process_id: "p1", text: "1 pass", truncated: false, call: "c1" };
+  const output: AidexPart = { type: "data-process", id: "p1", data };
   const running = transcriptItems({ messages: [answer([tool("c1", "shell_exec"), output])] });
   assert.deepEqual(kinds(running), ["tool"]);
   assert.equal(only(running, "tool")[0].live?.text, "1 pass");
   const done = transcriptItems({ messages: [answer([tool("c1", "shell_exec", { output: "{}" }), output])] });
   assert.deepEqual(kinds(done), ["tool"]);
   assert.equal(only(done, "tool")[0].live, undefined);
+  // The command that waits for it did not print it, though it comes later.
+  const [first, second] = only(transcriptItems({ messages: [answer([tool("c1", "shell_exec"), tool("c2", "shell_exec"), output])] }), "tool");
+  assert.deepEqual([first.live?.text, second.live], ["1 pass", undefined]);
   // It belongs to no other tool.
   assert.deepEqual(kinds(transcriptItems({ messages: [answer([tool("c1", "fs_read"), output])] })), ["tool", "process"]);
 });

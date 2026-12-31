@@ -131,23 +131,27 @@ test("a run shows what it thinks, plans and does while it works", async ({ page 
   await transcript(page).getByRole("button", { name: /^0 of 2 tasks done.*Find the lock/ }).click();
   await expect(transcript(page).getByText("Test it")).toBeVisible();
 
-  const command: ToolCall = {
-    id: "call_1",
-    name: "shell_exec",
-    arguments: JSON.stringify({ command: "bun test" }),
-    arguments_bytes: 22,
-    arguments_truncated: false,
-    provider_metadata_omitted: false,
+  const command = (id: string, text: string): ToolCall => {
+    const args = JSON.stringify({ command: text });
+    const whole = { arguments_bytes: args.length, arguments_truncated: false, provider_metadata_omitted: false };
+    return { id, name: "shell_exec", arguments: args, ...whole };
   };
-  await chat(page, "callTools", run, [{ call: command }], "Running the tests.");
+  const calls = [{ call: command("call_1", "bun test") }, { call: command("call_2", "bun run build") }];
+  await chat(page, "callTools", run, calls, "Running the tests.");
   await chat(page, "begin", run);
   await expect(transcript(page).getByText("Running the tests.")).toBeVisible();
   const output = { process_id: "process_1", stream: "stdout", chunk: "12 pass\n" };
   await tell(page, quiet, run, { type: "process.output", data: output });
   await expect(transcript(page).getByText("12 pass")).toBeVisible();
+  // It is the first command that prints, and the second one has not begun.
+  const first = transcript(page).getByRole("button", { name: /^Running.*bun test$/ });
+  await expect(first).toHaveAttribute("aria-expanded", "true");
+  await expect(transcript(page).getByRole("button", { name: /bun run build.*Waiting$/ })).toHaveAttribute("aria-expanded", "false");
 
   const result = { exit_code: 0, stdout: "12 pass\n1 skipped\n", stderr: "", duration_ms: 40 };
   await chat(page, "answer", run, JSON.stringify(result));
+  await chat(page, "begin", run);
+  await chat(page, "answer", run, JSON.stringify({ ...result, stdout: "built\n", duration_ms: 90 }));
   await expect(transcript(page).getByRole("button", { name: /^Ran.*bun test$/ })).toBeVisible();
   await expect(transcript(page).getByText("exit 0 · 40 ms")).toBeVisible();
   await chat(page, "finish", run, { reply: "All pass." });
@@ -379,6 +383,7 @@ for (const { name, page: route, content } of [
     await expect(panel.getByText(content).first()).toBeVisible();
     await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
     await expect(panel.getByText(content)).toHaveCount(0);
+    await expect(panel.getByText(/^Unlock the drive to see/)).toBeVisible();
     await settled(page);
     const before = await callsOf(page, "conversation.get");
     await page.waitForTimeout(6000);

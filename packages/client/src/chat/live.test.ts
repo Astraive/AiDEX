@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { toolDetails, type AidexMessage } from "./messages";
+import { call } from "../testing/desktop/nativeView";
 import { openChats, outline, textOf, toolsOf, until } from "./openChats";
 
 /** A conversation with a run of another program, which keeps its calls to itself, and its events. */
@@ -176,6 +177,7 @@ describe("what a run says only while it works", () => {
     const printed = answer().parts.find((part) => part.type === "data-process");
     assert.ok(printed?.type === "data-process");
     assert.deepEqual([printed.data.text.length, printed.data.truncated], [64 * 1024, true]);
+    assert.equal(printed.data.call, toolsOf(answer())[0].toolCallId);
     const notices = answer().parts.flatMap((part) => (part.type === "data-notice" ? [part.data] : []));
     assert.deepEqual(notices, [
       { kind: "notice", level: "warning", message: "Low on credit", source: "omp" },
@@ -183,6 +185,28 @@ describe("what a run says only while it works", () => {
       { kind: "retry", attempt: 2, reason: "timeout" },
     ]);
     script.finish(run, { reply: "Running." });
+    await answered;
+  });
+
+  it("says which of several calls prints", async () => {
+    const { script, tell, answer, answered, run } = await external(null);
+    const shell = (id: string) => ({ call: call(id, "shell_exec", { command: id }) });
+    script.callTools(run, [shell("t1"), shell("t2")]);
+    const prints = () => answer().parts.flatMap((part) => (part.type === "data-process" ? [part.data] : []));
+    const idOf = (stored: string) => toolsOf(answer()).find((part) => toolDetails(part).call_id === stored)?.toolCallId;
+    script.begin(run);
+    tell("process.output", { process_id: "p1", stream: "stdout", chunk: "one" });
+    await until(() => prints().length === 1 && idOf("t1") !== undefined && prints()[0].call === idOf("t1"));
+    script.answer(run, "{}");
+    script.begin(run);
+    tell("process.output", { process_id: "p2", stream: "stdout", chunk: "two" });
+    await until(() => prints().length === 2);
+    assert.deepEqual(
+      prints().map(({ text, call }) => [text, call]),
+      [["one", idOf("t1")], ["two", idOf("t2")]],
+    );
+    script.answer(run, "{}");
+    script.finish(run, { reply: "Done." });
     await answered;
   });
 });

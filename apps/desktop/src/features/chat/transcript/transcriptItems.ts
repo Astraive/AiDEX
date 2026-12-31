@@ -80,8 +80,8 @@ function answerItems(message: AidexMessage): TranscriptItem[] {
   const items: TranscriptItem[] = [];
   const add = (key: string | number, item: Item) => items.push({ key: `${message.id}:${key}`, ...item } as TranscriptItem);
 
-  /** A run makes its calls in order, so those after one that waits for an answer have not begun. */
-  let isWaiting = false;
+  /** A run makes its calls in order, so those after one that is open have not begun. */
+  let open: "waits" | "runs" | undefined;
 
   message.parts.forEach((part, index) => {
     const isWriting = "state" in part && part.state === "streaming";
@@ -93,11 +93,14 @@ function answerItems(message: AidexMessage): TranscriptItem[] {
       const approval = approvalOf(part);
       if (approval && isOpen(approval, phase)) {
         items.push(approvalItem(approval, phase === "over"));
-        isWaiting = phase === "active";
+        if (phase === "active") open = "waits";
         return;
       }
-      const isQueued = isWaiting && toolDetails(part).progress?.state !== "running";
+      const { progress } = toolDetails(part);
+      // Agents that make calls side by side say so of each: one that was heard of is not in a queue.
+      const isQueued = open === "waits" ? progress?.state !== "running" : open === "runs" && !progress;
       const call = { part, phase: isQueued ? ("queued" as const) : phase, run };
+      if (phase === "active" && resultOf(part) === undefined) open ??= "runs";
       if (toolKindOf(part.toolName) === "web_search") addSearch(items, `${message.id}:${part.toolCallId}`, call);
       else add(part.toolCallId, { type: "tool", ...call });
     } else if (part.type === "data-notice") {
@@ -119,7 +122,7 @@ function addSearch(items: TranscriptItem[], key: string, { part, phase, run }: {
 
 /** What a command prints belongs to its call, whose result holds it once the command ended. */
 function addOutput(items: TranscriptItem[], key: string, output: ProcessOutput, phase: RunPhase): void {
-  const call = items.findLast((item): item is ToolItem & { key: string } => item.type === "tool");
+  const call = items.find((item): item is ToolItem & { key: string } => item.type === "tool" && item.part.toolCallId === output.call);
   if (call?.part.toolName === "shell_exec") {
     if (resultOf(call.part) === undefined && phase === "active")
       call.live = call.live
