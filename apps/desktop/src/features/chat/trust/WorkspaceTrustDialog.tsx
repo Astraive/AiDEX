@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { ProgramList } from "@aidex/ui/chat";
 import { Dialog, Notice } from "@aidex/ui/components";
 import { Button, Stack, Text } from "@aidex/ui/primitives";
@@ -23,6 +23,9 @@ type Props = {
 export function WorkspaceTrustDialog({ trust, runtimeName, projectName, isSaving, error, onDecide, onClose }: Props) {
   const denyRef = useRef<HTMLButtonElement>(null);
   const items = trust?.items ?? [];
+  // Another list than the one that was read: whoever is about to trust it starts from the safe answer again.
+  const digest = trust?.digest;
+  useEffect(() => denyRef.current?.focus(), [digest]);
   return (
     <Dialog
       open={trust !== undefined}
@@ -35,10 +38,10 @@ export function WorkspaceTrustDialog({ trust, runtimeName, projectName, isSaving
       onClose={onClose}
       footer={
         <>
-          <Button variant="outline" disabled={isSaving} onClick={() => onDecide(true)}>
+          <Button variant="outline" disabled={isSaving} focusableWhenDisabled onClick={() => onDecide(true)}>
             Trust and run them
           </Button>
-          <Button ref={denyRef} variant="primary" disabled={isSaving} onClick={() => onDecide(false)}>
+          <Button ref={denyRef} variant="primary" disabled={isSaving} focusableWhenDisabled onClick={() => onDecide(false)}>
             Do not trust
           </Button>
         </>
