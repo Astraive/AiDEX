@@ -64,9 +64,7 @@ impl Line {
         let master = locked(&self.master);
         let resized = master.as_ref().map(|master| master.resize(size.into()));
         // The system refuses a new size only when the other end is gone.
-        resized
-            .and_then(Result::ok)
-            .ok_or(TerminalError::Exited)
+        resized.and_then(Result::ok).ok_or(TerminalError::Exited)
     }
 
     /// Let go of the pseudo-terminal. On Windows this tells the programs in it to end,

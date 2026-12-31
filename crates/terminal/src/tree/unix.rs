@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -40,6 +40,8 @@ struct State {
     /// What the last look found, by number and start. A process is still known by it when
     /// the one that started it is gone.
     known: BTreeMap<i32, String>,
+    /// Why the last try to end everything failed.
+    failure: String,
 }
 
 /// The processes of a terminal: the session the shell leads, whatever carries the
@@ -49,6 +51,8 @@ pub(crate) struct Tree {
     mark: String,
     /// The shell was waited for, so its number can belong to another process.
     reaped: AtomicBool,
+    /// How often it was tried in vain to end everything.
+    failures: AtomicUsize,
     state: Mutex<State>,
 }
 
@@ -59,6 +63,7 @@ impl Tree {
             shell: shell.ok_or("the shell has no process id")?,
             mark: format!("{MARK}={id}"),
             reaped: AtomicBool::new(false),
+            failures: AtomicUsize::new(0),
             state: Mutex::new(State::default()),
         })
     }
@@ -73,14 +78,23 @@ impl Tree {
 
     /// End everything. An error means that something is or may be still running.
     pub(crate) fn end(&self, how: End) -> Result<(), String> {
+        let failures = self.failures.load(Ordering::SeqCst);
         let mut state = locked(&self.state);
         if state.ended {
             return Ok(());
         }
+        if self.failures.load(Ordering::SeqCst) != failures {
+            // Another call tried it while this one waited for its turn.
+            return Err(state.failure.clone());
+        }
         let ended = self.end_all(&mut state, how);
-        if ended.is_err() && !self.reaped.load(Ordering::SeqCst) {
-            // At least the shell, also when the system does not list its processes.
-            signal(self.shell, Signal::SIGKILL);
+        if let Err(failure) = &ended {
+            self.failures.fetch_add(1, Ordering::SeqCst);
+            state.failure.clone_from(failure);
+            if !self.reaped.load(Ordering::SeqCst) {
+                // At least the shell, also when the system does not list its processes.
+                signal(self.shell, Signal::SIGKILL);
+            }
         }
         state.ended = ended.is_ok();
         ended
