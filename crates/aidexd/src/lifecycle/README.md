@@ -27,6 +27,10 @@ inheritance, which would leak a caller's stdout pipe into the daemon and keep
 `aidex daemon start --json | ...` from ever finishing; clearing the inherit flag
 would need FFI, which the workspace forbids.
 
+`aidexd run` works in the folder of its own executable, whatever folder it was
+started from: a relative `--drive` is still read from there first, nothing else
+is. `launch` already starts it in the folder of the launching program.
+
 Stale-endpoint recovery (`recover_stale_endpoint`) never removes an endpoint it
 cannot prove dead: an endpoint that completes an authenticated handshake is
 `AlreadyRunning`; one whose port still accepts TCP (including an incompatible

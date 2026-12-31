@@ -8,8 +8,16 @@
 //! through PowerShell `Start-Process` (ShellExecuteEx, no handle inheritance,
 //! hidden window). Unix uses `Command` with a new process group: Unix file
 //! descriptors are close-on-exec and stdio is replaced in the child.
+//!
+//! The daemon starts in the folder of the program that launches it, not in the one its
+//! caller happens to be in.
 
-use std::{io, path::Path, process::Child};
+use super::own_folder;
+use std::{
+    io,
+    path::{self, Path, PathBuf},
+    process::{Child, Command},
+};
 
 pub(super) enum Spawned {
     #[cfg_attr(windows, allow(dead_code))]
@@ -46,7 +54,7 @@ impl Spawned {
 #[cfg(windows)]
 fn kill_pid(pid: u32) {
     use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("taskkill")
+    let _ = Command::new("taskkill")
         .args(["/F", "/PID", &pid.to_string()])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
@@ -58,27 +66,17 @@ fn kill_pid(_pid: u32) {}
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// `executable` as it is found from any folder. A bare name is looked up on `PATH`.
+fn found_from_anywhere(executable: &Path) -> io::Result<PathBuf> {
+    match executable.components().count() {
+        1 => Ok(executable.to_path_buf()),
+        _ => path::absolute(executable),
+    }
+}
+
 #[cfg(windows)]
 pub(super) fn spawn(executable: &Path, root: &Path) -> io::Result<Spawned> {
-    use std::os::windows::process::CommandExt;
-    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; $process = Start-Process -FilePath $env:AIDEX_LAUNCH_EXE -ArgumentList $env:AIDEX_LAUNCH_ARGS -WindowStyle Hidden -PassThru; [Console]::Out.Write($process.Id)";
-    let root = root.to_string_lossy();
-    let arguments = ["run", "--drive", root.as_ref()]
-        .map(quote_windows_argument)
-        .join(" ");
-    let output = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            SCRIPT,
-        ])
-        .env("AIDEX_LAUNCH_EXE", executable)
-        .env("AIDEX_LAUNCH_ARGS", arguments)
-        .stdin(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
+    let output = command(executable, root)?.output()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     match stdout.trim().parse::<u32>() {
         Ok(pid) if output.status.success() => Ok(Spawned::Pid(pid)),
@@ -89,14 +87,48 @@ pub(super) fn spawn(executable: &Path, root: &Path) -> io::Result<Spawned> {
     }
 }
 
+#[cfg(windows)]
+fn command(executable: &Path, root: &Path) -> io::Result<Command> {
+    use std::os::windows::process::CommandExt;
+    // `-WorkingDirectory` takes a pattern, so a folder such as `[tools]` is escaped.
+    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; $folder = [Management.Automation.WildcardPattern]::Escape($env:AIDEX_LAUNCH_FOLDER); $process = Start-Process -FilePath $env:AIDEX_LAUNCH_EXE -ArgumentList $env:AIDEX_LAUNCH_ARGS -WorkingDirectory $folder -WindowStyle Hidden -PassThru; [Console]::Out.Write($process.Id)";
+    let folder = own_folder()?;
+    let root = path::absolute(root)?;
+    let arguments = ["run", "--drive", &root.to_string_lossy()]
+        .map(quote_windows_argument)
+        .join(" ");
+    let mut command = Command::new("powershell.exe");
+    command
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            SCRIPT,
+        ])
+        .env("AIDEX_LAUNCH_EXE", found_from_anywhere(executable)?)
+        .env("AIDEX_LAUNCH_ARGS", arguments)
+        .env("AIDEX_LAUNCH_FOLDER", &folder)
+        .current_dir(folder)
+        .stdin(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    Ok(command)
+}
+
 #[cfg(not(windows))]
 pub(super) fn spawn(executable: &Path, root: &Path) -> io::Result<Spawned> {
-    use std::process::{Command, Stdio};
-    let mut command = Command::new(executable);
+    command(executable, root)?.spawn().map(Spawned::Child)
+}
+
+#[cfg(not(windows))]
+fn command(executable: &Path, root: &Path) -> io::Result<Command> {
+    use std::process::Stdio;
+    let mut command = Command::new(found_from_anywhere(executable)?);
     command
         .arg("run")
         .arg("--drive")
-        .arg(root)
+        .arg(path::absolute(root)?)
+        .current_dir(own_folder()?)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -106,7 +138,7 @@ pub(super) fn spawn(executable: &Path, root: &Path) -> io::Result<Spawned> {
         // Keep terminal Ctrl-C and job-control signals away from the daemon.
         command.process_group(0);
     }
-    command.spawn().map(Spawned::Child)
+    Ok(command)
 }
 
 /// Quote one argument for the MSVC/`CommandLineToArgvW` command-line rules.
@@ -139,7 +171,42 @@ fn quote_windows_argument(argument: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::quote_windows_argument;
+    use super::*;
+
+    #[test]
+    fn the_daemon_starts_in_the_folder_of_the_program_that_launches_it() {
+        let own = std::env::current_exe().unwrap();
+        let command = command(&Path::new("tools").join("aidexd"), Path::new("drive")).unwrap();
+        assert_eq!(command.get_current_dir(), own.parent());
+        let here = std::env::current_dir().unwrap();
+        let executable = here.join("tools").join("aidexd");
+        #[cfg(windows)]
+        {
+            let value = |wanted: &str| {
+                let mut set = command.get_envs();
+                set.find(|(name, _)| *name == wanted).and_then(|one| one.1)
+            };
+            assert_eq!(value("AIDEX_LAUNCH_EXE"), Some(executable.as_os_str()));
+            assert_eq!(value("AIDEX_LAUNCH_FOLDER").map(Path::new), own.parent());
+            let arguments = value("AIDEX_LAUNCH_ARGS").unwrap().to_string_lossy();
+            let drive = quote_windows_argument(&here.join("drive").to_string_lossy());
+            assert!(arguments.ends_with(&drive), "{arguments}");
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(command.get_program(), executable);
+            assert_eq!(
+                command.get_args().last(),
+                Some(here.join("drive").as_os_str())
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_name_is_still_looked_up() {
+        let name = Path::new("aidexd");
+        assert_eq!(found_from_anywhere(name).unwrap(), name);
+    }
 
     #[test]
     fn windows_arguments_survive_command_line_parsing_rules() {

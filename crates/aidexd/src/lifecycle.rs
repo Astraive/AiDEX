@@ -26,9 +26,9 @@ use aidex_terminal::End;
 use drive_lock::DriveLock;
 use serde_json::Value;
 use std::{
-    fmt, io,
+    env, fmt, io,
     net::{SocketAddr, TcpStream},
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -478,9 +478,23 @@ impl fmt::Debug for DaemonHandle {
     }
 }
 
-/// Serve in the foreground (the `aidexd run` entry point).
+/// The folder of the running program.
+fn own_folder() -> io::Result<PathBuf> {
+    let program = env::current_exe()?;
+    let folder = program.parent().map(Path::to_path_buf);
+    folder.ok_or_else(|| io::Error::other("the program is in no folder"))
+}
+
+/// Serve in the foreground (the `aidexd run` entry point). The process works in the folder
+/// of its executable from then on, so nothing depends on the folder it was started from.
 pub fn serve(root: &Path) -> Result<StopReason, DaemonError> {
-    let handle = Daemon::new(root)?.start()?;
+    let root = path::absolute(root)
+        .and_then(|root| env::set_current_dir(own_folder()?).map(|()| root))
+        .map_err(|source| DaemonError::Io {
+            context: "cannot enter the folder of the daemon",
+            source,
+        })?;
+    let handle = Daemon::new(&root)?.start()?;
     println!("ready");
     handle.wait()
 }

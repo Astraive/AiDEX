@@ -4,11 +4,13 @@
 use aidexd::endpoint;
 use serde_json::Value;
 use std::{
-    path::Path,
-    process::{Command, Output},
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 fn aidexd(args: &[&str], root: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_aidexd"))
@@ -49,6 +51,14 @@ fn wait_unreachable(root: &Path) {
     }
 }
 
+fn wait_ready(root: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !aidexd(&["status"], root).status.success() {
+        assert!(Instant::now() < deadline, "the daemon does not answer");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Stop any daemon left running if an assertion fails midway.
 struct StopOnDrop<'a>(&'a Path);
 
@@ -60,15 +70,19 @@ impl Drop for StopOnDrop<'_> {
     }
 }
 
-fn temp_drive() -> tempfile::TempDir {
-    let root = tempfile::tempdir().unwrap();
+fn init_drive(root: &Path) {
     aidex_drive::init_with(
-        root.path(),
+        root,
         aidex_drive::InitOptions {
             require_removable: false,
         },
     )
     .unwrap();
+}
+
+fn temp_drive() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    init_drive(root.path());
     root
 }
 
@@ -114,6 +128,48 @@ fn detached_daemon_lifecycle_through_the_executable() {
     assert!(aidexd(&["stop"], root).status.success());
 }
 
+/// The folder a process works in, as the system tells it.
+fn working_folder(pid: u64) -> PathBuf {
+    let pid = Pid::from_u32(u32::try_from(pid).unwrap());
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
+    );
+    let folder = system.process(pid).and_then(|process| process.cwd());
+    fs::canonicalize(folder.expect("the folder of the daemon")).unwrap()
+}
+
+#[test]
+fn the_daemon_works_in_its_own_folder_wherever_it_is_started() {
+    let executable = Path::new(env!("CARGO_BIN_EXE_aidexd"));
+    let own = fs::canonicalize(executable.parent().unwrap()).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let root = elsewhere.path().join("drive");
+    fs::create_dir(&root).unwrap();
+    init_drive(&root);
+    // The path of the drive is still read from the folder of the caller.
+    let from_elsewhere = |command: &str| {
+        let mut aidexd = Command::new(executable);
+        aidexd.args([command, "--drive", "drive"]);
+        aidexd.current_dir(elsewhere.path());
+        aidexd
+    };
+
+    let mut foreground = from_elsewhere("run").stdout(Stdio::null()).spawn().unwrap();
+    let _cleanup = StopOnDrop(&root);
+    wait_ready(&root);
+    assert_eq!(working_folder(u64::from(foreground.id())), own);
+    assert!(aidexd(&["stop"], &root).status.success());
+    assert!(foreground.wait().unwrap().success());
+
+    let started = from_elsewhere("start").output().unwrap();
+    assert!(started.status.success(), "{}", text(&started.stderr));
+    assert_eq!(working_folder(status(&root)["pid"].as_u64().unwrap()), own);
+    assert!(aidexd(&["stop"], &root).status.success());
+}
+
 /// Every connection needs three descriptors, so far fewer than the 64 allowed
 /// connections exhaust these limits. Accepting itself fails only when none at all
 /// is left, which one of three consecutive limits ensures.
@@ -134,18 +190,11 @@ fn survives_exhaustion(limit: u32) {
         .arg(env!("CARGO_BIN_EXE_aidexd"))
         .arg(root)
         .arg(limit.to_string())
-        .stdout(std::process::Stdio::null())
+        .stdout(Stdio::null())
         .spawn()
         .unwrap();
     let _cleanup = StopOnDrop(root);
-    let wait_ready = || {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !aidexd(&["status"], root).status.success() {
-            assert!(Instant::now() < deadline, "the daemon does not answer");
-            thread::sleep(Duration::from_millis(50));
-        }
-    };
-    wait_ready();
+    wait_ready(root);
 
     let port = endpoint::read(root).unwrap().port;
     let clients: Vec<_> = (0..40)
@@ -154,7 +203,7 @@ fn survives_exhaustion(limit: u32) {
     thread::sleep(Duration::from_millis(500));
     assert!(daemon.try_wait().unwrap().is_none(), "the daemon exited");
     drop(clients);
-    wait_ready();
+    wait_ready(root);
     assert!(aidexd(&["stop"], root).status.success());
     assert!(daemon.wait().unwrap().success());
 }
