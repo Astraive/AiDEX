@@ -259,9 +259,11 @@ for (const { name, open, inside } of [
     // Someone who typed just now keeps the focus anyway, so this waits until that is over.
     await page.waitForTimeout(2200);
     await chat(page, "ask", run, fileEdit(3));
-    await expect(main(page).locator("[data-line]").first()).toBeAttached();
+    await expect(approve(page)).toBeEnabled();
     await expect(inside(page)).toBeFocused();
+    // Long enough that a press on the card would count.
     await page.waitForTimeout(1000);
+    await expect(inside(page)).toBeFocused();
     await page.keyboard.press("Enter");
     await settled(page);
     const { approvals } = await ask<Approvals>(page, "approval.list", { run_id: run });
