@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   DataTable,
+  AlertDialog,
   Dialog,
   formatDateTime,
   InlineCode,
@@ -324,36 +325,18 @@ export function VaultPanel({ status }: Props) {
         ) : null}
       </Dialog>
 
-      <Dialog
+      <AlertDialog
         builtInColors
         open={deleting !== undefined}
         title={deleting ? `Delete ${deleting.name}?` : "Delete secret?"}
         description="The value is erased and every handle issued for it is revoked. Anything configured to use it will need a new secret."
+        confirmLabel="Delete secret"
+        busy={busy === "delete"}
+        error={deleteError}
+        onConfirm={() => busy === undefined && deleting && void remove(deleting)}
         onClose={closeDelete}
         returnFocus={removalFocus.returnFocus}
-      >
-        <Stack gap={4}>
-          {deleteError ? (
-            <Notice tone="danger" role="alert">
-              {deleteError}
-            </Notice>
-          ) : null}
-          <Stack direction="row" gap={2} justify="end">
-            <Button variant="ghost" disabled={busy === "delete"} onClick={closeDelete}>
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              icon={<TrashIcon />}
-              disabled={busy !== undefined || !deleting}
-              focusableWhenDisabled={busy === "delete"}
-              onClick={() => deleting && void remove(deleting)}
-            >
-              {busy === "delete" ? "Deleting…" : "Delete secret"}
-            </Button>
-          </Stack>
-        </Stack>
-      </Dialog>
+      />
     </Stack>
   );
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Dialog, Notice, SettingsSection } from "@aidex/ui/components";
+import { AlertDialog, Notice, SettingsSection } from "@aidex/ui/components";
 import { BrandIcon, hasBrandIcon, PencilIcon, TrashIcon } from "@aidex/ui/icons";
-import { Badge, Button, Stack, Text, TextField } from "@aidex/ui/primitives";
+import { Badge, Button, Stack, TextField } from "@aidex/ui/primitives";
 
 type Props = {
   brand: string;
@@ -121,31 +121,25 @@ export function EditorHeader({
           {error}
         </Notice>
       )}
-      <Dialog open={confirming} title={`Remove ${title}?`} onClose={() => setConfirming(false)}>
-        <Text>Conversations that use it will stop working until you choose another model.</Text>
-        {removeDetail ? <Text>{removeDetail}</Text> : null}
-        {error && (
-          <Notice tone="danger" role="alert">
-            {error}
-          </Notice>
-        )}
-        <Stack direction="row" gap={2} justify="end">
-          <Button variant="ghost" onClick={() => setConfirming(false)}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            disabled={busy}
-            onClick={() =>
-              void onRemove?.().then((removed) => {
-                if (removed) setConfirming(false);
-              })
-            }
-          >
-            Remove
-          </Button>
-        </Stack>
-      </Dialog>
+      <AlertDialog
+        open={confirming}
+        title={`Remove ${title}?`}
+        description={
+          <>
+            <p>Conversations that use it will stop working until you choose another model.</p>
+            {removeDetail ? <p>{removeDetail}</p> : null}
+          </>
+        }
+        confirmLabel="Remove"
+        busy={busy}
+        error={error}
+        onConfirm={() =>
+          void onRemove?.().then((removed) => {
+            if (removed) setConfirming(false);
+          })
+        }
+        onClose={() => setConfirming(false)}
+      />
     </SettingsSection>
   );
 }

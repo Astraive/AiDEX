@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
-import { Dialog, List, ListRow, Notice, PageHeader } from "@aidex/ui/components";
+import { AlertDialog, List, ListRow, Notice, PageHeader } from "@aidex/ui/components";
 import { PageFrame } from "@aidex/ui/desktop";
-import { TrashIcon } from "@aidex/ui/icons";
 import { Button, SearchField, Stack, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import { toAidexError } from "@aidex/client/errors";
@@ -113,35 +112,17 @@ export function WorkspacesPage() {
           </Text>
         )}
       </Stack>
-      <Dialog
+      <AlertDialog
         open={removing !== undefined}
         title={removing ? `Remove ${removing.name} from AiDEX?` : "Remove this project?"}
         description="AiDEX forgets this project. Its files are kept."
+        confirmLabel="Remove"
+        busy={removeBusy}
+        error={removeError}
+        onConfirm={() => removing && void remove(removing)}
         onClose={closeRemove}
         returnFocus={removalFocus.returnFocus}
-      >
-        <Stack gap={4}>
-          {removeError && (
-            <Notice tone="danger" role="alert">
-              {removeError}
-            </Notice>
-          )}
-          <Stack direction="row" gap={2} justify="end">
-            <Button variant="ghost" disabled={removeBusy} onClick={closeRemove}>
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              icon={<TrashIcon />}
-              disabled={removeBusy || !removing}
-              focusableWhenDisabled={removeBusy}
-              onClick={() => removing && void remove(removing)}
-            >
-              {removeBusy ? "Removing…" : "Remove"}
-            </Button>
-          </Stack>
-        </Stack>
-      </Dialog>
+      />
     </PageFrame>
   );
 }

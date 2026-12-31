@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, type ReactNode } from "react";
+import { useContext, useRef, type ReactNode } from "react";
 import {
   AlertDialog as BaseAlertDialog,
   AlertDialogContent,
@@ -10,6 +10,8 @@ import {
   AlertDialogTitle,
 } from "#components/ui/alert-dialog";
 import { Button } from "../../primitives/Button";
+import { PopupColors } from "../../primitives/popupColors";
+import { builtInColors } from "../../themes/builtInColors";
 import { containFileDrag } from "../attachments/fileDropGuard";
 import { useModalProps } from "./modalFocus";
 
@@ -34,6 +36,8 @@ export type AlertDialogProps = {
   error?: ReactNode;
   /** Where focus goes as the dialog closes, in place of the element that opened it (see `Dialog`). */
   returnFocus?: () => HTMLElement | null | undefined;
+  /** Keeps the built-in colors under any theme, for what asks for trust or a secret (default false). */
+  builtInColors?: boolean;
   /** More about what is affected, under the description. */
   children?: ReactNode;
 };
@@ -54,6 +58,7 @@ export function AlertDialog({
   busy = false,
   error,
   returnFocus,
+  builtInColors: pinned = false,
   children,
 }: AlertDialogProps) {
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -62,6 +67,8 @@ export function AlertDialog({
   if (open) shownRef.current = { title, description, confirmLabel, error, children };
   const shown = shownRef.current;
   const modalProps = useModalProps(open, returnFocus);
+  const aroundColors = useContext(PopupColors);
+  const colors = pinned ? builtInColors : aroundColors;
 
   return (
     <BaseAlertDialog
@@ -74,6 +81,7 @@ export function AlertDialog({
     >
       <AlertDialogContent
         {...modalProps}
+        {...colors}
         initialFocus={() => cancelRef.current}
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto data-[size=default]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-md"
         onDragEnter={containFileDrag}
