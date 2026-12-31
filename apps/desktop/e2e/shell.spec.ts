@@ -241,8 +241,10 @@ test("a thread is pinned from the sidebar and unpinned among all threads", async
 
   await openRoute(page, { page: "history" });
   const row = page.getByRole("main").getByRole("listitem").filter({ hasText: title });
-  await row.getByRole("button", { name: "Unpin", exact: true }).click();
-  await expect(row.getByRole("button", { name: "Pin", exact: true })).toBeVisible();
+  await expect(row).toContainText("Pinned");
+  await row.getByRole("button", { name: `Options for ${title}` }).click();
+  await page.getByRole("menuitem", { name: "Unpin", exact: true }).click();
+  await expect(row).not.toContainText("Pinned");
   await expect(pinned).toHaveCount(0);
 });
 
@@ -380,7 +382,7 @@ test("a thread put aside is found and brought back in All threads", async ({ pag
   await page.getByRole("radio", { name: "Archived" }).click();
   await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(1);
   await page.getByRole("button", { name: "Unarchive" }).click();
-  await expect(page.getByText("No archived threads.")).toBeVisible();
+  await expect(page.getByText("No archived threads")).toBeVisible();
   await expect(row).toBeVisible();
 });
 
