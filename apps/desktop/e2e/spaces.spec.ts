@@ -679,7 +679,14 @@ test("a locked drive shows no space, and says why a project shows no threads", a
   await enterWorkspace(page);
   await openRoute(page, { page: "space", id: LAUNCH, tab: "threads" });
   await expect(pageTitle(page)).toHaveText("Product launch");
+  // Not even while the space cannot be read for another reason.
+  await failing(page, "space.get", true);
   await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
+  const problem = main(page).getByRole("alert").filter({ hasText: "The space could not be read: " });
+  await expect(problem).toBeVisible();
+  await expect(page.getByText("Product launch")).toHaveCount(0);
+  await failing(page, "space.get", false);
+  await problem.getByRole("button", { name: "Try again" }).click();
   await expect(main(page).getByText("Unlock the drive to open this space.")).toBeVisible();
   await expect(page.getByText("Product launch")).toHaveCount(0);
   await expect(group(page, "Spaces")).toHaveCount(0);
@@ -736,6 +743,38 @@ for (const scenario of ["stopped", "no-drive"] as const)
       await expect(main(page).getByText(/^(AiDEX Core is not running|No AiDEX drive is selected)/)).toBeVisible();
       await expect(main(page).getByText("Loading…")).toHaveCount(0);
     }
+  });
+
+for (const theme of ["dark", "light"] as const)
+  test(`a space that cannot be shown or read again has no serious problem either (${theme})`, async ({ page, open }) => {
+    const [{ width, height }] = sizes;
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await open({ scenario: "live", theme });
+    await enterWorkspace(page);
+    const check = async (name: string) => {
+      await settled(page);
+      await page.screenshot({ path: `${shotsDir(width, height, theme)}/${name}.png` });
+      expect(await seriousProblems(page), name).toEqual([]);
+    };
+    await spoil(page, LAUNCH);
+    await changeSomething(page);
+    await openRoute(page, { page: "spaces" });
+    await expect(main(page).getByRole("list", { name: "Spaces that cannot be read" })).toBeVisible();
+    await check("spaces-unreadable");
+    await openRoute(page, { page: "space", id: LAUNCH });
+    await expect(main(page).getByRole("heading", { name: "This space cannot be read" })).toBeVisible();
+    await check("space-unreadable");
+    await openRoute(page, { page: "space", id: RESEARCH, tab: "settings" });
+    await main(page).getByRole("textbox", { name: "Instructions" }).fill("Cite every source.");
+    await failing(page, "space.get", true);
+    await changeSomething(page);
+    await expect(main(page).getByText("could not be read again")).toBeVisible();
+    await check("space-stale");
+    await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
+    await failing(page, "space.get", false);
+    await expect(main(page).getByText("Unlock the drive to open this space.")).toBeVisible();
+    await check("space-locked");
   });
 
 for (const { width, height } of sizes)
