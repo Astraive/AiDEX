@@ -12,7 +12,7 @@ export const selectedTab = (tab: string | undefined) => panelTabs.find(({ id }) 
 type Props = {
   onClose: () => void;
   /** The chord as a label, e.g. "Ctrl+Alt+B". */
-  closeShortcut: string;
+  closeShortcut?: string;
   ref?: Ref<HTMLElement>;
 };
 

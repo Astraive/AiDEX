@@ -38,7 +38,7 @@ export type AppearanceState = {
    * promise never rejects. `{ sidebar_width: null }` returns the sidebar to the shell default.
    */
   update: (patch: AppearancePatch) => Promise<void>;
-  /** Restores every appearance default. Accent, theme, and the motion and hint switches are kept. */
+  /** Restores every appearance default. Accent, theme, keys, and the motion and hint switches are kept. */
   reset: () => Promise<void>;
 };
 

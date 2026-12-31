@@ -3,6 +3,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement, type ReactNode, type RefObject } from "react";
 import { LoaderIcon } from "../../../icons/interface";
 import { Badge, type BadgeTone } from "../../../primitives/Badge";
+import { isInputMethodKey } from "../../../primitives/inputMethod";
 import { Popover, type PopoverPlacement } from "../../../primitives/Popover";
 import { ignoreHeldKey } from "../../../primitives/returnFocus";
 import { Tooltip } from "../../../primitives/Tooltip";
@@ -154,7 +155,7 @@ export function CommandMenu({
     if (!open) return;
     const field = () => inputRef?.current ?? anchorRef.current;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.defaultPrevented || isInputMethodKey(event) || event.altKey || event.ctrlKey || event.metaKey) return;
       const target = event.target;
       const input = field();
       if (!input || !(target instanceof Node) || !input.contains(target)) return;

@@ -105,7 +105,7 @@ test("the keyboard alone starts a thread, switches project, opens a panel tab an
   await settled(page);
 
   // A new thread is ready to type in.
-  await page.keyboard.press("Control+K");
+  await page.keyboard.press("Control+N");
   await expect(heading(page)).toHaveText("New thread");
   await expect(messageField(page)).toBeFocused();
 
@@ -473,7 +473,7 @@ test("on a locked drive the page says so, and leads to the screen that unlocks i
   await expect(main.getByText("Unlock it to read this thread.")).toBeVisible();
   await expect(main.getByRole("alert")).toHaveCount(0);
 
-  await page.keyboard.press("Control+K");
+  await page.keyboard.press("Control+N");
   await expect(heading(page)).toHaveText("New thread");
   await expect(main.getByText("Unlock it to start a thread.")).toBeVisible();
   await messageField(page).fill("Hello");
@@ -521,7 +521,7 @@ for (const { name, width, height } of [
     if (!docked) await expect(nav).toBeHidden();
 
     // Chosen while it is shown already, a page also comes out from under the sidebar.
-    await page.keyboard.press("Control+K");
+    await page.keyboard.press("Control+N");
     await expect(messageField(page)).toBeFocused();
     if (!docked) await show.click();
     await nav.getByRole("button", { name: /^New thread Ctrl/ }).click();

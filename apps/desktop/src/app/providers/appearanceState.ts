@@ -8,6 +8,8 @@ import {
   type Appearance,
   type AppPreferences,
   type ChatWidth,
+  type KeybindingRule,
+  type KeybindingWhen,
   type MessageSpacing,
   type UiDensity,
 } from "@aidex/client/dto/preferences";
@@ -39,6 +41,19 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback
   return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
 }
 
+const WHENS: readonly KeybindingWhen[] = ["in_thread", "not_in_thread", "text_focus", "not_text_focus"];
+
+/** The rules that can be read, in order; undefined from a Core that saves none. */
+function keybindingRules(value: unknown): KeybindingRule[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((rule: unknown) => {
+    const { key, command, when } = (rule ?? {}) as Partial<Record<keyof KeybindingRule, unknown>>;
+    if (typeof key !== "string" || typeof command !== "string") return [];
+    if (when !== undefined && !WHENS.includes(when as KeybindingWhen)) return [];
+    return [{ key, command, ...(when === undefined ? {} : { when: when as KeybindingWhen }) }];
+  });
+}
+
 function clampWhole(value: unknown, range: { min: number; max: number }, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.min(range.max, Math.max(range.min, Math.round(value)));
@@ -63,6 +78,7 @@ export function normalizeAppearance(raw: unknown, legacyDensity?: LegacyDensity 
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return fallback;
   const record = raw as Record<string, unknown>;
   const width = record.sidebar_width;
+  const keybindings = keybindingRules(record.keybindings);
   return {
     ui_scale: clampWhole(record.ui_scale, APPEARANCE_LIMITS.ui_scale, APPEARANCE_DEFAULTS.ui_scale),
     density: oneOf(record.density, DENSITIES, fallback.density),
@@ -78,6 +94,7 @@ export function normalizeAppearance(raw: unknown, legacyDensity?: LegacyDensity 
         ? record.sidebar_auto_collapse
         : APPEARANCE_DEFAULTS.sidebar_auto_collapse,
     message_spacing: oneOf(record.message_spacing, MESSAGE_SPACINGS, APPEARANCE_DEFAULTS.message_spacing),
+    ...(keybindings ? { keybindings } : {}),
   };
 }
 

@@ -42,10 +42,13 @@ const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Time a fetch or push is given. The daemon ends the transfer itself after 10 minutes and
 /// runs a few short checks around it.
 const TRANSFER_CALL_TIMEOUT: Duration = Duration::from_secs(12 * 60);
+/// Time one page of a search through every history is given: a slow drive may need
+/// longer than the shared connection's limit, and must not hold other calls up.
+const SEARCH_CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Methods [`call_long`] accepts, each with the time it is given. The updates verify, stage,
 /// hash, and self-test a whole bundle; the inference methods copy or hash whole models; the
 /// MCP methods start a server and list its tools before they answer; a fetch or push sends
-/// or receives commits over the network.
+/// or receives commits over the network; a search opens history after history.
 /// `LONG_RPC_METHODS` in `packages/client/src/rpc.ts` lists the same methods.
 const LONG_CALLS: &[(&str, Duration)] = &[
     ("update.check", UPDATE_CALL_TIMEOUT),
@@ -61,6 +64,7 @@ const LONG_CALLS: &[(&str, Duration)] = &[
     ("mcp.tools", MCP_CALL_TIMEOUT),
     ("scm.fetch", TRANSFER_CALL_TIMEOUT),
     ("scm.push", TRANSFER_CALL_TIMEOUT),
+    ("conversation.search", SEARCH_CALL_TIMEOUT),
 ];
 
 struct Live {
