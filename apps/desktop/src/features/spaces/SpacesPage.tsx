@@ -3,12 +3,13 @@ import { EmptyState, List, ListRow, Notice, PageHeader, formatDateTime } from "@
 import { SpaceIcon } from "@aidex/ui/components/spaces";
 import { PageFrame } from "@aidex/ui/desktop";
 import { AlertTriangleIcon, LayersIcon, PlusIcon } from "@aidex/ui/icons";
-import { Button, Stack } from "@aidex/ui/primitives";
+import { Button, Stack, Text } from "@aidex/ui/primitives";
 import { SectionHeader } from "@aidex/ui/shell";
 import type { SpaceSummary } from "@aidex/client/dto/spaces";
 import { ErrorKind } from "@aidex/client/errors";
 import { useNavigation } from "../../app/providers/navigation";
 import { useThreads } from "../../app/providers/threads";
+import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { firstControl, useRemovalFocus } from "../../hooks/useRemovalFocus";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { LockedNotice } from "../system/LockedNotice";
@@ -21,6 +22,7 @@ import { useSpaceActions } from "./useSpaceActions";
 export function SpacesPage() {
   const { navigate } = useNavigation();
   const { allSpaces, spaces } = useThreads();
+  const { daemonRunning } = useAidexStatus();
   const [deleting, setDeleting] = useState<{ id: string; name?: string }>();
   const all = allSpaces?.spaces ?? [];
   const active = all.filter(({ archived_at }) => archived_at === undefined);
@@ -29,16 +31,20 @@ export function SpacesPage() {
 
   const newRef = useRef<HTMLButtonElement>(null);
   const rows = useRef(new Map<string, HTMLElement>());
-  const order = [...active, ...archived].map(({ id }) => id).concat(unreadable);
+  // A space that is archived or restored leaves the one list for the other.
+  const placeOf = (id: string) => (archived.some((space) => space.id === id) ? `archived ${id}` : id);
+  const order = [...active, ...archived].map(({ id }) => placeOf(id)).concat(unreadable);
   const removal = useRemovalFocus(
     order,
     (index) => firstControl(rows.current.get(order[index] ?? "")),
     () => newRef.current,
   );
-  const actions = useSpaceActions();
+  const removed = (id: string) => removal.removed(placeOf(id));
+  const actions = useSpaceActions(removed);
   const track = (id: string) => (row: HTMLElement | null) => {
-    if (row) rows.current.set(id, row);
-    return () => void rows.current.delete(id);
+    const place = placeOf(id);
+    if (row) rows.current.set(place, row);
+    return () => void rows.current.delete(place);
   };
 
   const row = (space: SpaceSummary) => (
@@ -76,6 +82,7 @@ export function SpacesPage() {
               : `The spaces could not be read: ${spaceProblem(spaces.error)}`}
           </Notice>
         ) : null}
+        {daemonRunning && !allSpaces && !spaces.error ? <Text tone="muted">Loading…</Text> : null}
         {allSpaces && !order.length ? (
           <EmptyState
             icon={<LayersIcon />}
@@ -123,7 +130,7 @@ export function SpacesPage() {
       <DeleteSpaceDialog
         space={deleting}
         onClose={() => setDeleting(undefined)}
-        onDeleted={removal.removed}
+        onDeleted={removed}
         returnFocus={removal.returnFocus}
       />
     </PageFrame>
