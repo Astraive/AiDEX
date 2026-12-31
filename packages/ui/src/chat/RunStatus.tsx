@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { EyeOffIcon, LoaderIcon, PlugIcon, ShieldIcon } from "../icons";
 
 /**
@@ -23,6 +23,11 @@ export type RunStatusProps = {
   elapsed?: ReactNode;
   /** What can be done about it, such as a Stop button. */
   actions?: ReactNode;
+  /**
+   * The line itself, which takes focus without being a tab stop. It is where the focus can wait while the agent
+   * works: no key does anything there, and Tab goes on to the first of `actions`.
+   */
+  ref?: Ref<HTMLDivElement>;
 };
 
 const LOOK: Record<RunState, { icon: ReactNode; box: string; tone: string }> = {
@@ -37,11 +42,13 @@ const LOOK: Record<RunState, { icon: ReactNode; box: string; tone: string }> = {
 };
 
 /** One line above the composer that says what the agent is doing, with the controls for it. */
-export function RunStatus({ state, label, detail, elapsed, actions }: RunStatusProps) {
+export function RunStatus({ state, label, detail, elapsed, actions, ref }: RunStatusProps) {
   const { icon, box, tone } = LOOK[state];
   return (
     <div
+      ref={ref}
       role="group"
+      tabIndex={-1}
       aria-label="Status"
       data-slot="run-status"
       data-state={state}

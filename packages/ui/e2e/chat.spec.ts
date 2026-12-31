@@ -22,6 +22,17 @@ const ask = (page: Page, what: "run a command" | "change a file") => live(page).
 /** Presses a button without moving the focus, as when a request arrives by itself. */
 const pressWithoutFocus = (target: Locator) => target.evaluate((element: HTMLElement) => element.click());
 
+test("the focus can wait on the status line, where no key does anything", async ({ gallery: page }) => {
+  const line = section(page, "Status").getByRole("group", { name: "Status" }).first();
+  await line.focus();
+  await expect(line).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(line.getByRole("button", { name: "Stop" })).toBeFocused();
+  // It is no stop of its own on the way back.
+  await page.keyboard.press("Shift+Tab");
+  await expect(line).not.toBeFocused();
+});
+
 test.describe("approval, with the time held still", () => {
   test.beforeEach(async ({ gallery: page }) => {
     await page.clock.install({ time: 0 });
