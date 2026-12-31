@@ -25,7 +25,7 @@ use windows as platform;
 use std::{
     path::Path,
     process::{Child, Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use aidex_core::EntityId;
@@ -54,6 +54,36 @@ pub(crate) enum Reach {
     /// A stop after the target ended: only the descendants outside the group, whose id
     /// may name another group by now.
     Strays,
+}
+
+/// Until when a stop waits for the end of what it has killed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Wait {
+    pub until: Instant,
+    /// Wait also for the programs of other users. No signal of this one reaches them, so
+    /// each ends only by itself, if at all.
+    pub for_others: bool,
+}
+
+impl Wait {
+    pub(crate) fn none() -> Self {
+        Self::own(Instant::now())
+    }
+
+    /// Wait only for the programs a signal ends.
+    pub(crate) fn own(until: Instant) -> Self {
+        Self {
+            until,
+            for_others: false,
+        }
+    }
+
+    pub(crate) fn all(until: Instant) -> Self {
+        Self {
+            until,
+            for_others: true,
+        }
+    }
 }
 
 /// Probe this host's backend.

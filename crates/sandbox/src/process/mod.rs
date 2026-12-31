@@ -7,7 +7,6 @@ use std::{
     io::Write,
     process::ChildStdin,
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -19,8 +18,7 @@ pub(crate) use output::{Stream, StreamBuffer};
 
 use crate::{
     DEFAULT_TERMINATION_GRACE, EnforcementPlan, ProcessRegistry, Requirement, SandboxError,
-    backend::{Reach, TreeHandle},
-    registry::side_by_side,
+    backend::{Reach, TreeHandle, Wait},
     request::serialize_duration_ms,
 };
 
@@ -93,7 +91,7 @@ pub(crate) struct ProcessShared {
     pub(crate) id: EntityId,
     pub(crate) plan: Arc<EnforcementPlan>,
     pub(crate) started: Instant,
-    pub(crate) tree: OnceLock<TreeHandle>,
+    pub(crate) tree: OnceLock<Arc<TreeHandle>>,
     pub(crate) root_pid: OnceLock<u32>,
     pub(crate) registry: ProcessRegistry,
     state: Mutex<RunState>,
@@ -133,8 +131,9 @@ impl ProcessShared {
 
     /// Record `reason` (the first reason wins) and kill the tree if it exists yet. Once
     /// the target has ended, this stops the descendants it left outside its container.
-    /// Fails when a part of the tree is not known to have ended by `deadline`.
-    pub(crate) fn kill(&self, reason: KillReason, deadline: Instant) -> Result<(), SandboxError> {
+    /// Fails when a part of the tree is not known to have ended after `wait`. The registry
+    /// then still knows the tree.
+    pub(crate) fn kill(&self, reason: KillReason, wait: Wait) -> Result<(), SandboxError> {
         let reach = {
             let mut state = lock(&self.state);
             if state.finished.is_some() {
@@ -144,12 +143,10 @@ impl ProcessShared {
                 Reach::Tree
             }
         };
-        self.kill_now(reach, deadline)
-    }
-
-    pub(crate) fn kill_now(&self, reach: Reach, deadline: Instant) -> Result<(), SandboxError> {
         match self.tree.get() {
-            Some(tree) => tree.kill(reach, deadline),
+            Some(tree) => self
+                .registry
+                .stopping(&self.id, tree, || tree.kill(reach, wait)),
             // Still launching: the monitor kills the tree as soon as it exists.
             None => Ok(()),
         }
@@ -334,29 +331,14 @@ impl ManagedProcess {
     ///
     /// On Unix this returns once all of them have ended. It fails with
     /// [`SandboxError::NotStopped`] when one still runs after
-    /// [`DEFAULT_TERMINATION_GRACE`], for example because it belongs to another user, or
-    /// when the system did not tell in time what runs. A later call does not wait again
-    /// for a program of another user that this one has waited for: it looks whether that
-    /// has ended by now.
+    /// [`DEFAULT_TERMINATION_GRACE`], or when the system did not tell in time what runs. A
+    /// program of another user cannot be stopped, so this does not wait for its end: once
+    /// only such programs are left, it fails at once. What a failed stop left running is
+    /// in the report of a later [`ProcessRegistry::terminate_all`], also when this handle
+    /// is gone by then.
     pub fn kill_tree(&self) -> Result<(), SandboxError> {
-        self.kill_tree_until(Instant::now() + DEFAULT_TERMINATION_GRACE)
-    }
-
-    /// [`Self::kill_tree`] for several trees at the same time. They share one
-    /// [`DEFAULT_TERMINATION_GRACE`], so a tree that cannot be stopped does not hold up the
-    /// others. The results have the order of `processes`.
-    pub fn kill_trees<'a>(
-        processes: impl IntoIterator<Item = &'a Self>,
-    ) -> Vec<Result<(), SandboxError>> {
-        let processes: Vec<_> = processes.into_iter().collect();
-        let deadline = Instant::now() + DEFAULT_TERMINATION_GRACE;
-        side_by_side(&processes, thread::Builder::new, |process| {
-            process.kill_tree_until(deadline)
-        })
-    }
-
-    fn kill_tree_until(&self, deadline: Instant) -> Result<(), SandboxError> {
-        self.shared.kill(KillReason::Requested, deadline)
+        let wait = Wait::own(Instant::now() + DEFAULT_TERMINATION_GRACE);
+        self.shared.kill(KillReason::Requested, wait)
     }
 
     /// Copy of the output captured so far.
@@ -402,7 +384,7 @@ impl Drop for ManagedProcess {
     fn drop(&mut self) {
         if !self.shared.is_finished() {
             // Nobody is told how this ends, so it does not wait for it.
-            let _ = self.shared.kill(KillReason::Dropped, Instant::now());
+            let _ = self.shared.kill(KillReason::Dropped, Wait::none());
         }
     }
 }

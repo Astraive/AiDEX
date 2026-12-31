@@ -2,7 +2,7 @@
 //! and drive removal.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     panic,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     thread,
@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::{
     SandboxError,
+    backend::{Reach, TreeHandle, Wait},
     process::{ExitStatusInfo, KillReason, ProcessShared, StopReason},
 };
 
@@ -40,26 +41,12 @@ pub struct TerminationReport {
 }
 
 impl TerminationReport {
-    /// File how a process ended that ran when it was told to stop.
-    fn add(
-        &mut self,
-        id: &EntityId,
-        ended: Option<Result<ExitStatusInfo, SandboxError>>,
-        grace: Duration,
-    ) {
-        let message = match ended {
-            // The first reason is kept: a cancelled call may have been a moment earlier.
-            Some(Ok(status)) if status.killed_by.is_some() => {
-                return self.terminated.push(id.clone());
-            }
-            Some(Ok(_)) => return self.already_exited.push(id.clone()),
-            Some(Err(error)) => error.to_string(),
-            None => format!("did not exit within {} ms", grace.as_millis()),
-        };
-        self.failed.push(TerminationFailure {
-            id: id.clone(),
-            message,
-        });
+    fn add(&mut self, id: EntityId, end: End) {
+        match end {
+            End::Terminated => self.terminated.push(id),
+            End::AlreadyExited => self.already_exited.push(id),
+            End::Failed(message) => self.failed.push(TerminationFailure { id, message }),
+        }
     }
 
     /// True when nothing is left running.
@@ -68,10 +55,51 @@ impl TerminationReport {
     }
 }
 
+/// How the stop of a tree ended: the list of the report it belongs in.
+#[derive(Debug, Eq, PartialEq)]
+enum End {
+    Terminated,
+    AlreadyExited,
+    Failed(String),
+}
+
+impl End {
+    /// How a process ended that ran when it was told to stop.
+    fn of(ended: Option<Result<ExitStatusInfo, SandboxError>>, grace: Duration) -> Self {
+        match ended {
+            // The first reason is kept: a cancelled call may have been a moment earlier.
+            Some(Ok(status)) if status.killed_by.is_some() => Self::Terminated,
+            Some(Ok(_)) => Self::AlreadyExited,
+            Some(Err(error)) => Self::Failed(error.to_string()),
+            None => Self::Failed(format!("did not exit within {} ms", grace.as_millis())),
+        }
+    }
+}
+
 #[derive(Default)]
 struct RegistryState {
     closed: bool,
     processes: BTreeMap<EntityId, Weak<ProcessShared>>,
+    /// The trees that are being stopped, and the ones a stop left something running of.
+    unstopped: BTreeMap<EntityId, Arc<TreeHandle>>,
+}
+
+impl RegistryState {
+    fn live(&mut self) -> Vec<Arc<ProcessShared>> {
+        self.processes
+            .retain(|_, process| process.upgrade().is_some_and(|p| !p.is_finished()));
+        self.processes.values().filter_map(Weak::upgrade).collect()
+    }
+
+    /// The unstopped trees that are not among the live ones: their target has ended.
+    fn left(&mut self) -> Vec<(EntityId, Arc<TreeHandle>)> {
+        let live: BTreeSet<_> = self.live().iter().map(|p| p.id.clone()).collect();
+        let unstopped = self.unstopped.iter();
+        unstopped
+            .filter(|(id, _)| !live.contains(id))
+            .map(|(id, tree)| (id.clone(), Arc::clone(tree)))
+            .collect()
+    }
 }
 
 /// Shared registry of live managed processes. Cloning shares the same registry.
@@ -104,15 +132,43 @@ impl ProcessRegistry {
         self.state().processes.remove(id);
     }
 
-    fn live(&self) -> Vec<Arc<ProcessShared>> {
-        let mut state = self.state();
-        state
-            .processes
-            .retain(|_, process| process.upgrade().is_some_and(|p| !p.is_finished()));
-        state.processes.values().filter_map(Weak::upgrade).collect()
+    /// Run `stop`, which stops `tree`. The registry knows the tree from then on until
+    /// nothing of it runs, also when its target and its handle are gone earlier.
+    pub(crate) fn stopping(
+        &self,
+        id: &EntityId,
+        tree: &Arc<TreeHandle>,
+        stop: impl FnOnce() -> Result<(), SandboxError>,
+    ) -> Result<(), SandboxError> {
+        let remember = || {
+            let tree = Arc::clone(tree);
+            self.state().unstopped.insert(id.clone(), tree);
+        };
+        remember();
+        let result = stop();
+        if result.is_ok() {
+            self.forget(id);
+        } else {
+            // What earlier stops left may have ended by itself.
+            let left = self.state().left();
+            for (id, _) in left.iter().filter(|(_, tree)| tree.is_over()) {
+                self.forget(id);
+            }
+            remember();
+        }
+        result
     }
 
-    /// Identifiers of every live managed process.
+    fn forget(&self, id: &EntityId) {
+        self.state().unstopped.remove(id);
+    }
+
+    fn live(&self) -> Vec<Arc<ProcessShared>> {
+        self.state().live()
+    }
+
+    /// Identifiers of every live managed process. A tree whose target has ended is not
+    /// among them, also when a stop left a program of it running.
     pub fn live_ids(&self) -> Vec<EntityId> {
         self.live()
             .iter()
@@ -148,13 +204,13 @@ impl ProcessRegistry {
         self.terminate_all_within(reason, DEFAULT_TERMINATION_GRACE)
     }
 
-    /// Kill every live tree at the same time and confirm each exit within `grace`, which
-    /// starts with the first kill.
+    /// Kill every live tree, and what earlier stops left of others, at the same time and
+    /// confirm each exit within `grace`, which starts with the first kill.
     pub fn terminate_all_within(&self, reason: StopReason, grace: Duration) -> TerminationReport {
         self.stop_all(reason, grace, thread::Builder::new)
     }
 
-    /// Stop every live tree, each on a `thread` of its own.
+    /// Stop every tree, each on a `thread` of its own.
     fn stop_all(
         &self,
         reason: StopReason,
@@ -167,13 +223,37 @@ impl ProcessRegistry {
             already_exited: Vec::new(),
             failed: Vec::new(),
         };
-        let deadline = Instant::now() + grace;
-        let live = self.live();
-        let ends = side_by_side(&live, thread, |process| stop(process, reason, deadline));
-        for (process, ended) in live.iter().zip(ends) {
-            report.add(&process.id, ended, grace);
+        // A program of another user may end by itself, so that is waited for, too.
+        let wait = Wait::all(Instant::now() + grace);
+        let trees: Vec<_> = {
+            let mut state = self.state();
+            let live = state.live().into_iter().map(Tree::Live);
+            live.chain(state.left().into_iter().map(Tree::Left))
+                .collect()
+        };
+        let ends = side_by_side(&trees, thread, |tree| match tree {
+            Tree::Live(process) => Some(End::of(stop(process, reason, wait), grace)),
+            Tree::Left((id, tree)) => self.stop_left(id, tree, wait),
+        });
+        for (tree, end) in trees.into_iter().zip(ends) {
+            if let Some(end) = end {
+                report.add(tree.into_id(), end);
+            }
         }
         report
+    }
+
+    /// Stop what is left of a tree whose target has ended. Nothing if it is over by now.
+    fn stop_left(&self, id: &EntityId, tree: &Arc<TreeHandle>, wait: Wait) -> Option<End> {
+        if tree.is_over() {
+            self.forget(id);
+            return None;
+        }
+        let stopped = self.stopping(id, tree, || tree.kill(Reach::Strays, wait));
+        Some(match stopped {
+            Ok(()) => End::Terminated,
+            Err(error) => End::Failed(error.to_string()),
+        })
     }
 
     /// Close the registry and terminate everything (daemon shutdown, emergency stop,
@@ -184,11 +264,27 @@ impl ProcessRegistry {
     }
 }
 
-/// Stop one tree. Tells how it ended, or nothing if it has not by `deadline`.
+/// A tree that the registry stops.
+enum Tree {
+    Live(Arc<ProcessShared>),
+    /// Its target has ended.
+    Left((EntityId, Arc<TreeHandle>)),
+}
+
+impl Tree {
+    fn into_id(self) -> EntityId {
+        match self {
+            Self::Live(process) => process.id.clone(),
+            Self::Left((id, _)) => id,
+        }
+    }
+}
+
+/// Stop one tree. Tells how it ended, or nothing if it has not after `wait`.
 fn stop(
     process: &ProcessShared,
     reason: StopReason,
-    deadline: Instant,
+    wait: Wait,
 ) -> Option<Result<ExitStatusInfo, SandboxError>> {
     let ended = process.wait_finished(Some(Duration::ZERO));
     // Another stop may have ended it, and have left something running: that goes on
@@ -196,15 +292,15 @@ fn stop(
     if matches!(&ended, Some(Ok(status)) if status.killed_by.is_none()) {
         return ended;
     }
-    if let Err(error) = process.kill(KillReason::Stopped(reason), deadline) {
+    if let Err(error) = process.kill(KillReason::Stopped(reason), wait) {
         return Some(Err(error));
     }
-    process.wait_finished(Some(deadline.saturating_duration_since(Instant::now())))
+    process.wait_finished(Some(wait.until.saturating_duration_since(Instant::now())))
 }
 
 /// Do `work` for every item at the same time, each on a `thread` of its own. The results
 /// have the order of the items.
-pub(crate) fn side_by_side<T: Sync, R: Send>(
+fn side_by_side<T: Sync, R: Send>(
     items: &[T],
     thread: impl Fn() -> thread::Builder,
     work: impl Fn(&T) -> R + Sync,
@@ -340,7 +436,7 @@ mod tests {
             assert_eq!(tree.tree().unwrap(), [left.id()]);
 
             let process = ProcessShared::new(id, Arc::clone(&plan), ProcessRegistry::new());
-            assert!(process.tree.set(tree).is_ok());
+            assert!(process.tree.set(Arc::new(tree)).is_ok());
             let ended = ExitStatusInfo {
                 code: Some(0),
                 signal: None,
@@ -349,8 +445,8 @@ mod tests {
                 output_complete: true,
             };
             process.finish(Ok(ended.clone()));
-            let deadline = Instant::now() + Duration::from_secs(60);
-            let result = stop(&process, StopReason::EmergencyStop, deadline);
+            let wait = Wait::all(Instant::now() + Duration::from_secs(60));
+            let result = stop(&process, StopReason::EmergencyStop, wait);
             let runs = left.try_wait().unwrap().is_none();
             let _ = left.kill();
             left.wait().unwrap();
@@ -362,29 +458,19 @@ mod tests {
     #[test]
     fn a_program_another_stop_ended_first_counts_as_stopped() {
         let ended = |killed_by| {
-            Some(Ok(ExitStatusInfo {
+            let ended = Some(Ok(ExitStatusInfo {
                 code: None,
                 signal: Some(9),
                 killed_by,
                 elapsed: Duration::ZERO,
                 output_complete: true,
-            }))
+            }));
+            End::of(ended, Duration::ZERO)
         };
-        let mut report = TerminationReport {
-            reason: StopReason::EmergencyStop,
-            terminated: vec![],
-            already_exited: vec![],
-            failed: vec![],
-        };
-        let ids = ["stopped", "cancelled", "alone", "stuck"].map(|id| EntityId::new(id).unwrap());
         let stopped = KillReason::Stopped(StopReason::EmergencyStop);
-        report.add(&ids[0], ended(Some(stopped)), Duration::ZERO);
-        report.add(&ids[1], ended(Some(KillReason::Requested)), Duration::ZERO);
-        report.add(&ids[2], ended(None), Duration::ZERO);
-        report.add(&ids[3], None, Duration::ZERO);
-        assert_eq!(report.terminated, ids[..2]);
-        assert_eq!(report.already_exited, ids[2..3]);
-        assert_eq!(report.failed.len(), 1);
-        assert_eq!(report.failed[0].id, ids[3]);
+        assert_eq!(ended(Some(stopped)), End::Terminated);
+        assert_eq!(ended(Some(KillReason::Requested)), End::Terminated);
+        assert_eq!(ended(None), End::AlreadyExited);
+        assert!(matches!(End::of(None, Duration::ZERO), End::Failed(_)));
     }
 }

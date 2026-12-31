@@ -3,12 +3,11 @@
 use std::{
     path::Path,
     process::{Child, Command},
-    time::Instant,
 };
 
 use aidex_core::EntityId;
 
-use super::Reach;
+use super::{Reach, Wait};
 use crate::{
     BackendCapabilities, BackendKind, Capability, Enforcement, EnforcementPlan, HelperStatus,
     Mount, Requirement, SandboxError, helper::protocol::HelperPlan,
@@ -55,8 +54,12 @@ pub(crate) fn contain(_child: &Child, _id: &EntityId) -> Result<TreeHandle, Sand
 pub(crate) struct TreeHandle;
 
 impl TreeHandle {
-    pub(crate) fn kill(&self, _reach: Reach, _deadline: Instant) -> Result<(), SandboxError> {
+    pub(crate) fn kill(&self, _reach: Reach, _wait: Wait) -> Result<(), SandboxError> {
         Err(SandboxError::NotSupported("process tree termination"))
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        false
     }
 
     pub(crate) fn tree(&self) -> Result<Vec<u32>, SandboxError> {

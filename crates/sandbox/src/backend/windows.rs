@@ -10,14 +10,13 @@ use std::{
     path::Path,
     process::{Child, Command},
     sync::{Mutex, PoisonError},
-    time::Instant,
 };
 
 use aidex_core::EntityId;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use win32job::{ExtendedLimitInfo, Job};
 
-use super::{Reach, WATCHDOG_INTERVAL};
+use super::{Reach, WATCHDOG_INTERVAL, Wait};
 use crate::{
     BackendCapabilities, BackendKind, Capability, Enforcement, EnforcementPlan, HelperStatus,
     Mount, Requirement, SandboxError, helper::protocol::HelperPlan,
@@ -146,7 +145,7 @@ pub(crate) struct TreeHandle {
 impl TreeHandle {
     /// Terminate every job member by closing the job (KILL_ON_JOB_CLOSE). No process can
     /// leave the job, so every reach is the whole tree.
-    pub(crate) fn kill(&self, _reach: Reach, _deadline: Instant) -> Result<(), SandboxError> {
+    pub(crate) fn kill(&self, _reach: Reach, _wait: Wait) -> Result<(), SandboxError> {
         let job = self
             .job
             .lock()
@@ -154,6 +153,11 @@ impl TreeHandle {
             .take();
         drop(job);
         Ok(())
+    }
+
+    /// Whether nothing of the tree runs any more.
+    pub(crate) fn is_over(&self) -> bool {
+        self.members().is_ok_and(|members| members.is_empty())
     }
 
     /// A process cannot leave its job.

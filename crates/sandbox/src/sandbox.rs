@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use aidex_core::EntityId;
@@ -205,7 +205,7 @@ fn start(
     };
     let (Some(stdin_pipe), Some(stdout), Some(stderr)) = (pipes.stdin, pipes.stdout, pipes.stderr)
     else {
-        let _ = shared.kill(KillReason::HandshakeFailed, Instant::now());
+        let _ = shared.kill(KillReason::HandshakeFailed, backend::Wait::none());
         return Err(SandboxError::Spawn("helper pipes were not created".into()));
     };
 
@@ -246,7 +246,7 @@ fn start(
                     {
                         slot.take();
                         drop(slot);
-                        let _ = shared.kill(KillReason::HandshakeFailed, Instant::now());
+                        let _ = shared.kill(KillReason::HandshakeFailed, backend::Wait::none());
                     }
                 } else {
                     monitor::run_stdin_writer(stdin_pipe, frame, stdin);
@@ -255,12 +255,12 @@ fn start(
         },
     ];
     if let Some(Err(error)) = started.into_iter().find(Result::is_err) {
-        let _ = shared.kill(KillReason::HandshakeFailed, Instant::now());
+        let _ = shared.kill(KillReason::HandshakeFailed, backend::Wait::none());
         return Err(error);
     }
 
     if ready_rx.recv_timeout(HANDSHAKE_TIMEOUT) != Ok(true) {
-        let _ = shared.kill(KillReason::HandshakeFailed, Instant::now());
+        let _ = shared.kill(KillReason::HandshakeFailed, backend::Wait::none());
         let result = shared.wait_finished(Some(HANDSHAKE_TIMEOUT));
         return Err(match (result, shared.setup_failure()) {
             (Some(Err(error @ SandboxError::EnforcementFailed { .. })), _) => error,
@@ -287,7 +287,7 @@ fn start(
                 monitor::run_supervisor(supervisor_shared, deadline, watchdog);
             },
         ) {
-            let _ = shared.kill(KillReason::HandshakeFailed, Instant::now());
+            let _ = shared.kill(KillReason::HandshakeFailed, backend::Wait::none());
             return Err(error);
         }
     }

@@ -10,7 +10,7 @@ use std::{
 use super::{ExitStatusInfo, KillReason, ProcessShared, Stream};
 use crate::{
     DEFAULT_TERMINATION_GRACE, SandboxError,
-    backend::{self, Reach, WATCHDOG_INTERVAL, Watchdog},
+    backend::{self, Reach, WATCHDOG_INTERVAL, Wait, Watchdog},
     helper::protocol::{self, FailureSniff, HELPER_FAILURE_EXIT, READY_FRAME},
 };
 
@@ -34,10 +34,11 @@ pub(crate) fn run_monitor(
     shared: Arc<ProcessShared>,
     launched: SyncSender<Result<LaunchedPipes, SandboxError>>,
 ) {
-    let mut child = match backend::launch(&shared.plan, &shared.id) {
+    let (mut child, tree) = match backend::launch(&shared.plan, &shared.id) {
         Ok(launch) => {
-            let _ = shared.tree.set(launch.tree);
-            launch.child
+            let tree = Arc::new(launch.tree);
+            let _ = shared.tree.set(Arc::clone(&tree));
+            (launch.child, tree)
         }
         Err(error) => {
             shared.finish(Err(error.clone()));
@@ -57,11 +58,11 @@ pub(crate) fn run_monitor(
     // Honour a kill requested while the helper was starting (or a vanished caller).
     // Without waiting for the end: the helper is reaped below.
     if !delivered || shared.kill_requested() {
-        let _ = shared.kill_now(Reach::Tree, Instant::now());
+        let _ = tree.kill(Reach::Tree, Wait::none());
     }
     let status = child.wait();
     // The managed program is over: nothing it left in its container may keep running.
-    let _ = shared.kill_now(Reach::Group, Instant::now() + DRAIN_TIMEOUT);
+    let _ = tree.kill(Reach::Group, Wait::own(Instant::now() + DRAIN_TIMEOUT));
     let complete = shared.wait_streams(DRAIN_TIMEOUT);
     let result = exit_result(&shared, status, complete);
     shared.finish(result);
@@ -109,7 +110,8 @@ pub(crate) fn run_supervisor(
     loop {
         let now = Instant::now();
         if deadline.is_some_and(|deadline| now >= deadline) {
-            let _ = shared.kill(KillReason::WallTimeout, now + DEFAULT_TERMINATION_GRACE);
+            let wait = Wait::own(now + DEFAULT_TERMINATION_GRACE);
+            let _ = shared.kill(KillReason::WallTimeout, wait);
             return;
         }
         let mut wait = if watchdog.is_some() {
@@ -126,8 +128,8 @@ pub(crate) fn run_supervisor(
         if let (Some(watchdog), Some(tree)) = (watchdog.as_mut(), shared.tree.get())
             && let Some(requirement) = watchdog.check(tree)
         {
-            let deadline = Instant::now() + DEFAULT_TERMINATION_GRACE;
-            let _ = shared.kill(KillReason::LimitExceeded(requirement), deadline);
+            let wait = Wait::own(Instant::now() + DEFAULT_TERMINATION_GRACE);
+            let _ = shared.kill(KillReason::LimitExceeded(requirement), wait);
             return;
         }
     }

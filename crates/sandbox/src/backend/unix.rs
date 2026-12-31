@@ -18,7 +18,7 @@ use nix::{
     unistd::Pid,
 };
 
-use super::{Reach, platform};
+use super::{Reach, Wait, platform};
 use crate::{EnforcementPlan, Requirement, SandboxError};
 
 /// Names the managed process in the environment of everything it starts, so a
@@ -154,6 +154,12 @@ fn is_empty(group: i32) -> bool {
     killpg(Pid::from_raw(group), None) == Err(Errno::ESRCH)
 }
 
+/// Whether `group` has only programs of other users left. One that this user may signal
+/// counts until it is reaped.
+fn refuses(group: i32) -> bool {
+    killpg(Pid::from_raw(group), None) == Err(Errno::EPERM)
+}
+
 /// The ids of `programs`, in order.
 fn ids(programs: &[Listed]) -> Vec<u32> {
     let mut ids: Vec<u32> = programs
@@ -173,12 +179,18 @@ struct Found {
 }
 
 impl Found {
-    /// Whether only programs that refuse a stop are left, and one of them is in `refused`:
-    /// an earlier stop has waited for it in vain.
-    fn is_not_worth_a_wait(&self, refused: &BTreeMap<i32, String>) -> bool {
-        let mut left = self.programs.iter();
-        left.clone().all(|p| self.refused.contains_key(&p.pid))
-            && left.any(|p| refused.get(&p.pid) == Some(&p.started))
+    /// Whether every program refuses a stop.
+    fn all_refuse(&self) -> bool {
+        self.programs
+            .iter()
+            .all(|p| self.refused.contains_key(&p.pid))
+    }
+
+    /// Whether one of the programs is in `refused`.
+    fn has_one_of(&self, refused: &BTreeMap<i32, String>) -> bool {
+        self.programs
+            .iter()
+            .any(|p| refused.get(&p.pid) == Some(&p.started))
     }
 }
 
@@ -197,6 +209,16 @@ fn retry<T>(
         }
         thread::sleep(wait.min(remaining()));
         wait = (wait * 2).min(LONGEST_WAIT);
+    }
+}
+
+/// The failure of an attempt in [`retry`]: a last one if it is `hopeless`, and otherwise
+/// one after which it is worth to look again.
+fn give_up(hopeless: bool, reason: String) -> Result<Result<(), String>, String> {
+    if hopeless {
+        Ok(Err(reason))
+    } else {
+        Err(reason)
     }
 }
 
@@ -243,8 +265,8 @@ pub(crate) struct TreeHandle {
     /// The id and start of every program a look has found in the tree. What a stop could
     /// not end is known by it to a later one, even when nothing else tells it any more.
     seen: Mutex<BTreeMap<i32, String>>,
-    /// The id and start of every program that refused a stop until its time was over. A
-    /// later one does not wait for them again.
+    /// The id and start of every program that a stop has waited for in vain, because it
+    /// refuses the stop. A later one does not wait for them again.
     refused: Mutex<BTreeMap<i32, String>>,
     /// Why a part of the tree may have been missed for good: programs were killed before
     /// it was known what they had started. No later look can make up for that.
@@ -252,17 +274,23 @@ pub(crate) struct TreeHandle {
 }
 
 impl TreeHandle {
-    /// SIGKILL what `reach` names. A stop also waits until all of it has ended, and
-    /// fails when something still runs at `deadline` or that cannot be told.
-    pub(crate) fn kill(&self, reach: Reach, deadline: Instant) -> Result<(), SandboxError> {
+    /// SIGKILL what `reach` names. A stop also waits, as `wait` says, until all of it has
+    /// ended, and fails when something still runs then or that cannot be told.
+    pub(crate) fn kill(&self, reach: Reach, wait: Wait) -> Result<(), SandboxError> {
         match reach {
             Reach::Group => {
-                self.kill_group(deadline);
+                self.kill_group(wait.until);
                 Ok(())
             }
-            Reach::Tree => self.stop(Some(self.pgid), deadline),
-            Reach::Strays => self.stop(None, deadline),
+            Reach::Tree => self.stop(Some(self.pgid), wait),
+            Reach::Strays => self.stop(None, wait),
         }
+    }
+
+    /// Whether nothing of the tree runs any more, once its target has ended. False when
+    /// that cannot be told.
+    pub(crate) fn is_over(&self) -> bool {
+        self.missed.get().is_none() && self.look(None).is_ok_and(|left| left.is_empty())
     }
 
     /// Kill the group. Usually nothing is left in it. Otherwise a later stop has to know
@@ -284,15 +312,15 @@ impl TreeHandle {
     /// A signal to a group succeeds as soon as it reaches one member, and says nothing
     /// about a member that this user may not stop. So this looks and kills until a look
     /// finds nothing any more.
-    fn stop(&self, mut group: Option<i32>, deadline: Instant) -> Result<(), SandboxError> {
+    fn stop(&self, mut group: Option<i32>, wait: Wait) -> Result<(), SandboxError> {
         // Once a program is killed, nothing tells any more what it had started. So for
         // half of the time none is killed before all are found. They are paused by then.
         let now = Instant::now();
-        let patience = now + deadline.saturating_duration_since(now) / 2;
+        let patience = now + wait.until.saturating_duration_since(now) / 2;
         let refused = locked(&self.refused).clone();
         let (mut found, mut left) = (Found::default(), Found::default());
         let mut killed = false;
-        let stopped = retry(deadline, || {
+        let stopped = retry(wait.until, || {
             // Once the group is empty, its id may name another one.
             group = group.filter(|group| !is_empty(*group));
             let paused = self.pause(group, &mut found);
@@ -310,19 +338,19 @@ impl TreeHandle {
             paused.map_err(|reason| unchecked(&reason))?;
             if !left.programs.is_empty() {
                 let running = still_running(&left.programs);
-                // The inner error is final, and the outer one has this looked at again.
-                return match left.is_not_worth_a_wait(&refused) {
-                    true => Ok(Err(running)),
-                    false => Err(running),
-                };
+                let waits = wait.for_others && !left.has_one_of(&refused);
+                return give_up(left.all_refuse() && !waits, running);
             }
-            if group.is_some() && !(self.lists_everyone)().map_err(|reason| unchecked(&reason))? {
-                return Err(unchecked("the system hides the programs of other users"));
+            if let Some(group) = group
+                && !(self.lists_everyone)().map_err(|reason| unchecked(&reason))?
+            {
+                let hidden = unchecked("the system hides the programs of other users");
+                return give_up(!wait.for_others && refuses(group), hidden);
             }
             Ok(Ok(()))
         });
         let stopped = stopped.unwrap_or_else(Err);
-        if stopped.is_err() {
+        if stopped.is_err() && wait.for_others {
             locked(&self.refused).extend(left.refused);
         }
         stopped
@@ -428,13 +456,17 @@ mod tests {
     }
 
     /// Far more than any look or stop here needs, also on a slow machine.
-    fn later() -> Instant {
-        Instant::now() + Duration::from_secs(60)
+    fn later() -> Wait {
+        Wait::all(Instant::now() + Duration::from_secs(60))
     }
 
     /// For a stop that cannot succeed, and so takes this long.
-    fn soon() -> Instant {
-        Instant::now() + Duration::from_millis(600)
+    fn soon() -> Wait {
+        Wait::all(Instant::now() + Duration::from_millis(600))
+    }
+
+    fn at_once() -> Wait {
+        Wait::all(Instant::now())
     }
 
     /// Run `command` as the leader of its own group. It does not carry the mark of the tree.
@@ -483,7 +515,7 @@ mod tests {
             let script = "set -m; sleep 600 & wait";
             let (mut leader, tree) = lead(Command::new("/bin/bash").args(["-c", script]));
             let mut program = None;
-            let started = retry(later(), || {
+            let started = retry(later().until, || {
                 let listed = system()?;
                 program = listed
                     .into_iter()
@@ -566,14 +598,14 @@ mod tests {
         tree.kill(Reach::Tree, later()).unwrap();
         // Nobody has waited for the program yet, so its group is not empty.
         tree.lists_everyone = || Ok(false);
-        let error = failure(tree.kill(Reach::Tree, Instant::now()));
+        let error = failure(tree.kill(Reach::Tree, at_once()));
         assert!(error.contains("hides the programs"), "{error}");
         // Not to know it is something else.
         tree.lists_everyone = || Err("ps failed".into());
-        let error = failure(tree.kill(Reach::Tree, Instant::now()));
+        let error = failure(tree.kill(Reach::Tree, at_once()));
         assert_eq!(error, UNREADABLE);
         child.wait().unwrap();
-        tree.kill(Reach::Tree, Instant::now()).unwrap();
+        tree.kill(Reach::Tree, at_once()).unwrap();
     }
 
     /// A stop that does not know the group any more still knows what it saw in it, but not
@@ -595,7 +627,7 @@ mod tests {
     #[test]
     fn an_attempt_is_repeated_until_it_succeeds_or_the_time_is_over() {
         let mut attempts = 0;
-        retry(later(), || {
+        retry(later().until, || {
             attempts += 1;
             (attempts == 4).then_some(()).ok_or(String::new())
         })
@@ -603,7 +635,7 @@ mod tests {
         assert_eq!(attempts, 4);
 
         // The last one begins when the time is over, so there are two if there is any time.
-        for (deadline, least) in [(Instant::now(), 1), (soon(), 2)] {
+        for (deadline, least) in [(Instant::now(), 1), (soon().until, 2)] {
             let mut attempts = 0;
             let result: Result<(), String> = retry(deadline, || {
                 attempts += 1;
@@ -688,11 +720,13 @@ mod tests {
         assert_eq!(detached.tree.members(), Ok(vec![]), "the group goes on");
         assert!(detached.runs(), "it was found after all");
         // A later stop does not find it either, and says so without waiting.
-        let deadline = later();
+        let wait = later();
         for reach in [Reach::Tree, Reach::Strays] {
-            assert_eq!(failure(detached.tree.kill(reach, deadline)), UNREADABLE);
+            assert_eq!(failure(detached.tree.kill(reach, wait)), UNREADABLE);
         }
-        assert!(Instant::now() < deadline, "it waited");
+        assert!(Instant::now() < wait.until, "it waited");
+        // Nothing is known to run, but that is not the end of it.
+        assert!(!detached.tree.is_over());
     }
 
     #[test]
@@ -722,8 +756,7 @@ mod tests {
             listed.retain(|process| process.pid != program || !runs);
             Ok(listed)
         });
-        let deadline = Instant::now() + Duration::from_secs(20);
-        detached.tree.kill(Reach::Tree, deadline).unwrap();
+        detached.tree.kill(Reach::Tree, later()).unwrap();
         assert!(!detached.runs());
     }
 
@@ -821,16 +854,21 @@ mod tests {
                 Ok(listed)
             });
         };
-        let waits = |tree: &TreeHandle, deadline| {
-            let error = failure(tree.kill(Reach::Tree, deadline));
+        let waits = |tree: &TreeHandle, wait: Wait| {
+            let error = failure(tree.kill(Reach::Tree, wait));
             let only_other = format!("a program is still running (process {OTHER})");
             assert_eq!(error, only_other);
-            Instant::now() >= deadline
+            Instant::now() >= wait.until
         };
         tree.pause_one = refuses;
+        // A stop that nobody waits for does not count as the one time.
+        for _ in 0..2 {
+            // The rest of the tree still gets its time to end.
+            show_other(&mut tree, 4);
+            assert!(!waits(&tree, Wait::own(later().until)));
+        }
         show_other(&mut tree, 0);
         assert!(waits(&tree, soon()), "it may end by itself");
-        // The rest of the tree still gets its time to end.
         show_other(&mut tree, 4);
         assert!(!waits(&tree, later()));
         // Another one that got the same id.
@@ -839,6 +877,7 @@ mod tests {
         // This user may signal it now, so it will end.
         tree.pause_one = |_| Ok(());
         assert!(waits(&tree, soon()));
+        assert!(waits(&tree, Wait::own(soon().until)));
         child.wait().unwrap();
         tree.kill(Reach::Tree, later()).unwrap();
     }
@@ -847,12 +886,12 @@ mod tests {
     /// killed in it must be known to a later stop.
     #[test]
     fn a_group_that_could_not_be_looked_at_does_not_count_as_stopped() {
-        let stop_after = |mut child: Child, mut tree: TreeHandle, failures, deadline| {
+        let stop_after = |mut child: Child, mut tree: TreeHandle, failures, wait| {
             show(&mut tree, move |listed, _, asked| {
                 let fails = asked < failures;
                 (!fails).then_some(listed).ok_or("ps failed".into())
             });
-            tree.kill(Reach::Group, deadline).unwrap();
+            tree.kill(Reach::Group, wait).unwrap();
             child.wait().unwrap();
             show(&mut tree, |listed, _, _| Ok(listed));
             tree.kill(Reach::Strays, later())
