@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AidexError, ErrorKind } from "@aidex/client/errors";
 import type { RunStatus } from "@aidex/client/dto/sessions";
-import { activeRun, lockedByVault } from "./useSecurityStatus";
+import { activeRun, latestStop, lockedByVault } from "./useSecurityStatus";
 
 test("only pending, running, and waiting-for-approval runs count as active", () => {
   const statuses: Record<RunStatus, boolean> = {
@@ -25,4 +25,15 @@ test("only a vault_locked failure counts as the locked state, not as a read erro
   assert.equal(lockedByVault(failure(ErrorKind.policyDenied)), false);
   assert.equal(lockedByVault(null), false);
   assert.equal(lockedByVault(undefined), false);
+});
+
+test("a read begun after a stop or a resume replaces what was known, an older one does not", () => {
+  const stopped = { reason: "test", at: 100, report: { reason: "test" } as never };
+  assert.equal(latestStop(stopped, { emergency_stop: undefined, began: 90 }), stopped);
+  assert.deepEqual(latestStop(stopped, { emergency_stop: "test", began: 110 }), { reason: "test", report: stopped.report, at: 110 });
+  assert.deepEqual(latestStop(stopped, { emergency_stop: undefined, began: 110 }), {
+    reason: undefined,
+    report: undefined,
+    at: 110,
+  });
 });

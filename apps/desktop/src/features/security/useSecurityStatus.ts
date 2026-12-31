@@ -1,9 +1,9 @@
 // The Security pages' live status: one set of queries and one poll for each of them.
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ErrorKind, type AidexError } from "@aidex/client/errors";
 import type { ExecutionStatus } from "@aidex/client/dto/execution";
 import type { NetworkStatus } from "@aidex/client/dto/models";
-import type { PolicyStatus } from "@aidex/client/dto/policy";
+import type { EmergencyReport, PolicyStatus } from "@aidex/client/dto/policy";
 import type { ApprovalList } from "@aidex/client/dto/sessions";
 import type { VaultStatus } from "@aidex/client/dto/vault";
 import { call } from "@aidex/client/rpc";
@@ -26,6 +26,45 @@ export const lockedByVault = (error: Pick<AidexError, "kind"> | null | undefined
 
 /** A `policy.show` answer and when it was asked for (`performance.now()`). */
 export type PolicyRead = PolicyStatus & { began: number };
+
+/** The latest thing learned about the stop, from a call made here or a read begun after it. */
+export type KnownStop = { reason?: string; report?: EmergencyReport; at: number };
+
+/**
+ * Kept for each drive and daemon (`connectionKey`) outside the page: `policy.show` shares its
+ * connection with other calls and may take long to answer, or fail, so a stop or resume answered here
+ * has to outlive the page that made it.
+ */
+const knownStops = new Map<string, KnownStop>();
+const stopListeners = new Set<() => void>();
+const subscribeStops = (changed: () => void) => {
+  stopListeners.add(changed);
+  return () => void stopListeners.delete(changed);
+};
+
+/** What the emergency stop is believed to be, and how to record what a call just answered. */
+export function useKnownStop(key: string, read: PolicyRead | undefined) {
+  const known = useSyncExternalStore(subscribeStops, () => knownStops.get(key), () => undefined);
+  const record = useCallback(
+    (next: KnownStop) => {
+      knownStops.set(key, next);
+      for (const changed of stopListeners) changed();
+    },
+    [key],
+  );
+  const current = read ? latestStop(known, read) : known;
+  useEffect(() => {
+    if (current && current !== known) record(current);
+  }, [current, known, record]);
+  return { stop: current, record };
+}
+
+/** A read begun after what is known replaces it; an older one does not. A report goes with its stop. */
+export function latestStop(known: KnownStop | undefined, read: Pick<PolicyRead, "emergency_stop" | "began">): KnownStop {
+  if (known && read.began <= known.at) return known;
+  const reason = read.emergency_stop;
+  return { reason, report: reason ? known?.report : undefined, at: read.began };
+}
 
 async function readPolicy(): Promise<PolicyRead> {
   const began = performance.now();

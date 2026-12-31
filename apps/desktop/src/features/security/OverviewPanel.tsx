@@ -73,8 +73,8 @@ export function OverviewPanel({ status, onOpenTab }: Props) {
         </Notice>
       ) : null}
 
-      {/* What it knows about a stop belongs to one drive and daemon. */}
-      <EmergencyStop key={connectionKey} policy={status.policy} onChanged={status.refresh} />
+      {/* Its dialog and busy state belong to one drive and daemon. */}
+      <EmergencyStop key={connectionKey} connectionKey={connectionKey} policy={status.policy} onChanged={status.refresh} />
 
       <Grid columns={4} gap={4}>
         <StatTile
