@@ -180,6 +180,26 @@ describe("a saved conversation", () => {
     assert.equal(requestOf("ls"), undefined);
   });
 
+  it("names a call the view leaves out by what its request asks for", () => {
+    const calls = ["t1", "t2", "t3", "t4", "t5"].map((id) => call(id, "fs_read", { path: id }));
+    const asked = { path: "notes.md", content: "" };
+    const denied = { ...approval("ap1", "run_1", "fs_write", asked, null), status: "denied" as const };
+    const [, answer] = toMessages(
+      saved(
+        [
+          message(0, "user", "Tidy up"),
+          message(1, "assistant", "", { calls }),
+          ...calls.slice(0, 4).map(({ id }, at) => message(2 + at, "tool", "ok", { answers: id })),
+          message(6, "tool", "Tool execution denied by user.", { answers: "t5" }),
+        ],
+        { runs: [run("run_1", session, "running", 1, { message_index: 0 })], approvals: [denied] },
+      ),
+    );
+    const last = toolsOf(answer)[4];
+    assert.deepEqual([last.toolName, last.input, last.state], ["fs_write", asked, "output-denied"]);
+    assert.deepEqual(approvalOf(last), denied);
+  });
+
   it("says where the rest of a cut text is", () => {
     const long = "x".repeat(5000);
     const calls = ["t1", "t2", "t3", "t4", "t5"].map((id) => call(id, "fs_write", { text: long }));

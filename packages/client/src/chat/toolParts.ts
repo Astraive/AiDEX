@@ -188,6 +188,8 @@ export function savedCallPart(saved: SavedCall, followed?: FollowedCall): Dynami
       truncated: result.content_truncated,
     };
   const state = stateOf(saved, followed, true);
+  // The view shows four calls of a message. What one past them does, only its request says.
+  if (!call && approval) return partOf(id, approval.tool_name, approval.arguments, state, details, approval);
   return partOf(id, call?.name ?? UNKNOWN_TOOL, inputOf(text), state, details, approval);
 }
 
