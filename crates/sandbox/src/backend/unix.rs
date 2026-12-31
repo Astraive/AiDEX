@@ -156,6 +156,14 @@ fn ids(programs: &[Listed]) -> Vec<u32> {
     ids
 }
 
+/// What a stop has found of a tree.
+#[derive(Default)]
+struct Found {
+    programs: Vec<Listed>,
+    /// The id and start of each that belongs to another user, so that no signal reaches it.
+    refused: BTreeMap<i32, String>,
+}
+
 /// Repeat `attempt` until it succeeds, or until one that began after `deadline` fails.
 fn retry(deadline: Instant, mut attempt: impl FnMut() -> Result<(), String>) -> Result<(), String> {
     let remaining = || deadline.saturating_duration_since(Instant::now());
@@ -244,7 +252,7 @@ impl TreeHandle {
         // half of the time none is killed before all are found. They are paused by then.
         let now = Instant::now();
         let patience = now + deadline.saturating_duration_since(now) / 2;
-        let mut found = Vec::new();
+        let mut found = Found::default();
         let mut killed = false;
         let stopped = retry(deadline, || {
             // Once the group is empty, its id may name another one.
@@ -254,13 +262,13 @@ impl TreeHandle {
                 if Instant::now() < patience {
                     return Err(unchecked(reason));
                 }
-                if !found.is_empty() || (group.is_some() && !killed) {
+                if !found.programs.is_empty() || (group.is_some() && !killed) {
                     let _ = self.missed.set(reason.clone());
                 }
             }
-            send(group, &found, Signal::SIGKILL);
+            send(group, &found.programs, Signal::SIGKILL);
             killed = true;
-            let left = ids(&mem::take(&mut found));
+            let left = ids(&mem::take(&mut found).programs);
             paused.map_err(|reason| unchecked(&reason))?;
             if !left.is_empty() {
                 return Err(still_running(&left));
@@ -281,22 +289,39 @@ impl TreeHandle {
     /// Pause `group` and the tree's programs outside it, so that they start nothing while
     /// their descendants are looked for. Succeeds once all are paused that can be; `found`
     /// is then what runs of the tree. After a failure it is what is known to be paused.
-    fn pause(&self, group: Option<i32>, found: &mut Vec<Listed>) -> Result<(), String> {
+    fn pause(&self, group: Option<i32>, found: &mut Found) -> Result<(), String> {
         send(group, &[], Signal::SIGSTOP);
+        let mut settled = false;
         for _ in 0..MAX_LOOKS {
-            let listed = self.look(group)?;
-            // A program of another user goes on, and may start others all the time.
-            let more = listed
-                .iter()
-                .filter(|program| !found.contains(program))
-                .filter(|program| (self.pause_one)(program.pid) != Err(Errno::EPERM))
-                .count();
-            *found = listed;
-            if more == 0 {
-                return Ok(());
+            let mut listed = self.look(group)?;
+            let (mut paused, mut ended) = (false, BTreeSet::new());
+            for program in listed.iter().filter(|p| !found.programs.contains(p)) {
+                match (self.pause_one)(program.pid) {
+                    Err(Errno::EPERM) => {
+                        let started = program.started.clone();
+                        found.refused.insert(program.pid, started);
+                    }
+                    Err(Errno::ESRCH) => {
+                        ended.insert(program.pid);
+                    }
+                    _ => paused = true,
+                }
+            }
+            // A program of another user goes on, and may start others all the time. When
+            // one of them ends before it is paused, that is no sign of a tree that grows.
+            let theirs = descendants(&listed, |p| found.refused.contains_key(&p.pid));
+            settled = !paused && ended.is_subset(&theirs);
+            listed.retain(|program| !ended.contains(&program.pid));
+            found.programs = listed;
+            // One that has ended may have started another, so this looks once more.
+            if settled && ended.is_empty() {
+                break;
             }
         }
-        Err("new programs kept starting".into())
+        match settled {
+            true => Ok(()),
+            false => Err("new programs kept starting".into()),
+        }
     }
 
     fn seen(&self) -> MutexGuard<'_, BTreeMap<i32, String>> {
@@ -669,6 +694,52 @@ mod tests {
         tree.pause_one = |_| Err(Errno::EPERM);
         tree.kill(Reach::Tree, later()).unwrap();
         assert!(!child.wait().unwrap().success());
+    }
+
+    /// As with `sudo make`: each look finds another program that has ended before it could
+    /// be paused. That matters only if its starter cannot go on starting others.
+    #[test]
+    fn a_short_program_of_another_user_does_not_hide_the_tree() {
+        const STARTER: i32 = i32::MAX - 1;
+        const SHORT: i32 = i32::MAX - 2;
+        let stop = |starter_refuses: bool, deadline| {
+            let (mut child, mut tree) = unmarked();
+            let group = tree.pgid;
+            show(&mut tree, move |mut listed, runs, asked| {
+                // Both are in the group, so no signal is sent to these ids.
+                let program = |pid, parent, started| Listed {
+                    pid,
+                    parent,
+                    group,
+                    ended: false,
+                    started,
+                    marked: false,
+                };
+                if runs {
+                    listed.push(program(STARTER, group, String::new()));
+                    listed.push(program(SHORT, STARTER, asked.to_string()));
+                }
+                Ok(listed)
+            });
+            tree.pause_one = if starter_refuses {
+                |pid| match pid {
+                    STARTER => Err(Errno::EPERM),
+                    SHORT => Err(Errno::ESRCH),
+                    _ => Ok(()),
+                }
+            } else {
+                |pid| match pid {
+                    SHORT => Err(Errno::ESRCH),
+                    _ => Ok(()),
+                }
+            };
+            let result = tree.kill(Reach::Tree, deadline);
+            assert!(!child.wait().unwrap().success());
+            result
+        };
+        stop(true, Instant::now() + Duration::from_secs(20)).unwrap();
+        let error = failure(stop(false, soon()));
+        assert!(error.ends_with("new programs kept starting"), "{error}");
     }
 
     /// The group of a program that ended by itself is killed, too, and what cannot be
