@@ -8,7 +8,7 @@ import { useDriveReport } from "../../hooks/useCoreReports";
 import { LockButton } from "./LockButton";
 
 /** The drive and whether AiDEX Core works from it, a way to lock it, and the settings. */
-export function DriveFooter({ settingsShortcut }: { settingsShortcut: string }) {
+export function DriveFooter({ settingsShortcut }: { settingsShortcut?: string }) {
   const { navigate } = useNavigation();
   const { status, driveRoot, bridgeMissing, daemonRunning } = useAidexStatus();
   const volume = useDriveReport().data?.volume;

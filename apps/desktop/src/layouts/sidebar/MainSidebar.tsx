@@ -11,7 +11,7 @@ type Props = {
   hideButton: ReactNode;
   onSearch: () => void;
   /** Chords as labels, e.g. "Ctrl+K". */
-  shortcuts: { newThread: string; search: string; settings: string };
+  shortcuts: { newThread?: string; search?: string; settings?: string };
 };
 
 /** The way to everything: threads by where they belong, and the pages features registered. */

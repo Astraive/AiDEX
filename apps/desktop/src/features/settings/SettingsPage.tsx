@@ -7,8 +7,8 @@ import { tabOf } from "../../lib/routes";
 import { AppearancePanel } from "./AppearancePanel";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { DrivePanel } from "./DrivePanel";
+import { ShortcutsPanel } from "../palette/ShortcutsPanel";
 import { Read } from "./Read";
-import { ShortcutsPanel } from "./ShortcutsPanel";
 import { settingsTabs, type SettingsTab } from "./tabs";
 import { UpdatesPanel } from "./UpdatesPanel";
 

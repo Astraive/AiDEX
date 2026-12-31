@@ -136,6 +136,20 @@ describe("toAppearanceTokens", () => {
   });
 });
 
+describe("keyboard rules", () => {
+  it("are read in order, without those that cannot be understood", () => {
+    const rules = [{ key: "Mod+j", command: "sidebar" }, { key: "", command: "search", when: "in_thread" }];
+    const read = normalizeAppearance({ keybindings: [null, { key: 1 }, ...rules, { key: "Mod+a", command: "x", when: "someday" }] });
+    assert.deepEqual(read.keybindings, rules);
+  });
+
+  it("are absent for a Core that saves none, and no reset of the appearance touches them", () => {
+    assert.equal(normalizeAppearance({ ui_scale: 100 }).keybindings, undefined);
+    assert.equal("keybindings" in APPEARANCE_DEFAULTS, false);
+    assert.equal(isDefaultAppearance({ ...APPEARANCE_DEFAULTS, keybindings: [{ key: "Mod+j", command: "sidebar" }] }), true);
+  });
+});
+
 describe("isDefaultAppearance", () => {
   it("is true only when every field is the default", () => {
     assert.equal(isDefaultAppearance(APPEARANCE_DEFAULTS), true);

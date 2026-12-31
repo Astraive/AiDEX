@@ -1,5 +1,5 @@
 //! Appearance: interface scale, density, chat and code text sizes, chat width,
-//! sidebar width and collapse, and message spacing.
+//! sidebar width and collapse, message spacing, and keyboard shortcut rules.
 //!
 //! The record lives in its own vault secret, apart from [`AppPreferences`], so a
 //! daemon that predates it still reads `aidex-preferences` after an update
@@ -47,6 +47,12 @@ pub const DEFAULT_CODE_FONT_SIZE: u8 = 13;
 pub const MIN_SIDEBAR_WIDTH: u16 = 208;
 /// Widest saved sidebar, in CSS px.
 pub const MAX_SIDEBAR_WIDTH: u16 = 480;
+/// Most keyboard shortcut rules a record holds.
+pub const MAX_KEYBINDINGS: usize = 256;
+/// Longest chord of a rule, in bytes.
+const MAX_KEY_BYTES: usize = 32;
+/// Longest command name of a rule, in bytes.
+const MAX_COMMAND_BYTES: usize = 64;
 /// Most fields a newer version wrote that a read keeps.
 const MAX_EXTRA_FIELDS: usize = 32;
 /// Largest serialized size of the kept fields, in bytes.
@@ -84,6 +90,44 @@ pub enum MessageSpacing {
     Relaxed,
 }
 
+/// Where a keyboard shortcut rule applies. The set is closed.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum KeybindingWhen {
+    InThread,
+    NotInThread,
+    TextFocus,
+    NotTextFocus,
+}
+
+/// One keyboard shortcut rule. Rules are read in order and the last one that
+/// matches a key press wins. What a command name does is up to the interface,
+/// which ignores names it does not offer keys for.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Keybinding {
+    /// A chord such as `Mod+Shift+p`, or empty to leave the command without one.
+    pub key: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<KeybindingWhen>,
+}
+
+impl Keybinding {
+    fn is_valid(&self) -> bool {
+        self.key.len() <= MAX_KEY_BYTES
+            && !self
+                .key
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+            && (1..=MAX_COMMAND_BYTES).contains(&self.command.len())
+            && self
+                .command
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    }
+}
+
 /// `appearance.get|set` result, with the density already resolved.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
@@ -100,6 +144,8 @@ pub struct Appearance {
     /// Whether the sidebar becomes an overlay in narrow windows.
     pub sidebar_auto_collapse: bool,
     pub message_spacing: MessageSpacing,
+    /// The user's keyboard shortcut rules, in order; empty keeps the defaults.
+    pub keybindings: Vec<Keybinding>,
 }
 
 impl Default for Appearance {
@@ -113,6 +159,7 @@ impl Default for Appearance {
             sidebar_width: None,
             sidebar_auto_collapse: true,
             message_spacing: MessageSpacing::Comfortable,
+            keybindings: Vec::new(),
         }
     }
 }
@@ -138,6 +185,9 @@ pub struct AppearancePatch {
     pub sidebar_auto_collapse: Option<bool>,
     #[serde(default)]
     pub message_spacing: Option<MessageSpacing>,
+    /// Replaces the whole list; an empty one restores the default keys.
+    #[serde(default)]
+    pub keybindings: Option<Vec<Keybinding>>,
 }
 
 /// Distinguish an absent field (`None`) from an explicit `null` (`Some(None)`).
@@ -173,6 +223,11 @@ impl AppearancePatch {
         {
             return Err("sidebar_width must be 208-480 or null");
         }
+        if self.keybindings.as_ref().is_some_and(|rules| {
+            rules.len() > MAX_KEYBINDINGS || !rules.iter().all(Keybinding::is_valid)
+        }) {
+            return Err("keybindings must be at most 256 short rules");
+        }
         Ok(())
     }
 
@@ -200,6 +255,9 @@ impl AppearancePatch {
         }
         if let Some(value) = self.message_spacing {
             saved.message_spacing = value;
+        }
+        if let Some(rules) = &self.keybindings {
+            saved.keybindings.clone_from(rules);
         }
         self.density.map(|density| {
             saved.density = refinement(density);
@@ -273,6 +331,26 @@ fn known<T: for<'de> Deserialize<'de> + Default>(value: Option<Value>) -> T {
         .unwrap_or_default()
 }
 
+/// The saved rules that can be read, in order; the rest are left out. A field a
+/// newer version added to a rule is ignored.
+fn keybindings(value: Option<Value>) -> Vec<Keybinding> {
+    let Some(Value::Array(rules)) = value else {
+        return Vec::new();
+    };
+    rules
+        .into_iter()
+        .filter_map(|rule| {
+            let Value::Object(mut rule) = rule else {
+                return None;
+            };
+            rule.retain(|field, _| matches!(field.as_str(), "key" | "command" | "when"));
+            serde_json::from_value::<Keybinding>(Value::Object(rule)).ok()
+        })
+        .filter(Keybinding::is_valid)
+        .take(MAX_KEYBINDINGS)
+        .collect()
+}
+
 /// Read a saved record leniently; it never fails.
 fn decode(bytes: &[u8]) -> Stored {
     let mut fields = match serde_json::from_slice::<Value>(bytes) {
@@ -312,6 +390,7 @@ fn decode(bytes: &[u8]) -> Stored {
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let message_spacing = known(fields.remove("message_spacing"));
+    let keybindings = keybindings(fields.remove("keybindings"));
     let bounded = fields.len() <= MAX_EXTRA_FIELDS
         && serde_json::to_vec(&fields).is_ok_and(|bytes| bytes.len() <= MAX_EXTRA_BYTES);
     Stored {
@@ -324,6 +403,7 @@ fn decode(bytes: &[u8]) -> Stored {
             sidebar_width,
             sidebar_auto_collapse,
             message_spacing,
+            keybindings,
         },
         extra: if bounded { fields } else { Map::new() },
     }
@@ -479,9 +559,86 @@ mod tests {
             json!({
                 "ui_scale": 100, "density": "comfortable", "chat_width": "comfortable",
                 "chat_font_size": 14, "code_font_size": 13, "sidebar_width": null,
-                "sidebar_auto_collapse": true, "message_spacing": "comfortable"
+                "sidebar_auto_collapse": true, "message_spacing": "comfortable",
+                "keybindings": []
             })
         );
+    }
+
+    #[test]
+    fn keyboard_rules_are_saved_in_order_and_read_leniently() {
+        let rules = json!([
+            {"key": "Mod+Shift+k", "command": "search"},
+            {"key": "", "command": "new-thread", "when": "not_text_focus"}
+        ]);
+        let mut stored = Stored::default();
+        patch(json!({"keybindings": rules.clone()})).apply(&mut stored);
+        let read = decode(&encode(&stored).unwrap());
+        assert_eq!(
+            serde_json::to_value(&read.appearance.keybindings).unwrap(),
+            rules
+        );
+        assert!(read.extra.is_empty());
+
+        // Rules that cannot be read are left out one by one; a newer field in a
+        // rule is ignored.
+        let raw = json!({"ui_scale": 110, "keybindings": [
+            "no", {"key": "Mod+a"}, {"key": "Mod+a", "command": "not a name"},
+            {"key": "Mod+a", "command": "search", "when": "someday"},
+            {"key": "Mod +a", "command": "search"},
+            {"key": "Mod+j", "command": "sidebar", "later": 1}
+        ]});
+        let read = decode(&serde_json::to_vec(&raw).unwrap());
+        assert_eq!(read.appearance.ui_scale, 110);
+        assert_eq!(
+            serde_json::to_value(&read.appearance.keybindings).unwrap(),
+            json!([{"key": "Mod+j", "command": "sidebar"}])
+        );
+        for unreadable in [json!(null), json!({}), json!("Mod+k")] {
+            let bytes = serde_json::to_vec(&json!({"keybindings": unreadable})).unwrap();
+            assert!(decode(&bytes).appearance.keybindings.is_empty());
+        }
+
+        // Other changes keep the rules.
+        let mut stored = read;
+        patch(json!({"ui_scale": 90})).apply(&mut stored);
+        assert_eq!(stored.appearance.keybindings.len(), 1);
+    }
+
+    #[test]
+    fn keyboard_rules_are_bounded() {
+        let rule = |key: &str, command: &str| json!({"key": key, "command": command});
+        let full = vec![rule(&"k".repeat(32), &"c".repeat(64)); MAX_KEYBINDINGS];
+        assert!(
+            patch(json!({"keybindings": full.clone()}))
+                .validate()
+                .is_ok()
+        );
+        for rules in [
+            vec![rule("Mod+k", "search"); MAX_KEYBINDINGS + 1],
+            vec![rule(&"k".repeat(33), "search")],
+            vec![rule("Mod+k", "")],
+            vec![rule("Mod+k", &"c".repeat(65))],
+            vec![rule("Mod+\n", "search")],
+        ] {
+            assert!(patch(json!({"keybindings": rules})).validate().is_err());
+        }
+        for closed in [
+            json!({"keybindings": [{"key": "Mod+k", "command": "search", "when": "always"}]}),
+            json!({"keybindings": [{"key": "Mod+k", "command": "search", "extra": 1}]}),
+            json!({"keybindings": [null]}),
+        ] {
+            assert!(serde_json::from_value::<AppearancePatch>(closed).is_err());
+        }
+
+        // The largest record the limits allow still fits in the vault.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = unlocked_vault(dir.path());
+        let prefs = PreferencesService::new(vault.clone());
+        let quoted = vec![rule(&"\"".repeat(32), &"c".repeat(64)); MAX_KEYBINDINGS];
+        AppearanceService::new(vault)
+            .set(patch(json!({"keybindings": quoted})), &prefs)
+            .unwrap();
     }
 
     #[test]
