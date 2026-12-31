@@ -2,6 +2,7 @@ import type { ComponentType } from "react";
 import type { IconProps } from "@aidex/ui/icons";
 import type { ShownPageId } from "../lib/places";
 import type { Route } from "../lib/routes";
+import type { CommandId } from "../lib/shortcuts";
 import type { Shell } from "../layouts/shell";
 
 /** What a row or a command looks like. */
@@ -36,8 +37,8 @@ export type PanelTab = {
   Panel: ComponentType<{ threadId: string }>;
 };
 
-/** An action the palette offers. */
-export type Command = Named & { run: (shell: Shell) => void };
+/** An action the palette offers. Its id is listed in `lib/shortcuts.ts`, with its label and default key. */
+export type Command = Named & { id: CommandId; run: (shell: Shell) => void };
 
 /**
  * What a feature adds to the shell. Whatever it leaves out does not exist in the interface; nothing is

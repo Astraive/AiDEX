@@ -18,7 +18,7 @@ One window: a sidebar, the page with its header, and beside a thread a panel. Ev
 - `sidebar`: a row under Search. `SidebarGroup`: a titled list below, such as Projects.
 - `panelTabs`: a tab beside a saved thread; it gets the `threadId`.
 - `settings`: a row in the settings navigation, under its `group`. `useWaiting` puts a count at its end, as Approvals does.
-- `commands`: an action the palette offers. A key can be bound to it once its id is in `lib/shortcuts.ts`.
+- `commands`: an action the palette offers. Its `id` is a `CommandId`, so it is first listed in `lib/shortcuts.ts`; that is also where it gets its label in the palette and a key to bind.
 
 ## Routes
 
