@@ -1,3 +1,7 @@
+#[cfg(unix)]
+#[path = "../../sandbox/tests/common/other_user.rs"]
+mod other_user;
+
 use aidex_adapters::*;
 use aidex_auth::AuthService;
 use aidex_core::CancelToken;
@@ -2204,6 +2208,60 @@ fn releasing_parked_approvals_removes_their_homes_before_it_returns() {
     assert!(!manager.release_run(&request.run_id));
     assert_eq!(manager.temporary_homes(), 0);
     assert!(manager.process_registry().is_empty());
+}
+/// As when an emergency stop cancels the runs one after the other, before it stops the
+/// tools: a program that no stop can end must not hold that up. The stop still reports it.
+#[cfg(unix)]
+#[test]
+fn releasing_parked_launches_in_turn_does_not_wait_for_what_no_stop_can_end() {
+    let name = "releasing_parked_launches_in_turn_does_not_wait_for_what_no_stop_can_end";
+    if let Err(error) = std::process::Command::new(python()).arg("-V").output() {
+        return other_user::skip(name, format!("no Python: {error}"));
+    }
+    other_user::with_other_user(name, &helper(), |_, user| {
+        if let Err(error) = std::fs::File::open(fixture("peer.py")) {
+            return other_user::skip(name, format!("another user cannot read it: {error}"));
+        }
+        let (_dir, manager, request) = setup(Driver::Acp, "approval");
+        let stubborn = other_user::Stubborn::new(user);
+        let program = user.shell(&format!("sleep {}", stubborn.marker));
+        let mut config = manager.get("fixture").unwrap();
+        config.executable = "/bin/sh".into();
+        let script = format!("{program} > /dev/null 2>&1 & exec \"$0\" \"$@\"");
+        config.argv = vec!["-c".into(), script, python()];
+        config.argv.extend(peer_argv(Driver::Acp, "approval"));
+        manager.save(config).unwrap();
+        let executor = manager.executors().unwrap().remove(0);
+        let runs = ["run-1", "run-2", "run-3"];
+        for run in runs {
+            let mut request = request.clone();
+            request.run_id = run.into();
+            request.session_id = format!("session-of-{run}");
+            pause_for_approval(&executor, &request, &CancelToken::new());
+        }
+        assert_eq!(manager.parked_runs(), runs.len());
+        wait_until("every launch has its program", || {
+            stubborn.programs().len() == runs.len()
+        });
+
+        let started = std::time::Instant::now();
+        for run in runs {
+            executor.release(run);
+        }
+        let elapsed = started.elapsed();
+        assert_eq!(manager.parked_runs(), 0);
+        assert_eq!(manager.temporary_homes(), 0);
+        assert_eq!(stubborn.programs().len(), runs.len(), "they were ended");
+        assert!(
+            elapsed < aidex_sandbox::DEFAULT_TERMINATION_GRACE,
+            "{elapsed:?}"
+        );
+        let report = manager.process_registry().terminate_all_within(
+            aidex_sandbox::StopReason::EmergencyStop,
+            Duration::from_secs(1),
+        );
+        assert_eq!(report.failed.len(), runs.len(), "{report:?}");
+    });
 }
 #[test]
 fn a_resume_supersedes_a_launch_still_waiting_while_a_start_is_refused() {

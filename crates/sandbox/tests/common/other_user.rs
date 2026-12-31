@@ -5,6 +5,7 @@
 //!
 //! Other crates use this file too, so it needs nothing but the standard library and
 //! `tempfile`.
+#![allow(dead_code)]
 
 use std::{
     fmt::Display,
@@ -24,6 +25,37 @@ pub fn marker() -> String {
     static NEXT: AtomicU32 = AtomicU32::new(10);
     let index = NEXT.fetch_add(1, Ordering::Relaxed);
     format!("{}{index}", 1_000_000 + std::process::id())
+}
+
+/// Programs of another user, known by the marker in their command line. They are ended
+/// with this value.
+pub struct Stubborn<'a> {
+    user: &'a OtherUser,
+    pub marker: String,
+}
+
+impl<'a> Stubborn<'a> {
+    pub fn new(user: &'a OtherUser) -> Self {
+        let marker = marker();
+        Self { user, marker }
+    }
+
+    /// The ids of the ones that run.
+    pub fn programs(&self) -> Vec<String> {
+        self.user.programs(&self.marker)
+    }
+
+    pub fn end(&self) {
+        for pid in self.programs() {
+            self.user.run(&["kill", "-9", &pid]);
+        }
+    }
+}
+
+impl Drop for Stubborn<'_> {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 /// Runs commands as a user whose programs this one may not signal.
@@ -55,8 +87,8 @@ impl OtherUser {
         )
     }
 
-    /// The other user's programs whose command line contains `marker`.
-    pub fn programs(&self, marker: &str) -> Vec<String> {
+    /// This user's programs whose command line contains `marker`.
+    fn programs(&self, marker: &str) -> Vec<String> {
         self.run(&["ps", "-axww", "-o", "pid=", "-o", "ruid=", "-o", "args="])
             .lines()
             .filter(|line| line.contains(marker))
@@ -66,12 +98,6 @@ impl OtherUser {
                 (fields.next()? == self.id).then_some(pid)
             })
             .collect()
-    }
-
-    pub fn end(&self, marker: &str) {
-        for pid in self.programs(marker) {
-            self.run(&["kill", "-9", &pid]);
-        }
     }
 }
 
@@ -97,14 +123,15 @@ pub fn is_rerun() -> bool {
     std::env::var_os(RERUN).is_some()
 }
 
-/// Run `check` with another user and the sandbox helper to use, a copy of `helper` if
-/// need be. Or say why that is not possible here.
+/// Run `check` with another user and the sandbox helper to use. That is `helper`, or a copy
+/// of it beside the copy of this test program. Or say why that is not possible here.
 pub fn with_other_user(test: &str, helper: &Path, check: impl FnOnce(&Path, &OtherUser)) {
     if let Some(folder) = std::env::var_os(RERUN) {
         let folder = Path::new(&folder);
         let command = folder.join("other");
         let user = OtherUser::new(&[command.to_str().expect("path"), &format!("--reuid={OTHER}")]);
-        check(&folder.join("helper"), &user.expect("other user"));
+        let helper = folder.join(helper.file_name().expect("helper"));
+        check(&helper, &user.expect("other user"));
     } else if own_id() == "0" {
         rerun(test, helper, &[]);
     } else if std::env::var_os("CI").is_some()
@@ -144,7 +171,8 @@ pub fn rerun(test: &str, helper: &Path, wrapper: &[&str]) {
     mode("other", 0o4755);
     let test_program = std::env::current_exe().expect("test");
     assert!(copy(&test_program, &path("test")), "copy test");
-    assert!(copy(helper, &path("helper")), "copy helper");
+    let name = helper.file_name().expect("helper");
+    assert!(copy(helper, &folder.path().join(name)), "copy helper");
 
     let (user, group) = (
         format!("--reuid={UNPRIVILEGED}"),

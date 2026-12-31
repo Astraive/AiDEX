@@ -17,7 +17,7 @@ use aidex_sandbox::{
     SandboxError, SandboxLevel, StopReason, TerminationReport,
 };
 use common::{HELPER, eventually, finish, processes_with_marker, request, shell, workspace};
-use other_user::{OtherUser, marker};
+use other_user::{OtherUser, Stubborn, marker};
 
 /// Generous: only a program that hangs reaches it.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -36,61 +36,38 @@ fn with_other_user(test: &str, check: impl FnOnce(&Sandbox, &EnforcementPlan, &O
     });
 }
 
-/// The other user's program in a tree. It is ended with this value.
-struct Stubborn<'a> {
+/// Start a tree with a program of `user`. It goes on until its input is closed.
+fn start<'a>(
+    sandbox: &Sandbox,
+    plan: &EnforcementPlan,
     user: &'a OtherUser,
-    marker: String,
+) -> (ManagedProcess, Stubborn<'a>) {
+    start_with(sandbox, plan, user, |marker| format!("sleep {marker}"))
 }
 
-impl<'a> Stubborn<'a> {
-    /// Start a tree with such a program. The tree goes on until its input is closed.
-    fn start(
-        sandbox: &Sandbox,
-        plan: &EnforcementPlan,
-        user: &'a OtherUser,
-    ) -> (ManagedProcess, Self) {
-        Self::run(sandbox, plan, user, |marker| format!("sleep {marker}"))
-    }
-
-    /// As [`Self::start`], with a `program` that has the given marker in its command line.
-    fn run(
-        sandbox: &Sandbox,
-        plan: &EnforcementPlan,
-        user: &'a OtherUser,
-        program: impl Fn(&str) -> String,
-    ) -> (ManagedProcess, Self) {
-        let marker = marker();
-        let command = user.shell(&program(&marker));
-        let script = format!("{command} > /dev/null 2>&1 & read line; exit 0");
-        let process = sandbox
-            .spawn_interactive(plan, shell(plan, &script))
-            .expect("spawn");
-        let stubborn = Self { user, marker };
-        let started = || !stubborn.programs().is_empty();
-        assert!(eventually(LIMIT, started), "the other user's program");
-        (process, stubborn)
-    }
-
-    fn programs(&self) -> Vec<String> {
-        self.user.programs(&self.marker)
-    }
-
-    /// Whether `message` names each of its programs, and there is one.
-    fn is_named_in(&self, message: &str) -> bool {
-        let left = self.programs();
-        assert!(!left.is_empty(), "it was ended after all");
-        left.iter().all(|pid| message.contains(pid))
-    }
-
-    fn end(&self) {
-        self.user.end(&self.marker);
-    }
+/// As [`start`], with a `program` that has the given marker in its command line.
+fn start_with<'a>(
+    sandbox: &Sandbox,
+    plan: &EnforcementPlan,
+    user: &'a OtherUser,
+    program: impl Fn(&str) -> String,
+) -> (ManagedProcess, Stubborn<'a>) {
+    let stubborn = Stubborn::new(user);
+    let command = user.shell(&program(&stubborn.marker));
+    let script = format!("{command} > /dev/null 2>&1 & read line; exit 0");
+    let process = sandbox
+        .spawn_interactive(plan, shell(plan, &script))
+        .expect("spawn");
+    let started = || !stubborn.programs().is_empty();
+    assert!(eventually(LIMIT, started), "the other user's program");
+    (process, stubborn)
 }
 
-impl Drop for Stubborn<'_> {
-    fn drop(&mut self) {
-        self.end();
-    }
+/// Whether `message` names every program that is left, and there is one.
+fn names(message: &str, stubborn: &Stubborn) -> bool {
+    let left = stubborn.programs();
+    assert!(!left.is_empty(), "it was ended after all");
+    left.iter().all(|pid| message.contains(pid))
 }
 
 /// A stop does not wait for a program of another user, and that may take a moment to end.
@@ -109,7 +86,7 @@ fn not_stopped(result: Result<(), SandboxError>) -> String {
 fn a_stop_names_a_program_of_another_user_that_goes_on() {
     let name = "a_stop_names_a_program_of_another_user_that_goes_on";
     with_other_user(name, |sandbox, plan, user| {
-        let (process, stubborn) = Stubborn::start(sandbox, plan, user);
+        let (process, stubborn) = start(sandbox, plan, user);
         let registry = sandbox.registry();
         let report = registry.terminate_all_within(StopReason::EmergencyStop, SHORT);
         assert!(!report.is_clean());
@@ -119,12 +96,12 @@ fn a_stop_names_a_program_of_another_user_that_goes_on() {
         assert_eq!(&report.failed[0].id, process.id());
         let message = &report.failed[0].message;
         assert!(message.contains("still running"), "{message}");
-        assert!(stubborn.is_named_in(message), "{message}");
+        assert!(names(message, &stubborn), "{message}");
 
         // The program AiDEX started has ended, and a stop still knows what it left.
         finish(&process);
         let message = not_stopped(process.kill_tree());
-        assert!(stubborn.is_named_in(&message), "{message}");
+        assert!(names(&message, &stubborn), "{message}");
         stubborn.end();
         assert!(stopped_soon(&process), "nothing is left");
     });
@@ -135,7 +112,7 @@ fn a_stop_names_a_program_of_another_user_that_goes_on() {
 fn a_program_of_another_user_that_starts_others_is_named_too() {
     let name = "a_program_of_another_user_that_starts_others_is_named_too";
     with_other_user(name, |sandbox, plan, user| {
-        let (process, stubborn) = Stubborn::run(sandbox, plan, user, |marker| {
+        let (process, stubborn) = start_with(sandbox, plan, user, |marker| {
             let start = "sleep 0.2 & i=$((i + 1))";
             format!("sh -c 'i=0; while [ $i -lt 20000 ]; do {start}; done; sleep {marker}'")
         });
@@ -158,11 +135,11 @@ fn a_program_of_another_user_that_starts_others_is_named_too() {
 fn a_stop_knows_what_a_program_left_that_ended_by_itself() {
     let name = "a_stop_knows_what_a_program_left_that_ended_by_itself";
     with_other_user(name, |sandbox, plan, user| {
-        let (process, stubborn) = Stubborn::start(sandbox, plan, user);
+        let (process, stubborn) = start(sandbox, plan, user);
         process.close_stdin();
         assert!(finish(&process).success());
         let message = not_stopped(process.kill_tree());
-        assert!(stubborn.is_named_in(&message), "{message}");
+        assert!(names(&message, &stubborn), "{message}");
         stubborn.end();
         assert!(stopped_soon(&process), "nothing is left");
     });
@@ -172,7 +149,7 @@ fn a_stop_knows_what_a_program_left_that_ended_by_itself() {
 fn a_program_that_cannot_be_stopped_does_not_hold_up_the_others() {
     let name = "a_program_that_cannot_be_stopped_does_not_hold_up_the_others";
     with_other_user(name, |sandbox, plan, user| {
-        let (process, stubborn) = Stubborn::start(sandbox, plan, user);
+        let (process, stubborn) = start(sandbox, plan, user);
         let others = [(); 3].map(|()| {
             let marker = marker();
             let script = format!("sleep {marker} & sleep {marker}; wait");
@@ -207,13 +184,13 @@ fn a_program_that_cannot_be_stopped_does_not_hold_up_the_others() {
 fn a_stop_of_one_tree_does_not_wait_for_a_program_of_another_user() {
     let name = "a_stop_of_one_tree_does_not_wait_for_a_program_of_another_user";
     with_other_user(name, |sandbox, plan, user| {
-        let trees = [(); 4].map(|()| Stubborn::start(sandbox, plan, user));
+        let trees = [(); 4].map(|()| start(sandbox, plan, user));
         let started = Instant::now();
         let results = trees.each_ref().map(|(process, _)| process.kill_tree());
         let elapsed = started.elapsed();
         for ((_, stubborn), result) in trees.iter().zip(results) {
             let message = not_stopped(result);
-            assert!(stubborn.is_named_in(&message), "{message}");
+            assert!(names(&message, stubborn), "{message}");
         }
         assert!(elapsed < DEFAULT_TERMINATION_GRACE, "{elapsed:?}");
     });
@@ -231,10 +208,10 @@ fn a_report_has_what_a_cancelled_call_left() {
             assert!(report.terminated.is_empty(), "{report:?}");
             assert!(report.already_exited.is_empty(), "{report:?}");
             let message = &report.failed[0].message;
-            assert!(stubborn.is_named_in(message), "{message}");
+            assert!(names(message, stubborn), "{message}");
             report.failed[0].id.clone()
         };
-        let (process, stubborn) = Stubborn::start(sandbox, plan, user);
+        let (process, stubborn) = start(sandbox, plan, user);
         let id = process.id().clone();
         not_stopped(process.kill_tree());
         finish(&process);
@@ -251,7 +228,7 @@ fn a_report_has_what_a_cancelled_call_left() {
         assert!(report.failed.is_empty() && all.is_empty(), "{all:?}");
 
         // The same while the first stop still waits.
-        let (process, stubborn) = Stubborn::start(sandbox, plan, user);
+        let (process, stubborn) = start(sandbox, plan, user);
         thread::scope(|scope| {
             let first = scope.spawn(|| registry.terminate_all_within(StopReason::Cancelled, LIMIT));
             finish(&process);
@@ -287,7 +264,7 @@ fn a_stop_does_not_trust_a_list_without_other_users() {
         );
     }
     with_other_user(name, |sandbox, plan, user| {
-        let (process, stubborn) = Stubborn::start(sandbox, plan, user);
+        let (process, stubborn) = start(sandbox, plan, user);
         assert!(processes_with_marker(&stubborn.marker).len() < 2, "hidden");
         let started = Instant::now();
         let message = not_stopped(process.kill_tree());
