@@ -1,4 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
+import type { RpcMethod } from "@aidex/client/rpc";
 import type { Locator, Page } from "@playwright/test";
 import {
   enterWorkspace,
@@ -19,6 +20,30 @@ const elsewhere = <Result = unknown>(page: Page, method: string, params: Record<
       (window as HostWindow).__AIDEX_MOCK_HOST__!.invoke("rpc_call", { method: name, params: value }) as Promise<unknown>,
     [method, params] as const,
   ) as Promise<Result>;
+/** Fails the calls of `method` from now on, or no more of them. */
+const failing = (page: Page, method: RpcMethod, fails: boolean) =>
+  page.evaluate(
+    ([name, times]) => (window as HostWindow).__AIDEX_MOCK_HOST__!.fail(name, { times }),
+    [method, fails ? Infinity : 0] as const,
+  );
+/** Keeps `method` waiting for its answer until the returned function is called. */
+async function hold(page: Page, method: RpcMethod): Promise<() => Promise<void>> {
+  const letGo = await page.evaluateHandle((held) => {
+    const host = (window as HostWindow).__AIDEX_MOCK_HOST__!;
+    const { invoke } = host;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    host.invoke = async (command, args) => {
+      if (args?.method === held) await released;
+      return invoke(command, args);
+    };
+    return () => {
+      host.invoke = invoke;
+      release();
+    };
+  }, method);
+  return () => letGo.evaluate((release) => release());
+}
 const spoil = (page: Page, id: string) =>
   page.evaluate((space) => (window as HostWindow).__AIDEX_MOCK_HOST__!.spoilSpace(space), id);
 
@@ -39,6 +64,11 @@ const row = (within: Locator, title: string) => within.getByRole("button", { nam
 const pageTitle = (page: Page) => main(page).getByRole("heading", { level: 1 });
 const menuItem = (page: Page, name: string) => page.getByRole("menuitem", { name, exact: true });
 const alert = (page: Page) => page.getByRole("alertdialog");
+const tab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true });
+const newThreadIn = (page: Page, space: string) => main(page).getByRole("textbox", { name: `New thread in ${space}` });
+/** Has every window read its lists again, as it does when a thread changes. */
+const changeSomething = (page: Page) =>
+  elsewhere(page, "conversation.mark_read", { id: "session_CHAT", unread: true, command_id: crypto.randomUUID() });
 
 /** Opens the menu of a thread or a space, also where its button only shows under the pointer. */
 async function openMenu(page: Page, within: Locator, name: string): Promise<void> {
@@ -237,6 +267,44 @@ test("several threads are added at once, and one leaves again", async ({ page, o
   expect(await threadsIn(page, RESEARCH)).toEqual(["session_PLAN", "session_STORES"]);
 });
 
+test("the dialog that adds threads says why there are none", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await openRoute(page, { page: "space", id: RESEARCH, tab: "threads" });
+  await failing(page, "conversation.list", true);
+  await changeSomething(page);
+  await expect(main(page).getByText(/^The threads could not be read: /)).toBeVisible();
+  await main(page).getByRole("button", { name: "Add threads" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add threads to Graph research" });
+  await expect(dialog.getByText(/^The threads could not be read: /)).toBeVisible();
+  await expect(dialog.getByText("in this space already")).toHaveCount(0);
+  await failing(page, "conversation.list", false);
+  await changeSomething(page);
+  await expect(dialog.getByRole("checkbox", { name: NOTES })).toBeVisible();
+});
+
+test("a new drive has no threads to add, and says so", async ({ page, open }) => {
+  await open({ scenario: "empty" });
+  await enterWorkspace(page);
+  const { id } = await elsewhere<{ id: string }>(page, "space.create", { name: "First steps" });
+  await openRoute(page, { page: "space", id, tab: "threads" });
+  await main(page).getByRole("button", { name: "Add threads" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add threads to First steps" });
+  await expect(dialog.getByText("There are no threads to add yet.")).toBeVisible();
+  const { id: session_id } = await elsewhere<{ id: string }>(page, "conversation.create", {
+    title: "Elsewhere",
+    workspace_id: null,
+    mode: "chat",
+    provider_id: "anthropic",
+    model_id: "claude-sonnet",
+    runtime_id: null,
+    permission_mode: "supervised",
+  });
+  await expect(dialog.getByRole("checkbox", { name: "Elsewhere" })).toBeVisible();
+  await elsewhere(page, "space.add_conversation", { space_id: id, session_id });
+  await expect(dialog.getByText("Every thread that is not archived is in this space already.")).toBeVisible();
+});
+
 test("a new space is made for a thread from its menu", async ({ page, open }) => {
   await open({ scenario: "live" });
   await enterWorkspace(page);
@@ -267,9 +335,22 @@ test("a space is archived, its threads stay in reach, and it is restored", async
   await expect(main(page).getByText("This space is archived. Restore it to start threads in it.")).toBeVisible();
   await expect(main(page).getByRole("textbox")).toHaveCount(0);
   await expect(main(page).getByRole("button", { name: "Add threads" })).toHaveCount(0);
-  await main(page).getByRole("button", { name: "Restore", exact: true }).click();
-  await expect(main(page).getByRole("textbox", { name: "New thread in Team offsite" })).toBeVisible();
+  await main(page).getByRole("button", { name: "Restore", exact: true }).press("Enter");
+  // The button is gone, and the user can go on where it was.
+  await expect(newThreadIn(page, "Team offsite")).toBeFocused();
   await expect(branch(page, "Team offsite")).toBeVisible();
+
+  // In the list of all spaces, a space goes from one list to the other, and the focus to what took its place.
+  await openRoute(page, { page: "spaces" });
+  const current = main(page).getByRole("list", { name: "Spaces", exact: true });
+  await openMenu(page, current, "Product launch");
+  await menuItem(page, "Archive").press("Enter");
+  await expect(row(archived, "Product launch")).toBeVisible();
+  await expect.poll(() => current.evaluate((list) => list.contains(document.activeElement))).toBe(true);
+  await openMenu(page, archived, "Product launch");
+  await menuItem(page, "Restore").press("Enter");
+  await expect(archived).toHaveCount(0);
+  await expect.poll(() => current.evaluate((list) => list.contains(document.activeElement))).toBe(true);
 });
 
 test("deleting a space keeps its threads unless the user asks for more, and says so", async ({ page, open }) => {
@@ -323,6 +404,36 @@ test("deleting the threads too needs an answer about exactly these threads", asy
   expect(sessions.map(({ id }) => id)).not.toContain("session_RELEASE");
 });
 
+test("a thread that was deleted with its space does not stay open", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  // An archived one, which the sidebar does not list, although it is open.
+  await elsewhere(page, "conversation.archive", { id: "session_RELEASE", command_id: "away" });
+  await expect(row(threadsOf(page, "Product launch"), "Write release notes")).toHaveCount(0);
+  await openRoute(page, { page: "agent", id: "session_RELEASE" });
+  await expect(pageTitle(page)).toHaveText(/Write release notes/);
+  await openMenu(page, group(page, "Spaces"), "Product launch");
+  await menuItem(page, "Delete…").click();
+  await alert(page).getByRole("radio", { name: /^Delete the thread too/ }).click();
+  await alert(page).getByRole("button", { name: "Delete space and 1 thread" }).click();
+  await expect(alert(page)).toHaveCount(0);
+  // A new thread is there instead, to type into at once.
+  await expect(main(page).getByRole("textbox", { name: "Message" })).toBeFocused();
+  await expect(page.getByText("not found")).toHaveCount(0);
+});
+
+test("a thread that is kept when its space is deleted stays open", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await row(threadsOf(page, "Product launch"), "Write release notes").click();
+  await expect(pageTitle(page)).toHaveText(/Write release notes/);
+  await openMenu(page, group(page, "Spaces"), "Product launch");
+  await menuItem(page, "Delete…").click();
+  await alert(page).getByRole("button", { name: "Delete space", exact: true }).click();
+  await expect(alert(page)).toHaveCount(0);
+  await expect(pageTitle(page)).toHaveText(/Write release notes/);
+});
+
 test("a space that another window changes is up to date here", async ({ page, open }) => {
   await open({ scenario: "live" });
   await enterWorkspace(page);
@@ -355,6 +466,85 @@ test("a space that another window changes is up to date here", async ({ page, op
   await expect(main(page).getByRole("heading", { name: "This space is not on the drive" })).toBeVisible();
 });
 
+test("what is typed into the settings is kept until it is saved or discarded", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await openRoute(page, { page: "space", id: RESEARCH, tab: "settings" });
+  const instructions = main(page).getByRole("textbox", { name: "Instructions" });
+  await instructions.fill("Cite every source.");
+  await tab(page, "Threads").click();
+  await tab(page, "Settings").click();
+  await expect(instructions).toHaveValue("Cite every source.");
+  await group(page, "Spaces").getByRole("button", { name: "New thread in Graph research" }).click();
+  await expect(newThreadIn(page, "Graph research")).toBeFocused();
+  await tab(page, "Settings").click();
+  await expect(instructions).toHaveValue("Cite every source.");
+
+  // The page reads the space again on every change; when that fails, it stays, and so does the focus.
+  await instructions.focus();
+  await failing(page, "space.get", true);
+  await changeSomething(page);
+  const problem = main(page).getByRole("alert").filter({ hasText: "The space could not be read again" });
+  await expect(problem).toBeVisible();
+  await expect(instructions).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Twice.");
+  await problem.getByRole("button", { name: "Try again" }).press("Enter");
+  await expect(problem).toBeVisible();
+  await failing(page, "space.get", false);
+  await problem.getByRole("button", { name: "Try again" }).press("Enter");
+  await expect(problem).toHaveCount(0);
+  await expect(pageTitle(page)).toBeFocused();
+  await expect(instructions).toHaveValue("Cite every source. Twice.");
+
+  // Locked, the drive shows nothing of the space, and has it all again once another window unlocked it.
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
+  await expect(main(page).getByText("what you have not sent or saved here is lost")).toBeVisible();
+  await expect(instructions).toHaveCount(0);
+  await elsewhere(page, "vault.unlock", { passphrase: "any" });
+  await expect(instructions).toHaveValue("Cite every source. Twice.", { timeout: 30_000 });
+
+  // Left while it is being saved, and refused: the page says so, and the text is still there.
+  const letGo = await hold(page, "space.update");
+  await failing(page, "space.update", true);
+  await main(page).getByRole("button", { name: "Save changes" }).click();
+  await tab(page, "Threads").click();
+  await letGo();
+  await expect(page.getByText(/^Graph research was not saved: /)).toBeVisible();
+  await tab(page, "Settings").click();
+  await expect(instructions).toHaveValue("Cite every source. Twice.");
+  await failing(page, "space.update", false);
+  await main(page).getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("Space saved")).toBeVisible();
+  expect(await elsewhere(page, "space.get", { id: RESEARCH })).toMatchObject({ instructions: "Cite every source. Twice." });
+});
+
+test("the focus stays with the form while it is saved", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await openRoute(page, { page: "space", id: LAUNCH, tab: "settings" });
+  const name = main(page).getByRole("textbox", { name: "Name" });
+  await name.fill("Launch");
+  const letGo = await hold(page, "space.update");
+  await name.press("Enter");
+  await expect(name).toBeDisabled();
+  await expect(name).not.toBeFocused();
+  await letGo();
+  await expect(page.getByText("Space saved")).toBeVisible();
+  await expect(name).toBeFocused();
+
+  // A question about the other window goes once it is answered, and leads back to the form.
+  await name.fill("Launch day");
+  await elsewhere(page, "space.update", { id: LAUNCH, expected_revision: 2, patch: { instructions: "Be kind." } });
+  await main(page).getByRole("button", { name: "Keep my changes" }).press("Enter");
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("Launch day");
+  const discard = main(page).getByRole("button", { name: "Discard changes" });
+  await discard.press("Enter");
+  await expect(name).toHaveValue("Launch");
+  await expect(discard).toBeFocused();
+});
+
 test("a message that could not be sent is tried again in the same thread", async ({ page, open }) => {
   await open({ scenario: "live" });
   await enterWorkspace(page);
@@ -374,6 +564,78 @@ test("a message that could not be sent is tried again in the same thread", async
   await expect(pageTitle(page)).toHaveText(/Compare graph stores/);
   expect((await elsewhere<Listed>(page, "conversation.list")).total_sessions).toBe(total_sessions + 1);
   expect(await threadsIn(page, RESEARCH)).toHaveLength(2);
+});
+
+test("a message goes to a new thread when the one it was tried in is not for it", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await openRoute(page, { page: "space", id: RESEARCH });
+  const composer = newThreadIn(page, "Graph research");
+  const problem = main(page).getByRole("alert").filter({ hasText: "The message was not sent" });
+  /** Tries to send `text`, and returns the ids of the threads in the space after that failed. */
+  const tryToSend = async (text: string) => {
+    await failing(page, "message.send", true);
+    await composer.fill(text);
+    await composer.press("Enter");
+    await expect(problem).toBeVisible();
+    await expect(composer).toBeFocused();
+    await failing(page, "message.send", false);
+    return threadsIn(page, RESEARCH);
+  };
+  const first = await tryToSend("Compare graph stores");
+  expect(first).toHaveLength(2);
+
+  // Another text goes to the same empty thread, which takes its name.
+  expect(await tryToSend("Which store is the fastest?")).toEqual(first);
+  await expect(row(main(page), "Which store is the fastest")).toBeVisible();
+  await expect(row(main(page), "Compare graph stores")).toHaveCount(0);
+
+  // Moved out of the space meanwhile, it is left alone.
+  const [tried] = first.filter((id) => id !== "session_STORES");
+  await elsewhere(page, "space.remove_conversation", { space_id: RESEARCH, session_id: tried });
+  await expect(row(main(page), "Which store is the fastest")).toHaveCount(0);
+  const second = await tryToSend("Which store is the fastest?");
+  expect(second).toHaveLength(2);
+  expect(second).not.toContain(tried);
+
+  // Deleted meanwhile, it does not stand in the way.
+  await openMenu(page, threadsOf(page, "Graph research"), "Which store is the fastest?");
+  await menuItem(page, "Delete").click();
+  await alert(page).getByRole("button", { name: "Delete thread" }).click();
+  await expect(alert(page)).toHaveCount(0);
+  await composer.press("Enter");
+  await expect(pageTitle(page)).toHaveText(/Which store is the fastest/);
+  expect(await threadsIn(page, RESEARCH)).toHaveLength(2);
+});
+
+test("a message is sent once, whatever the user looks at meanwhile", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await openRoute(page, { page: "space", id: RESEARCH });
+  const composer = newThreadIn(page, "Graph research");
+  const letGo = await hold(page, "conversation.create");
+  await composer.fill("Only once please");
+  await composer.press("Enter");
+  await tab(page, "Settings").click();
+  await tab(page, "Threads").click();
+  await expect(composer).toHaveValue("Only once please");
+  await expect(composer).toBeDisabled();
+  await letGo();
+  await expect(pageTitle(page)).toHaveText(/Only once please/);
+  expect(await threadsIn(page, RESEARCH)).toHaveLength(2);
+
+  // Sent while the user is still in the settings, the message does not take them away.
+  await openRoute(page, { page: "space", id: RESEARCH });
+  const letGoAgain = await hold(page, "conversation.create");
+  await composer.fill("And another one");
+  await composer.press("Enter");
+  await tab(page, "Settings").click();
+  await letGoAgain();
+  await expect(page.getByText("Message sent to “And another one”.")).toBeVisible();
+  await tab(page, "Threads").click();
+  await expect(composer).toHaveValue("");
+  await expect(composer).toBeEnabled();
+  expect(await threadsIn(page, RESEARCH)).toHaveLength(3);
 });
 
 test("a plan or an agent waits for a project", async ({ page, open }) => {
@@ -427,6 +689,54 @@ test("a locked drive shows no space, and says why a project shows no threads", a
     "Locked until the drive is unlocked",
   );
 });
+
+test("a page says that it is loading only while it is", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  const letGo = await hold(page, "conversation.list");
+  await openRoute(page, { page: "space", id: RESEARCH, tab: "threads" });
+  await expect(main(page).getByText("Loading…")).toBeVisible();
+  await letGo();
+  await expect(main(page).getByRole("list", { name: "Threads in Graph research" })).toBeVisible();
+  await expect(main(page).getByText("Loading…")).toHaveCount(0);
+
+  // More threads than a page has: the buttons stay in place, and the focus on them.
+  await page.evaluate(async (space_id) => {
+    const host = (window as HostWindow).__AIDEX_MOCK_HOST__!;
+    for (let count = 1; count <= 60; count += 1) {
+      const params = {
+        title: `Reading list ${count}`,
+        workspace_id: null,
+        mode: "chat",
+        provider_id: "anthropic",
+        model_id: "claude-sonnet",
+        permission_mode: "supervised",
+        space_id,
+      };
+      await host.invoke("rpc_call", { method: "conversation.create", params });
+    }
+  }, RESEARCH);
+  await expect(main(page).getByText("1–50 of 61")).toBeVisible();
+  const letGoOfPage = await hold(page, "conversation.list");
+  const next = main(page).getByRole("button", { name: "Next page" });
+  await next.press("Enter");
+  await expect(main(page).getByText("Loading…")).toBeVisible();
+  await letGoOfPage();
+  await expect(main(page).getByText("51–61 of 61")).toBeVisible();
+  await expect(next).toBeFocused();
+});
+
+for (const scenario of ["stopped", "no-drive"] as const)
+  test(`without AiDEX Core a space does not pretend to load (${scenario})`, async ({ page, open }) => {
+    await open({ scenario });
+    await enterWorkspace(page);
+    for (const route of [{ page: "space", id: LAUNCH }, { page: "spaces" }] as const) {
+      await openRoute(page, route);
+      await settled(page);
+      await expect(main(page).getByText(/^(AiDEX Core is not running|No AiDEX drive is selected)/)).toBeVisible();
+      await expect(main(page).getByText("Loading…")).toHaveCount(0);
+    }
+  });
 
 for (const { width, height } of sizes)
   for (const theme of ["dark", "light"] as const)
