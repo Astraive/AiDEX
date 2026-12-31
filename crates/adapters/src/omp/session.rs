@@ -8,7 +8,7 @@
 //! too long, or at once when external runtimes have to stop.
 use super::{
     commands, images,
-    protocol::{Rpc, Waiting, dismissal, model_choice, response},
+    protocol::{Rpc, Waiting, dismissal, model_choice, not_known, response},
     questions::Dialog,
 };
 use crate::{
@@ -24,7 +24,7 @@ use aidex_native_sessions::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
@@ -40,6 +40,11 @@ const INTERRUPT: Duration = Duration::from_millis(1400);
 const CLOSE: Duration = Duration::from_secs(20);
 /// How long another thread waits for OMP to take its message.
 const ANSWER: Duration = Duration::from_secs(10);
+/// What OMP calls the commands of a turn it may not know in another version.
+const STEER: &str = "steer";
+const QUEUE: &str = "follow_up";
+const MODEL: &str = "set_model";
+const EFFORT: &str = "set_thinking_level";
 /// When to look again whether a turn that seems over is.
 const LOOK: Duration = Duration::from_millis(100);
 /// Most messages that wait to be sent on.
@@ -193,6 +198,8 @@ struct State {
     reads_images: Option<bool>,
     /// The commands of its last process; `None` before one said so.
     commands: Option<Vec<RuntimeCommand>>,
+    /// The RPC commands its last process did not know.
+    unknown: BTreeSet<&'static str>,
     /// The questions that wait for an answer.
     dialogs: Vec<Dialog>,
     /// The effort a later turn starts with.
@@ -201,6 +208,13 @@ struct State {
     waiting: Vec<String>,
 }
 impl State {
+    /// Refuse what the last process did not know. The next one is asked again.
+    fn knows(&self, command: &str) -> Result<(), RuntimeError> {
+        if self.unknown.contains(command) {
+            return Err(not_known());
+        }
+        Ok(())
+    }
     fn open(&self) -> bool {
         self.phase != Phase::Idle || self.rest.is_some()
     }
@@ -231,6 +245,17 @@ impl Command {
         match self {
             Self::Steer(text) | Self::Queue(text) => Some(text),
             _ => None,
+        }
+    }
+    /// What OMP calls it.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Steer(_) => STEER,
+            Self::Queue(_) => QUEUE,
+            Self::Model(_) => MODEL,
+            Self::Effort(_) => EFFORT,
+            Self::Answer { .. } => "extension_ui_response",
+            Self::Interrupt => "abort_and_restore_queue",
         }
     }
     /// What the user reads when OMP refuses it later than it was accepted.
@@ -340,6 +365,7 @@ impl Conversation {
         };
         let answer = {
             let mut state = self.state();
+            state.knows(command.name())?;
             if state.inbox.len() >= INBOX {
                 return Err(error("runtime_busy", "Too many messages wait for OMP"));
             }
@@ -463,6 +489,7 @@ impl Turn {
         state.effort.clone_from(&rpc.effort);
         state.reads_images = rpc.reads_images;
         state.commands.clone_from(&rpc.commands);
+        state.unknown.clone_from(&rpc.unknown);
     }
     /// Learn what OMP changed by itself. What it does not know is kept.
     fn learn(&self, rpc: &Rpc) {
@@ -476,6 +503,9 @@ impl Turn {
         state.reads_images = rpc.reads_images;
         if state.commands != rpc.commands {
             state.commands.clone_from(&rpc.commands);
+        }
+        if state.unknown != rpc.unknown {
+            state.unknown.clone_from(&rpc.unknown);
         }
     }
     /// The turn waits for a decision, and nobody reads what OMP answers until
@@ -683,8 +713,9 @@ impl Turn {
                 if first {
                     // The messages that wait then are not taken up.
                     rpc.stopping = true;
+                    let name = command.name();
                     let what = Sending::Command(command, None);
-                    self.send(rpc, t, "abort_and_restore_queue", json!({}), what)?;
+                    self.send(rpc, t, name, json!({}), what)?;
                 }
                 continue;
             }
@@ -697,12 +728,11 @@ impl Turn {
                 answer(reply, Ok(vec![]));
                 continue;
             }
-            let (name, params) = match &command {
-                Command::Steer(text) => ("steer", json!({"message":text})),
-                Command::Queue(text) => ("follow_up", json!({"message":text})),
-                Command::Effort(effort) => ("set_thinking_level", json!({"level":effort})),
+            let params = match &command {
+                Command::Steer(text) | Command::Queue(text) => json!({"message":text}),
+                Command::Effort(effort) => json!({"level":effort}),
                 Command::Model(model) => match model_choice(model) {
-                    Ok(params) => ("set_model", params),
+                    Ok(params) => params,
                     Err(e) => {
                         self.refuse(rpc, &command, reply, e);
                         continue;
@@ -716,6 +746,7 @@ impl Turn {
                 }
                 Command::Interrupt => unreachable!(),
             };
+            let name = command.name();
             self.send(rpc, t, name, params, Sending::Command(command, reply))?;
         }
     }
@@ -774,6 +805,10 @@ impl Turn {
                 let (window, reads_images) = match result {
                     Ok(data) => (data["contextWindow"].as_u64(), images::read_by(&data)),
                     Err(e) => {
+                        if e.is_unsupported() {
+                            rpc.unknown.insert(command.name());
+                            self.learn(rpc);
+                        }
                         self.refuse(rpc, &command, reply, e);
                         return Ok(false);
                     }
@@ -955,8 +990,14 @@ impl LiveRuntimeSession for OpenSession {
     fn capabilities(&self) -> RuntimeCapabilities {
         let commands = self.commands().unwrap_or_default();
         let state = self.conversation.state();
+        let knows = |command| state.knows(command).is_ok();
+        let mut efforts = state.efforts.clone();
+        efforts.retain(|_| knows(EFFORT));
         RuntimeCapabilities {
-            efforts: state.efforts.clone(),
+            steer: knows(STEER),
+            queue: knows(QUEUE),
+            set_model: knows(MODEL),
+            efforts,
             images: state.reads_images != Some(false),
             ..capabilities(&commands)
         }
@@ -1037,6 +1078,7 @@ impl LiveRuntimeSession for OpenSession {
         chosen.map(model_choice).transpose()?;
         {
             let mut state = self.conversation.state();
+            state.knows(MODEL)?;
             if matches!(state.phase, Phase::Idle | Phase::Ending) {
                 if state.model.as_deref() != chosen {
                     state.model = chosen.map(str::to_owned);
@@ -1060,6 +1102,7 @@ impl LiveRuntimeSession for OpenSession {
     fn set_effort(&self, effort: &str) -> Result<(), RuntimeError> {
         {
             let mut state = self.conversation.state();
+            state.knows(EFFORT)?;
             if !state.efforts.is_empty() && !state.efforts.iter().any(|known| known == effort) {
                 return Err(error(
                     "effort_unsupported",

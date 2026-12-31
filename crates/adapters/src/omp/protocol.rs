@@ -18,7 +18,7 @@ use aidex_native_sessions::{
 };
 use aidex_providers::Role;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 /// The events of a turn AiDEX reads (`details.rs`). `message_end` repeats a whole
 /// message, but nothing else has its usage. The others are of no use here, and
 /// `agent_end` repeats the whole transcript.
@@ -74,6 +74,8 @@ pub(crate) struct Rpc {
     /// The commands it offers. OMP lists them when it starts and when they
     /// change; `None` before that.
     pub commands: Option<Vec<RuntimeCommand>>,
+    /// What this version was asked for and does not know.
+    pub unknown: BTreeSet<&'static str>,
     /// The turn's message is a command that OMP reads as a text.
     pub unrun: bool,
     /// The effort a person chose, when the model does not have it.
@@ -665,10 +667,24 @@ pub(crate) fn outside_workspace(line: &[u8]) -> Option<RuntimeError> {
             )
         })
 }
+/// The error for a command another version of OMP does not have.
+pub(crate) fn not_known() -> RuntimeError {
+    error(
+        RuntimeError::UNSUPPORTED,
+        "The OMP in use cannot do this. It is probably another version than the one AiDEX comes \
+         with.",
+    )
+}
 /// A closed error for a failure OMP reported: a plain string, or an object
 /// with `message` and, for a model provider's failure, `httpStatus`. The text
 /// itself is never passed on, since a provider can reflect a credential in it.
 fn failure(reason: &Value) -> RuntimeError {
+    if reason
+        .as_str()
+        .is_some_and(|reason| reason.starts_with("Unknown command: "))
+    {
+        return not_known();
+    }
     let status = reason["httpStatus"].as_u64().filter(|s| *s < 1000);
     let message = reason
         .as_str()

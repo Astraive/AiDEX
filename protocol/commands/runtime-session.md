@@ -27,6 +27,7 @@ Transport, error codes and the other domains are in [README.md](README.md).
   - `runtime_id` is `null` for a conversation AiDEX answers itself.
   - `run` is the conversation's active `Run`, or `null`.
   - `capabilities` is `{live_session, steer, queue, questions, interrupt, set_model, efforts, commands, compact, images, fork}`. Everything is a boolean but `efforts`, which lists what `set_effort` takes, lowest first. The list is that of the model in use, and it is empty until the runtime has run for this conversation.
+  - `steer`, `queue`, `set_model` and `efforts` turn `false` (empty) once the version of the runtime in use has said that it does not know the action, which is then refused with `unsupported`.
   - `compact` is `true` once the runtime has listed that command, so not before it has run since the daemon started.
   - `images` says that `message.send` takes images (see below), and turns `false` when the model in use does not read them.
   - `fork` says that `conversation.fork` also copies what the runtime itself knows of the conversation, such as the outputs it saved.
