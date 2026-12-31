@@ -71,7 +71,8 @@ const START_REASONS: [&str; 3] = [
 /// `invalid_params` with `data.reason` (`skill_unavailable`,
 /// `attachments_unsupported`, `context_too_large_for_runtime`, or an
 /// attachment reason such as `attachment_unavailable`); a web switch that
-/// cannot be honoured is `unavailable` with `"web_unavailable"`.
+/// cannot be honoured is `unavailable` with `"web_unavailable"`. Anything else
+/// maps as in [`native_error`].
 pub(crate) fn start_error(message: String) -> RpcError {
     for reason in START_REASONS {
         if let Some(detail) = message
@@ -144,6 +145,11 @@ pub struct CheckpointParams {
     pub expected_digest: Option<String>,
 }
 pub(crate) fn native_error(message: String) -> RpcError {
+    if let Some((aidex_harness::EMERGENCY_STOP, detail)) = message.split_once(": ") {
+        let detail = aidex_events::redact_text(detail).into_owned();
+        return RpcError::new(ErrorCode::PolicyDenied, detail)
+            .with_data(json!({"reason": aidex_harness::EMERGENCY_STOP}));
+    }
     let code = if message.contains("vault is locked") || message.contains("vault exists") {
         ErrorCode::VaultLocked
     } else if message.contains("policy denied") {

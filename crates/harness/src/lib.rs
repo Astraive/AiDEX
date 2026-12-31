@@ -14,7 +14,9 @@ mod replay;
 mod runtimes;
 mod tool_view;
 mod untrusted;
-pub use attachments::{ATTACHMENTS_UNSUPPORTED, CONTEXT_TOO_LARGE_FOR_RUNTIME, start_refusal};
+pub use attachments::{
+    ATTACHMENTS_UNSUPPORTED, CONTEXT_TOO_LARGE_FOR_RUNTIME, EMERGENCY_STOP, start_refusal,
+};
 pub use children::ChildResult;
 mod inspect;
 pub use engine::{MAX_INVOKED_SKILLS, NativeEngine, RunOptions};

@@ -9,7 +9,7 @@ use aidex_providers::{
 };
 use aidex_workspace::Workspace;
 use aidexd::{
-    Client, ClientError, DaemonHandle,
+    Client, ClientError, DaemonHandle, ErrorCode,
     methods::{approvals, emergency, tools, vault, workspace::CREATE_DRIVE},
 };
 use common::{eventually, options, start};
@@ -242,6 +242,41 @@ fn a_request_that_is_taken_back_stops_its_run() {
     for name in ["a.txt", "b.txt", "c.txt"] {
         assert!(!s.written(name), "{name}");
     }
+}
+
+/// A run that can go on waits until the stop is lifted, and no other one starts.
+#[test]
+fn an_emergency_stop_holds_an_interrupted_agent_run_until_it_is_lifted() {
+    let root = common::temp_drive();
+    let mut s = setup(root.path());
+    let (run, id) = s.asks_to_write("a.txt");
+    s.client.call(approvals::REVOKE, json!({"id": id})).unwrap();
+    assert_eq!(s.ended(&run)["status"], "interrupted");
+    s.client.call(emergency::STOP, json!({})).unwrap();
+    let asked = s.provider.requests().len();
+    let message = json!({
+        "session_id": s.conversation, "content": "write it", "command_id": "other",
+    });
+    for (method, params) in [
+        ("run.resume", json!({"id": run})),
+        ("agent.start", message.clone()),
+        ("message.send", message),
+    ] {
+        let refused = s.client.call(method, params).unwrap_err();
+        let kind = refused.rpc_kind();
+        assert_eq!(kind, Some(ErrorCode::PolicyDenied), "{method}: {refused}");
+        assert_eq!(reason(&refused), Some("emergency_stop"), "{method}");
+    }
+    assert_eq!(s.ended(&run)["status"], "interrupted");
+    let conversation = json!({"id": s.conversation});
+    let stored = s.client.call("conversation.get", conversation).unwrap();
+    assert_eq!(stored["total_runs"], 1, "{stored}");
+    assert_eq!(s.provider.requests().len(), asked);
+
+    s.client.call(emergency::RESUME, json!({})).unwrap();
+    s.provider.push_turn(FakeTurn::text("done"));
+    s.client.call("run.resume", json!({"id": run})).unwrap();
+    assert_eq!(s.ended(&run)["status"], "completed");
 }
 
 /// The stop ends the command, and the run is recorded as stopped rather than as failed.

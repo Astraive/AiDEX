@@ -6,9 +6,10 @@
 //! every pending official runtime login, terminates every vendor process and
 //! official CLI command, and releases every launch parked for an approval (its
 //! temporary home is removed). Its report counts the vendor process trees with
-//! the broker's own. The runtime gate stays closed while the stop is in effect,
-//! so no runtime launches until `emergency.resume`; the runtimes themselves
-//! stay usable.
+//! the broker's own. While the stop is in effect the broker refuses every model
+//! request and the runtime gate stays closed, so no run starts or resumes and no
+//! runtime launches until `emergency.resume`; the runtimes themselves stay
+//! usable.
 
 use crate::{
     methods::approvals::broker_error,

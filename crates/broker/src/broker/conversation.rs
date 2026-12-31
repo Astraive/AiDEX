@@ -180,10 +180,11 @@ impl Broker {
         )
     }
 
-    /// Whether the conversation may perform `action` now; the reason when not. An action
-    /// the policy would ask about, or limit, is refused: nothing here can wait for an
-    /// answer.
+    /// Whether the conversation may perform `action` now; the reason when not. During an
+    /// emergency stop it may do nothing, wherever its model runs. An action the policy
+    /// would ask about, or limit, is refused: nothing here can wait for an answer.
     pub fn authorize(&self, action: &ConversationAction) -> Result<(), String> {
+        self.emergency.check().map_err(|error| error.to_string())?;
         let workspace = action
             .workspace_id
             .as_ref()

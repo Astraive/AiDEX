@@ -6,11 +6,11 @@ use aidex_broker::{
 };
 use aidex_core::{EntityId, Timestamp};
 use aidex_events::{Cursor, EventFilter, EventLog, EventSink, RetentionPolicy};
-use aidex_harness::{ConversationTools, NativeEngine, NoExtensions};
+use aidex_harness::{ConversationTools, EMERGENCY_STOP, NativeEngine, NoExtensions, start_refusal};
 use aidex_native_sessions::{Mode, PermissionMode, Run, RunStatus, SessionStore};
 use aidex_providers::{
     CapabilitySource, FakeProvider, FakeScript, FakeTurn, Locality, ModelDescriptor, ModelId,
-    ModelRef, NoVault, OfflineMode, ProviderId, ProviderRegistry, ToolCallSupport,
+    ModelRef, NoVault, OfflineMode, ProviderError, ProviderId, ProviderRegistry, ToolCallSupport,
 };
 use aidex_vault::{KdfParams, SecretString, VaultService, VaultServiceConfig};
 use aidex_workspace::WorkspaceRegistry;
@@ -392,15 +392,72 @@ fn stopping_a_waiting_run_takes_its_request_back() {
 }
 
 #[test]
-fn an_emergency_stop_refuses_the_agents_calls() {
-    let f = fixture(PermissionMode::FullAccess, write_then("done"));
-    f.daemon
-        .broker
-        .emergency_stop("fixture", &Principal::LocalUser)
-        .unwrap();
-    let run = f.start("write");
-    assert_eq!(run.status, RunStatus::Failed);
+fn no_run_starts_or_resumes_during_an_emergency_stop() {
+    let f = fixture(PermissionMode::Supervised, write_then("done"));
+    let (run, id) = f.waiting();
+    let user = Principal::LocalUser;
+    f.daemon.broker.revoke_approval(&id, &user, None).unwrap();
+    assert_eq!(f.stopped(&run.id).status, RunStatus::Interrupted);
+    f.daemon.broker.emergency_stop("fixture", &user).unwrap();
+
+    let engine = &f.daemon.engine;
+    let stored = engine.store().get(&f.session).unwrap();
+    for refused in [
+        engine.start(&f.session, "again", "again", None),
+        engine.resume(&run.id),
+    ] {
+        let error = refused.unwrap_err();
+        let (reason, detail) = start_refusal(&error).unwrap();
+        assert_eq!(reason, EMERGENCY_STOP);
+        assert!(detail.contains("in effect (fixture)"), "{detail}");
+    }
+    // A message that was accepted before still names its run.
+    let sent = engine.start(&f.session, "write", "write", None).unwrap();
+    assert_eq!(sent.id, run.id);
+    assert_eq!(sent.status, RunStatus::Interrupted);
+    let after = engine.store().get(&f.session).unwrap();
+    assert_eq!(after.runs.len(), stored.runs.len());
+    assert_eq!(after.messages, stored.messages);
+    assert_eq!(f.daemon.provider.requests().len(), 1);
+
+    f.daemon.broker.resume_operations(&user).unwrap();
+    engine.resume(&run.id).unwrap();
+    assert_eq!(f.stopped(&run.id).status, RunStatus::Completed);
     assert!(!f.written());
+}
+
+#[test]
+fn an_emergency_stop_ends_a_run_before_its_next_call_or_model_request() {
+    let slow = |turn: FakeTurn| turn.with_delay(Duration::from_millis(500));
+    let artifact = r##"{"name":"a.md","kind":"document","content":"# A"}"##;
+    let busy = ProviderError::Unavailable {
+        reason: "busy".into(),
+    };
+    for turn in [
+        // A call that needs no approval, and one whose refusal the model could read.
+        FakeTurn::tool_call("fs_write", WRITE),
+        FakeTurn::tool_call("artifact_create", artifact),
+        // A request that would be repeated.
+        FakeTurn::error(busy),
+    ] {
+        let f = fixture(
+            PermissionMode::FullAccess,
+            vec![slow(turn), FakeTurn::text("never")],
+        );
+        let engine = &f.daemon.engine;
+        let run = engine.start(&f.session, "go", "go", None).unwrap();
+        until(|| f.daemon.provider.requests().len() == 1);
+        // Only the broker is told: nothing cancels the run's own work.
+        f.daemon
+            .broker
+            .emergency_stop("fixture", &Principal::LocalUser)
+            .unwrap();
+        let ended = f.stopped(&run.id);
+        assert_eq!(ended.status, RunStatus::Cancelled, "{:?}", ended.error);
+        assert_eq!(f.daemon.provider.requests().len(), 1);
+        assert!(!f.written());
+        assert!(!f.event_names().contains(&"task.failed"));
+    }
 }
 
 #[test]

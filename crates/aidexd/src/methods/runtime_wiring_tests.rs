@@ -1498,6 +1498,17 @@ fn an_emergency_stop_or_going_offline_settles_external_runs_as_cancelled() {
         let names = events.iter().map(|e| e.name()).collect::<Vec<_>>();
         assert!(names.contains(&"task.cancelled"), "{trigger}: {names:?}");
         assert!(!names.contains(&"task.failed"), "{trigger}: {names:?}");
+        if trigger == "emergency.stop" {
+            // No message is taken until the stop is lifted.
+            let next = json!({"session_id": session, "content": "hi", "command_id": "gate-2"});
+            assert_eq!(
+                f.refused("message.send", next),
+                (Some(ErrorCode::PolicyDenied), "emergency_stop".into())
+            );
+            let detail = f.services.native().store().get(&session).unwrap();
+            assert_eq!(detail.runs.len(), 1);
+            assert_eq!(runtime.launches.load(Ordering::SeqCst), 1);
+        }
     }
 }
 

@@ -144,7 +144,7 @@ impl NativeEngine {
         pdf_page_tokens: u32,
     ) -> Result<ChatResponse, ProviderError> {
         let index = turn.index;
-        if cancel.is_stopped() {
+        if cancel.is_stopped() || self.halted(cancel) {
             return Err(ProviderError::Cancelled);
         }
         self.store

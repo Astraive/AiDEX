@@ -174,7 +174,7 @@ impl fmt::Display for BrokerError {
         match self {
             Self::Stopped { reason } => write!(
                 f,
-                "an emergency stop is in effect ({reason}); resume operations to run tools again"
+                "an emergency stop is in effect ({reason}); resume operations first"
             ),
             Self::UnknownTool(tool) => write!(f, "no tool `{tool}` is registered"),
             Self::Workspace { message, .. } => write!(f, "workspace: {message}"),

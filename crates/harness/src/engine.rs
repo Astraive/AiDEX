@@ -1,5 +1,5 @@
 use crate::{
-    attachments::{CONTEXT_TOO_LARGE_FOR_RUNTIME, Prefetched, unsupported},
+    attachments::{CONTEXT_TOO_LARGE_FOR_RUNTIME, EMERGENCY_STOP, Prefetched, unsupported},
     broker::{RunCall, entity, file_digest},
     children::check_child_limit,
     extensions::{Extensions, NoExtensions},
@@ -252,7 +252,8 @@ impl NativeEngine {
     /// or a kind, part, or size the session's model cannot take),
     /// `context_too_large_for_runtime:`, and the store's attachment reasons
     /// (`attachment_unavailable:` for unknown, foreign, sent, or duplicated
-    /// ids and for attachments on a child run, `too_large:`). Nothing is
+    /// ids and for attachments on a child run, `too_large:`), and
+    /// `emergency_stop:` while an emergency stop is in effect. Nothing is
     /// stored when one of these checks fails; an external runtime's policy,
     /// request, or validation refusal, checked once the run is stored,
     /// leaves it `failed`. A command id the session already records
@@ -277,6 +278,9 @@ impl NativeEngine {
         let (_guard, s, model) = loop {
             let guard = relock(&self.operations);
             let s = self.store.get(session)?;
+            if !s.commands.contains_key(command) {
+                self.check_emergency_stop()?;
+            }
             let Some(key) = attachment_model_key(&s, command, parent.is_some(), &options) else {
                 break (guard, s, None);
             };
@@ -638,7 +642,7 @@ impl NativeEngine {
             engine.forget_attachments(&run.id);
             let paused = matches!(result, Ok(true));
             if let Err(error) = result {
-                let status = if token.is_cancelled() {
+                let status = if engine.halted(&token) {
                     RunStatus::Cancelled
                 } else {
                     RunStatus::Failed
@@ -1083,6 +1087,22 @@ impl NativeEngine {
                 .as_ref()
                 .is_some_and(|parent| cancelling.contains_key(parent))
     }
+    /// Refuse to start or continue a run while an emergency stop is in effect.
+    fn check_emergency_stop(&self) -> Result<(), String> {
+        match self.broker.emergency_reason() {
+            Some(reason) => Err(format!(
+                "{EMERGENCY_STOP}: {}",
+                BrokerError::Stopped { reason }
+            )),
+            None => Ok(()),
+        }
+    }
+    /// Whether a run whose thread has the token `cancel` ends because it was
+    /// stopped: a run that started as an emergency stop began is refused by
+    /// the broker, maybe before the stop reaches its token. It did not fail.
+    pub(crate) fn halted(&self, cancel: &CancelToken) -> bool {
+        cancel.is_cancelled() || self.broker.emergency_reason().is_some()
+    }
     /// Drop the registry entry of `id` when no thread works on it (a runtime
     /// paused for approval), releasing the paused runtime.
     pub(crate) fn drop_paused(&self, id: &str) {
@@ -1109,7 +1129,8 @@ impl NativeEngine {
         }
     }
     /// Continue an interrupted run, or replan a run waiting for an approval
-    /// (whose approval expires). Checked where the run is made pending: it
+    /// (whose approval expires); refused with `emergency_stop:` while an
+    /// emergency stop is in effect. Checked where the run is made pending: it
     /// must still be interrupted or waiting, and a root run cannot resume
     /// while another root run of the conversation is active, nor, for an
     /// external runtime, once a newer message started a later root run
@@ -1119,6 +1140,7 @@ impl NativeEngine {
     pub fn resume(self: &Arc<Self>, id: &str) -> Result<Run, String> {
         let _guard = relock(&self.operations);
         let r = self.store.run(id)?;
+        self.check_emergency_stop()?;
         let configuration = self.store.get(&r.session_id)?.configuration;
         let external = configuration
             .runtime_id

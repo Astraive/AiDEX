@@ -804,6 +804,37 @@ fn a_conversation_acts_within_the_drives_policy() {
 }
 
 #[test]
+fn a_conversation_does_nothing_during_an_emergency_stop() {
+    let f = Fixture::new(Options::default());
+    let user = Principal::LocalUser;
+    let allowed = || {
+        [
+            (Action::AgentSpawn, None),
+            (Action::ModelInvoke, Some(ModelLocality::Local)),
+            (Action::ModelInvoke, Some(ModelLocality::Remote)),
+        ]
+        .map(|(action, locality)| {
+            f.broker.authorize(&ConversationAction {
+                session_id: id(SESSION),
+                workspace_id: None,
+                autonomy: Autonomy::FullAccess,
+                action,
+                locality,
+                gated: true,
+            })
+        })
+    };
+    assert!(allowed().iter().all(Result::is_ok));
+    f.broker.emergency_stop("fixture", &user).unwrap();
+    for refused in allowed() {
+        let reason = refused.unwrap_err();
+        assert!(reason.contains("emergency stop is in effect"), "{reason}");
+    }
+    f.broker.resume_operations(&user).unwrap();
+    assert!(allowed().iter().all(Result::is_ok));
+}
+
+#[test]
 fn a_conversation_reads_its_own_context_silently_and_only_what_its_agent_may_read() {
     let f = Fixture::new(Options::default());
     let host = Arc::new(Host::default());
