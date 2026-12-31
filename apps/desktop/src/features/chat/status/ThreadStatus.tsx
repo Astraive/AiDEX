@@ -11,7 +11,8 @@ type Props = {
   isBusy: boolean;
   /** AiDEX Core answers, so connecting again can work. */
   canConnect: boolean;
-  /** Stop, while there is a run to stop. */
+  /** The line, and Stop in it while there is a run to stop. */
+  statusRef: Ref<HTMLDivElement>;
   stopRef: Ref<HTMLButtonElement>;
   /** Ends the work. */
   onStop: () => void;
@@ -103,5 +104,5 @@ export function ThreadStatus(props: Props) {
       ) : null}
     </>
   );
-  return <RunStatus {...status} actions={first || canStop ? actions : undefined} />;
+  return <RunStatus ref={props.statusRef} {...status} actions={first || canStop ? actions : undefined} />;
 }

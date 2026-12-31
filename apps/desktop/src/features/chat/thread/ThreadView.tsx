@@ -68,7 +68,7 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
 
   const titleRef = useRef<HTMLHeadingElement>(null);
   const scrollerRef = useRef<MessageScrollerHandle>(null);
-  const { textareaRef, stopRef, focusComposer } = useThreadFocus();
+  const { textareaRef, statusRef, stopRef, focusComposer } = useThreadFocus();
 
   const { send, isSending, attachmentBlock } = useSendMessage({
     session,
@@ -208,6 +208,7 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
                 view={view}
                 isBusy={changes.isBusy}
                 canConnect={daemonRunning}
+                statusRef={statusRef}
                 stopRef={stopRef}
                 onStop={stop}
                 onLeave={leave}
