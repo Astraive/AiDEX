@@ -16,8 +16,8 @@ export function deliver(session: ChatSession, text: string, sent: SentWith = {})
     session
       .send(text, sent, () => resolve("accepted"))
       .then(() => {
-        const { error } = session.chat;
         if (!session.state.unsent) return resolve("accepted");
+        const { error } = session.chat;
         if (!isStopped(error)) return resolve("unsent");
         session.takeBack();
         reject(error);

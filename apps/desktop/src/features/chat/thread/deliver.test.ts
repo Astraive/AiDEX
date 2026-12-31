@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AidexMessage, ChatSession, SentWith } from "@aidex/client/chat";
+import { AidexError } from "@aidex/client/errors";
 import { arrivedAttachments, deliver, messageToRepeat } from "./deliver";
 
 const question = (text: string, sent: SentWith = {}, truncated = false): AidexMessage => ({
@@ -28,7 +29,8 @@ test("attachments have arrived once a run answers their message, not when it was
 
 test("a message is accepted long before its answer ended, and says when it was not sent", async () => {
   let end = () => {};
-  const session = (send: ChatSession["send"], unsent?: AidexMessage) => ({ send, state: { unsent } }) as unknown as ChatSession;
+  const session = (send: ChatSession["send"], unsent?: AidexMessage) =>
+    ({ send, state: { unsent }, chat: {} }) as unknown as ChatSession;
   const accepted = session((_, __, onAccepted) => {
     onAccepted?.();
     return new Promise((resolve) => (end = resolve));
@@ -37,4 +39,20 @@ test("a message is accepted long before its answer ended, and says when it was n
   end();
   assert.equal(await deliver(session(async () => {}, question("Hi")), "Hi"), "unsent");
   await assert.rejects(deliver(session(async () => Promise.reject(new Error("busy"))), "Hi"), /busy/);
+});
+
+test("only a message refused because of an emergency stop is taken out of the thread again", async () => {
+  const refused = (reason: string) => {
+    let isTaken = false;
+    const error = new AidexError({ code: "permission_denied", kind: "policy_denied", message: "not now", data: { reason } });
+    const takeBack = () => void (isTaken = true);
+    const session = { send: async () => {}, state: { unsent: question("Hi") }, chat: { error }, takeBack };
+    return { session: session as unknown as ChatSession, isTaken: () => isTaken };
+  };
+  const stopped = refused("emergency_stop");
+  await assert.rejects(deliver(stopped.session, "Hi"), /not now/);
+  assert.equal(stopped.isTaken(), true);
+  const other = refused("denied_by_rule");
+  assert.equal(await deliver(other.session, "Hi"), "unsent");
+  assert.equal(other.isTaken(), false);
 });
