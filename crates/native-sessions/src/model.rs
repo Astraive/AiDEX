@@ -171,6 +171,9 @@ pub struct ToolOutputRecord {
 pub struct RunOptions {
     /// Invoked skill ids, already validated by the caller.
     pub skills: Vec<String>,
+    /// The tool is one of an external runtime, not of AiDEX.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
     /// Offer web tools in Chat mode for this run.
     pub web_search: bool,
     /// Staged attachment ids to send with the user message, in order (root

@@ -39,6 +39,9 @@ const TEXT_RESULT_BYTES: usize = 4 * 1024;
 /// Clients tell them by it.
 const FAILED: &str = "Tool failed: ";
 const DENIED: &str = "Tool execution denied by user.";
+/// What stands around the number of bytes left out of a long result.
+const LEFT_OUT: &str = "\n\n[";
+const LEFT_OUT_HERE: &str = " bytes left out here]\n\n";
 /// The end of a result the runtime did not report completely.
 const CUT: &str = "\n[The runtime left out the rest of this result.]";
 /// A call that has no result yet.
@@ -174,14 +177,28 @@ pub(crate) fn shortened_result(whole: &str) -> Option<String> {
     }
     let left_out = end - start.len();
     let end = &whole[end..];
-    Some(format!(
-        "{start}\n\n[{left_out} bytes left out here]\n\n{end}"
-    ))
+    Some(format!("{start}{LEFT_OUT}{left_out}{LEFT_OUT_HERE}{end}"))
 }
-/// Whether nothing of a result is missing: `content` as the run kept it, or, when
-/// it kept none, as it is in the history.
+/// Whether `content` is a result that [`shortened_result`] made shorter.
+fn is_shortened(content: &str) -> bool {
+    // Neither part is cut within a character, which has at most four bytes.
+    let is_part = |part: &str, most: usize| (most - 3..=most).contains(&part.len());
+    let parts = |(at, _): (usize, &str)| {
+        let rest = &content[at + LEFT_OUT.len()..];
+        let (bytes, end) = rest.split_once(LEFT_OUT_HERE)?;
+        let is_number = !bytes.is_empty() && bytes.bytes().all(|byte| byte.is_ascii_digit());
+        Some(is_number && is_part(&content[..at], RESULT_START) && is_part(end, RESULT_END))
+    };
+    content
+        .match_indices(LEFT_OUT)
+        .filter_map(parts)
+        .any(|is_it| is_it)
+}
+/// Whether nothing is missing in the result of a runtime's call: in `content` as
+/// the run kept it, or, when it kept none, as it is in the history. The text says
+/// it: the conversation can have another runtime by now, or be a copy.
 pub(crate) fn is_whole(content: &str, kept: bool) -> bool {
-    !content.ends_with(CUT) && (kept || content.len() <= RESULT_START + RESULT_END)
+    !content.ends_with(CUT) && (kept || !is_shortened(content))
 }
 
 /// Put `call` into the reply at the end of `messages`, which says `text` before
@@ -408,6 +425,7 @@ impl NativeEngine {
                 run.tool_outputs.push(ToolOutputRecord {
                     call_id: id.into(),
                     output: whole.into(),
+                    external: true,
                 });
             }
             let stored = short.as_deref().unwrap_or(whole);
@@ -466,15 +484,21 @@ impl NativeEngine {
 /// history still has the start and the end of those that go. What AiDEX's own
 /// tools returned stays.
 fn drop_oldest(runs: &mut [Run]) {
-    let of_runtimes = |run: &&mut Run| run.runtime_ref.is_some();
-    let runs: Vec<_> = runs.iter_mut().filter(of_runtimes).collect();
     let kept = runs.iter().flat_map(|run| &run.tool_outputs);
+    let kept = kept.filter(|kept| kept.external);
     let kept: usize = kept.map(|kept| kept.output.len()).sum();
     let mut over = kept.saturating_sub(SESSION_KEPT_BYTES);
     for run in runs {
-        while over > 0 && !run.tool_outputs.is_empty() {
-            over = over.saturating_sub(run.tool_outputs.remove(0).output.len());
+        if over == 0 {
+            return;
         }
+        run.tool_outputs.retain(|kept| {
+            let goes = kept.external && over > 0;
+            if goes {
+                over = over.saturating_sub(kept.output.len());
+            }
+            !goes
+        });
     }
 }
 fn set_arguments(messages: &mut [ChatMessage], id: &str, arguments: &str) {
@@ -572,43 +596,51 @@ mod tests {
         assert!(!is_whole(&result("some", false, true), true));
         // Kept by the run it is whole; the history alone has not all of it.
         assert!(is_whole(&long, true) && !is_whole(&short, false));
+        // One of AiDEX's own tools is stored whole, however long it is.
+        assert!(is_whole(&long, false));
+        assert!(is_whole(
+            &format!("{long}\n\n[7 bytes left out here]\n\n"),
+            false
+        ));
         let huge = result(&"x".repeat(KEPT_BYTES + 1), false, false);
         assert!(huge.len() < KEPT_BYTES + 100 && !is_whole(&huge, true));
     }
     #[test]
     fn a_conversation_forgets_the_oldest_whole_results_of_its_runtimes() {
-        let megabytes = |call: &str, n: usize| ToolOutputRecord {
+        let of_runtime = |call: &str, n: usize| ToolOutputRecord {
             call_id: call.into(),
             output: "z".repeat(n * 1024 * 1024),
+            external: true,
         };
-        let run = |reference: serde_json::Value, kept: Vec<ToolOutputRecord>| -> Run {
+        let own = ToolOutputRecord {
+            external: false,
+            ..of_runtime("own", 9)
+        };
+        // Changing the settings of a conversation takes the references of its runs.
+        let run = |kept: Vec<ToolOutputRecord>| -> Run {
             let mut run: Run = serde_json::from_value(serde_json::json!({
                 "id": "run_1", "session_id": "session_1", "parent_run_id": null,
                 "status": "completed", "steps": 0, "error": null, "created_at": 0,
                 "updated_at": 0, "transcript": [], "pending_calls": [],
-                "runtime_ref": reference,
             }))
             .unwrap();
             run.tool_outputs = kept;
             run
         };
-        let of_runtime = |kept| run(serde_json::json!({}), kept);
         let mut runs = [
-            // One of AiDEX itself.
-            run(serde_json::Value::Null, vec![megabytes("own", 9)]),
-            of_runtime(vec![megabytes("a", 1), megabytes("b", 1)]),
-            of_runtime(vec![]),
-            of_runtime(vec![megabytes("c", 2)]),
-            of_runtime(vec![megabytes("d", 4)]),
+            run(vec![of_runtime("a", 1), own, of_runtime("b", 1)]),
+            run(vec![]),
+            run(vec![of_runtime("c", 2)]),
+            run(vec![of_runtime("d", 4)]),
         ];
         let mut after = |call: &str, n: usize| {
-            runs[4].tool_outputs.push(megabytes(call, n));
+            runs[3].tool_outputs.push(of_runtime(call, n));
             drop_oldest(&mut runs);
             let kept = runs.iter().flat_map(|run| &run.tool_outputs);
             let kept: Vec<_> = kept.map(|kept| kept.call_id.as_str()).collect();
             kept.join(" ")
         };
-        assert_eq!(after("-", 0), "own a b c d -");
+        assert_eq!(after("-", 0), "a own b c d -");
         assert_eq!(after("e", 1), "own b c d - e");
         assert_eq!(after("f", 2), "own d - e f");
     }

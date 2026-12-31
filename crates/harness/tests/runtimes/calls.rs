@@ -188,6 +188,7 @@ fn a_run_keeps_only_so_much_of_its_results() {
     let earlier = ToolOutputRecord {
         call_id: "earlier".into(),
         output: "z".repeat(2 * 1024 * 1024 - 20_000),
+        external: true,
     };
     let store = c.engine.store();
     store
@@ -211,6 +212,54 @@ fn a_run_keeps_only_so_much_of_its_results() {
     let last = last.unwrap().tool_call_id.as_deref().unwrap();
     let output = c.engine.tool_output(&run.id, last, None).unwrap();
     assert!(!output.complete && output.content.contains("bytes left out"));
+}
+
+#[test]
+fn a_result_is_as_complete_as_before_when_something_else_answers() {
+    let c = Conversation::new();
+    let run = c.begin("begin");
+    c.session.call("one", Started);
+    c.session.result("one", &"x".repeat(20_000));
+    c.session.call("one", Completed);
+    c.end(&run, "done");
+    let store = c.engine.store();
+    let output = || {
+        let messages = store.get(&c.id).unwrap().messages;
+        let result = messages.iter().find_map(|m| m.tool_call_id.clone());
+        c.engine
+            .tool_output(&run.id, &result.unwrap(), None)
+            .unwrap()
+    };
+    let answers = |runtime: Option<&str>| {
+        let set = |s: &mut SessionDetail| {
+            s.configuration.runtime_id = runtime.map(Into::into);
+            Ok(())
+        };
+        store.update(&c.id, set).unwrap();
+    };
+    // Of the runtime's result only the start and the end are left.
+    let forget = |s: &mut SessionDetail| {
+        s.runs[0].tool_outputs.clear();
+        Ok(())
+    };
+    store.update(&c.id, forget).unwrap();
+    for runtime in [Some("fixture-runtime"), None, Some("native")] {
+        answers(runtime);
+        let output = output();
+        assert!(!output.complete && output.content.contains("bytes left out"));
+    }
+    // AiDEX's own tools store a result whole, however long it is.
+    let own = json!({"summary": "x".repeat(20_000)}).to_string();
+    let replace = |s: &mut SessionDetail| {
+        let result = s.messages.iter_mut().find(|m| m.role == Role::Tool);
+        result.unwrap().content = own.clone();
+        Ok(())
+    };
+    store.update(&c.id, replace).unwrap();
+    for runtime in [Some("fixture-runtime"), None] {
+        answers(runtime);
+        assert!(output().complete && output().content == own);
+    }
 }
 
 #[test]
