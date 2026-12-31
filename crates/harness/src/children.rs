@@ -482,7 +482,7 @@ impl NativeEngine {
                     // Cancelling a run stops its token before its children, so
                     // a child it stopped is seen here only with the token set:
                     // the graph was cancelled, it did not fail.
-                    if cancel.is_cancelled() {
+                    if self.halted(cancel) {
                         self.cancel_task_graphs(parent)?;
                         return Err("run cancelled while waiting for task graph".into());
                     }
@@ -605,6 +605,11 @@ impl NativeEngine {
                         },
                     ) {
                         Ok(_) => {}
+                        // Refused because the graph is being stopped, as above.
+                        Err(_) if self.halted(cancel) => {
+                            self.cancel_task_graphs(parent)?;
+                            return Err("run cancelled while waiting for task graph".into());
+                        }
                         Err(error) => {
                             self.fail_graph(session_id, &graph_id, &error)?;
                             break;

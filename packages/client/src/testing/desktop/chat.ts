@@ -18,7 +18,13 @@ import {
   type EndStatus,
   type RunRecord,
 } from "./runs";
-import { whileUnlocked, type DesktopState, type FreeCall, type PendingCall } from "./state";
+import {
+  requireNoStop,
+  whileUnlocked,
+  type DesktopState,
+  type FreeCall,
+  type PendingCall,
+} from "./state";
 
 type ChatMethods = Pick<
   ConversationMethods,
@@ -126,6 +132,7 @@ export function createChat(state: DesktopState): {
       return sent.request === request
         ? sent.run
         : refuse("conflict", "command id reused with different arguments");
+    requireNoStop(state);
     requireOnlyRoot(session);
 
     const next = run(`run_NEW${++started}`, session, "running", Date.now(), {
@@ -248,6 +255,7 @@ export function createChat(state: DesktopState): {
       },
       "run.resume": ({ id }) => {
         const record = locateRun(state, id);
+        requireNoStop(state);
         const { session, run: resumed } = record;
         if (resumed.status !== "interrupted" && resumed.status !== "waiting_approval")
           refuse("conflict", "only an interrupted run can resume");

@@ -6,7 +6,7 @@
 //! active and is never stored: it ends with the run, also when the daemon ends.
 use super::detail::live_detail;
 use crate::{
-    NativeEngine,
+    EMERGENCY_STOP, NativeEngine,
     engine::{LiveRun, relock},
 };
 use aidex_core::EntityId;
@@ -327,6 +327,7 @@ impl NativeEngine {
         })
     }
     /// Give the running turn a message. A repeated `command` gives it once.
+    /// Refused with [`EMERGENCY_STOP`] while an emergency stop is in effect.
     pub fn deliver(
         &self,
         session: &str,
@@ -344,6 +345,9 @@ impl NativeEngine {
             return Err(failure("invalid_request", "A command id is required"));
         }
         self.live_conversation(session)?;
+        if let Some(stopped) = self.emergency_stop() {
+            return Err(failure(EMERGENCY_STOP, &stopped));
+        }
         let run = self.active_run(session)?.ok_or_else(no_turn)?;
         let open = self.turn_session(&run.id)?;
         let digest = digest(format!("{delivery:?}:{text}").as_bytes());

@@ -102,6 +102,7 @@ Besides the errors of a conversation that does not exist or cannot be read:
 | `no_running_turn` | `conflict` | There is no turn to steer, queue for or interrupt |
 | `question_closed` | `conflict` | The question was answered or withdrawn, or its run ended |
 | `conflict` | `conflict` | `command_id` was used for another message |
+| `emergency_stop` | `policy_denied` | An emergency stop is in effect, so no message is taken until `emergency.resume` |
 | `runtime_busy` | `conflict` | Too many messages wait, or the same call is still being worked on |
 | `effort_unsupported`, `model_invalid` | `invalid_argument` | The model in use does not have this effort, or the runtime does not know this model |
 | `invalid_request` | `invalid_argument` | Empty or too long, or the reply does not fit what was asked |

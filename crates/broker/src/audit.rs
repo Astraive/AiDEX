@@ -54,6 +54,38 @@ impl Audit {
     }
 }
 
+/// The audit trail of one call: where its events go, and in which scope.
+#[derive(Clone)]
+pub(crate) struct CallAudit {
+    audit: Audit,
+    scope: EventScope,
+}
+
+impl CallAudit {
+    pub fn new(audit: Audit, scope: EventScope) -> Self {
+        Self { audit, scope }
+    }
+
+    pub fn sink(&self) -> &Arc<dyn EventSink> {
+        self.audit.sink()
+    }
+
+    /// See [`Audit::before`].
+    pub fn before(&self, event: EventKind) -> Result<(), BrokerError> {
+        self.audit.before(&self.scope, event)
+    }
+
+    /// See [`Audit::after`].
+    pub fn after(&self, event: EventKind) -> Result<(), BrokerError> {
+        self.audit.after(&self.scope, event)
+    }
+
+    /// See [`Audit::note`].
+    pub fn note(&self, event: EventKind) {
+        self.audit.note(&self.scope, event);
+    }
+}
+
 pub(crate) fn events_level(level: aidex_sandbox::SandboxLevel) -> aidex_events::SandboxLevel {
     match level {
         aidex_sandbox::SandboxLevel::Direct => aidex_events::SandboxLevel::Direct,

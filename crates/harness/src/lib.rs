@@ -1,4 +1,4 @@
-//! Native execution through the durable store, policy, and tool broker.
+//! Native execution through the durable store and the shared execution broker.
 mod attachments;
 mod broker;
 mod children;
@@ -12,13 +12,13 @@ mod native_tools;
 mod prompt;
 mod replay;
 mod runtimes;
-mod telemetry;
 mod tool_view;
 mod untrusted;
-pub use attachments::{ATTACHMENTS_UNSUPPORTED, CONTEXT_TOO_LARGE_FOR_RUNTIME, start_refusal};
+pub use attachments::{
+    ATTACHMENTS_UNSUPPORTED, CONTEXT_TOO_LARGE_FOR_RUNTIME, EMERGENCY_STOP, start_refusal,
+};
 pub use children::ChildResult;
 mod inspect;
-mod launcher;
 pub use engine::{MAX_INVOKED_SKILLS, NativeEngine, RunOptions};
 pub use execution::StoredToolOutput;
 pub use extensions::{
@@ -26,5 +26,5 @@ pub use extensions::{
     SkillEntry, SkillText, SkillTrust, WebHit, WebPage, WebStatus,
 };
 pub use inspect::InspectError;
-pub use launcher::ScratchSweep;
+pub use native_tools::ConversationTools;
 pub use runtimes::{Delivery, OpenQuestions, RuntimeSessionState};

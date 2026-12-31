@@ -311,7 +311,12 @@ fn a_message_waits_visibly_while_the_run_waits_for_a_decision() {
     });
     c.session.say(Say::Ask);
     wait_for(&c.engine, &run.id, RunStatus::WaitingApproval);
-    c.events.take();
+    // The request is announced after the run is saved as waiting.
+    until("no request", || {
+        let told = c.events.take();
+        told.iter()
+            .any(|envelope| matches!(envelope.event, EventKind::ApprovalCreated { .. }))
+    });
     c.deliver("now", Delivery::Steer, "c1").unwrap();
     c.deliver("later", Delivery::Queue, "c2").unwrap();
     let state = c.state();

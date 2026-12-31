@@ -61,7 +61,7 @@ pub fn stop(args: StopArgs, output: Output) -> Result<Exit, CliError> {
         if report.vault_locked {
             println!("  the vault is locked");
         }
-        println!("Resume tool execution with `aidex resume`.");
+        println!("Let agents and tools run again with `aidex resume`.");
     })?;
     Ok(if report.failed_terminations > 0 {
         Exit::Failure

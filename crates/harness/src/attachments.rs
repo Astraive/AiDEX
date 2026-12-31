@@ -40,6 +40,9 @@ pub const ATTACHMENTS_UNSUPPORTED: &str = "attachments_unsupported";
 /// Error prefix (and `data.reason`) of an external-runtime run refused
 /// because the conversation it would receive exceeds the runtime's bounds.
 pub const CONTEXT_TOO_LARGE_FOR_RUNTIME: &str = "context_too_large_for_runtime";
+/// Error prefix (and `data.reason`) of a run that may not start or continue
+/// because an emergency stop is in effect.
+pub const EMERGENCY_STOP: &str = "emergency_stop";
 
 /// Text-only request budget when a model's limits are unknown (32 MB).
 const TEXT_ONLY_BUDGET: u64 = 32_000_000;
@@ -50,14 +53,15 @@ const WRAP_OVERHEAD: u64 = 512;
 /// The reason and message of a refused [`NativeEngine::start_with`] whose
 /// error starts with `<reason>: `: invoked skills, the web switch,
 /// attachments (the harness's own reasons and the store's
-/// [`aidex_native_sessions::AttachmentReason`]s), and external-runtime
-/// bounds. `None` for other errors.
+/// [`aidex_native_sessions::AttachmentReason`]s), external-runtime bounds,
+/// and an emergency stop. `None` for other errors.
 pub fn start_refusal(message: &str) -> Option<(&'static str, &str)> {
-    const HARNESS: [&str; 4] = [
+    const HARNESS: [&str; 5] = [
         "skill_unavailable",
         "web_unavailable",
         ATTACHMENTS_UNSUPPORTED,
         CONTEXT_TOO_LARGE_FOR_RUNTIME,
+        EMERGENCY_STOP,
     ];
     let (reason, detail) = message.split_once(": ")?;
     HARNESS
@@ -1492,6 +1496,10 @@ mod tests {
         assert_eq!(
             start_refusal("too_large: x").map(|r| r.0),
             Some("too_large")
+        );
+        assert_eq!(
+            start_refusal("emergency_stop: resume operations first").map(|r| r.0),
+            Some(EMERGENCY_STOP)
         );
         assert_eq!(start_refusal("session not found"), None);
         assert_eq!(start_refusal("something: else"), None);
