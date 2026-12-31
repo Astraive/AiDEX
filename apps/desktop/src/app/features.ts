@@ -67,13 +67,13 @@ export const registry = {
   usage,
   "remote-sessions": remoteSessions,
   // The settings from top to bottom.
+  "agent-center": agentCenter,
+  "model-manager": modelManager,
+  security,
   settings,
   themes,
   drive,
   notifications,
-  "agent-center": agentCenter,
-  "model-manager": modelManager,
-  security,
   // Neither has a place of its own.
   palette,
   system,

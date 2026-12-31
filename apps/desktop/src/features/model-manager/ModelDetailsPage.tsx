@@ -137,7 +137,7 @@ export function ModelDetailsPage() {
       ) : (
         !catalog.loading && (
           <Notice>
-            This model is no longer listed. Reconnect its provider in Providers or start it in Local models.
+            This model is no longer listed. Reconnect its provider in Models and providers or start it in Local models.
           </Notice>
         )
       )}

@@ -35,7 +35,7 @@ export const keyCommands: readonly KeyCommand[] = [
   { id: "search", label: "Search and commands", defaultKey: "Mod+k", preference: { action: "search", shipped: "Mod+p" } },
   { id: "new-thread", label: "New thread", defaultKey: "Mod+n", preference: { action: "new_session", shipped: "Mod+k" } },
   { id: "model-picker", label: "Choose a model", defaultKey: "Mod+Shift+m", when: "in_thread" },
-  { id: "providers", label: "Open Providers", defaultKey: "Mod+Shift+p", preference: { action: "providers", shipped: "Mod+Shift+p" } },
+  { id: "providers", label: "Open models and providers", defaultKey: "Mod+Shift+p", preference: { action: "providers", shipped: "Mod+Shift+p" } },
   { id: "sidebar", label: "Toggle sidebar", defaultKey: "Mod+b", preference: { action: "toggle_sidebar", shipped: "Mod+b" } },
   { id: "panel", label: "Toggle the panel beside the thread", defaultKey: "Mod+Alt+b", when: "in_thread" },
   { id: "settings", label: "Open settings", defaultKey: "Mod+," },
