@@ -1,4 +1,5 @@
 import { useState, type ComponentType, type RefObject } from "react";
+import { ErrorKind } from "@aidex/client/errors";
 import { CommandPalette, Notice, type CommandMenuItem, type CommandMenuSection } from "@aidex/ui/components";
 import {
   BotIcon,
@@ -172,15 +173,17 @@ export function Palette({ open, onClose, inputRef, handlers, onShowSpace }: Prop
   };
   // A list that could not be read must not look like one with nothing in it.
   const listError = sessions.error ?? workspaces.error ?? spaces.error;
+  // A locked drive refuses some of the lists too. That it is locked says it, from the start and calmly.
+  const isLocked =
+    messages.locked || [sessions.error, workspaces.error, spaces.error].some((error) => error?.kind === ErrorKind.vaultLocked);
   // Nor must messages that were not all searched.
-  const unsearched = messages.locked
+  const unsearched = isLocked
     ? "The drive is locked. Unlock it to search threads."
     : messages.stopped
       ? "Search stopped before every thread was read."
       : undefined;
   const empty = sections.every(({ items }) => !items.length);
-  // A locked drive refuses some of the lists too; that it is locked says more than their errors.
-  const failed = messages.locked ? null : listError;
+  const failed = isLocked ? null : listError;
 
   return (
     <CommandPalette
