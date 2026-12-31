@@ -65,6 +65,13 @@ fn process_limit(host: &BackendCapabilities) -> Option<u32> {
         .then_some(MAX_PROCESSES)
 }
 
+/// Whether a confined process gets the network its plan needs. One of a conversation never
+/// does, so a host that cannot take the network away cannot run it: the check before an
+/// approval and the launch after it must agree on that.
+pub(crate) fn gets_network(needs_network: bool, conversation: bool) -> bool {
+    needs_network && !conversation
+}
+
 /// Network mode for a launch: `normal` (governed by broker policy) when the tool
 /// needs the network, or at `brokered` level where the OS applies no network
 /// restriction by definition; `offline` (OS-enforced denial, fail closed where the
@@ -258,7 +265,7 @@ impl SandboxLauncher {
             request.cwd(),
             scratch,
             request.workspace_access(),
-            request.network() && !grant.conversation,
+            gets_network(request.network(), grant.conversation),
             limits,
         );
         for (name, value) in request.env() {
