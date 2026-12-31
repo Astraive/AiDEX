@@ -76,6 +76,11 @@ impl Tree {
         locked(&self.state).ended
     }
 
+    #[cfg(test)]
+    pub(crate) fn busy(&self) -> std::sync::MutexGuard<'_, impl Sized> {
+        locked(&self.state)
+    }
+
     /// End everything. An error means that something is or may be still running.
     pub(crate) fn end(&self, how: End) -> Result<(), String> {
         let failures = self.failures.load(Ordering::SeqCst);

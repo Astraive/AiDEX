@@ -3,13 +3,17 @@
 use std::{
     fmt,
     path::PathBuf,
-    sync::{Arc, Mutex},
-    thread::{self, JoinHandle},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, channel},
+    },
 };
 
 use aidex_core::EntityId;
 
-use crate::{Attachment, End, Size, TerminalError, TerminalInfo, lock::locked, session::Session};
+use crate::{
+    Attachment, End, Size, TerminalError, TerminalInfo, line::spawn, lock::locked, session::Session,
+};
 
 /// Terminals that are kept at the same time. One that has ended makes room for a new one.
 pub const MAX_TERMINALS: usize = 16;
@@ -31,8 +35,10 @@ struct State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        for session in &self.sessions {
-            let _ = session.end(End::Kill);
+        // `Terminals::shut_down` has done it before, and what did not end then would only
+        // hold up the one who waits for this.
+        if !self.stopping {
+            let _ = Ending::begin(&self.sessions, End::Kill).wait();
         }
     }
 }
@@ -121,12 +127,7 @@ impl Terminals {
     /// Begin to end all terminals at once. They stay in the list as ended ones.
     pub fn end_all(&self, how: End) -> Ending {
         let sessions = locked(&self.state).sessions.clone();
-        Ending(
-            sessions
-                .into_iter()
-                .map(|session| thread::spawn(move || (session.is_running(), session.end(how))))
-                .collect(),
-        )
+        Ending::begin(&sessions, how)
     }
 
     /// End all terminals and open no more.
@@ -136,9 +137,12 @@ impl Terminals {
     }
 }
 
+/// Whether a terminal was still running, and what came of ending it.
+type Outcome = (bool, Result<(), TerminalError>);
+
 /// Terminals that are being ended.
 #[must_use = "wait for the terminals to end"]
-pub struct Ending(Vec<JoinHandle<(bool, Result<(), TerminalError>)>>);
+pub struct Ending(Vec<Receiver<Outcome>>);
 
 /// What came of ending all terminals.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -150,14 +154,63 @@ pub struct EndReport {
 }
 
 impl Ending {
+    /// End each of `sessions` on a thread of its own, or here when there is none to be had.
+    fn begin(sessions: &[Arc<Session>], how: End) -> Self {
+        let begin = |session: &Arc<Session>| {
+            let (done, outcome) = channel();
+            let session = Arc::clone(session);
+            let end = Arc::new(move || {
+                let _ = done.send((session.is_running(), session.end(how)));
+            });
+            let beside = Arc::clone(&end);
+            if spawn("aidex-terminal-end", move || beside()).is_err() {
+                end();
+            }
+            outcome
+        };
+        Self(sessions.iter().map(begin).collect())
+    }
+
     pub fn wait(self) -> EndReport {
         let mut report = EndReport::default();
         for ending in self.0 {
-            match ending.join() {
+            match ending.recv() {
                 Ok((was_running, Ok(()))) => report.ended += usize::from(was_running),
                 Ok((_, Err(_))) | Err(_) => report.failed += 1,
             }
         }
         report
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn what_shut_down_has_tried_holds_up_nobody_later() {
+        let folder = tempfile::tempdir().unwrap();
+        let request = OpenRequest {
+            workspace_id: EntityId::new("workspace").unwrap(),
+            folder: folder.path().to_path_buf(),
+            size: Size::new(80, 24).unwrap(),
+        };
+        let terminals = Terminals::default();
+        let opened: Result<_, TerminalError> = terminals.open(request, || Ok(()));
+        let session = terminals.session(&opened.unwrap().id).unwrap();
+        let report = terminals.shut_down(End::Kill).wait();
+        assert_eq!((report.ended, report.failed), (1, 0));
+
+        // One more try would wait for this, as for a program that cannot be ended.
+        let _busy = session.busy();
+        let (gone, waiting) = channel();
+        spawn("the last owner", move || {
+            drop(terminals);
+            gone.send(()).unwrap();
+        })
+        .unwrap();
+        waiting.recv_timeout(Duration::from_secs(60)).unwrap();
     }
 }

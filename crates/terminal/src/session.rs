@@ -182,6 +182,12 @@ impl Session {
         !self.is_running() && self.tree.has_ended()
     }
 
+    /// Nothing can be ended while the result is kept.
+    #[cfg(all(test, unix))]
+    pub(crate) fn busy(&self) -> std::sync::MutexGuard<'_, impl Sized> {
+        self.tree.busy()
+    }
+
     pub(crate) fn write(&self, input: &str) -> Result<(), TerminalError> {
         match self.is_running() {
             true => self.line.write(input.as_bytes()),
