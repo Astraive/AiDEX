@@ -60,7 +60,7 @@ export type DesktopHost = {
   spoilSpace: (id: string) => void;
   /** Answer `method` with `result` from now on. */
   respond: <M extends RpcMethod>(method: M, result: RpcResult<M>) => void;
-  /** Fail the next `times` calls of `method` (default 1), after `answered` more were answered. */
+  /** Fail the next `times` calls of `method` (default 1, `0` for no more), after `answered` more were answered. */
   fail: (method: RpcMethod, options?: { times?: number; answered?: number }) => void;
   /** Move runs along: stream their output, go on after an approval, and end them. */
   chat: ChatScript;
@@ -190,7 +190,8 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     lockVault: () => void lockVault(state),
     spoilSpace: (id) => void state.spoiledSpaces.add(id),
     respond: (method, result) => void replies.set(method, result),
-    fail: (method, { times = 1, answered = 0 } = {}) => void failures.set(method, { times, answered }),
+    fail: (method, { times = 1, answered = 0 } = {}) =>
+      void (times > 0 ? failures.set(method, { times, answered }) : failures.delete(method)),
     chat: chat.script,
   };
 }

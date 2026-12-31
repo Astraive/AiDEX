@@ -168,6 +168,10 @@ describe("the mock desktop host", () => {
     assert.equal((await refusal("workspace.list")).kind, "internal");
     assert.equal((await refusal("workspace.list")).kind, "internal");
     await call("workspace.list");
+    host.fail("workspace.list", { times: 9 });
+    assert.equal((await refusal("workspace.list")).kind, "internal");
+    host.fail("workspace.list", { times: 0 });
+    await call("workspace.list");
   });
 
   it("reports a method it does not know, and counts what is unanswered", async () => {
