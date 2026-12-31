@@ -1,6 +1,7 @@
 // What a run may do in each state, as the native engine decides it (crates/harness/src/engine.rs):
 // the handlers share these rules, so the mock refuses what a real drive refuses.
 import type { EventKind } from "../../dto/daemon";
+import type { QuestionRequest } from "../../dto/events";
 import type { Message, Run, RunStatus, SessionDetail } from "../../dto/sessions";
 import { find, refuse } from "../handlers";
 import { waitForUser } from "./meta";
@@ -88,6 +89,16 @@ export function dropCalls(state: DesktopState, record: RunRecord, result: string
   while (record.run.pending_call_count) answerCall(state, record, result);
 }
 
+/** Tell clients what became of a question of the run. */
+export function reportQuestion(
+  state: DesktopState,
+  { session, run }: RunRecord,
+  request: QuestionRequest,
+): void {
+  const data = { agent_id: run.id, ...request };
+  state.events.emit({ type: "agent.question", data }, scopeOf(session));
+}
+
 /** The event that reports an end, and the error its unfinished graph tasks get. */
 const endings: Record<EndStatus, { event: EventKind["type"]; task: string | null }> = {
   completed: { event: "task.completed", task: null },
@@ -111,6 +122,11 @@ export function endRun(
   if (!isActive(run)) return;
   Object.assign(run, { status, error, updated_at: Date.now() });
   dropCalls(state, record, UNFINISHED_CALL);
+  const asked = state.questions.get(run.id) ?? [];
+  state.questions.delete(run.id);
+  if (isTold)
+    for (const { request_id } of asked)
+      reportQuestion(state, record, { request_id, status: "cancelled", questions: [] });
   const { event, task } = endings[status];
   if (status !== "interrupted") endGraphs(session, run, status, task);
   if (!isTold) return;

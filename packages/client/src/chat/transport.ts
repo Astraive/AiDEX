@@ -178,7 +178,7 @@ export class AidexChatTransport implements ChatTransport<AidexMessage> {
   }
 
   async #resume(follower: RunFollower, model: RunModel): Promise<void> {
-    await follower.read(model);
+    await follower.catchUp(model);
     if (isActive(model.run)) follower.follow(model);
     else follower.finish(model, model.run.status as RunEnd);
   }

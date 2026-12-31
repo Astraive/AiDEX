@@ -2,6 +2,7 @@
 // starts, approves or cancels anything.
 import type { EventEnvelope } from "../dto/daemon";
 import { EPHEMERAL_EVENTS } from "../dto/events";
+import type { RuntimeSession } from "../dto/runtimeSession";
 import type { SessionDetail } from "../dto/sessions";
 import { AidexError, ErrorKind, toAidexError } from "../errors";
 import { readFrom, readText, type ChatDaemon } from "./daemon";
@@ -53,6 +54,8 @@ export class RunFollower implements Follower {
   #readTimer?: ReturnType<typeof setTimeout>;
   #catchUps = 0;
   #failedReads = 0;
+  /** The run can wait for answers this has not heard of, or no longer wait for ones it has. */
+  #missedOpen = false;
   /** An event said that the run ended this way. */
   #end?: RunEnd;
 
@@ -132,14 +135,21 @@ export class RunFollower implements Follower {
     }
   }
 
-  /** Read the run again, which ends the answer if the run is over. */
+  /** Read the run again with what it waits for, which ends the answer if the run is over. */
   check(): Promise<void> {
     this.#wantsRead = true;
+    this.#missedOpen = true;
     return this.#work();
   }
 
+  /** Read a run some of whose events were missed into `model`. */
+  catchUp(model: RunModel): Promise<void> {
+    this.#missedOpen = true;
+    return this.#read(model);
+  }
+
   /** Read what is saved of the run into `model`. */
-  async read(model: RunModel): Promise<void> {
+  async #read(model: RunModel): Promise<void> {
     const session = await readFrom(this.#daemon, this.#sessionId, model.from);
     const { kept, read } = model.merge(session);
     const messages = [...kept];
@@ -151,9 +161,27 @@ export class RunFollower implements Follower {
           (await readText(this.#daemon, this.#sessionId, message.original_index)));
       messages.push(isWhole ? message : { ...message, content, content_truncated: false });
     }
+    const open = this.#missedOpen ? await this.#readOpen() : undefined;
     if (this.#isClosed) return;
     model.save(session, messages, this.#queue);
+    // Every event that came since waits in the queue, so this takes nothing back that is newer.
+    if (open) model.open(open);
     this.#on.onRead?.(session);
+  }
+
+  /**
+   * What waits in the run besides its approvals. Without an answer the run is still shown, with what
+   * is known, and the next read asks again.
+   */
+  async #readOpen(): Promise<RuntimeSession | undefined> {
+    this.#missedOpen = false;
+    try {
+      return await this.#daemon.call("runtime.session.get", { session_id: this.#sessionId });
+    } catch (error) {
+      this.#missedOpen = true;
+      if (toAidexError(error).is(ErrorKind.vaultLocked)) throw error;
+      return undefined;
+    }
   }
 
   /**
@@ -189,7 +217,7 @@ export class RunFollower implements Follower {
         }
         if (read) this.#write();
         else this.#writeSoon();
-        this.#catchUp(model, read);
+        this.#readAgainSoon(model, read);
       }
     } finally {
       this.#isWorking = false;
@@ -199,7 +227,7 @@ export class RunFollower implements Follower {
   /** A read that fails is tried again a few times. After that, this no longer knows the run. */
   async #tryRead(model: RunModel): Promise<void> {
     try {
-      await this.read(model);
+      await this.#read(model);
       this.#failedReads = 0;
     } catch (error) {
       this.#failedReads += 1;
@@ -212,7 +240,7 @@ export class RunFollower implements Follower {
    * Read again soon while the conversation is behind the events, which are sent just before what
    * they announce is saved. It stops by itself: after the last wait only new events lead to a read.
    */
-  #catchUp(model: RunModel, hasRead: boolean): void {
+  #readAgainSoon(model: RunModel, hasRead: boolean): void {
     if (this.#isClosed || this.#readTimer !== undefined) return;
     if (this.#failedReads) return this.#readIn(CATCH_UP_MS[this.#failedReads - 1]);
     if (!model.isBehind) {

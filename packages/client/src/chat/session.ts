@@ -2,6 +2,7 @@
 import { Chat } from "@ai-sdk/react";
 import { ATTACHMENT_ONLY_CONTENT } from "../dto/attachments";
 import type { EventEnvelope } from "../dto/daemon";
+import type { RuntimeReply } from "../dto/runtimeSession";
 import type { Approval, Run, SessionDetail } from "../dto/sessions";
 import { toAidexError, type AidexError } from "../errors";
 import { readNewest, readOlder, withTexts, type ChatDaemon } from "./daemon";
@@ -346,10 +347,22 @@ export class ChatSession {
   /** Answer the request a run waits for, as it was shown. */
   async respond({ id, fingerprint }: Approval, approved: boolean): Promise<void> {
     const command_id = crypto.randomUUID();
+    await this.#answering(
+      this.#daemon.call("approval.respond", { id, fingerprint, approved, command_id }),
+    );
+  }
+
+  /** Answer the questions a run asked with `request_id`, or go on without an answer. */
+  async reply(request_id: string, reply: RuntimeReply): Promise<void> {
+    const params = { session_id: this.id, request_id, reply };
+    await this.#answering(this.#daemon.call("runtime.session.answer", params));
+  }
+
+  /** The daemon also refuses because the run does not wait any more, which then has to show. */
+  async #answering(answer: Promise<unknown>): Promise<void> {
     try {
-      await this.#daemon.call("approval.respond", { id, fingerprint, approved, command_id });
+      await answer;
     } finally {
-      // The daemon also refuses because the run does not wait any more, which then has to show.
       await this.reconnect();
     }
   }

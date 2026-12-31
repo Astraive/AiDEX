@@ -1,15 +1,31 @@
 // The open session of a conversation on OMP, the only runtime that keeps one. OMP asks no questions
-// yet, so none is ever open.
-import type { RuntimeMessage, RuntimeSession } from "../../dto/runtimeSession";
+// yet, so one is only open once a test asked it with `chat.question`.
+import type {
+  OpenQuestions,
+  RuntimeMessage,
+  RuntimeReply,
+  RuntimeSession,
+} from "../../dto/runtimeSession";
 import type { Run, SendParams, SessionDetail } from "../../dto/sessions";
 import type { RuntimeSessionMethods } from "../../methods/runtimeSession";
 import { find, refuse, type Handlers } from "../handlers";
-import { endRun, isActive, scopeOf } from "./runs";
+import { endRun, isActive, reportQuestion, scopeOf } from "./runs";
 import { whileUnlocked, type DesktopState } from "./state";
 
 const LIVE = "omp";
 const EFFORTS = ["low", "medium", "high"];
 type Waiting = { steering: string[]; queued: string[]; commands: Map<string, string> };
+
+/** Whether every question has one answer: of its options, or text. */
+const answersAll = ({ questions }: OpenQuestions, reply: RuntimeReply): boolean =>
+  reply.type === "cancelled" ||
+  (reply.answers.length === questions.length &&
+    questions.every(({ id, options, multiple }) => {
+      const { selected = [], text } = reply.answers.find((answer) => answer.id === id) ?? {};
+      const isOffered = selected.every((label) => options.some((option) => option.label === label));
+      const isEmpty = !selected.length && !text?.trim();
+      return isOffered && !isEmpty && (multiple || selected.length <= 1);
+    }));
 
 export function runtimeSessionHandlers(
   state: DesktopState,
@@ -57,7 +73,7 @@ export function runtimeSessionHandlers(
       effort: efforts.get(session.id) ?? null,
       steering,
       queued,
-      questions: [],
+      questions: (run && state.questions.get(run.id)) ?? [],
     };
   };
   const deliver =
@@ -99,11 +115,23 @@ export function runtimeSessionHandlers(
       endRun(state, { session, run }, "cancelled");
       return { run, messages: [...steering, ...queued] };
     },
-    "runtime.session.answer": ({ session_id }) => {
-      live(session_id);
-      return refuse("conflict", "This question is not open any more, so it takes no answer", {
-        reason: "question_closed",
-      });
+    "runtime.session.answer": ({ session_id, request_id, reply }) => {
+      const session = live(session_id);
+      const run = activeRun(session);
+      const asked = (run && state.questions.get(run.id)) ?? [];
+      const open = asked.find((request) => request.request_id === request_id);
+      if (!run || !open)
+        return refuse("conflict", "This question is not open any more, so it takes no answer", {
+          reason: "question_closed",
+        });
+      if (!answersAll(open, reply))
+        refuse("invalid_argument", "Every question needs one answer: one of its options, or text", {
+          reason: "invalid_request",
+        });
+      state.questions.set(run.id, asked.filter((request) => request !== open));
+      const status = reply.type === "answers" ? "answered" : "cancelled";
+      reportQuestion(state, { session, run }, { request_id, status, questions: [] });
+      return run;
     },
     "runtime.session.set_model": ({ session_id, model_id }) => {
       const session = live(session_id);

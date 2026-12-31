@@ -2,6 +2,7 @@
 // conversation is right about everything it holds; events bring text early, and what is never saved.
 import type { EventEnvelope } from "../dto/daemon";
 import { EPHEMERAL_EVENTS, type KnownEvent, type Subagent } from "../dto/events";
+import type { RuntimeSession } from "../dto/runtimeSession";
 import type { Approval, Message, Run, RunStatus, SessionDetail } from "../dto/sessions";
 import { isFor, savedItems, type Asked, type SavedItem } from "./history";
 import { LiveText, type Place } from "./liveText";
@@ -207,6 +208,19 @@ export class RunModel {
       this.#know(id, { after: messages.at(-1)?.original_index });
       if (!this.#hasMark("approval", id)) this.#mark({ kind: "approval", id });
     }
+  }
+
+  /**
+   * Take what the runtime says now about the questions and messages that wait in the run. No saved
+   * record holds them, so this is how a chat learns of those whose events it missed.
+   */
+  open({ run, questions, steering, queued }: RuntimeSession): void {
+    if (run?.id !== this.#run.id) return;
+    this.#live = {
+      ...this.#live,
+      queue: { steering, queued },
+      questions: questions.map((asked) => ({ ...asked, status: "asked" })),
+    };
   }
 
   /** Something that was announced is not saved yet: another read is going to have it. */

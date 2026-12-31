@@ -13,6 +13,7 @@ import {
   endRun,
   isActive,
   locateRun,
+  reportQuestion,
   requestApproval,
   scopeOf,
   type EndStatus,
@@ -51,10 +52,11 @@ export type ChatScript = {
   /** A running run makes this call next, and asks for approval. Returns the approval's id. */
   ask: (runId: string, request: ApprovalRequest) => string;
   /**
-   * An external runtime asks the user `text` in a running run. Only events say so: the run stays
-   * `running`, and no saved record holds the question.
+   * An external runtime asks the user `text` in a running run. The run stays `running`, and no saved
+   * record holds the question: events and `runtime.session.get` tell of it, until
+   * `runtime.session.answer` closes it. Returns its `request_id`.
    */
-  question: (runId: string, text: string) => void;
+  question: (runId: string, text: string) => string;
   /**
    * End a run, saving `reply` as its last message. Only one with no call left can complete. With
    * `isTold: false` it is only saved, as when the daemon stopped and came back.
@@ -80,6 +82,7 @@ export function createChat(state: DesktopState): {
   let started = 0;
   let asked = 0;
   let requested = 0;
+  let questioned = 0;
   /** The call each run is on, as its events name it. */
   const begun = new Map<string, { call_id: string; stored_call_id?: string }>();
   /** The run each command started: sending one again answers with that run. */
@@ -224,17 +227,16 @@ export function createChat(state: DesktopState): {
         return id;
       },
       question(runId, text) {
-        const { session } = only(isRunning, runId);
-        waitForUser(session);
-        announce(state, session);
-        const questions = [{ id: "question_1", text, options: [], multiple: false }];
-        state.events.emit(
-          {
-            type: "agent.question",
-            data: { agent_id: runId, request_id: `question_${runId}`, status: "asked", questions },
-          },
-          scopeOf(session),
-        );
+        const record = only(isRunning, runId);
+        waitForUser(record.session);
+        announce(state, record.session);
+        const asked = {
+          request_id: `request_${++questioned}`,
+          questions: [{ id: "question_1", text, options: [], multiple: false }],
+        };
+        state.questions.set(runId, [...(state.questions.get(runId) ?? []), asked]);
+        reportQuestion(state, record, { ...asked, status: "asked" });
+        return asked.request_id;
       },
       finish(runId, { status = "completed", reply, error, isTold } = {}) {
         const done = (run: Run) => isRunning(run) && run.pending_call_count === 0;

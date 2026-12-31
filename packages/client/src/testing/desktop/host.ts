@@ -77,6 +77,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     empty,
     vault: scenario === "setup" ? "missing" : scenario === "locked" ? "locked" : "unlocked",
     ...(empty ? { conversations: [], pendingCalls: new Map() } : liveRecords()),
+    questions: new Map(),
     events: createEventLog(sink, () => state.vault === "unlocked"),
   };
   const chat = createChat(state);

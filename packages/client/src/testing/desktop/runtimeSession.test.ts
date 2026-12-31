@@ -65,6 +65,41 @@ describe("the mock host's runtime sessions", () => {
     });
   });
 
+  it("keeps what a run asked until it is answered or the run ends", async () => {
+    const { id, call, refusal, events, host } = await onOmp();
+    const run = await call("runtime.session.send", message(id, "begin"));
+    const [first, second] = ["Which branch?", "Which port?"].map((text) => host.chat.question(run.id, text));
+    const open = async () => {
+      const { questions } = await call("runtime.session.get", { session_id: id });
+      return questions.map(({ request_id }) => request_id);
+    };
+    const told = () =>
+      events.flatMap(({ type, data }) =>
+        type === "agent.question" ? [[data?.request_id, data?.status]] : [],
+      );
+    assert.deepEqual(await open(), [first, second]);
+
+    const reply = (...answers: { id: string; selected: string[]; text?: string }[]) => ({
+      session_id: id,
+      request_id: first,
+      reply: { type: "answers" as const, answers },
+    });
+    const empty = await refusal("runtime.session.answer", reply({ id: "question_1", selected: [] }));
+    assert.deepEqual(empty.data, { reason: "invalid_request" });
+    const given = reply({ id: "question_1", selected: [], text: "main" });
+    assert.equal((await call("runtime.session.answer", given)).id, run.id);
+    assert.deepEqual((await refusal("runtime.session.answer", given)).data, { reason: "question_closed" });
+    assert.deepEqual(await open(), [second]);
+    host.chat.finish(run.id);
+    assert.deepEqual(await open(), []);
+    assert.deepEqual(told(), [
+      [first, "asked"],
+      [second, "asked"],
+      [first, "answered"],
+      [second, "cancelled"],
+    ]);
+  });
+
   it("refuses a conversation AiDEX answers itself", async () => {
     const { call, refusal } = open();
     const [{ id }] = (await call("conversation.list")).sessions;
