@@ -428,36 +428,39 @@ fn no_run_starts_or_resumes_during_an_emergency_stop() {
 
 #[test]
 fn an_emergency_stop_ends_a_run_before_its_next_call_or_model_request() {
-    let slow = |turn: FakeTurn| turn.with_delay(Duration::from_millis(500));
     let artifact = r##"{"name":"a.md","kind":"document","content":"# A"}"##;
     let busy = ProviderError::Unavailable {
         reason: "busy".into(),
     };
-    for turn in [
-        // A call that needs no approval, and one whose refusal the model could read.
-        FakeTurn::tool_call("fs_write", WRITE),
-        FakeTurn::tool_call("artifact_create", artifact),
-        // A request that would be repeated.
-        FakeTurn::error(busy),
-    ] {
-        let f = fixture(
-            PermissionMode::FullAccess,
-            vec![slow(turn), FakeTurn::text("never")],
-        );
-        let engine = &f.daemon.engine;
-        let run = engine.start(&f.session, "go", "go", None).unwrap();
+    let stopped_while_asking = |turn: FakeTurn| {
+        // Long enough for the stop to begin before the model has answered.
+        let turns = vec![
+            turn.with_delay(Duration::from_secs(4)),
+            FakeTurn::text("never"),
+        ];
+        let f = fixture(PermissionMode::FullAccess, turns);
+        let run = f.daemon.engine.start(&f.session, "go", "go", None).unwrap();
         until(|| f.daemon.provider.requests().len() == 1);
         // Only the broker is told: nothing cancels the run's own work.
-        f.daemon
-            .broker
-            .emergency_stop("fixture", &Principal::LocalUser)
-            .unwrap();
+        let user = Principal::LocalUser;
+        f.daemon.broker.emergency_stop("fixture", &user).unwrap();
         let ended = f.stopped(&run.id);
         assert_eq!(ended.status, RunStatus::Cancelled, "{:?}", ended.error);
         assert_eq!(f.daemon.provider.requests().len(), 1);
         assert!(!f.written());
         assert!(!f.event_names().contains(&"task.failed"));
-    }
+    };
+    std::thread::scope(|scope| {
+        for turn in [
+            // A call that needs no approval, and one whose refusal the model could read.
+            FakeTurn::tool_call("fs_write", WRITE),
+            FakeTurn::tool_call("artifact_create", artifact),
+            // A request that would be repeated.
+            FakeTurn::error(busy),
+        ] {
+            scope.spawn(move || stopped_while_asking(turn));
+        }
+    });
 }
 
 #[test]
