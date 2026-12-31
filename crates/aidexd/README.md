@@ -314,7 +314,9 @@ stop is in effect; adapters stop running processes and logins within about 25 ms
 once it closes. `emergency.stop` also cancels every run, pending login, and vendor
 process (external runs are cancelled before the broker's stop closes the runtime
 gate, so they settle as cancelled), releases parked launches, and adds the
-runtime registry's termination report to its counts; `network.offline {enabled:
+runtime registry's termination report to its counts; until `emergency.resume` the
+engine refuses to start or resume a run (`policy_denied`, `emergency_stop`), also on
+a local model; `network.offline {enabled:
 true}` cancels the active runs of runtime conversations (before the gate closes)
 and pending logins, terminates every vendor process and official CLI command
 still running, and releases parked launches; `run.cancel` releases a cancelled
