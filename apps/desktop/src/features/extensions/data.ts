@@ -8,26 +8,8 @@ import { useToast } from "../../app/providers/toast";
 import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { useBridgeQuery, type BridgeQuery } from "../../hooks/useBridgeQuery";
 import { useRpc } from "../../hooks/useRpc";
+import { createStore } from "../../lib/store";
 import { listSecrets, type StoredSecret } from "./vaultSecrets";
-
-/** A tiny external store: a value plus listeners, read with `useSyncExternalStore`. */
-function createStore<T>(initial: T) {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => value,
-    set: (next: T) => {
-      value = next;
-      for (const listener of listeners) listener();
-    },
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
-}
 
 const revision = createStore(0);
 
