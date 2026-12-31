@@ -64,6 +64,11 @@ A program of another user, such as one started with `sudo`, may not let itself b
 ended. `terminal.close` then fails with `still_running` and the terminal stays in
 the list.
 
+On Linux a program that detached itself and dropped its environment may go on, and
+on macOS any that detached itself. Nothing reports it.
+[`crates/terminal`](../../crates/terminal/README.md) says what each system can
+tell.
+
 ## Errors
 
 | `data.reason` | Code | When |

@@ -57,7 +57,7 @@ A terminal in AiDEX is the user's normal shell. It is **not sandboxed**: it star
 - Only a user's action opens a terminal or writes to one. Agents have no tool for terminals, and in this version they cannot read one either. A program with the user's own rights is not kept away from a terminal, as it is not from the user's other programs.
 - The shell gets the daemon's environment without any variable of AiDEX and without any whose name looks like a credential, so it holds no vault value and no daemon capability.
 - Output and input stay in memory. They are in no event, no log and no file on the drive.
-- Every terminal ends with everything that was started in it on an emergency stop, when the drive is removed and when the daemon stops. A program of another user (`sudo`) can refuse to end; the stop then reports it. See `crates/terminal/README.md` for what each system can tell.
+- Every terminal ends with everything that was started in it on an emergency stop, when the drive is removed and when the daemon stops. A program of another user (`sudo`) can refuse to end; the stop then reports it. On Linux a program that detached itself and dropped its environment may go on without being reported, and on macOS any that detached itself. See `crates/terminal/README.md` for what each system can tell.
 
 ## Supply chain: bundle integrity, signatures, SBOM, and updates (implemented)
 

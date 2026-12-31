@@ -47,9 +47,11 @@ program that should outlive the terminal must be started elsewhere.
   whatever carries the terminal's id in its environment, looked for until
   nothing is left. A program of another user, such as one started with `sudo`,
   only gets the system's hangup; when it goes on, closing says so and the
-  terminal stays in the list. macOS does not tell the environment of a program,
-  so one that detached itself *and* lost the program that started it before the
-  terminal was closed is not found there.
+  terminal stays in the list.
+- A program that detached itself *and* lost the program that started it before the
+  terminal was closed is known only by that id. Without it, it goes on and nobody
+  is told: on Linux when it was started with another environment (`env -i`,
+  `sudo`), on macOS always, because the environment of a program is not told there.
 - Windows: a job object that no member can leave and that ends its members when it
   is closed, also when the daemon crashes. On Linux and macOS a crashed daemon only
   leaves the system's hangup.
