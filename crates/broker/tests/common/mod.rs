@@ -98,11 +98,27 @@ impl Default for Options {
 /// helper behind a probe that finds no Landlock or namespaces.
 #[cfg(target_os = "linux")]
 pub fn unrestricted_sandbox(dir: &Path) -> Sandbox {
+    let landlock =
+        r#""landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test""#;
+    sandbox_without_namespaces(dir, landlock)
+}
+
+/// A sandbox on a host that confines files but cannot take the network from a process, as
+/// on Ubuntu 24.04, which limits user namespaces.
+#[cfg(target_os = "linux")]
+pub fn files_only_sandbox(dir: &Path) -> Sandbox {
+    let landlock = r#""landlock_abi":6,"landlock_enforced":true,"landlock_error":null"#;
+    sandbox_without_namespaces(dir, landlock)
+}
+
+/// The real helper behind a probe that finds what `landlock` says and no namespaces.
+#[cfg(target_os = "linux")]
+fn sandbox_without_namespaces(dir: &Path, landlock: &str) -> Sandbox {
     use std::os::unix::fs::PermissionsExt;
     let helper = dir.join("helper");
-    let report = r#"{"version":1,"landlock_abi":null,"landlock_enforced":false,"landlock_error":"disabled by the test","user_namespace":false,"user_namespace_error":"disabled by the test","process_limit":false,"process_limit_error":"disabled by the test","network_namespace":false,"network_namespace_error":"disabled by the test"}"#;
+    let namespaces = r#""user_namespace":false,"user_namespace_error":"disabled by the test","process_limit":false,"process_limit_error":"disabled by the test","network_namespace":false,"network_namespace_error":"disabled by the test""#;
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = --probe ]; then echo '{report}'; else exec '{HELPER}' \"$@\"; fi\n"
+        "#!/bin/sh\nif [ \"$1\" = --probe ]; then echo '{{\"version\":1,{landlock},{namespaces}}}'; else exec '{HELPER}' \"$@\"; fi\n"
     );
     fs::write(&helper, script).unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();

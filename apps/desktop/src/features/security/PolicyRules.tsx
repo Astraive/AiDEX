@@ -76,7 +76,7 @@ export function PolicyRules({ execution, policy }: Props) {
               ? "An automatic reviewer answers approvals in Auto."
               : `There is no automatic reviewer, so Auto asks like ${PERMISSION_LABELS[capabilities.auto_falls_back_to]}.`}{" "}
             {context.shellNeedsFullAccess
-              ? "Commands need Full access on this computer because it cannot confine them to the project."
+              ? "Commands need Full access on this computer because it cannot confine them to the project and keep them off the network."
               : "Commands outside Full access are confined to the project's files."}
           </Text>
         ) : null}

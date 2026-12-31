@@ -16,7 +16,7 @@ use crate::{
     BrokerError, BrokerOutcome, FailureStage, PermitInfo, ToolFailure, ToolInvocation,
     audit::{CallAudit, events_level, sandbox_level},
     intent::Prepared,
-    launcher::LaunchGrant,
+    launcher::{LaunchGrant, gets_network},
     workspaces::ResolvedWorkspace,
 };
 
@@ -155,7 +155,10 @@ impl Broker {
             return (level >= aidex_sandbox::SandboxLevel::Ephemeral)
                 .then(|| "in-process tools cannot run in an ephemeral environment".to_owned());
         }
-        let needs_network = prepared.plan.facts().network.is_some();
+        let needs_network = gets_network(
+            prepared.plan.facts().network.is_some(),
+            prepared.policy_stamp.is_some(),
+        );
         self.launcher
             .check(
                 level,
