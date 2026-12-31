@@ -100,12 +100,11 @@ impl Pool {
             .iter()
             .filter_map(|c| c.close(|rest| which(&rest.live)))
             .collect();
-        // Every tree is told to stop first, so the waits below overlap.
-        for closing in &closing {
-            if let Some(rest) = &closing.rest {
-                let _ = rest.live.transport.process.kill_tree();
-            }
-        }
+        // All trees are stopped at the same time, so a tree that cannot be
+        // stopped delays no other, and dropping these does not wait again.
+        let resting = closing.iter().filter_map(|closing| closing.rest.as_ref());
+        let trees = resting.map(|rest| &*rest.live.transport.process);
+        aidex_sandbox::ManagedProcess::kill_trees(trees);
         closing.len()
     }
 }

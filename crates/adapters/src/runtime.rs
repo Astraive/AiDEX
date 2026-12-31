@@ -516,10 +516,9 @@ impl ExternalRuntime {
     pub fn release_paused(&self) -> usize {
         let drained =
             std::mem::take(&mut *self.live.lock().unwrap_or_else(PoisonError::into_inner));
-        // Every tree is told to stop first, so the waits below overlap.
-        for live in drained.values() {
-            let _ = live.transport.process.kill_tree();
-        }
+        // All trees are stopped at the same time, so only one that cannot be
+        // stopped takes the whole wait, and the stops below do not wait again.
+        ManagedProcess::kill_trees(drained.values().map(|live| &*live.transport.process));
         let released = drained.len();
         for (_, mut live) in drained {
             abandon(&mut live);
