@@ -208,19 +208,17 @@ fn fixture_models(
     let session=store.create(serde_json::from_value(serde_json::json!({"title":"fixture","workspace_id":workspace.id,"mode":mode,"provider_id":"fixture","model_id":"small","permission_mode":"supervised"})).unwrap()).unwrap();
     (drive, ws, engine, session.id, provider, events)
 }
-fn wait(e: &NativeEngine, id: &str) -> aidex_native_sessions::Run {
-    wait_within(e, id, Duration::from_secs(30))
-}
+/// Longest a run takes to settle, on a machine that is busy with other work.
+const SETTLES: Duration = Duration::from_secs(120);
 
-/// [`wait`] with another limit, for a run whose work is slow on a loaded host.
-fn wait_within(e: &NativeEngine, id: &str, limit: Duration) -> aidex_native_sessions::Run {
-    let until = Instant::now() + limit;
+fn wait(e: &NativeEngine, id: &str) -> aidex_native_sessions::Run {
+    let until = Instant::now() + SETTLES;
     loop {
         let r = e.store().run(id).unwrap();
         if !matches!(r.status, RunStatus::Pending | RunStatus::Running) {
             return r;
         }
-        assert!(Instant::now() < until);
+        assert!(Instant::now() < until, "the run did not settle");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -468,7 +466,7 @@ fn shell_requires_approval() {
     );
     let r = e.start(&s, "shell", "once", None).unwrap();
     let stopped = wait(&e, &r.id);
-    if e.capabilities()["filesystem_confinement"] == true {
+    if aidex_tools::sandbox_can_contain(&aidex_sandbox::Sandbox::locate()) {
         assert_eq!(
             stopped.status,
             RunStatus::WaitingApproval,
@@ -480,8 +478,8 @@ fn shell_requires_approval() {
         e.respond(&a.id, &a.fingerprint, false, "deny").unwrap();
         assert_eq!(wait(&e, &r.id).status, RunStatus::Completed);
     } else {
-        // A host that cannot confine the command (Windows) refuses it: nobody is asked
-        // to approve what could not run, and the model is told why.
+        // A host that cannot confine the command and keep it off the network refuses it:
+        // nobody is asked to approve what could not run, and the model is told why.
         assert_eq!(stopped.status, RunStatus::Completed, "{:?}", stopped.error);
         assert!(e.approvals(Some(&r.id)).unwrap().is_empty());
         let answer = p.requests()[1].messages.last().unwrap().content.clone();
@@ -1304,7 +1302,7 @@ fn oversized_history_replay_keeps_recent_tool_pairs_and_durable_history() {
         .start(&s, "use the recent evidence", "context", None)
         .unwrap();
     // Trimming a 300 KB history is slow in a debug build on a loaded host.
-    let done = wait_within(&e, &run.id, Duration::from_secs(30));
+    let done = wait(&e, &run.id);
     assert_eq!(done.status, RunStatus::Completed, "{:?}", done.error);
     let request = &p.requests()[0];
     assert!(
@@ -1719,6 +1717,10 @@ fn a_cancelled_parent_stops_waiting_for_its_children() {
         }
         assert!(Instant::now() < until, "root did not finish its turn");
         std::thread::sleep(Duration::from_millis(10));
+    }
+    while p.requests().len() < 2 {
+        assert!(Instant::now() < until, "the child never asked its model");
+        std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(e.store().run(&root.id).unwrap().status, RunStatus::Running);
@@ -2855,7 +2857,7 @@ fn graph_nodes_cannot_spawn_unaccounted_children() {
     let root = e
         .start(&s, "coordinate bounded work", "graph-no-nested-runs", None)
         .unwrap();
-    let done = wait_within(&e, &root.id, Duration::from_secs(30));
+    let done = wait(&e, &root.id);
     assert_eq!(done.status, RunStatus::Completed, "{:?}", done.error);
     let graph = saved_graph(&e, &s, &root.id);
     assert_eq!(graph.status, TaskGraphStatus::Completed);
@@ -3025,10 +3027,7 @@ fn dependent_task_receives_bounded_untrusted_worker_artifact() {
             None,
         )
         .unwrap();
-    assert_eq!(
-        wait_within(&e, &root.id, Duration::from_secs(30)).status,
-        RunStatus::Completed
-    );
+    assert_eq!(wait(&e, &root.id).status, RunStatus::Completed);
 
     let graph = saved_graph(&e, &s, &root.id);
     assert_eq!(graph.status, TaskGraphStatus::Completed);
