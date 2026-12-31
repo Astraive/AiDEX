@@ -52,7 +52,7 @@ const callsOf = (page: Page, method: string) =>
 const lastRun = async (page: Page, id: string): Promise<Run> =>
   (await ask<SessionDetail>(page, "conversation.get", { id })).runs.at(-1)!;
 
-type Invoke = (command: string, args?: { method?: string }) => Promise<unknown>;
+type Invoke = (command: string, args?: { method?: string; params?: unknown }) => Promise<unknown>;
 type HeldWindow = Window & { __TAURI_INTERNALS__: { invoke: Invoke }; letGo?: () => unknown };
 
 /** Breaks the connection to the events, which cannot be made again until `letGo`. */
@@ -144,7 +144,7 @@ test("a run shows what it thinks, plans and does while it works", async ({ page 
   await tell(page, quiet, run, { type: "process.output", data: output });
   await expect(transcript(page).getByText("12 pass")).toBeVisible();
   // It is the first command that prints, and the second one has not begun.
-  const first = transcript(page).getByRole("button", { name: /^Running.*bun test$/ });
+  const first = transcript(page).getByRole("button", { name: /^Running.*bun test/ });
   await expect(first).toHaveAttribute("aria-expanded", "true");
   await expect(transcript(page).getByRole("button", { name: /bun run build.*Waiting$/ })).toHaveAttribute("aria-expanded", "false");
 
@@ -357,11 +357,34 @@ test("a file stays in the composer until its message has arrived", async ({ page
   await expect(tray).toHaveCount(0);
 });
 
-test("an agent's question is answered in the thread", async ({ page }) => {
+test("an agent's question is answered in the thread, and stays until the run has the answer", async ({ page }) => {
   await openThread(page, working.id);
   await chat(page, "question", working.run, "Which port should it use?");
   await expect(status(page)).toContainText("Waiting for your answer");
   await expect(transcript(page).getByText("Which port should it use?")).toBeVisible();
+
+  // The mock host keeps no questions, so the answer is caught on its way.
+  await page.evaluate(() => {
+    const held = window as unknown as HeldWindow & { given?: unknown };
+    const { invoke } = held.__TAURI_INTERNALS__;
+    held.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (args?.method !== "runtime.session.answer") return invoke(command, args);
+      held.given = args.params;
+      return {};
+    };
+  });
+  await transcript(page).getByRole("textbox", { name: "Which port should it use?" }).fill("4000");
+  const sendAnswer = transcript(page).getByRole("button", { name: "Send answer" });
+  await sendAnswer.click();
+  await expect(sendAnswer).toBeDisabled();
+  const given = await page.evaluate(() => (window as unknown as { given?: unknown }).given);
+  const answers = [{ id: "question_1", selected: [], text: "4000" }];
+  const request = { session_id: working.id, request_id: `question_${working.run}` };
+  expect(given).toEqual({ ...request, reply: { type: "answers", answers } });
+
+  await tell(page, working.id, working.run, { type: "agent.question", data: { ...request, status: "answered", questions: [] } });
+  await expect(transcript(page).getByText("Which port should it use?")).toHaveCount(0);
+  await expect(status(page)).toContainText("Working");
 });
 
 test("a thread is read when something happens, not by the clock", async ({ page }) => {
