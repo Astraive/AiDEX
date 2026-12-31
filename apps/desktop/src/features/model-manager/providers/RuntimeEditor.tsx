@@ -79,6 +79,8 @@ function RuntimeSetupSection({ item }: { item: RuntimeItem }) {
         <RuntimeKeySetup item={item} secretName={auth.secret_name} envName={auth.env_name} />
       ) : runtime.profile && managesAccount(item) ? (
         <Text>{item.title} uses the account AiDEX keeps encrypted on this drive (Account below).</Text>
+      ) : runtime.driver === "omp" ? (
+        <Text>Oh My Pi keeps its own files on the drive. AiDEX passes it no credentials.</Text>
       ) : (
         <Text>This runtime uses its own sign-in on this computer; AiDEX passes it no credentials.</Text>
       )}

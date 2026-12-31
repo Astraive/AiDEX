@@ -31,6 +31,15 @@ export type ChatWidth = "narrow" | "comfortable" | "wide" | "full";
 /** Space between messages and between their paragraphs. */
 export type MessageSpacing = "compact" | "comfortable" | "relaxed";
 
+/** Where a keyboard shortcut rule applies; a closed set. */
+export type KeybindingWhen = "in_thread" | "not_in_thread" | "text_focus" | "not_text_focus";
+
+/**
+ * Mirrors aidex-preferences::Keybinding. Rules are read in order and the last match wins.
+ * `key` is a chord such as `Mod+Shift+p`, or empty to leave the command without one.
+ */
+export type KeybindingRule = { key: string; command: string; when?: KeybindingWhen };
+
 /**
  * Mirrors aidex-preferences::Appearance (`appearance.get|set`), vault record `aidex-appearance`.
  * It is kept apart from AppPreferences so older daemons are unaffected; `density` is resolved
@@ -50,6 +59,8 @@ export type Appearance = {
   /** Whether the sidebar becomes an overlay in narrow windows. */
   sidebar_auto_collapse: boolean;
   message_spacing: MessageSpacing;
+  /** The user's shortcut rules. Absent from a Core that cannot save them. */
+  keybindings?: KeybindingRule[];
 };
 
 /** `appearance.set` params: omitted fields stay, `null` resets `sidebar_width`; unknown fields are refused. */

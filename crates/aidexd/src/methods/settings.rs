@@ -212,7 +212,8 @@ mod tests {
         let defaults = json!({
             "ui_scale": 100, "density": "comfortable", "chat_width": "comfortable",
             "chat_font_size": 14, "code_font_size": 13, "sidebar_width": null,
-            "sidebar_auto_collapse": true, "message_spacing": "comfortable"
+            "sidebar_auto_collapse": true, "message_spacing": "comfortable",
+            "keybindings": []
         });
         assert_eq!(
             router.call(&context, APPEARANCE_GET, Value::Null).unwrap(),

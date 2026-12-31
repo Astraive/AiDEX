@@ -41,7 +41,10 @@ omitted (or `null`) keeps its saved value.
 wide, or full), `chat_font_size` (12-20 px, default 14), `code_font_size` (10-18
 px, default 13), `sidebar_width` (208-480 px, or `None` for the shell default),
 `sidebar_auto_collapse` (default on), and `message_spacing` (compact,
-comfortable, or relaxed).
+comfortable, or relaxed). It also holds `keybindings`, the user's keyboard
+shortcut rules: at most 256 of `{key, command, when}` in order, where `when` is
+`in_thread`, `not_in_thread`, `text_focus` or `not_text_focus`. A patch replaces
+the whole list, and a read leaves out each rule it cannot understand.
 
 - **The patch is strict.** `AppearancePatch` refuses unknown fields and unknown
   values when it is parsed, and `validate()` refuses numbers outside their range;
