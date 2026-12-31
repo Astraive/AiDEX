@@ -440,8 +440,10 @@ const question = (page: Page, text: string) => transcript(page).getByRole("group
 
 test("an agent's question is answered in the thread, and stays until the run has the answer", async ({ page }) => {
   const { id, run } = await openRuntimeThread(page);
+  await button(page, "Stop").focus();
   const request_id = await chat(page, "question", run, "Which port should it use?");
   await expect(status(page)).toContainText("Waiting for your answer");
+  await expect(button(page, "Stop")).toBeFocused();
   await record(page, "runtime.session.answer");
   await hold(page, "runtime.session.answer");
   const asked = question(page, "Which port should it use?");
