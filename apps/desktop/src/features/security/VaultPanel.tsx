@@ -20,6 +20,7 @@ import { useNavigation } from "../../app/providers/navigation";
 import { useToast } from "../../app/providers/toast";
 import { firstControl, useRemovalFocus } from "../../hooks/useRemovalFocus";
 import { useRpc } from "../../hooks/useRpc";
+import { Read } from "../settings/Read";
 import { openUnlockScreen } from "../../lib/unlockScreen";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { AddSecretForm, secretKindLabels } from "./AddSecretForm";
@@ -160,65 +161,68 @@ export function VaultPanel({ status }: Props) {
   return (
     <Stack gap={10}>
       <CoreStatusNotice requires="daemon" />
-      {status.vault.error ? <Notice tone="danger">Cannot read the vault status: {status.vault.error.message}</Notice> : null}
       {lockError ? (
         <Notice tone="danger" role="alert">
           {lockError}
         </Notice>
       ) : null}
 
-      <Card padding="md" {...builtInColors}>
-        <Stack gap={4}>
-          <MediaItem
-            media={<IconBadge tone="accent" icon={unlocked ? <LockOpenIcon /> : <LockIcon />} />}
-            title="Encrypted vault · XChaCha20-Poly1305"
-            description="Your passphrase derives the key with Argon2id; records stay encrypted on the drive."
-            trailing={
-              <Stack direction="row" gap={3} align="center">
-                {state ? <StatusIndicator tone={stateIndicator[state].tone} label={stateIndicator[state].label} /> : null}
-                {unlocked ? (
-                  <Button variant="outline" size="md" icon={<LockIcon />} disabled={busy !== undefined} onClick={() => void lock()}>
-                    {busy === "lock" ? "Locking…" : "Lock vault"}
-                  </Button>
-                ) : null}
-              </Stack>
-            }
-          />
-          {unlocked && vault ? (
-            <KeyValueList
-              items={[
-                { label: "Unlocked with", value: vault.unlocked_by === "recovery_key" ? "Recovery key" : "Passphrase" },
-                { label: "Unlocked at", value: formatTime(vault.unlocked_at) },
-                { label: "Locks", value: idleLockLabel(vault.idle_lock_secs) },
-                { label: "Recovery key", value: vault.has_recovery_key ? "Set up" : "Not set up" },
-              ]}
-            />
-          ) : null}
-          {unlocked ? (
-            <Text tone="secondary">
-              Locking cancels active agent runs and runtime sign-ins, stops agent runtimes and MCP servers, revokes
-              every handle issued from the vault, and returns to the unlock screen.
-            </Text>
-          ) : null}
-          {state === "locked" || state === "missing" ? (
-            <Notice tone="warning">
-              <Stack gap={3} align="start">
-                <Text as="span">
-                  {state === "locked"
-                    ? "The vault is locked, so secrets and settings cannot be read. Unlock it from the start screen."
-                    : "This drive has no vault yet. Create one from the start screen."}
+      <Read query={status.vault} what="the vault status" isEmpty={() => false}>
+        {() => (
+          <Card padding="md" {...builtInColors}>
+            <Stack gap={4}>
+              <MediaItem
+                media={<IconBadge tone="accent" icon={unlocked ? <LockOpenIcon /> : <LockIcon />} />}
+                title="Encrypted vault · XChaCha20-Poly1305"
+                description="Your passphrase derives the key with Argon2id; records stay encrypted on the drive."
+                trailing={
+                  <Stack direction="row" gap={3} align="center">
+                    {state ? <StatusIndicator tone={stateIndicator[state].tone} label={stateIndicator[state].label} /> : null}
+                    {unlocked ? (
+                      <Button variant="outline" size="md" icon={<LockIcon />} disabled={busy !== undefined} onClick={() => void lock()}>
+                        {busy === "lock" ? "Locking…" : "Lock vault"}
+                      </Button>
+                    ) : null}
+                  </Stack>
+                }
+              />
+              {unlocked && vault ? (
+                <KeyValueList
+                  items={[
+                    { label: "Unlocked with", value: vault.unlocked_by === "recovery_key" ? "Recovery key" : "Passphrase" },
+                    { label: "Unlocked at", value: formatTime(vault.unlocked_at) },
+                    { label: "Locks", value: idleLockLabel(vault.idle_lock_secs) },
+                    { label: "Recovery key", value: vault.has_recovery_key ? "Set up" : "Not set up" },
+                  ]}
+                />
+              ) : null}
+              {unlocked ? (
+                <Text tone="secondary">
+                  Locking cancels active agent runs and runtime sign-ins, stops agent runtimes and MCP servers, revokes
+                  every handle issued from the vault, and returns to the unlock screen.
                 </Text>
-                <Button variant="outline" size="md" icon={<LockOpenIcon />} onClick={openUnlockScreen}>
-                  {state === "locked" ? "Go to unlock" : "Set up the vault"}
-                </Button>
-              </Stack>
-            </Notice>
-          ) : null}
-          {state === "unavailable" ? (
-            <Notice tone="danger">{vault?.message ?? "The vault cannot be read. Check the drive, then try again."}</Notice>
-          ) : null}
-        </Stack>
-      </Card>
+              ) : null}
+              {state === "locked" || state === "missing" ? (
+                <Notice tone="warning">
+                  <Stack gap={3} align="start">
+                    <Text as="span">
+                      {state === "locked"
+                        ? "The vault is locked, so secrets and settings cannot be read. Unlock it from the start screen."
+                        : "This drive has no vault yet. Create one from the start screen."}
+                    </Text>
+                    <Button variant="outline" size="md" icon={<LockOpenIcon />} onClick={openUnlockScreen}>
+                      {state === "locked" ? "Go to unlock" : "Set up the vault"}
+                    </Button>
+                  </Stack>
+                </Notice>
+              ) : null}
+              {state === "unavailable" ? (
+                <Notice tone="danger">{vault?.message ?? "The vault cannot be read. Check the drive, then try again."}</Notice>
+              ) : null}
+            </Stack>
+          </Card>
+        )}
+      </Read>
 
       {unlocked ? (
         <>
@@ -229,24 +233,21 @@ export function VaultPanel({ status }: Props) {
                 title="Secrets"
                 meta={list ? `${rows.length} stored` : undefined}
               />
-              {secrets.error ? <Notice tone="danger">Cannot list secrets: {secrets.error.message}</Notice> : null}
-              <Card padding="md" {...builtInColors}>
-                <DataTable
-                  ref={tableRef}
-                  caption="Vault secrets"
-                  hideCaption
-                  columns={columns}
-                  rows={rows}
-                  rowKey={(row) => row.secret_ref.secret_id}
-                  emptyText={
-                    secrets.error
-                      ? "Secrets are unavailable."
-                      : secrets.loading || !secrets.data
-                        ? "Reading the vault…"
-                        : "No secrets stored yet."
-                  }
-                />
-              </Card>
+              <Read query={secrets} what="the secrets" isEmpty={() => false}>
+                {() => (
+                  <Card padding="md" {...builtInColors}>
+                    <DataTable
+                      ref={tableRef}
+                      caption="Vault secrets"
+                      hideCaption
+                      columns={columns}
+                      rows={rows}
+                      rowKey={(row) => row.secret_ref.secret_id}
+                      emptyText="No secrets stored yet."
+                    />
+                  </Card>
+                )}
+              </Read>
               <Text tone="secondary">
                 Only names, kinds, times, and consumers are shown; values never leave the vault. Agents receive handles, not
                 values, and only the exact consumers listed can resolve them.

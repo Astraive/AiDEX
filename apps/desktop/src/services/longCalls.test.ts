@@ -49,6 +49,14 @@ test("starting an MCP server runs on a connection of its own", async () => {
   );
 });
 
+test("an emergency stop never waits behind the call the shared connection is busy with", async () => {
+  await call("emergency.stop", { lock_vault: false });
+  assert.deepEqual(
+    invoked.map((entry) => entry.command),
+    ["rpc_call_long"],
+  );
+});
+
 test("following and stopping an operation stays on the shared connection", async () => {
   await call("inference.cancel");
   await call("inference.status");

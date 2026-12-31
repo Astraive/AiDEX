@@ -4,29 +4,35 @@ import { ShellSidebar, SidebarGroup, SidebarLink, SidebarTitle } from "@aidex/ui
 import type { SettingsSection } from "../../app/feature";
 import { settingsGroups } from "../../app/features";
 import { useNavigation } from "../../app/providers/navigation";
+import { useSettingsSearch } from "../../features/settings/SettingsSearch";
 import { isEntryActive } from "./entries";
 
 /** Takes the place of the main sidebar while the settings are open. */
 export function SettingsSidebar({ hideButton }: { hideButton: ReactNode }) {
   const { leaveSettings } = useNavigation();
+  const search = useSettingsSearch();
   return (
     <ShellSidebar
       label="Settings"
       header={
-        <SidebarTitle actions={hideButton}>
-          <SidebarGroup label="Leave the settings">
-            <SidebarLink label="Back to AiDEX" icon={<ArrowLeftIcon />} onSelect={leaveSettings} />
-          </SidebarGroup>
-        </SidebarTitle>
+        <>
+          <SidebarTitle actions={hideButton}>
+            <SidebarGroup label="Leave the settings">
+              <SidebarLink label="Back to AiDEX" icon={<ArrowLeftIcon />} onSelect={leaveSettings} />
+            </SidebarGroup>
+          </SidebarTitle>
+          {search.field}
+        </>
       }
     >
-      {[...settingsGroups].map(([group, sections]) => (
-        <SidebarGroup key={group} title={group}>
-          {sections.map((section) => (
-            <SectionLink key={section.id} section={section} />
-          ))}
-        </SidebarGroup>
-      ))}
+      {search.results ??
+        [...settingsGroups].map(([group, sections]) => (
+          <SidebarGroup key={group} title={group}>
+            {sections.map((section) => (
+              <SectionLink key={section.id} section={section} />
+            ))}
+          </SidebarGroup>
+        ))}
     </ShellSidebar>
   );
 }

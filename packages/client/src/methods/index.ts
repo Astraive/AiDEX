@@ -14,6 +14,7 @@ import type { McpMethods } from "./mcp";
 import type { MemoryMethods } from "./memory";
 import type { ModelsMethods } from "./models";
 import type { PluginsMethods } from "./plugins";
+import type { PolicyMethods } from "./policy";
 import type { RemoteMethods } from "./remote";
 import type { RuntimeMethods } from "./runtime";
 import type { RuntimeSessionMethods } from "./runtimeSession";
@@ -50,6 +51,7 @@ export type RpcMethods = ApprovalsMethods &
   MemoryMethods &
   ModelsMethods &
   PluginsMethods &
+  PolicyMethods &
   RemoteMethods &
   RuntimeMethods &
   RuntimeSessionMethods &

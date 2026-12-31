@@ -7,8 +7,11 @@ import { toAidexError } from "@aidex/client/errors";
 import type { RunSummary } from "@aidex/client/dto/execution";
 import type { RunStatus } from "@aidex/client/dto/sessions";
 import { useNavigation } from "../../app/providers/navigation";
-import { CoreStatusNotice } from "../system/CoreStatusNotice";
+import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { levelLabel } from "../system/labels";
+import { Read } from "../settings/Read";
+import { EmergencyStop } from "./EmergencyStop";
+import { OFFLINE_DESCRIPTION } from "./fullAccess";
 import { AuditPanel } from "./AuditPanel";
 import type { SecurityTab } from "./tabs";
 import { activeRun, lockedByVault, type SecurityStatus } from "./useSecurityStatus";
@@ -31,6 +34,7 @@ const vaultLabels = { unlocked: "Unlocked", locked: "Locked", missing: "Not set 
  */
 export function OverviewPanel({ status, onOpenTab }: Props) {
   const { navigate } = useNavigation();
+  const { connectionKey } = useAidexStatus();
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
   const vault = status.vault.data;
@@ -62,13 +66,15 @@ export function OverviewPanel({ status, onOpenTab }: Props) {
 
   return (
     <Stack gap={10}>
-      <CoreStatusNotice requires="daemon" />
       {loadError ? <Notice tone="danger">Some security status could not be read: {loadError.message}</Notice> : null}
       {error ? (
         <Notice tone="danger" role="alert">
           {error}
         </Notice>
       ) : null}
+
+      {/* What it knows about a stop belongs to one drive and daemon. */}
+      <EmergencyStop key={connectionKey} policy={status.policy} onChanged={status.refresh} />
 
       <Grid columns={4} gap={4}>
         <StatTile
@@ -109,21 +115,25 @@ export function OverviewPanel({ status, onOpenTab }: Props) {
         />
       </Grid>
 
-      <Card padding="md">
-        <SettingRow
-          title="Offline mode"
-          description="While on, AiDEX refuses provider, web search, and extension network requests. Turning it on also stops the active runs and sign-ins of external runtimes such as Codex, whose own processes use the network. It does not confine processes that run with Full access."
-          controlId={OFFLINE_ID}
-          control={
-            <Switch
-              id={OFFLINE_ID}
-              checked={network?.offline ?? false}
-              disabled={!network || busy !== undefined}
-              onCheckedChange={(enabled) => void act("offline", () => call("network.offline", { enabled }))}
+      <Read query={status.network} what="the network setting">
+        {(current) => (
+          <Card padding="md">
+            <SettingRow
+              title="Offline mode"
+              description={OFFLINE_DESCRIPTION}
+              controlId={OFFLINE_ID}
+              control={
+                <Switch
+                  id={OFFLINE_ID}
+                  checked={current.offline}
+                  disabled={busy !== undefined}
+                  onCheckedChange={(enabled) => void act("offline", () => call("network.offline", { enabled }))}
+                />
+              }
             />
-          }
-        />
-      </Card>
+          </Card>
+        )}
+      </Read>
 
       <Card padding="md">
         <MediaItem
@@ -143,43 +153,45 @@ export function OverviewPanel({ status, onOpenTab }: Props) {
       <section>
         <Stack gap={4}>
           <SectionHeader title="Active runs" meta={execution ? `${active.length} active` : undefined} />
-          {!execution ? (
-            <Text tone="secondary">{status.execution.loading ? "Reading runs…" : "Runs are unavailable."}</Text>
-          ) : active.length === 0 ? (
-            <Text tone="secondary">No run is active. Permissions belong to each conversation; nothing is granted here.</Text>
-          ) : (
-            <List>
-              {active.map((run: RunSummary) => (
-                <ListRow
-                  key={run.id}
-                  media={<IconBadge size="md" icon={<BotIcon />} />}
-                  title={titles.get(run.session_id) ?? `Conversation ${run.session_id}`}
-                  subtitle={`Run ${run.id}`}
-                  trailing={
-                    <Stack direction="row" gap={3} align="center">
-                      <StatusIndicator
-                        tone={run.status === "waiting_approval" ? "warning" : "success"}
-                        label={runStatusLabels[run.status] ?? run.status}
-                      />
-                      <Button variant="ghost" size="md" onClick={() => navigate({ page: "execution", id: run.session_id })}>
-                        Inspect
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="md"
-                        icon={<StopIcon />}
-                        disabled={busy !== undefined}
-                        aria-label={`Cancel run ${run.id}`}
-                        onClick={() => void act(run.id, () => call("run.cancel", { id: run.id }))}
-                      >
-                        {busy === run.id ? "Cancelling…" : "Cancel"}
-                      </Button>
-                    </Stack>
-                  }
-                />
-              ))}
-            </List>
-          )}
+          <Read query={status.execution} what="active runs" isEmpty={() => false}>
+            {() =>
+              active.length === 0 ? (
+                <Text tone="secondary">No run is active. Permissions belong to each conversation; nothing is granted here.</Text>
+              ) : (
+                <List>
+                  {active.map((run: RunSummary) => (
+                    <ListRow
+                      key={run.id}
+                      media={<IconBadge size="md" icon={<BotIcon />} />}
+                      title={titles.get(run.session_id) ?? `Conversation ${run.session_id}`}
+                      subtitle={`Run ${run.id}`}
+                      trailing={
+                        <Stack direction="row" gap={3} align="center">
+                          <StatusIndicator
+                            tone={run.status === "waiting_approval" ? "warning" : "success"}
+                            label={runStatusLabels[run.status] ?? run.status}
+                          />
+                          <Button variant="ghost" size="md" onClick={() => navigate({ page: "execution", id: run.session_id })}>
+                            Inspect
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="md"
+                            icon={<StopIcon />}
+                            disabled={busy !== undefined}
+                            aria-label={`Cancel run ${run.id}`}
+                            onClick={() => void act(run.id, () => call("run.cancel", { id: run.id }))}
+                          >
+                            {busy === run.id ? "Cancelling…" : "Cancel"}
+                          </Button>
+                        </Stack>
+                      }
+                    />
+                  ))}
+                </List>
+              )
+            }
+          </Read>
           {execution && (execution.runs_truncated || execution.total_runs > execution.runs.length) ? (
             <Text tone="muted">Only the most recent runs fit in one status read; older active runs may be missing.</Text>
           ) : null}

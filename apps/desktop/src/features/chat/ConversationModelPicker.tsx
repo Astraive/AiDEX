@@ -1,10 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ModelPicker, ModelPickerTrigger } from "@aidex/ui/components";
 import { useNavigation } from "../../app/providers/navigation";
-import { useKeyChord } from "../../hooks/useKeyChord";
+import { useCommandKeys, useCommandLabel } from "../../hooks/useKeybindings";
 import { useModifierKeyLabel } from "../../hooks/useModifierKeyLabel";
-import { formatKeyChord } from "../../lib/keyChord";
-import { MODEL_PICKER_SHORTCUT } from "../../lib/shortcuts";
 import { useProviderCatalog } from "../model-manager/catalog/ProviderCatalog";
 import { RUNTIME_KEY_PREFIX } from "../model-manager/catalog/modelKeys";
 import { LOCAL_PROVIDER_ID } from "../model-manager/catalog/providerAccounts";
@@ -19,18 +17,18 @@ type Props = {
   disabled?: boolean;
 };
 
-/** Composer model button and its picker popover; `Mod+Shift+M` toggles it. */
+/** Composer model button and its picker popover; its key (`Mod+Shift+M`) toggles it. */
 export function ConversationModelPicker({ value, current, onSelect, disabled = false }: Props) {
   const catalog = useProviderCatalog();
   const { navigate } = useNavigation();
   const modifierLabel = useModifierKeyLabel();
+  const shortcutLabel = useCommandLabel()("model-picker");
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const pickerId = useId();
-  const shortcutLabel = formatKeyChord(MODEL_PICKER_SHORTCUT, modifierLabel);
 
-  useKeyChord(MODEL_PICKER_SHORTCUT, () => setOpen((wasOpen) => !wasOpen), {
-    enabled: !disabled || open,
+  useCommandKeys({
+    "model-picker": !disabled || open ? () => setOpen((wasOpen) => !wasOpen) : undefined,
   });
   useEffect(() => {
     if (disabled) setOpen(false);

@@ -48,7 +48,7 @@ export function ModelStateNotice({
       <Notice tone="warning" role="status">
         <Stack gap={3}>
           <Text>
-            {name} is not available right now. Choose another model, or check its provider in Providers.
+            {name} is not available right now. Choose another model, or check its provider in Models and providers.
           </Text>
           <Stack direction="row" gap={2} wrap>
             {providersButton}

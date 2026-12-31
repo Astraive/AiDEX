@@ -165,7 +165,7 @@ export function runtimePickerStatus(
     case "ready":
       return { status: "ready" };
     case "binary_missing":
-      return { status: "setup", statusText: `Install ${name} in Providers to use it.` };
+      return { status: "setup", statusText: `Install ${name} in Models and providers to use it.` };
     case "damaged":
       return { status: "error", statusText: runtimeDamage(health.health) };
     case "auth_required":

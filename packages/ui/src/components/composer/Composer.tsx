@@ -25,6 +25,7 @@ import { useInsideFileDropZone } from "../attachments/FileDropZone";
 import { isLargePaste, LARGE_PASTE_BYTES, shouldClaimFilePaste, type FileIntakeSource } from "../attachments/model";
 import { useFileDrop } from "../attachments/useFileDrop";
 import { commandMenuFieldProps, type CommandMenuFieldState } from "../overlay/CommandMenu/model";
+import { isInputMethodKey } from "../../primitives/inputMethod";
 import { ComposerAttachMenu, type ComposerAttachAction } from "./ComposerAttachMenu";
 
 export type { ComposerAttachAction } from "./ComposerAttachMenu";
@@ -34,8 +35,6 @@ export type ComposerFileSource = FileIntakeSource;
 
 /** Ctrl/Cmd+Shift+V marks the next paste as "keep as text" for this long. */
 const PLAIN_PASTE_WINDOW_MS = 1000;
-/** WebKit gives the Enter that confirms an input method's word this code, after the composition has ended. */
-const INPUT_METHOD_KEY = 229;
 
 /**
  * The input group dims as soon as a control in it is disabled. Here Send is, until there is something to send,
@@ -233,7 +232,7 @@ export function Composer({
     }
     onKeyDown?.(event);
     if (event.defaultPrevented || !onSubmit || disabled) return;
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === INPUT_METHOD_KEY) return;
+    if (event.key !== "Enter" || event.shiftKey || isInputMethodKey(event.nativeEvent)) return;
     event.preventDefault();
     submit();
   };
