@@ -57,6 +57,15 @@ test("an emergency stop never waits behind the call the shared connection is bus
   );
 });
 
+test("closing a terminal does not hold up what is typed into another", async () => {
+  await call("terminal.close", { terminal_id: "term_1" });
+  await call("terminal.write", { terminal_id: "term_2", data: "ls\r" });
+  assert.deepEqual(
+    invoked.map((entry) => entry.command),
+    ["rpc_call_long", "rpc_call"],
+  );
+});
+
 test("following and stopping an operation stays on the shared connection", async () => {
   await call("inference.cancel");
   await call("inference.status");
