@@ -1,6 +1,6 @@
 # Spaces feature
 
-A space keeps related threads together, with instructions and defaults they share. It gives them no access to files: linked projects are only offered first when a thread starts. Core side: `packages/protocol/commands/spaces.md`. Visuals: `SpaceHeader`, `SpaceIcon`, `SpaceLookPicker` and `SpaceInstructions` in `@aidex/ui/components/spaces`.
+A space keeps related threads together, with instructions and defaults they share. It gives them no access to files: linked projects are only offered first when a thread starts. Core side: `protocol/commands/spaces.md`. Visuals: `SpaceHeader`, `SpaceIcon`, `SpaceLookPicker` and `SpaceInstructions` in `@aidex/ui/components/spaces`.
 
 | Route | Page |
 | --- | --- |
