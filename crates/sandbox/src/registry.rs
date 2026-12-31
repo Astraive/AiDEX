@@ -455,6 +455,7 @@ mod tests {
         let (id, mut program, tree) = second;
         let grace = Duration::from_secs(60);
         let report = registry.terminate_all_within(StopReason::EmergencyStop, grace);
+        let _ = program.kill();
         program.wait().unwrap();
         assert_eq!(report.terminated, [id], "{report:?}");
         assert!(report.is_clean(), "{report:?}");
@@ -482,6 +483,7 @@ mod tests {
             assert!(report.already_exited.is_empty(), "{report:?}");
             Ok(())
         });
+        let _ = program.kill();
         program.wait().unwrap();
         assert_eq!(report, Ok(()));
     }
