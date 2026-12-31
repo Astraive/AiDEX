@@ -46,9 +46,9 @@ export function VaultSetupForm({ onSubmit, busy = false, error }: Props) {
       <Stack gap={7}>
         <MediaItem
           media={<IconBadge tone="accent" icon={<KeyIcon />} />}
-          title="Create your vault"
+          title="Choose a passphrase"
           titleLevel={2}
-          description="This drive has no vault yet. Choose a passphrase: it derives the key (Argon2id) that encrypts your secrets on the drive. AiDEX never stores it."
+          description="It encrypts your secrets on this drive. AiDEX never stores it, so keep it somewhere safe."
         />
         <Stack gap={4}>
           <PasswordField

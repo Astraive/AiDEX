@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ThreadLoading, ThreadMessage } from "@aidex/ui/desktop";
+import { ThreadLoading, ThreadMessage, ThreadStart } from "@aidex/ui/desktop";
 import { AlertTriangleIcon, ChatIcon, LockIcon, LockOpenIcon, RefreshIcon } from "@aidex/ui/icons";
 import { Button } from "@aidex/ui/primitives";
 import type { ChatSessionState } from "@aidex/client/chat";
@@ -7,6 +7,8 @@ import { errorText } from "../../../lib/errorText";
 import { openUnlockScreen } from "../../../lib/unlockScreen";
 
 type Props = {
+  /** What a new thread starts with, if there is anything to say. Left out in one that is saved. */
+  start?: ReactNode;
   isNew: boolean;
   isLocked: boolean;
   /** AiDEX Core answers, or did. Without it nothing is read, and what to do about that is said below. */
@@ -20,7 +22,7 @@ type Props = {
 };
 
 /** The transcript of a thread, or what it shows in place of one. */
-export function ThreadBody({ isNew, isLocked, isOpen, state, hasRows, onRetry, children }: Props) {
+export function ThreadBody({ start, isNew, isLocked, isOpen, state, hasRows, onRetry, children }: Props) {
   if (isLocked)
     return (
       <ThreadMessage
@@ -48,12 +50,13 @@ export function ThreadBody({ isNew, isLocked, isOpen, state, hasRows, onRetry, c
         }
       />
     );
-  if (!isNew && state.phase !== "ready") return isOpen ? <ThreadLoading /> : null;
+  if (isNew) return start ? <ThreadStart>{start}</ThreadStart> : null;
+  if (state.phase !== "ready") return isOpen ? <ThreadLoading /> : null;
   return (
     <ThreadMessage
       icon={<ChatIcon size={28} />}
-      title="What would you like to talk about?"
-      description="Chat about anything. Add a project only when you need its context."
+      title="This thread has no messages yet"
+      description="Write the first one below."
     />
   );
 }

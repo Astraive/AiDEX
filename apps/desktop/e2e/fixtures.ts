@@ -144,9 +144,9 @@ export async function answer(button: Locator): Promise<void> {
   }).toPass();
 }
 
-/** Goes through the launch screens to the workspace, whatever they ask for on this drive. */
+/** Goes through the launch screens and the first-run guide to the workspace, whatever they ask for. */
 export async function enterWorkspace(page: Page): Promise<void> {
-  const next = page.getByRole("button", { name: /continue/i }).and(page.locator(":enabled"));
+  const next = page.getByRole("button", { name: /continue|skip setup/i }).and(page.locator(":enabled"));
   await expect(async () => {
     if (await mainNavigation(page).isVisible()) return;
     await next.first().click({ timeout: 500 });

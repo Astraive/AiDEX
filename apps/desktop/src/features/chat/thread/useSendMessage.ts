@@ -23,6 +23,8 @@ export const EXTERNAL_ATTACH_REASON = "Attachments work with AiDEX native models
 type Options = {
   session: ChatSession | undefined;
   setup: ThreadSetup;
+  /** Why nothing in this thread can be answered now, if that is known (`useThreadReadiness`). */
+  notReady: string | undefined;
   changes: ThreadChanges;
   attachments: ReturnType<typeof useConversationAttachments>;
   webSearch: { on: boolean; adopt: (id: string) => void };
@@ -47,7 +49,7 @@ export type SendOptions = {
  * sent, and `changes.error` says why.
  */
 export function useSendMessage(options: Options) {
-  const { session, setup, changes, attachments, webSearch, isWebAvailable, skills, confirmTrust } = options;
+  const { session, setup, notReady, changes, attachments, webSearch, isWebAvailable, skills, confirmTrust } = options;
   const { threadId } = setup;
   const chats = useChats();
   const { replace } = useNavigation();
@@ -75,6 +77,7 @@ export function useSendMessage(options: Options) {
   });
 
   const requireModel = () => {
+    if (notReady) throw new Error(notReady);
     const { name } = setup.current;
     const { state } = setup.resolved;
     if (state === "none") throw new Error("Choose a model first.");

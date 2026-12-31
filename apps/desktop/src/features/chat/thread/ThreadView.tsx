@@ -9,6 +9,7 @@ import { usePreferences } from "../../../app/providers/preferences";
 import { useThreads } from "../../../app/providers/threads";
 import { useAidexStatus } from "../../../hooks/useAidexStatus";
 import { useDecisions } from "../../approvals/useDecisions";
+import { HomeStart } from "../../home/HomeStart";
 import { useConversationAttachments } from "../attachments/useConversationAttachments";
 import { useThreadChat } from "../chats/useThreadChat";
 import { ThreadComposer } from "../composer/ThreadComposer";
@@ -34,6 +35,7 @@ import { useContinueAsAgent } from "./useContinueAsAgent";
 import { EXTERNAL_ATTACH_REASON, useSendMessage, type SendOptions } from "./useSendMessage";
 import { useThreadChanges } from "./useThreadChanges";
 import { useThreadFocus } from "./useThreadFocus";
+import { useThreadReadiness } from "./useThreadReadiness";
 import { useThreadSetup } from "./useThreadSetup";
 import { useTranscriptEnvironment } from "./useTranscriptEnvironment";
 import { useUnsent } from "./useUnsent";
@@ -54,6 +56,7 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
 
   const setup = useThreadSetup({ threadId, conversation, initialMode });
   const changes = useThreadChanges(setup, session);
+  const { ready, notReady } = useThreadReadiness(setup);
   const { view, stop, leave, follow } = useRunFollowing(chat, changes, listed);
   const { pendingPrompt } = usePreferences();
   const [draft, setDraft] = useState(pendingPrompt ?? "");
@@ -70,6 +73,7 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
   const { send, isSending, attachmentBlock } = useSendMessage({
     session,
     setup,
+    notReady,
     changes,
     attachments,
     webSearch,
@@ -173,7 +177,13 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
     ? "Unlock the drive to send a message."
     : unsent
       ? "Send the message above again or edit it first."
-      : attachmentBlock;
+      : (notReady ?? attachmentBlock);
+  const hasRows = messages.length > 0 || unsent !== undefined;
+  const isAtStart = !threadId && !isLocked && !hasRows && daemonRunning;
+  /** The project a new thread starts in; `""` for none. */
+  const pickProject = (id: string) => {
+    if (!isDisabled) void changes.chooseProject(id);
+  };
 
   return (
     <FileDropZone
@@ -187,7 +197,12 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
         actions={<ThreadActions setup={setup} isDisabled={isDisabled} onOpen={setDialog} />}
         dock={
           <>
-            <ThreadNotices setup={setup} error={dialog ? undefined : changes.error} isLocked={isLocked} />
+            <ThreadNotices
+              setup={setup}
+              start={isAtStart ? ready : undefined}
+              error={dialog ? undefined : changes.error}
+              isLocked={isLocked}
+            />
             {isLocked ? null : (
               <ThreadStatus
                 view={view}
@@ -218,11 +233,12 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
         }
       >
         <ThreadBody
+          start={isAtStart ? <HomeStart ready={ready} projectId={setup.workspaceId} onPickProject={pickProject} /> : undefined}
           isNew={!threadId}
           isLocked={isLocked}
           isOpen={session !== undefined}
           state={state}
-          hasRows={messages.length > 0 || unsent !== undefined}
+          hasRows={hasRows}
           onRetry={follow}
         >
           {session ? (

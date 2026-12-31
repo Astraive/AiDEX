@@ -34,6 +34,15 @@ export function ThreadLayout({ title, titleRef, actions, children, dock }: Threa
   );
 }
 
+/** What a new thread shows above its composer. It is read from the top, and scrolls by itself. */
+export function ThreadStart({ children }: { children: ReactNode }) {
+  return (
+    <div className={styles.start}>
+      <div className={styles.startLane}>{children}</div>
+    </div>
+  );
+}
+
 export type ThreadMessageProps = {
   /** Icon above the title. */
   icon?: ReactNode;
@@ -66,7 +75,7 @@ export function ThreadLoading() {
   );
 }
 
-/** What a thread shows in place of messages: that it is new, or why it cannot be shown. */
+/** What a thread shows in place of messages: that it has none, or why it cannot be shown. */
 export function ThreadMessage({ icon, title, description, action }: ThreadMessageProps) {
   return (
     <div className={styles.message}>

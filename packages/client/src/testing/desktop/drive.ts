@@ -187,12 +187,17 @@ export function driveCommands(state: DesktopState): Handlers<DesktopCommands> {
       return status(state);
     },
     daemon_stop: () => (state.scenario === "no-drive" ? reject(noDrive) : status(state)),
-    select_drive: ({ path }) =>
-      reject({
-        code: "not_found",
-        kind: "missing_manifest",
-        message: `${path} is not an AiDEX drive: aidex-drive.json is missing`,
-      }),
+    // The one folder that is a drive is the `live` one.
+    select_drive: ({ path }) => {
+      if (state.scenario !== "no-drive" || path !== ROOT)
+        reject({
+          code: "not_found",
+          kind: "missing_manifest",
+          message: `${path} is not an AiDEX drive: aidex-drive.json is missing`,
+        });
+      state.scenario = "live";
+      return status(state);
+    },
     set_ui_scale: () => null,
   };
 }

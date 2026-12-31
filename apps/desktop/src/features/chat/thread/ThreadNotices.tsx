@@ -5,13 +5,17 @@ import { asSentence } from "../../../lib/errorText";
 import { useProviderCatalog } from "../../model-manager/catalog/ProviderCatalog";
 import { LOCAL_PROVIDER_ID } from "../../model-manager/catalog/providerAccounts";
 import { LocalInferenceNotice } from "../../model-manager/LocalInferenceNotice";
+import type { Readiness } from "../../home/readiness";
 import { CoreStatusNotice } from "../../system/CoreStatusNotice";
 import { ModelStateNotice } from "../ModelStateNotice";
 import { needsLocalCatalog } from "../resolveConversationModel";
+import { saysWhy } from "./threadReadiness";
 import type { ThreadSetup } from "./useThreadSetup";
 
 type Props = {
   setup: ThreadSetup;
+  /** What the start screen of a new thread says, which is not said twice. */
+  start: Readiness | undefined;
   /** Why the last action of the thread did not work. */
   error: string | undefined;
   /** The vault is locked, which the thread says itself. */
@@ -19,7 +23,7 @@ type Props = {
 };
 
 /** Over the composer: why a message cannot be sent now, and what to do about it. */
-export function ThreadNotices({ setup, error, isLocked }: Props) {
+export function ThreadNotices({ setup, start, error, isLocked }: Props) {
   const { daemonRunning } = useAidexStatus();
   const catalog = useProviderCatalog();
   const { inference } = catalog;
@@ -37,7 +41,8 @@ export function ThreadNotices({ setup, error, isLocked }: Props) {
   const installed = local.data?.models;
   const ownId = model?.kind === "native" && model.providerId === LOCAL_PROVIDER_ID ? model.modelId : undefined;
   const suggestedId = inference?.model_id ?? local.data?.settings?.model_id;
-  const problem = error ?? (catalog.error ? asSentence(catalog.error) : setup.projectsError);
+  const catalogError = start?.kind === "unread" ? null : catalog.error;
+  const problem = error ?? (catalogError ? asSentence(catalogError) : setup.projectsError);
   return (
     <>
       <CoreStatusNotice requires="daemon" />
@@ -47,7 +52,7 @@ export function ThreadNotices({ setup, error, isLocked }: Props) {
         </Notice>
       ) : null}
       <LocalInferenceNotice status={inference} onRefresh={catalog.refreshInference} />
-      {daemonRunning && !isLocked && !isLoading ? (
+      {daemonRunning && !isLocked && !isLoading && !(start && saysWhy(start, resolved.state)) ? (
         <ModelStateNotice
           state={resolved.state}
           name={current.name}
