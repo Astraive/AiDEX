@@ -498,6 +498,25 @@ test("on a locked drive the page says so, and leads to the screen that unlocks i
   await expect(page.getByRole("button", { name: /continue/i })).toBeVisible();
 });
 
+test("during an emergency stop a message stays in its field, and sends once it is lifted", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await thread(page, "Explain exFAT journaling trade-offs").click();
+  await settled(page);
+  await elsewhere(page, "emergency.stop", {});
+  const main = page.getByRole("main");
+  await messageField(page).fill("And with a cache?");
+  await messageField(page).press("Enter");
+  await expect(main.getByText(/an emergency stop is in effect/)).toBeVisible();
+  await expect(messageField(page)).toHaveValue("And with a cache?");
+
+  await elsewhere(page, "emergency.resume", {});
+  await messageField(page).press("Enter");
+  await expect(messageField(page)).toHaveValue("");
+  await expect(main.getByText("And with a cache?")).toBeVisible();
+  await expect(main.getByText(/an emergency stop is in effect/)).toHaveCount(0);
+});
+
 test("without AiDEX Core the start screen offers to start it", async ({ page, open }) => {
   await open({ scenario: "stopped" });
   await enterWorkspace(page);
