@@ -240,9 +240,44 @@ pub(crate) struct Live {
     turn: Option<Box<omp::Turn>>,
     pending: Option<Pending>,
     text: String,
+    /// The ends of the text and of the reasoning shown so far, while they can be
+    /// the start of a credential.
+    waits: [String; 2],
     tools: BTreeSet<String>,
 }
 impl Live {
+    /// What a client sees of `event`. Its text comes in parts, and a credential
+    /// can be split between them.
+    fn shown(&mut self, event: RuntimeEvent) -> Vec<RuntimeEvent> {
+        let [text_waits, thought_waits] = &mut self.waits;
+        match event {
+            RuntimeEvent::TextDelta { text } => {
+                let text = self.transport.scrub_part(text_waits, &text);
+                let shown = (!text.is_empty()).then_some(RuntimeEvent::TextDelta { text });
+                shown.into_iter().collect()
+            }
+            RuntimeEvent::ThinkingDelta { text } => {
+                let text = self.transport.scrub_part(thought_waits, &text);
+                let shown = (!text.is_empty()).then_some(RuntimeEvent::ThinkingDelta { text });
+                shown.into_iter().collect()
+            }
+            // Nothing is added to a text after one of these.
+            RuntimeEvent::UserMessage { .. }
+            | RuntimeEvent::ToolProgress {
+                status: RuntimeToolStatus::Requested | RuntimeToolStatus::Started,
+                ..
+            } => self.ends().into_iter().chain([event]).collect(),
+            _ => vec![event],
+        }
+    }
+    /// What waited, now that the text is over.
+    fn ends(&mut self) -> Vec<RuntimeEvent> {
+        let [text, thought] = std::mem::take(&mut self.waits);
+        let thought =
+            (!thought.is_empty()).then_some(RuntimeEvent::ThinkingDelta { text: thought });
+        let text = (!text.is_empty()).then_some(RuntimeEvent::TextDelta { text });
+        thought.into_iter().chain(text).collect()
+    }
     fn home(&self) -> PathBuf {
         self.profile.path().join("home")
     }
@@ -312,6 +347,22 @@ pub(crate) fn abandon(live: &mut Live) {
         sync.release_lease();
     }
 }
+/// Show `events` to the harness, and stop the process when it wants no more.
+fn tell(
+    live: &mut Live,
+    on_event: &mut dyn FnMut(&RuntimeEvent) -> RuntimeControl,
+    events: Vec<RuntimeEvent>,
+) -> Result<(), RuntimeError> {
+    if events
+        .iter()
+        .any(|event| on_event(event) == RuntimeControl::Pause)
+    {
+        live.transport.stop();
+        return Err(error("interrupted", "Runtime stopped by event consumer"));
+    }
+    Ok(())
+}
+/// Show `events` to the harness, and stop the process when it wants no more.
 /// Take the launch parked for `run_id` out of `parked` when `evict` says so.
 fn take_parked(parked: &Parked, run_id: &str, evict: impl FnOnce(&Live) -> bool) -> Option<Live> {
     let mut map = parked.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1100,6 +1151,7 @@ impl ExternalRuntime {
             turn,
             pending: None,
             text: String::new(),
+            waits: Default::default(),
             tools: BTreeSet::new(),
         };
         // The original cancellation token remains effective while execute has
@@ -1220,6 +1272,7 @@ impl ExternalRuntime {
         live.evidence.run_id.clone_from(&r.run_id);
         live.checkpointed = false;
         live.text.clear();
+        live.waits = Default::default();
         live.tools.clear();
         // A command OMP ran itself leaves no message.
         live.protocol.omp.continued = live.omp.as_ref().is_none_or(omp::Session::has_messages);
@@ -1476,7 +1529,13 @@ impl ExternalRuntime {
         on_event: &mut dyn FnMut(&RuntimeEvent) -> RuntimeControl,
         cancel: &CancelToken,
     ) -> Result<RuntimeResponse, RuntimeError> {
-        match self.turn(&mut live, r, on_event, cancel) {
+        let mut ended = self.turn(&mut live, r, on_event, cancel);
+        if !matches!(&ended, Err(e) if e.code == "interrupted") {
+            let ends = live.ends();
+            let told = tell(&mut live, on_event, ends);
+            ended = ended.and_then(|end| told.map(|()| end));
+        }
+        match ended {
             Ok(End::Paused(response)) => {
                 if let Some(turn) = &mut live.turn
                     && !turn.pauses(&live.protocol.omp)
@@ -1567,7 +1626,8 @@ impl ExternalRuntime {
                     let gap = if live.text.is_empty() { "" } else { "\n\n" };
                     let text = format!("{gap}{STOPPED_WORK}");
                     live.text.push_str(&text);
-                    on_event(&RuntimeEvent::TextDelta { text });
+                    let shown = live.shown(RuntimeEvent::TextDelta { text });
+                    tell(live, on_event, shown)?;
                     return Ok(End::Completed);
                 }
                 Ok(omp::Step::Settled) if interrupted => return Ok(End::Interrupted),
@@ -1579,12 +1639,7 @@ impl ExternalRuntime {
                     };
                 }
                 Ok(omp::Step::Events(events)) => {
-                    for event in events {
-                        if on_event(&event) == RuntimeControl::Pause {
-                            live.transport.stop();
-                            return Err(error("interrupted", "Runtime stopped by event consumer"));
-                        }
-                    }
+                    tell(live, on_event, events)?;
                     continue;
                 }
                 Ok(omp::Step::Frame(frame)) => frame,
@@ -1634,6 +1689,8 @@ impl ExternalRuntime {
                 Requested::Nothing => {}
                 Requested::Answered => continue,
                 Requested::Decision(pending, event) => {
+                    let ends = live.ends();
+                    tell(live, on_event, ends)?;
                     if on_event(&event) == RuntimeControl::Pause {
                         let reference = self.reference(&live.protocol, &live.evidence);
                         live.pending = Some(*pending);
@@ -1689,10 +1746,8 @@ impl ExternalRuntime {
                     }
                     _ => {}
                 }
-                if on_event(&event) == RuntimeControl::Pause {
-                    live.transport.stop();
-                    return Err(error("interrupted", "Runtime stopped by event consumer"));
-                }
+                let shown = live.shown(event);
+                tell(live, on_event, shown)?;
             }
             let completed = match live.protocol.completed(&v) {
                 // OMP reports a turn that was stopped as one that failed.

@@ -5,14 +5,14 @@ command that runs until `go.txt` exists), `ask`, `select`, `confirm`, `input`,
 itself), `rich` (everything it can report), `strange` (things nobody knows),
 `fails` (the model gives no reply), `recovers` (nor does it at first), `images`
 (it says how many it got, and how many bytes), `tells` (it shows the key it has
-in all it does), or
+in all it does), `spells` (the same, in parts as a model writes it), or
 anything else, which it answers. A message that starts with one of COMMANDS is a
 command; `compact` is answered at once and runs until `go.txt` exists. What it
 sends has the shape OMP 18.8.7 gives it.
 Asked to go on with an interrupted run, it does what the user wanted then.
 In the scenario `live-late` a message that comes while OMP says that nothing
 runs is taken up a moment later. In `live-slow` it takes no message before
-`go.txt` exists."""
+`go.txt` exists. In `live-old` it does not know what a later version added."""
 import base64, json, os, queue, re, subprocess, sys, threading, time
 
 EFFORTS={'fixture':['off','low','high'],'small':['off']}
@@ -52,6 +52,7 @@ def serve(peer):
     stubborn=peer['scenario']=='live-stubborn'
     late=peer['scenario']=='live-late'
     slow=peer['scenario']=='live-slow'
+    missing=('steer','follow_up','set_model','set_thinking_level') if peer['scenario']=='live-old' else ()
     lines=queue.Queue()
     def reader():
         for line in sys.stdin: lines.put(line)
@@ -67,6 +68,8 @@ def serve(peer):
         with open(os.path.join(workspace,'omp-received.jsonl'),'a',encoding='utf-8',newline='') as f: f.write(line)
         r=json.loads(line); kind=r['type']
         if kind=='prompt': return r
+        if kind in missing:
+            respond(r,success=False,error='Unknown command: '+kind); return None
         if kind=='extension_ui_response':
             assert r['id'] not in decisions,'answered twice'
             decisions[r['id']]=r
@@ -216,6 +219,14 @@ def serve(peer):
             send({'type':'tool_execution_end','toolCallId':call,'toolName':'bash','result':content,'isError':False})
             send({'type':'notice','level':'info','message':shown})
             text(shown,id)
+        elif words[0]=='spells':
+            key=os.environ['FIXTURE_API_KEY']
+            parts=['it is ',key[:5],key[5:-2],key[-2:]+' and ',key[:4]]
+            for part in parts: send({'type':'message_update','assistantMessageEvent':{'type':'thinking_delta','contentIndex':0,'delta':part},'message':{'role':'assistant'},'messageId':id})
+            for part in parts: text(part,id)
+            end(start('bash',{}),'bash',False)
+            for part in parts: text(part,id)
+            return save('assistant','spelled it')
         elif words[0]=='images':
             assert all(image['type']=='image' and image['mimeType']=='image/png' for image in now['images'])
             text('%s images, %s bytes'%(len(now['images']),[len(base64.b64decode(image['data'])) for image in now['images']]),id)

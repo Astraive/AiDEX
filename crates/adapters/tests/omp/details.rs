@@ -194,6 +194,33 @@ fn a_key_from_the_vault_is_in_nothing_a_turn_reports() {
     // Reasoning, arguments, output, result, a notice and the text.
     assert_eq!(told.matches(shown).count(), 6, "{told}");
 }
+/// A model writes a few letters at a time.
+#[test]
+fn a_key_that_comes_in_parts_is_not_shown_either() {
+    let omp = keyed("live");
+    let (done, events) = run(&omp, "spells");
+    // The end only looks like the start of one.
+    let start = &KEY[..4];
+    let shown = format!("it is [REDACTED] and {start}");
+    let twice = format!("{shown}{shown}");
+    assert_eq!(done.unwrap().message.unwrap().content, twice);
+    let mut said = vec![String::new()];
+    let mut thought = String::new();
+    for event in &events {
+        match event {
+            RuntimeEvent::TextDelta { text } => said.last_mut().unwrap().push_str(text),
+            RuntimeEvent::ThinkingDelta { text } => thought.push_str(text),
+            RuntimeEvent::ToolProgress {
+                status: RuntimeToolStatus::Started,
+                ..
+            } => said.push(String::new()),
+            _ => {}
+        }
+    }
+    // What was said before a call is there when it starts.
+    assert_eq!(said, [shown.as_str(), &shown]);
+    assert_eq!(thought, shown);
+}
 /// OMP is updated on its own, and a part of it can be somebody else's.
 #[test]
 fn what_nobody_knows_never_ends_a_turn() {
@@ -528,4 +555,39 @@ fn a_thinking_level_omp_changes_itself_is_the_one_in_use() {
     let session = omp.session(&request);
     Turn::start(&session, &request).end().0.unwrap();
     assert_eq!(session.effort().as_deref(), Some("high"));
+}
+/// Another version of OMP is started too.
+#[test]
+fn what_the_omp_in_use_does_not_know_is_refused_and_not_offered_again() {
+    let omp = peer("live-old");
+    let request = omp.request("work");
+    let session = omp.session(&request);
+    let can = || {
+        let can = session.capabilities();
+        (can.steer, can.queue, can.set_model, can.efforts.len())
+    };
+    let mut turn = Turn::start(&session, &request);
+    turn.until("a call", |event| {
+        matches!(event, RuntimeEvent::ToolProgress { .. })
+    });
+    assert_eq!(can(), (true, true, true, 3));
+    for given in [
+        session.steer("one"),
+        session.queue("two"),
+        session.set_model("fixture-provider/small"),
+        session.set_effort("high"),
+        session.steer("again"),
+    ] {
+        let refused = given.unwrap_err();
+        assert!(refused.is_unsupported(), "{refused:?}");
+        assert!(refused.message.contains("another version"), "{refused:?}");
+    }
+    assert_eq!(can(), (false, false, false, 0));
+    std::fs::write(omp.workspace.join("go.txt"), "").unwrap();
+    let (done, events) = turn.end();
+    assert_eq!(done.unwrap().message.unwrap().content, "did work");
+    assert!(notices(&events).is_empty(), "{events:?}");
+    // It is not asked twice.
+    let asked = omp.received().into_iter();
+    assert_eq!(asked.filter(|line| line["type"] == "steer").count(), 1);
 }

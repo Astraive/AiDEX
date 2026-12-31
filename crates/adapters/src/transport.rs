@@ -241,6 +241,14 @@ impl Transport {
     pub fn scrub_text(&self, text: String) -> String {
         scrub_text(text, &self.secrets)
     }
+    /// What can be shown of a text that goes on with `part`: all but an end that
+    /// can be the start of a credential, which `waits` for the next part.
+    pub fn scrub_part(&self, waits: &mut String, part: &str) -> String {
+        let mut text = scrub_text(std::mem::take(waits) + part, &self.secrets);
+        let starts = self.secrets.iter().map(|secret| begun(&text, secret));
+        *waits = text.split_off(text.len() - starts.max().unwrap_or(0));
+        text
+    }
     /// Scrub a frame put together from encoded parts, which hid its text from
     /// the scrubbing each line gets.
     pub fn scrub_frame(&self, frame: Value) -> Value {
@@ -301,6 +309,13 @@ fn scrub_text(mut s: String, secrets: &[zeroize::Zeroizing<String>]) -> String {
     }
     s
 }
+/// How many bytes at the end of `text` are the start of `secret`.
+fn begun(text: &str, secret: &str) -> usize {
+    let mut starts = secret.char_indices().map(|(at, _)| at).rev();
+    starts
+        .find(|at| text.ends_with(&secret[..*at]))
+        .unwrap_or(0)
+}
 
 #[cfg(test)]
 mod tests {
@@ -331,5 +346,22 @@ mod tests {
             scrub_text(fragments.concat(), &protected),
             "prefix [REDACTED] suffix"
         );
+    }
+    #[test]
+    fn the_end_of_a_text_is_searched_for_the_start_of_a_credential() {
+        for (text, waits) in [
+            ("", 0),
+            ("so", 1),
+            ("whoops", 4),
+            ("oopsie", 6),
+            ("oopsie d", 0),
+            ("no-ü", 0),
+            ("oopsie-", 7),
+            ("oopsie-ü", 9),
+            // A whole one is not a start.
+            ("oopsie-üx", 0),
+        ] {
+            assert_eq!(begun(text, "oopsie-üx"), waits, "{text}");
+        }
     }
 }
