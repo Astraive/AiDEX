@@ -591,29 +591,69 @@ fn an_agent_deletes_single_files_only() {
     assert!(f.path("folder/file.txt").exists());
 }
 
-/// Where the host cannot confine a command, nobody is asked to approve one.
+/// Where the host cannot confine a command, nobody is asked to approve one. A command of a
+/// conversation is kept off the network, so confining its files alone is not enough, not even
+/// for one that needs the network.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_command_that_cannot_be_confined_is_refused_without_asking() {
+    let commands = [
+        json!({"program": "git", "args": ["--version"]}),
+        json!({"shell": true, "command": "git --version || curl https://example.invalid/"}),
+    ];
+    for sandbox in [common::unrestricted_sandbox, common::files_only_sandbox] {
+        let helper = tempfile::tempdir().unwrap();
+        let f = Fixture::new(Options {
+            sandbox: sandbox(helper.path()),
+            ..Options::default()
+        });
+        let host = Arc::new(Host::default());
+        for (mode, command) in MODES
+            .into_iter()
+            .flat_map(|mode| commands.iter().map(move |command| (mode, command)))
+        {
+            let outcome = f
+                .broker
+                .submit(call(&host, mode, "shell.exec", command.clone()))
+                .unwrap();
+            if mode == Autonomy::FullAccess {
+                assert_completed(&outcome);
+            } else {
+                assert_eq!(assert_denied(&outcome), rules::SANDBOX_UNAVAILABLE);
+            }
+        }
+        assert!(host.cards.lock().unwrap().is_empty());
+    }
+}
+
+/// Outside a conversation a command that needs the network gets it, so a host that can only
+/// confine its files still runs it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_networked_command_outside_a_conversation_runs_with_its_files_confined() {
+    if !aidex_sandbox::Sandbox::new(common::HELPER)
+        .capabilities()
+        .supports_baseline(aidex_sandbox::SandboxLevel::Restricted)
+    {
+        eprintln!("skipped: this kernel cannot confine files");
+        return;
+    }
     let helper = tempfile::tempdir().unwrap();
     let f = Fixture::new(Options {
-        sandbox: common::unrestricted_sandbox(helper.path()),
+        sandbox: common::files_only_sandbox(helper.path()),
         ..Options::default()
     });
-    let host = Arc::new(Host::default());
-    let version = json!({"program": "git", "args": ["--version"]});
-    for mode in MODES {
-        let outcome = f
-            .broker
-            .submit(call(&host, mode, "shell.exec", version.clone()))
-            .unwrap();
-        if mode == Autonomy::FullAccess {
-            assert_completed(&outcome);
-        } else {
-            assert_eq!(assert_denied(&outcome), rules::SANDBOX_UNAVAILABLE);
-        }
-    }
-    assert!(host.cards.lock().unwrap().is_empty());
+    let command = "git --version || curl https://example.invalid/";
+    assert_completed(&f.submit("shell.exec", json!({"shell": true, "command": command})));
+    let level = f
+        .events
+        .events()
+        .iter()
+        .find_map(|event| match event.event {
+            EventKind::ProcessStarted { sandbox_level, .. } => Some(sandbox_level),
+            _ => None,
+        });
+    assert_eq!(level, Some(aidex_events::SandboxLevel::Restricted));
 }
 
 /// A tool only conversations have.
