@@ -362,7 +362,6 @@ fn tell(
     }
     Ok(())
 }
-/// Show `events` to the harness, and stop the process when it wants no more.
 /// Take the launch parked for `run_id` out of `parked` when `evict` says so.
 fn take_parked(parked: &Parked, run_id: &str, evict: impl FnOnce(&Live) -> bool) -> Option<Live> {
     let mut map = parked.lock().unwrap_or_else(PoisonError::into_inner);
