@@ -113,10 +113,10 @@ function answerItems(message: AidexMessage): TranscriptItem[] {
   return items;
 }
 
-/** Searches in a row become one row. */
+/** Searches in a row become one row, also while only the first of them has begun. */
 function addSearch(items: TranscriptItem[], key: string, { part, phase, run }: { part: ToolPart; phase: RunPhase; run?: string }): void {
   const last = items.at(-1);
-  if (last?.type === "searches" && last.phase === phase) last.parts.push(part);
+  if (last?.type === "searches" && (last.phase === phase || phase === "queued")) last.parts.push(part);
   else items.push({ key, type: "searches", parts: [part], phase, run });
 }
 

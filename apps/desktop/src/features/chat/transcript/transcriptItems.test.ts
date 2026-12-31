@@ -86,6 +86,9 @@ test("calls are made in order: the first one that is open runs, and those after 
   // An agent that makes calls side by side says of each that it asked for it.
   const beside = ["c1", "c2"].map((id) => tool(id, "fs_read", { details: { progress: { state: "requested" } } }));
   assert.deepEqual(phases(beside), ["active", "active"]);
+  // Searches stay one row while they are made one after the other.
+  const searches = (output?: string) => [tool("c1", "web_search", { output }), tool("c2", "web_search")];
+  assert.deepEqual([phases(searches()), phases(searches("{}"))], [["active"], ["active"]]);
 });
 
 test("what a command prints shows at the command until its result is there", () => {
