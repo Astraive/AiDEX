@@ -46,6 +46,8 @@ export type ProviderCatalog = {
   refreshing: boolean;
   /** Model or provider listing failure; runtime and preference problems are reported separately. */
   error: string | null;
+  /** Why the accounts could not be read; the accounts list says it in place. */
+  accountsError: AidexError | null;
   /**
    * Drop cached listings and list again (one provider or all), then reload accounts and runtime
    * health. Resolves with the fresh listing; rejects with the daemon's error.
@@ -227,6 +229,7 @@ export function ProviderCatalogProvider({ children }: { children: ReactNode }) {
       loading: !models.data && !models.error && models.loading,
       refreshing,
       error: models.error?.message ?? accounts.error?.message ?? null,
+      accountsError: accounts.error,
       refresh,
       reload,
       modelList: models.data,

@@ -3,12 +3,14 @@ import { Notice, SectionHeader, SettingRow } from "@aidex/ui/components";
 import { Select, Stack, Text } from "@aidex/ui/primitives";
 import { toAidexError } from "@aidex/client/errors";
 import type { ExecutionStatus } from "@aidex/client/dto/execution";
+import type { PolicyStatus } from "@aidex/client/dto/policy";
 import type { PermissionMode } from "@aidex/client/dto/sessions";
 import { usePreferences } from "../../app/providers/preferences";
 import { shellNeedsFullAccessFrom, useShellNeedsFullAccess } from "../chat/continuation/engineCapabilities";
 import { PERMISSION_LABELS, permissionChoices, permissionDescription } from "../chat/continuation/permissions";
+import { fullAccessText } from "./fullAccess";
 
-type Props = { execution: ExecutionStatus | undefined };
+type Props = { execution: ExecutionStatus | undefined; policy: PolicyStatus | undefined };
 
 const PERMISSION_ID = "security-default-permission";
 
@@ -17,7 +19,7 @@ const PERMISSION_ID = "security-default-permission";
  * preferences; existing conversations keep their own) and what the engine enforces on this computer.
  * There is no daemon method to edit filesystem mounts or network allowlists, so none are shown.
  */
-export function PolicyRules({ execution }: Props) {
+export function PolicyRules({ execution, policy }: Props) {
   const { settings, updateSettings, loaded } = usePreferences();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -66,9 +68,7 @@ export function PolicyRules({ execution }: Props) {
           }
         />
         {current === "full_access" ? (
-          <Notice tone="warning">
-            {PERMISSION_LABELS.full_access} runs commands as your user account without filesystem or network confinement.
-          </Notice>
+          <Notice tone="warning">{fullAccessText(policy)}</Notice>
         ) : null}
         {capabilities ? (
           <Text tone="secondary">

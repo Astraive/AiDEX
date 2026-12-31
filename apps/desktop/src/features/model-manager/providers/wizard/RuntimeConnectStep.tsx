@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
 import { Notice } from "@aidex/ui/components";
-import { DownloadIcon } from "@aidex/ui/icons";
+import { DownloadIcon, ShieldCheckIcon } from "@aidex/ui/icons";
 import {
   Button,
   PasswordField,
@@ -48,6 +48,8 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
   const omp = driver.driver === "omp";
   const [id, setId] = useState(() => existing?.id ?? uniqueId(slugify(driver.driver, "runtime"), takenIds));
   const [executable, setExecutable] = useState(existing?.executable ?? (omp ? BUNDLED_OMP : ""));
+  // The one in AiDEX is named in words; its internal name is never typed or read.
+  const bundled = omp && executable === BUNDLED_OMP;
   const [argv, setArgv] = useState(existing?.argv.join("\n") ?? "");
   const [auth, setAuth] = useState<AuthChoice>(existing?.auth.kind ?? (codex ? "codex_oauth" : "none"));
   const [secretName, setSecretName] = useState(
@@ -90,7 +92,11 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
         : takenIds.has(id.trim())
           ? "A runtime with this ID already exists."
           : undefined,
-    executable: executable.trim() ? undefined : "Enter the executable path, or install the bundled runtime.",
+    executable: executable.trim()
+      ? undefined
+      : omp
+        ? "Enter the program's path, or use the Oh My Pi that comes with AiDEX."
+        : "Enter the executable path, or install the bundled runtime.",
     secret: auth === "vault" && !secretName.trim() ? "Enter the vault secret name." : undefined,
     env: auth === "vault" && !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(envName.trim()) ? "Enter an environment variable name." : undefined,
     key: auth === "vault" && !apiKey && !haveKey ? "Paste the API key." : undefined,
@@ -173,27 +179,45 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
           }}
         />
         <Stack gap={2}>
-          <TextField
-            label="Executable path"
-            size="md"
-            spellCheck={false}
-            value={executable}
-            error={errors.executable}
-            hint={
-              omp
-                ? `${BUNDLED_OMP} is the one that comes with AiDEX. For another one, enter an absolute path, or a path relative to the AiDEX drive.`
-                : "An absolute path, or a path relative to the AiDEX drive."
-            }
-            onChange={(event) => setExecutable(event.target.value)}
-          />
+          {bundled ? (
+            <Stack gap={2} align="start">
+              <Text>This runtime uses the Oh My Pi that comes with AiDEX.</Text>
+              <Button variant="ghost" onClick={() => setExecutable("")}>
+                Use another program
+              </Button>
+            </Stack>
+          ) : (
+            <Stack gap={2} align="start">
+              <TextField
+                label="Executable path"
+                size="md"
+                spellCheck={false}
+                value={executable}
+                error={errors.executable}
+                hint="An absolute path, or a path relative to the AiDEX drive."
+                onChange={(event) => setExecutable(event.target.value)}
+              />
+              {omp ? (
+                <Button variant="ghost" onClick={() => setExecutable(BUNDLED_OMP)}>
+                  Use the Oh My Pi that comes with AiDEX
+                </Button>
+              ) : null}
+            </Stack>
+          )}
           <Stack direction="row">
             <Button
               variant="ghost"
-              icon={<DownloadIcon />}
+              icon={omp ? <ShieldCheckIcon /> : <DownloadIcon />}
               disabled={busy !== null}
               onClick={() => void install()}
             >
-              {busy === "install" ? "Installing…" : "Install bundled runtime"}
+              {omp
+                ? busy === "install"
+                  ? "Checking files…"
+                  : "Check the files in AiDEX"
+                : busy === "install"
+                  ? "Installing…"
+                  : "Install bundled runtime"}
             </Button>
           </Stack>
           {installed && <Notice tone="success">{installed}</Notice>}
@@ -257,7 +281,11 @@ export function RuntimeConnectStep({ driver, takenIds, chatGptAccounts, existing
             </Text>
           ))}
         {auth === "none" && (
-          <Text tone="muted">{name} uses its own sign-in on this computer; AiDEX passes it no credentials.</Text>
+          <Text tone="muted">
+            {omp
+              ? "Oh My Pi keeps its own files on the drive. AiDEX passes it no credentials."
+              : `${name} uses its own sign-in on this computer; AiDEX passes it no credentials.`}
+          </Text>
         )}
         {error && (
           <Notice tone="danger" role="alert">

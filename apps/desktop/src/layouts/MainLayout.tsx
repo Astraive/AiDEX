@@ -51,7 +51,7 @@ export function MainLayout({ onNewSession, children }: Props) {
     ...Object.fromEntries(commands.map(({ id, run }) => [id, () => run(shell)])),
     search: () => setSearching(true),
     providers: () => navigate({ page: "models", tab: "providers" }),
-    settings: () => view !== "settings" && navigate({ page: "settings" }),
+    settings: () => view !== "settings" && navigate({ page: "agents" }),
     sidebar: sidebar.toggleByKey,
     panel: panel.exists ? panel.toggleByKey : undefined,
   };

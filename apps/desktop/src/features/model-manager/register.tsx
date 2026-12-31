@@ -10,7 +10,7 @@ export const register: Register = () => ({
     {
       id: "providers",
       group: "Agents and models",
-      label: "Providers",
+      label: "Models and providers",
       Icon: CloudIcon,
       route: { page: "models", tab: "providers" },
       covers: (route) => route.page === "model" && !isFromLocalModels(route),

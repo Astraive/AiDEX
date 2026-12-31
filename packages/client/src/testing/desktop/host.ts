@@ -23,6 +23,7 @@ import { memoryHandlers } from "./memory";
 import { modelsHandlers } from "./models";
 import type { DesktopOptions } from "./options";
 import { pluginsHandlers } from "./plugins";
+import { policyHandlers } from "./policy";
 import { remoteHandlers } from "./remote";
 import { runtimeHandlers } from "./runtime";
 import { runtimeSessionHandlers } from "./runtimeSession";
@@ -106,6 +107,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     ...memoryHandlers(state),
     ...modelsHandlers(state),
     ...pluginsHandlers(state),
+    ...policyHandlers(state),
     ...remoteHandlers(),
     ...runtimeHandlers(state),
     ...runtimeSessionHandlers(state, chat.send),

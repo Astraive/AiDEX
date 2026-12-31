@@ -3,11 +3,13 @@ import { LaptopIcon, MonitorIcon, RefreshIcon, ServerIcon } from "@aidex/ui/icon
 import { Button, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
 import { isActive, type BackendKind, type Capability, type Requirement } from "@aidex/client/dto/sandbox";
 import type { ExecutionStatus } from "@aidex/client/dto/execution";
+import type { PolicyStatus } from "@aidex/client/dto/policy";
 import { useSandboxCapabilities } from "../../hooks/useCoreReports";
 import { enforcementDetail, enforcementLabel, enforcementTone, levelLabel, osLabel, requirementLabels } from "../system/labels";
+import { Read } from "../settings/Read";
 import { PolicyRules } from "./PolicyRules";
 
-type Props = { execution: ExecutionStatus | undefined };
+type Props = { execution: ExecutionStatus | undefined; policy: PolicyStatus | undefined };
 
 type PlatformBackend = { id: Exclude<BackendKind, "unsupported">; platform: string; mechanism: string; detail: string };
 
@@ -56,7 +58,7 @@ const enforced = (capabilities: readonly Capability[], requirement: Requirement)
  * scope of every process), warnings for the protections it lacks, the platform backends, and the
  * policy controls that exist.
  */
-export function SandboxPanel({ execution }: Props) {
+export function SandboxPanel({ execution, policy }: Props) {
   const sandbox = useSandboxCapabilities();
   const report = sandbox.data;
   const filesystemConfined =
@@ -79,55 +81,57 @@ export function SandboxPanel({ execution }: Props) {
               </Button>
             }
           />
-          {sandbox.error ? <Notice tone="warning">Cannot read sandbox capabilities: {sandbox.error.message}</Notice> : null}
-          {report ? (
-            <>
-              {report.helper.state === "missing" ? (
-                <Notice tone="warning">
-                  The sandbox helper is missing ({report.helper.reason}), so no managed process can start. It ships next to aidexd.
-                </Notice>
-              ) : null}
-              {!filesystemConfined ? (
-                <Notice tone="warning">
-                  Commands are not confined to the project's files on this computer. File tools still stay inside the selected
-                  project, but a process running with Full access can reach the rest of the drive and computer.
-                </Notice>
-              ) : null}
-              {!networkDenied ? (
-                <Notice tone="warning">
-                  Processes are not kept off the network on this computer. Offline mode (Overview) stops AiDEX's own network
-                  requests, not those of a process.
-                </Notice>
-              ) : null}
-              {!processesLimited ? (
-                <Notice tone="warning">
-                  AiDEX cannot cap how many processes a command starts on this computer, so a runaway command can slow it down.
-                </Notice>
-              ) : null}
-              <KeyValueList
-                items={[
-                  { label: "System", value: osLabel(report.os) },
-                  { label: "Strongest level", value: report.max_level ? levelLabel(report.max_level) : "None (nothing can launch)" },
-                  { label: "Helper", value: report.helper.state === "available" ? report.helper.path : `Missing: ${report.helper.path}` },
-                  ...(report.facts?.length ? [{ label: "Probe facts", value: report.facts.join(", ") }] : []),
-                ]}
-              />
-              <DataTable
-                caption="Sandbox protections on this computer"
-                hideCaption
-                columns={columns}
-                rows={report.capabilities}
-                rowKey={(row) => row.requirement}
-              />
-              <Text tone="secondary">
-                This is what the computer can enforce, not the protection every process has. Isolation fails closed: if a
-                requested level cannot be enforced, the broker refuses the action instead of running it with weaker isolation.
-                External runtimes use their own tools, which are not confined, and new chats give them Full access.
-              </Text>
-            </>
-          ) : sandbox.loading ? (
-            <Text tone="secondary">Probing the sandbox backend…</Text>
-          ) : null}
+          <Read query={sandbox} what="the sandbox report" local isEmpty={() => false}>
+            {() =>
+              report ? (
+                <>
+                  {report.helper.state === "missing" ? (
+                    <Notice tone="warning">
+                      The sandbox helper is missing ({report.helper.reason}), so no managed process can start. It ships next to aidexd.
+                    </Notice>
+                  ) : null}
+                  {!filesystemConfined ? (
+                    <Notice tone="warning">
+                      This computer cannot confine commands to the project's files. File tools still stay inside the selected
+                      project. Commands that must be confined are refused; others in Full access can reach the rest of the drive
+                      and computer.
+                    </Notice>
+                  ) : null}
+                  {!networkDenied ? (
+                    <Notice tone="warning">
+                      Processes are not kept off the network on this computer. Offline mode (Overview) stops AiDEX's own network
+                      requests, not those of a process.
+                    </Notice>
+                  ) : null}
+                  {!processesLimited ? (
+                    <Notice tone="warning">
+                      AiDEX cannot cap how many processes a command starts on this computer, so a runaway command can slow it down.
+                    </Notice>
+                  ) : null}
+                  <KeyValueList
+                    items={[
+                      { label: "System", value: osLabel(report.os) },
+                      { label: "Strongest level", value: report.max_level ? levelLabel(report.max_level) : "None (nothing can launch)" },
+                      { label: "Helper", value: report.helper.state === "available" ? report.helper.path : `Missing: ${report.helper.path}` },
+                      ...(report.facts?.length ? [{ label: "Probe facts", value: report.facts.join(", ") }] : []),
+                    ]}
+                  />
+                  <DataTable
+                    caption="Sandbox protections on this computer"
+                    hideCaption
+                    columns={columns}
+                    rows={report.capabilities}
+                    rowKey={(row) => row.requirement}
+                  />
+                  <Text tone="secondary">
+                    This is what the computer can enforce, not the protection every process has. Isolation fails closed: if a
+                    requested level cannot be enforced, the broker refuses the action instead of running it with weaker isolation.
+                    External runtimes use their own tools, which are not confined, and new chats give them Full access.
+                  </Text>
+                </>
+              ) : null
+            }
+          </Read>
         </Stack>
       </section>
 
@@ -152,7 +156,7 @@ export function SandboxPanel({ execution }: Props) {
         </Stack>
       </section>
 
-      <PolicyRules execution={execution} />
+      <PolicyRules execution={execution} policy={policy} />
     </Stack>
   );
 }

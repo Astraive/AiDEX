@@ -13,5 +13,5 @@ export function listOfModel(route: Route): { label: string; route: Route } {
   if (isFromLocalModels(route)) return { label: "Local models", route: { page: "models", tab: "local" } };
   const target = parseModelKey(route.id);
   const id = target?.kind === "native" ? providerSelectionId("provider", target.providerId) : undefined;
-  return { label: "Providers", route: { page: "models", tab: "providers", ...(id ? { id } : {}) } };
+  return { label: "Models and providers", route: { page: "models", tab: "providers", ...(id ? { id } : {}) } };
 }
