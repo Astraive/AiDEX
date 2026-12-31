@@ -546,6 +546,124 @@ test("the focus stays with the form while it is saved", async ({ page, open }) =
   await expect(discard).toBeFocused();
 });
 
+test("a space that is not saved says why where the user is looking", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await openRoute(page, { page: "space", id: LAUNCH, tab: "settings" });
+  const name = main(page).getByRole("textbox", { name: "Name" });
+  const save = main(page).getByRole("button", { name: "Save changes" });
+  const keep = main(page).getByRole("button", { name: "Keep my changes" });
+  // The form is longer than the window: at the button, the name is out of view, and the other way round.
+  await name.fill("Graph research");
+  await expect(save).not.toBeInViewport();
+  await save.click();
+  await expect(main(page).getByText("Another space has this name. Choose a different one.")).toBeInViewport({ ratio: 1 });
+  await expect(name).toBeFocused();
+
+  // Another window changed the space, and what it is now cannot be read.
+  await name.fill("Launch");
+  await failing(page, "space.get", true);
+  await elsewhere(page, "space.update", { id: LAUNCH, expected_revision: 1, patch: { instructions: "Be kind." } });
+  await save.click();
+  const changed = main(page).getByRole("alert").filter({ hasText: "changed in another window since you opened it" });
+  await expect(changed).toBeInViewport({ ratio: 1 });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await failing(page, "space.get", false);
+  await save.click();
+  await expect(keep).toBeInViewport({ ratio: 1 });
+  await expect(changed).toHaveCount(0);
+
+  // Enter in the name field saves too, and leads to the question as long as that is open.
+  await name.focus();
+  await expect(keep).not.toBeInViewport();
+  await name.press("Enter");
+  await expect(keep).toBeFocused();
+  await expect(keep).toBeInViewport({ ratio: 1 });
+  await keep.press("Enter");
+  await expect(save).toBeFocused();
+  await expect(name).toHaveValue("Launch");
+
+  await failing(page, "space.update", true);
+  await name.press("Enter");
+  await expect(main(page).getByRole("alert")).toBeInViewport({ ratio: 1 });
+  await failing(page, "space.update", false);
+  await save.click();
+  await expect(toast(page, "Space saved")).toBeVisible();
+  expect(await elsewhere(page, "space.get", { id: LAUNCH })).toMatchObject({ name: "Launch", instructions: "Be kind." });
+});
+
+test("what fails after the user left the page of a space is there again", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await openRoute(page, { page: "space", id: RESEARCH });
+  const composer = newThreadIn(page, "Graph research");
+  const leave = async () => {
+    await row(group(page, "Chats"), NOTES).click();
+    await expect(pageTitle(page)).toHaveText(NOTES);
+  };
+  const sendMessage = await hold(page, "message.send");
+  await failing(page, "message.send", true);
+  await composer.fill("Compare graph stores");
+  await composer.press("Enter");
+  await expect(composer).toBeDisabled();
+  await leave();
+  await sendMessage();
+  await expect(toast(page, /^The message in Graph research was not sent: /)).toBeVisible();
+  await expect(pageTitle(page)).toHaveText(NOTES);
+  await openRoute(page, { page: "space", id: RESEARCH });
+  await expect(composer).toHaveValue("Compare graph stores");
+  await expect(main(page).getByRole("alert").filter({ hasText: "The message was not sent" })).toBeVisible();
+
+  // It goes to the thread it was tried in, and once it arrived there is nothing left of it here.
+  await failing(page, "message.send", false);
+  const sendAgain = await hold(page, "message.send");
+  await composer.press("Enter");
+  await leave();
+  await openRoute(page, { page: "space", id: RESEARCH });
+  await expect(composer).toBeDisabled();
+  await sendAgain();
+  await expect(toast(page, "Message sent to “Compare graph stores”.")).toBeVisible();
+  await expect(composer).toHaveValue("");
+  await expect(composer).toBeEnabled();
+  expect(await threadsIn(page, RESEARCH)).toHaveLength(2);
+
+  await tab(page, "Settings").click();
+  const instructions = main(page).getByRole("textbox", { name: "Instructions" });
+  await instructions.fill("Cite every source.");
+  const saveSettings = await hold(page, "space.update");
+  await failing(page, "space.update", true);
+  await main(page).getByRole("button", { name: "Save changes" }).click();
+  await expect(instructions).toBeDisabled();
+  await leave();
+  await saveSettings();
+  await expect(toast(page, /^Graph research was not saved: /)).toBeVisible();
+  await openRoute(page, { page: "space", id: RESEARCH, tab: "settings" });
+  await expect(instructions).toHaveValue("Cite every source.");
+});
+
+test("a space that is still being created leaves the user where they went", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  const createAndLeave = async (name: string) => {
+    await openRoute(page, { page: "space-create" });
+    const letGo = await hold(page, "space.create");
+    await main(page).getByRole("textbox", { name: "Name" }).fill(name);
+    await main(page).getByRole("button", { name: "Create space" }).click();
+    await row(group(page, "Chats"), NOTES).click();
+    await expect(pageTitle(page)).toHaveText(NOTES);
+    await letGo();
+  };
+  await createAndLeave("Garden plans");
+  await expect(toast(page, "Created: Garden plans")).toBeVisible();
+  await expect(branch(page, "Garden plans")).toBeVisible();
+  await expect(pageTitle(page)).toHaveText(NOTES);
+
+  await failing(page, "space.create", true);
+  await createAndLeave("Kitchen garden");
+  await expect(toast(page, /^Kitchen garden was not created: /)).toBeVisible();
+  await expect(pageTitle(page)).toHaveText(NOTES);
+});
+
 test("a message that could not be sent is tried again in the same thread", async ({ page, open }) => {
   await open({ scenario: "live" });
   await enterWorkspace(page);
