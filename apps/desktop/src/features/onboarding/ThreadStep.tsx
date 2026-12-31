@@ -40,13 +40,16 @@ export function ThreadStep({ onStarted }: { onStarted: (page: "chat" | "agent") 
   // An external agent only runs as one, inside a project.
   const canAgent = !!projectId && tools;
   const mode: ConversationMode = external ? "agent" : (chosenMode ?? (canAgent ? "agent" : "chat"));
+  // Setup ends with this thread, so it also waits for a check that is still running.
   const blocked =
     blockedReason(ready) ??
-    (resolved.state !== "ready"
-          ? "Choose a model."
-          : mode === "agent" && !canAgent
-            ? "Choose a project to start an agent."
-            : undefined);
+    (ready.kind === "loading"
+      ? "Checking your models…"
+      : resolved.state !== "ready"
+        ? "Choose a model."
+        : mode === "agent" && !canAgent
+          ? "Choose a project to start an agent."
+          : undefined);
 
   const start = async (text: string) => {
     setError(undefined);

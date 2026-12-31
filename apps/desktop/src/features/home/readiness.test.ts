@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { RuntimeConfig, RuntimeHealth } from "@aidex/client/dto/runtime";
 import {
   agentState,
+  hasSignedInAgent,
   hasUsableModel,
   keyHeadline,
   keyProblems,
@@ -95,6 +96,7 @@ const base = {
   problems: [] as typeof problems,
   unlisted: [] as ReturnType<typeof unlistedProviders>,
   agent: { kind: "none" } as ReturnType<typeof agentState>,
+  chosenAgent: null as ReturnType<typeof agentState> | null,
   readError: null,
 };
 const offline = { providerId: "anthropic", name: "Anthropic", reason: "offline" } as const;
@@ -123,4 +125,25 @@ test("without a usable model the reason is named", () => {
   assert.equal(kind({ readError: "database disk image is malformed" }), "unread");
   assert.equal(kind({ loading: true }), "loading");
   assert.equal(kind({ vault: "missing", usable: true }), "vault");
+});
+
+test("a chosen agent that cannot run is never ready", () => {
+  for (const [status, installed] of [["integrity_failed", true], ["binary_missing", false], ["auth_required", true]] as const) {
+    const chosenAgent = agentState([runtime()], { omp: { state: "ready", health: health(status, installed) } });
+    const result = readiness({ ...base, state: "ready", usable: true, chosenAgent });
+    assert.deepEqual(result, { kind: "agent-down", name: "Oh My Pi" }, status);
+  }
+  assert.equal(readiness({ ...base, state: "ready", chosenAgent: { kind: "pending" } }).kind, "loading");
+  assert.equal(readiness({ ...base, state: "ready", chosenAgent: { kind: "offered" } }).kind, "ready");
+});
+
+test("only an agent that is enabled and can run counts as signed in", () => {
+  const signedIn = (enabled: boolean, status: string, installed = true) =>
+    hasSignedInAgent([runtime(enabled)], {
+      omp: { state: "ready", health: { ...health(status, installed), authenticated: true } },
+    });
+  assert.equal(signedIn(true, "ready"), true);
+  assert.equal(signedIn(false, "ready"), false);
+  assert.equal(signedIn(true, "binary_missing", false), false);
+  assert.equal(signedIn(true, "integrity_failed"), false);
 });

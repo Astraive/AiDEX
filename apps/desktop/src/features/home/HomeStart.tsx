@@ -143,7 +143,7 @@ function Start({ ready }: { ready: Readiness }) {
         icon={<KeyIcon />}
         title={`${ready.name} cannot run yet`}
         titleLevel={2}
-        description="Check it in the provider settings, or add a model."
+        description="Check it in the provider settings, or use another model."
         actions={
           <>
             <Button variant="primary" onClick={() => providers()}>

@@ -4,8 +4,10 @@ import { Button, Stack, Text } from "@aidex/ui/primitives";
 import { call } from "@aidex/client/rpc";
 import type { RuntimeConfig } from "@aidex/client/dto/runtime";
 import { ompSourceText, ompVersionText } from "../model-manager/catalog/omp";
+import { useRpc } from "../../hooks/useRpc";
 import { useProviderCatalog } from "../model-manager/catalog/ProviderCatalog";
 import { BUNDLED_OMP } from "../model-manager/catalog/runtimes";
+import { agentNotice } from "./agentNotice";
 import { runtimeSummary } from "../model-manager/providers/providerItems";
 import { useProviderActions } from "../model-manager/providers/useProviderActions";
 import { uniqueId } from "../model-manager/providers/wizard/wizardLogic";
@@ -16,6 +18,7 @@ export function AgentStep({ runtime }: { runtime: RuntimeConfig | undefined }) {
   const actions = useProviderActions();
   const health = runtime ? catalog.runtimeHealth[runtime.id] : undefined;
   const report = health?.state === "ready" ? health.health : null;
+  const offline = useRpc("network.status").data?.offline ?? false;
 
   const add = async () => {
     await actions.run("add", () =>
@@ -43,6 +46,7 @@ export function AgentStep({ runtime }: { runtime: RuntimeConfig | undefined }) {
     );
 
   const summary = runtime ? runtimeSummary(runtime, health, "Oh My Pi") : null;
+  const notice = summary ? agentNotice(summary, report, offline) : null;
   return (
     <Stack gap={4}>
       {runtime && !runtime.enabled ? (
@@ -62,11 +66,10 @@ export function AgentStep({ runtime }: { runtime: RuntimeConfig | undefined }) {
             Turn it on
           </Button>
         </>
-      ) : runtime && summary ? (
+      ) : runtime && notice ? (
         <>
           <Notice tone={report && !report.protocol_ready ? "warning" : "info"} role="status">
-            {health?.state === "loading" ? "Checking Oh My Pi…" : summary.headline}
-            {summary.detail ? ` ${summary.detail}` : ""}
+            {health?.state === "loading" ? "Checking Oh My Pi…" : notice}
           </Notice>
           <KeyValueList
             items={[

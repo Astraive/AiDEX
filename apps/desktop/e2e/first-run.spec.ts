@@ -394,3 +394,58 @@ for (const { width, height } of sizes)
       await first.click();
       await expect(main(page).getByRole("log")).toBeVisible();
     });
+
+/** What a check of Oh My Pi returns. */
+const ompCheck = (status: string, installed = true) => ({
+  id: "omp",
+  installed,
+  protocol_ready: false,
+  authenticated: false,
+  status,
+  executable_source: "bundle",
+  version: null,
+  compatibility: null,
+  tested_version: null,
+  problem: null,
+  limitations: [],
+});
+
+for (const [status, installed] of [
+  ["integrity_failed", true],
+  ["binary_missing", false],
+  ["auth_required", true],
+] as const)
+  test(`a chosen agent that reports ${status} is not treated as ready`, async ({ page, open }) => {
+    await open({ scenario: "empty", persist: true });
+    await ompAndProject(page);
+    await answers(page, { "runtime.health": ompCheck(status, installed) });
+    await button(page, "Skip this step").click();
+    await expect(heading(page)).toHaveText("Start your first thread");
+
+    await chooseFirstModel(page);
+    await page.getByRole("textbox", { name: "Message" }).fill("Hi");
+    await expect(button(page, "Send")).toBeDisabled();
+    await expect(main(page)).toContainText("Oh My Pi cannot run yet.");
+
+    await button(page, "Skip setup").click();
+    await expect(state(page, "Oh My Pi cannot run yet")).toBeVisible();
+    await expect(state(page, "What would you like to work on?")).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Message" }).fill("Hi");
+    await expect(button(page, "Send")).toBeDisabled();
+    await shoot(page, `home-chosen-${status}`);
+    expect(await calls(page)).not.toContain("conversation.create");
+  });
+
+test("the Oh My Pi step says it did not answer, and names offline", async ({ page, open }) => {
+  await open({ scenario: "empty", persist: true });
+  await button(page, "Add Oh My Pi").click();
+  await expect(heading(page)).toHaveText("Add a model");
+  await answers(page, { "runtime.health": ompCheck("installed_auth_unverified") });
+  await expect(heading(page)).toHaveText("Check Oh My Pi");
+  await expect(main(page)).toContainText("Oh My Pi did not answer the check.");
+  await answers(page, {
+    "runtime.health": ompCheck("installed_auth_unverified"),
+    "network.status": { network: "offline", offline: true },
+  });
+  await expect(main(page)).toContainText("AiDEX is offline, so Oh My Pi could not be checked.");
+});

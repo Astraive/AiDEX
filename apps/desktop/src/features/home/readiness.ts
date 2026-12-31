@@ -103,6 +103,17 @@ export function agentState(
   return first ? { kind: "down", name: runtimeName(first) } : { kind: "none" };
 }
 
+/** Whether an agent is signed in and can run. A disabled or broken one may still report a sign-in. */
+export function hasSignedInAgent(
+  runtimes: readonly RuntimeConfig[],
+  health: Readonly<Record<string, RuntimeHealthState>>,
+): boolean {
+  return runtimes.some((runtime) => {
+    const check = health[runtime.id];
+    return check?.state === "ready" && check.health.authenticated && agentState([runtime], health).kind === "offered";
+  });
+}
+
 /**
  * Whether a model is there to use: a listed one with a working key, or an agent that is signed in. An
  * agent that only might work does not count here, so setup still asks for a model.
@@ -127,6 +138,8 @@ export function readiness(input: {
   problems: readonly KeyProblem[];
   unlisted: readonly Unlisted[];
   agent: AgentState;
+  /** `agentState` of the chosen agent alone, or `null` when no enabled agent is chosen. */
+  chosenAgent: AgentState | null;
   /** Why the models or agents could not be read. */
   readError: string | null;
 }): Readiness {
@@ -134,6 +147,9 @@ export function readiness(input: {
   if (input.loading) return { kind: "loading" };
   const chosen = input.problems.find(({ providerId }) => providerId === input.providerId);
   if (chosen) return { kind: "key", problem: chosen };
+  // A chosen agent counts as `ready` for the thread whatever its check says, so ask that first.
+  if (input.chosenAgent?.kind === "down") return { kind: "agent-down", name: input.chosenAgent.name };
+  if (input.chosenAgent?.kind === "pending") return { kind: "loading" };
   if (input.state === "ready" || input.state === "loading-local") return { kind: "ready" };
   const away = input.unlisted.find(({ providerId }) => providerId === input.providerId);
   if (away) return { kind: "unlisted", provider: away };

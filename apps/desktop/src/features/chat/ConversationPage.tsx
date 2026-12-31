@@ -1061,7 +1061,9 @@ export function ConversationPage({
       suggestions={composerMenu.suggestions}
       menu={composerMenu.menu}
       onSubmit={
-        resolved.state === "ready" && ready.kind !== "key" && ready.kind !== "vault" ? (text) => void submit(text) : undefined
+        resolved.state === "ready" && !["key", "vault", "agent-down"].includes(ready.kind)
+          ? (text) => void submit(text)
+          : undefined
       }
       disabled={busy || running || attachments.sending}
       onFiles={addFiles}

@@ -1,10 +1,11 @@
 import { useRpc } from "../../hooks/useRpc";
-import { useProviderCatalog, type ProviderCatalog } from "../model-manager/catalog/ProviderCatalog";
+import { useProviderCatalog } from "../model-manager/catalog/ProviderCatalog";
 import { parseModelKey } from "../model-manager/catalog/modelKeys";
 import { accountTitles } from "../model-manager/catalog/providerAccounts";
 import type { ResolvedConversationModel } from "../chat/resolveConversationModel";
 import {
   agentState,
+  hasSignedInAgent,
   hasUsableModel,
   keyProblems,
   readiness,
@@ -14,12 +15,6 @@ import {
   type Readiness,
   type Unlisted,
 } from "./readiness";
-
-function signedIn(catalog: ProviderCatalog): boolean {
-  return Object.values(catalog.runtimeHealth).some(
-    (health) => health.state === "ready" && health.health.authenticated,
-  );
-}
 
 type Models = {
   loading: boolean;
@@ -56,7 +51,7 @@ export function useModels(): Models {
         })
       : [],
     agent,
-    usable: hasUsableModel({ modelProviders, problems, signedInAgent: signedIn(catalog) }),
+    usable: hasUsableModel({ modelProviders, problems, signedInAgent: hasSignedInAgent(catalog.runtimes, catalog.runtimeHealth) }),
     readError: catalog.error ?? catalog.runtimesError?.message ?? null,
   };
 }
@@ -64,6 +59,7 @@ export function useModels(): Models {
 /** Whether a thread using `resolved` can be answered. */
 export function useReadiness(resolved: ResolvedConversationModel): Readiness {
   const models = useModels();
+  const { runtimeHealth } = useProviderCatalog();
   const vault = useRpc("vault.status").data?.state;
   const target = parseModelKey(resolved.key);
   return readiness({
@@ -71,5 +67,6 @@ export function useReadiness(resolved: ResolvedConversationModel): Readiness {
     vault: vault === "missing" || vault === "unavailable" ? vault : null,
     state: resolved.state,
     providerId: target?.kind === "native" ? target.providerId : null,
+    chosenAgent: resolved.runtime?.enabled ? agentState([resolved.runtime], runtimeHealth) : null,
   });
 }
