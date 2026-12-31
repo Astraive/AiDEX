@@ -4,6 +4,7 @@ import { PageFrame } from "@aidex/ui/desktop";
 import { BotIcon, BrandIcon, CheckCircleIcon, hasBrandIcon, PlusIcon, SettingsIcon } from "@aidex/ui/icons";
 import { Badge, Button, IconBadge, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
 import { ErrorKind, toAidexError } from "@aidex/client/errors";
+import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { RUNTIME_DEFAULT_MODEL, type RuntimeConfig } from "@aidex/client/dto/runtime";
 import { useNavigation } from "../../app/providers/navigation";
 import { usePreferences } from "../../app/providers/preferences";
@@ -13,10 +14,12 @@ import { parseModelKey, runtimeModelKey } from "../model-manager/catalog/modelKe
 import { runtimeBrand, runtimeName } from "../model-manager/catalog/runtimes";
 import { runtimeSummary } from "../model-manager/providers/providerItems";
 import { providerSelectionId } from "../model-manager/providers/selection";
+import { Read } from "../settings/Read";
 import { NATIVE_AGENT_ID } from "./nativeDefaults";
+import { OmpCard } from "./OmpCard";
 
 /**
- * Agents: AiDEX Native and the external runtimes configured on this drive, with their status. The
+ * Agents: Oh My Pi first, then AiDEX Native and the other runtimes of this drive, with their status. The
  * default for new chats is the saved default model (`AppPreferences.model_id`): a native key makes
  * AiDEX Native the default, a `runtime:<id>/<model>` key makes that runtime the default.
  */
@@ -25,10 +28,24 @@ export function AgentCenterPage() {
   const preferences = usePreferences();
   const catalog = useProviderCatalog();
   const notify = useToast();
+  const { daemonRunning } = useAidexStatus();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const saved = parseModelKey(preferences.modelId);
   const defaultRuntimeId = saved?.kind === "runtime" ? saved.runtimeId : null;
+  // The first Oh My Pi runtime has the card; any other is listed with the rest.
+  const omp = catalog.runtimes.find((runtime) => runtime.driver === "omp" && runtime.id === defaultRuntimeId)
+    ?? catalog.runtimes.find((runtime) => runtime.driver === "omp");
+  const others = catalog.runtimes.filter((runtime) => runtime !== omp);
+  // A locked drive and a stopped Core are said by the runtimes read below; any other reason here.
+  const saidBelow = !daemonRunning || catalog.runtimesError?.kind === ErrorKind.vaultLocked;
+  const failure = error ?? (saidBelow && !preferences.loaded ? null : preferences.error);
+  const runtimeList = {
+    data: catalog.read.runtimes ? catalog.runtimes : undefined,
+    error: catalog.runtimesError,
+    loading: catalog.runtimesLoading,
+    refetch: catalog.reload,
+  };
   const openProviders = (runtimeId?: string) =>
     navigate({
       page: "models",
@@ -85,7 +102,7 @@ export function AgentCenterPage() {
                 variant="ghost"
                 size="md"
                 aria-label={`Set ${name} as default`}
-                title={runtime.enabled ? undefined : "Enable this runtime in Settings → Providers first."}
+                title={runtime.enabled ? undefined : "Enable this runtime in Models and providers first."}
                 disabled={busy || !runtime.enabled || !preferences.loaded}
                 onClick={() => void setDefault(runtimeModelKey(runtime.id, RUNTIME_DEFAULT_MODEL), name)}
               >
@@ -102,26 +119,48 @@ export function AgentCenterPage() {
     <PageFrame width="default">
       <PageHeader
         title="Agents"
-        description="AiDEX Native and the agent runtimes on this drive. New chats start with the default."
+        description="Oh My Pi, AiDEX Native and the other agents on this drive. New chats start with the default."
         actions={
           <Button variant="outline" size="md" icon={<SettingsIcon />} onClick={() => openProviders()}>
             Manage runtimes
           </Button>
         }
       />
-      {(error || preferences.error) && (
+      {failure && (
         <Notice tone="danger" role="alert">
-          {error ?? preferences.error}
+          {failure}
         </Notice>
+      )}
+      {catalog.runtimesError?.kind === ErrorKind.methodNotFound ? (
+        <Notice tone="warning">
+          Agent runtimes need a newer AiDEX Core. Update AiDEX to use Oh My Pi and other runtimes.
+        </Notice>
+      ) : (
+        <Read query={runtimeList} what="agent runtimes" isEmpty={() => false}>
+          {() => (
+            <OmpCard
+              runtime={omp}
+              isDefault={!!omp && omp.id === defaultRuntimeId}
+              defaultBusy={busy || !preferences.loaded}
+              onSetDefault={(modelId, name) => void setDefault(modelId, name)}
+              onConfigure={openProviders}
+            />
+          )}
+        </Read>
       )}
       <section>
         <Stack gap={4}>
-          <SectionHeader title="Built in" />
+          <Stack gap={2}>
+            <SectionHeader title="Other agents" />
+            <Text tone="secondary">AiDEX's own agent, and agents such as Codex and Claude Code that you add.</Text>
+          </Stack>
           <EntityCard
-            media={<IconBadge icon={<BotIcon />} tone={defaultRuntimeId ? "neutral" : "accent"} />}
+            media={<IconBadge icon={<BotIcon />} tone={preferences.loaded && !defaultRuntimeId ? "accent" : "neutral"} />}
             title="AiDEX Native"
-            subtitle="AiDEX's own agent"
-            badges={defaultRuntimeId ? undefined : <Badge icon={<CheckCircleIcon />}>Default</Badge>}
+            subtitle="Built in"
+            badges={
+              preferences.loaded && !defaultRuntimeId ? <Badge icon={<CheckCircleIcon />}>Default</Badge> : undefined
+            }
             description="Runs your connected and local models with AiDEX's own tools, approvals, and checkpoints. Configure its default model, permission, instructions, and limits."
             footer={
               <Stack direction="row" gap={2} wrap>
@@ -133,7 +172,7 @@ export function AgentCenterPage() {
                 >
                   Configure
                 </Button>
-                {defaultRuntimeId ? (
+                {defaultRuntimeId || !preferences.loaded ? (
                   <Button
                     variant="ghost"
                     size="md"
@@ -148,42 +187,19 @@ export function AgentCenterPage() {
               </Stack>
             }
           />
-        </Stack>
-      </section>
-      <section>
-        <Stack gap={4}>
-          <Stack gap={2}>
-            <SectionHeader title="Agent runtimes" meta={catalog.read.runtimes ? String(catalog.runtimes.length) : undefined} />
-            <Text tone="secondary">
-              Optional: Codex, Claude Code, and other agents you already use, run inside a project. Most of them
-              only run with full access. AiDEX Native works without them.
-            </Text>
-          </Stack>
-          {catalog.runtimesError ? (
-            <Text tone="muted">{runtimesNotice(catalog.runtimesError)}</Text>
-          ) : catalog.runtimesLoading ? (
-            <Text tone="muted">Loading agent runtimes…</Text>
-          ) : (
+          {daemonRunning && catalog.read.runtimes ? (
             <List metaWidth="160px">
-              {catalog.runtimes.map(runtimeRow)}
+              {others.map(runtimeRow)}
               <ListRow
                 media={<IconBadge size="md" icon={<PlusIcon />} />}
                 title="Add a runtime"
-                subtitle="Connect Codex, Claude Code, or another agent in Settings → Providers."
+                subtitle="Connect Codex, Claude Code, or another agent."
                 onSelect={() => openProviders()}
               />
             </List>
-          )}
+          ) : null}
         </Stack>
       </section>
     </PageFrame>
   );
-}
-
-/** Calm wording for a runtime list that could not be read. */
-function runtimesNotice(error: NonNullable<ReturnType<typeof useProviderCatalog>["runtimesError"]>): string {
-  if (error.kind === ErrorKind.methodNotFound)
-    return "Agent runtimes need a newer AiDEX Core. Update AiDEX to add Codex, Claude Code, and other runtimes.";
-  if (error.kind === ErrorKind.vaultLocked) return "Unlock the drive vault to see agent runtimes.";
-  return `Agent runtimes are unavailable right now: ${error.message}`;
 }

@@ -8,6 +8,7 @@ import { useProviderCatalog } from "./catalog/ProviderCatalog";
 import { AddProviderWizard } from "./providers/AddProviderWizard";
 import { ProviderEditor } from "./providers/ProviderEditor";
 import { ProviderList } from "./providers/ProviderList";
+import { Read } from "../settings/Read";
 import { buildProviderItems, lastCheckedAt, relativeTime } from "./providers/providerItems";
 import { parseProviderSelection } from "./providers/selection";
 
@@ -51,6 +52,8 @@ export function ProvidersPanel() {
   };
 
   const runtimesNotice = runtimeNotice(catalog.runtimesError);
+  // A failed accounts read is said once, in the accounts list.
+  const listError = catalog.error === catalog.accountsError?.message ? null : catalog.error;
 
   return (
     <Stack gap={5}>
@@ -74,9 +77,9 @@ export function ProvidersPanel() {
           </Stack>
         }
       />
-      {(catalog.error || refreshError) && (
+      {(refreshError || listError) && (
         <Notice tone="danger" role="alert">
-          {refreshError ?? catalog.error}
+          {refreshError ?? listError}
         </Notice>
       )}
       <Split emphasis="end" divided>
@@ -87,6 +90,20 @@ export function ProvidersPanel() {
           selectedId={selected?.selectionId ?? null}
           onSelect={select}
           onAdd={() => setAdding(true)}
+          // Only the accounts wait for their read: the runtimes are a read of their own.
+          accountsUnread={
+            <Read
+              query={{
+                data: undefined,
+                error: catalog.accountsError,
+                loading: !catalog.accountsError,
+                refetch: catalog.reload,
+              }}
+              what="model providers"
+            >
+              {() => null}
+            </Read>
+          }
           runtimesNotice={runtimesNotice}
         />
         {/* "No providers yet" is only true once the lists were read. */}

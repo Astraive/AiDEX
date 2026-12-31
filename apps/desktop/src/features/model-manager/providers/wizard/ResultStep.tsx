@@ -111,8 +111,8 @@ export function ResultStep({
         </Notice>
         <Text tone="muted">
           {target.kind === "provider"
-            ? "Go back to fix the key or endpoint. The account is saved; you can also fix it later in Providers."
-            : "Go back to fix the executable or sign-in. The runtime is saved; you can also fix it later in Providers."}
+            ? "Go back to fix the key or endpoint. The account is saved; you can also fix it later in Models and providers."
+            : "Go back to fix the executable or sign-in. The runtime is saved; you can also fix it later in Models and providers."}
         </Text>
         <Stack direction="row" gap={2} justify="end">
           <Button variant="ghost" onClick={onDone}>

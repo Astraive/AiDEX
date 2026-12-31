@@ -1,7 +1,9 @@
 import { PageHeader } from "@aidex/ui/components";
 import { PageFrame } from "@aidex/ui/desktop";
 import { useNavigation } from "../../app/providers/navigation";
+import { useAidexStatus } from "../../hooks/useAidexStatus";
 import { tabOf } from "../../lib/routes";
+import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { LocalModelsPanel } from "./LocalModelsPanel";
 import { ProvidersPanel } from "./ProvidersPanel";
 
@@ -9,17 +11,25 @@ import { ProvidersPanel } from "./ProvidersPanel";
 export function ModelCenterPage() {
   const { route } = useNavigation();
   const local = tabOf(route, "models") === "local";
+  const { daemonRunning, loading } = useAidexStatus();
   return (
     <PageFrame width="wide">
       <PageHeader
-        title={local ? "Local models" : "Providers"}
+        title={local ? "Local models" : "Models and providers"}
         description={
           local
             ? "Models that run on this computer from the drive."
             : "Where models come from: accounts, API keys and agent runtimes."
         }
       />
-      {local ? <LocalModelsPanel /> : <ProvidersPanel />}
+      {!daemonRunning && !loading ? (
+        // One notice instead of one for every list that cannot be read.
+        <CoreStatusNotice requires="daemon" />
+      ) : local ? (
+        <LocalModelsPanel />
+      ) : (
+        <ProvidersPanel />
+      )}
     </PageFrame>
   );
 }
