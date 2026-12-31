@@ -1159,9 +1159,10 @@ fn run_resume_of_an_external_run_is_refused_while_runtimes_may_not_start() {
     assert_eq!(f.run_status(&run), RunStatus::Interrupted);
     f.ok("network.offline", json!({"enabled": false}));
 
-    // The same during an emergency stop.
+    // During an emergency stop too, as every other run.
     f.ok("emergency.stop", json!({}));
-    assert_eq!(f.refused("run.resume", json!({"id": run})), refused);
+    let stopped = (Some(ErrorCode::PolicyDenied), "emergency_stop".to_owned());
+    assert_eq!(f.refused("run.resume", json!({"id": run})), stopped);
     assert_eq!(f.run_status(&run), RunStatus::Interrupted);
     f.ok("emergency.resume", Value::Null);
 
@@ -1437,6 +1438,14 @@ struct GateBound {
     launches: AtomicUsize,
 }
 
+/// What an adapter says once the gate has closed.
+fn gate_closed() -> aidex_adapters::RuntimeError {
+    aidex_adapters::RuntimeError {
+        code: "offline_refused".into(),
+        message: "Fixture vendor process ended by the closed gate".into(),
+    }
+}
+
 impl RuntimeExecutor for GateBound {
     fn descriptor(&self) -> RuntimeDescriptor {
         RuntimeDescriptor {
@@ -1446,7 +1455,7 @@ impl RuntimeExecutor for GateBound {
     }
 
     fn validate(&self, _: &RuntimeRequest) -> Result<(), aidex_adapters::RuntimeError> {
-        Ok(())
+        (self.gate)().then_some(()).ok_or_else(gate_closed)
     }
 
     fn execute(
@@ -1460,10 +1469,7 @@ impl RuntimeExecutor for GateBound {
         while (self.gate)() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
-        Err(aidex_adapters::RuntimeError {
-            code: "offline_refused".into(),
-            message: "Fixture vendor process ended by the closed gate".into(),
-        })
+        Err(gate_closed())
     }
 }
 
@@ -1498,7 +1504,47 @@ fn an_emergency_stop_or_going_offline_settles_external_runs_as_cancelled() {
         let names = events.iter().map(|e| e.name()).collect::<Vec<_>>();
         assert!(names.contains(&"task.cancelled"), "{trigger}: {names:?}");
         assert!(!names.contains(&"task.failed"), "{trigger}: {names:?}");
+        if trigger == "emergency.stop" {
+            // No message is taken until the stop is lifted.
+            let next = json!({"session_id": session, "content": "hi", "command_id": "gate-2"});
+            assert_eq!(
+                f.refused("message.send", next),
+                (Some(ErrorCode::PolicyDenied), "emergency_stop".into())
+            );
+            let detail = f.services.native().store().get(&session).unwrap();
+            assert_eq!(detail.runs.len(), 1);
+            assert_eq!(runtime.launches.load(Ordering::SeqCst), 1);
+        }
     }
+}
+
+#[test]
+fn a_message_overtaken_by_an_emergency_stop_is_refused_and_its_run_cancelled() {
+    let f = fixture();
+    let broker = Arc::clone(f.services.broker());
+    // The stop begins once the message is stored, while the runtime looks at it.
+    let runtime = Arc::new(GateBound {
+        gate: Arc::new(move || {
+            let user = aidex_broker::Principal::LocalUser;
+            broker.emergency_stop("fixture", &user).unwrap();
+            false
+        }),
+        launches: AtomicUsize::new(0),
+    });
+    f.services
+        .native()
+        .register_runtime(GATE_BOUND, runtime.clone())
+        .unwrap();
+    let session = f.runtime_session(GATE_BOUND);
+    let message = json!({"session_id": session, "content": "hi", "command_id": "late"});
+    assert_eq!(
+        f.refused("message.send", message),
+        (Some(ErrorCode::PolicyDenied), "emergency_stop".into())
+    );
+    let detail = f.services.native().store().get(&session).unwrap();
+    assert_eq!(detail.runs.len(), 1);
+    assert_eq!(detail.runs[0].status, RunStatus::Cancelled);
+    assert_eq!(runtime.launches.load(Ordering::SeqCst), 0);
 }
 
 /// A Codex runtime whose official CLI is the account peer behind a wrapper

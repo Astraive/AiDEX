@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use aidex_broker::{
@@ -13,10 +13,12 @@ use aidex_broker::{
     ToolInvocation,
 };
 use aidex_core::{EntityId, Timestamp};
-use aidex_events::{EventEnvelope, MemoryEventSink};
-use aidex_policy::Profile;
+use aidex_events::{
+    Cursor, EventEnvelope, EventError, EventKind, EventScope, EventSink, MemoryEventSink,
+};
+use aidex_policy::{EvaluationContext, Profile};
 use aidex_sandbox::Sandbox;
-use aidex_tools::ToolId;
+use aidex_tools::{Tool, ToolId};
 use aidex_vault::VaultService;
 use aidex_workspace::ConfinedRoot;
 use serde_json::Value;
@@ -30,11 +32,34 @@ pub fn id(text: &str) -> EntityId {
     EntityId::new(text).unwrap()
 }
 
+/// Records events in memory, but refuses the next one of a chosen name.
+#[derive(Default)]
+struct Events {
+    recorded: Arc<MemoryEventSink>,
+    refused: Mutex<Option<&'static str>>,
+}
+
+impl EventSink for Events {
+    fn emit(&self, scope: EventScope, event: EventKind) -> Result<Cursor, EventError> {
+        if self
+            .refused
+            .lock()
+            .unwrap()
+            .take_if(|name| *name == event.name())
+            .is_some()
+        {
+            return Err(EventError::Storage("refused by the test".into()));
+        }
+        self.recorded.emit(scope, event)
+    }
+}
+
 /// A broker over a temporary workspace with in-memory events and a manual clock.
 pub struct Fixture {
     pub state: tempfile::TempDir,
     pub workspace: tempfile::TempDir,
     pub events: Arc<MemoryEventSink>,
+    sink: Arc<Events>,
     pub clock: Arc<ManualClock>,
     pub workspaces: Arc<StaticWorkspaces>,
     pub broker: Arc<Broker>,
@@ -49,6 +74,10 @@ pub struct Options {
     pub protected: Vec<String>,
     /// The host's sandbox (default: the real helper).
     pub sandbox: Sandbox,
+    /// Tools only a conversation can call.
+    pub conversation_tools: Vec<Box<dyn Tool>>,
+    /// The drive's settings, kept by the embedder, that conversations are judged by.
+    pub conversation_settings: Option<Arc<Mutex<EvaluationContext>>>,
 }
 
 impl Default for Options {
@@ -59,6 +88,8 @@ impl Default for Options {
             vault: None,
             protected: Vec::new(),
             sandbox: Sandbox::new(HELPER),
+            conversation_tools: Vec::new(),
+            conversation_settings: None,
         }
     }
 }
@@ -121,7 +152,7 @@ impl Fixture {
                 dir.canonicalize().unwrap()
             })
             .collect();
-        let events = Arc::new(MemoryEventSink::new());
+        let sink = Arc::new(Events::default());
         let clock = Arc::new(ManualClock::new(&Timestamp::now()));
         let workspaces = Arc::new(StaticWorkspaces::new());
         workspaces.insert(
@@ -129,9 +160,13 @@ impl Fixture {
             "demo",
             ConfinedRoot::new(workspace.path()).unwrap(),
         );
-        let mut builder = Broker::builder(config, workspaces.clone(), events.clone())
+        let mut builder = Broker::builder(config, workspaces.clone(), sink.clone())
             .sandbox(options.sandbox)
+            .conversation_tools(options.conversation_tools)
             .clock(clock.clone());
+        if let Some(settings) = options.conversation_settings {
+            builder = builder.conversation_settings(move || settings.lock().unwrap().clone());
+        }
         if let Some(vault) = options.vault {
             builder = builder.vault(vault);
         }
@@ -139,7 +174,8 @@ impl Fixture {
         Self {
             state,
             workspace,
-            events,
+            events: Arc::clone(&sink.recorded),
+            sink,
             clock,
             workspaces,
             broker,
@@ -164,6 +200,11 @@ impl Fixture {
 
     pub fn submit(&self, tool: &str, input: Value) -> BrokerOutcome {
         self.broker.submit(agent_call(tool, input)).unwrap()
+    }
+
+    /// Fail to record the next event named `name`.
+    pub fn refuse_event(&self, name: &'static str) {
+        *self.sink.refused.lock().unwrap() = Some(name);
     }
 
     pub fn names(&self) -> Vec<&'static str> {

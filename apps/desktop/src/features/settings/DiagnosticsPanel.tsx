@@ -166,7 +166,7 @@ function EventLogReader() {
   return (
     <section>
       <Stack gap={4}>
-        <SectionHeader title="Event log" meta="events.replay" />
+        <SectionHeader title="Event log" />
         <Text tone="secondary">The newest durable events on this drive, optionally for one workspace id (wsp_…).</Text>
         <form onSubmit={submit} noValidate>
           <Stack direction="row" gap={2} align="end">

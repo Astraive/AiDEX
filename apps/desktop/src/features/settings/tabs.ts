@@ -8,7 +8,7 @@ export type SettingsTab = PageTab<"settings">;
 export const settingsTabs: readonly { value: SettingsTab; label: string; Icon: ComponentType<IconProps> }[] = [
   { value: "appearance", label: "Appearance", Icon: PaletteIcon },
   { value: "shortcuts", label: "Shortcuts", Icon: KeyboardIcon },
-  { value: "drive", label: "Drive and storage", Icon: HardDriveIcon },
+  { value: "drive", label: "Storage and drive", Icon: HardDriveIcon },
   { value: "updates", label: "Updates", Icon: RefreshIcon },
   { value: "diagnostics", label: "Diagnostics", Icon: StethoscopeIcon },
 ];

@@ -13,7 +13,7 @@ const passwords = 'input[type="password"]';
 
 // Dark only: the saved theme takes effect in the workspace.
 for (const { width, height } of sizes)
-  for (const scenario of ["live", "locked", "setup", "no-drive", "stopped"] as const)
+  for (const scenario of ["locked", "setup", "no-drive", "stopped"] as const)
     test(`the launch screen loads: ${scenario}, ${width}x${height}`, async ({ page, open }) => {
       await page.setViewportSize({ width, height });
       await open({ scenario });
@@ -24,6 +24,11 @@ for (const { width, height } of sizes)
         path: path.join(shotsDir(width, height, "dark"), "launch", `${scenario}.png`),
       });
     });
+
+test("an unlocked drive needs nothing from the user", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await expect(mainNavigation(page)).toBeVisible();
+});
 
 test("a locked drive opens with its passphrase and not with a wrong one", async ({
   page,
@@ -51,6 +56,7 @@ test("a new drive gets a vault, and its recovery key is shown before the workspa
   await page.locator(passwords).nth(1).press("Enter");
   await expect(page.getByText(/^MOCK(-\w{4})+$/)).toBeVisible();
   await expect(mainNavigation(page)).toBeHidden();
+  await page.getByRole("checkbox", { name: "I saved this key somewhere safe" }).click();
   await enterWorkspace(page);
 });
 

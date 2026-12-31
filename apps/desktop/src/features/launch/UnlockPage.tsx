@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Brand, CodeBlock, MediaItem, Notice } from "@aidex/ui/components";
 import { FocusLayout } from "@aidex/ui/desktop";
-import { ArrowRightIcon, HardDriveIcon, LockIcon, LockOpenIcon } from "@aidex/ui/icons";
-import { Button, Card, Container, Heading, IconBadge, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
+import { ArrowRightIcon, HardDriveIcon, KeyIcon, LockIcon, LockOpenIcon } from "@aidex/ui/icons";
+import { Button, Card, Checkbox, Container, Heading, IconBadge, Stack, StatusIndicator, Text } from "@aidex/ui/primitives";
 import { builtInColors } from "@aidex/ui/themes";
 import { removableLabels } from "@aidex/client/dto/drive";
 import { ErrorKind, toAidexError } from "@aidex/client/errors";
@@ -13,6 +13,8 @@ import { useDriveReport } from "../../hooks/useCoreReports";
 import { useRpc } from "../../hooks/useRpc";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { driveSourceLabels } from "../system/labels";
+import { stepLabel } from "../onboarding/steps";
+import { confirmRecovery, isUnconfirmed, markUnconfirmed } from "./recovery";
 import { UnlockForm, type UnlockMethod } from "./UnlockForm";
 import { VaultSetupForm } from "./VaultSetupForm";
 
@@ -30,9 +32,11 @@ export function UnlockPage({ onContinue }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  // Set once the user went past the note that the key was never confirmed.
+  const [acknowledged, setAcknowledged] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
-
-  useEffect(() => headingRef.current?.focus(), []);
+  const continued = useRef(false);
 
   const resolved = status?.drive.state === "resolved" ? status.drive : null;
   const volume = drive.data?.volume ?? null;
@@ -69,23 +73,85 @@ export function UnlockPage({ onContinue }: Props) {
   const create = ({ passphrase, recovery }: { passphrase: string; recovery: boolean }) =>
     void run(async () => {
       const created = await call("vault.init", { passphrase, recovery });
-      if (created.recovery_key) setRecoveryKey(created.recovery_key);
+      if (created.recovery_key) {
+        markUnconfirmed(sessionStorage, created.vault_id);
+        setRecoveryKey(created.recovery_key);
+      }
     }, (message) => message);
 
   const state = vault.data?.state;
   const notSupported = vault.error?.kind === ErrorKind.methodNotFound;
+  // A reload lost the key before the user said it was saved.
+  const lost = !recoveryKey && !acknowledged && state === "unlocked" && isUnconfirmed(sessionStorage, vault.data?.vault_id);
+  // Nothing left to ask: go on by itself.
+  const passed = state === "unlocked" && daemonRunning && !recoveryKey && !lost;
+
+  const proceed = () => {
+    if (continued.current) return;
+    continued.current = true;
+    onContinue();
+  };
+  useEffect(() => {
+    if (passed) proceed();
+  }, [passed]);
+
+  const view = recoveryKey
+    ? { step: "passphrase" as const, title: "Save your recovery key", lead: "You see it only once." }
+    : lost
+      ? { step: "passphrase" as const, title: "Your recovery key was not saved", lead: "It cannot be shown again." }
+      : state === "missing"
+        ? { step: "passphrase" as const, title: "Create your passphrase", lead: "It encrypts the keys and threads AiDEX keeps on this drive. Your project files are not encrypted." }
+        : state === "locked"
+          ? { step: null, title: "Unlock your drive", lead: "Your encrypted AI workspace" }
+          : state === "unavailable"
+            ? { step: null, title: "Your drive's vault cannot be used", lead: "AiDEX cannot open it." }
+            : state === "unlocked" || (!vault.error && daemonRunning)
+            ? { step: null, title: "Opening your drive", lead: "Checking the vault." }
+            : { step: null, title: "Your drive is not ready", lead: "AiDEX cannot read its vault yet." };
+
+  useEffect(() => headingRef.current?.focus(), [view.title]);
 
   const vaultBody = () => {
     if (recoveryKey) {
       return (
         <Stack gap={5}>
           <MediaItem
-            media={<IconBadge tone="accent" icon={<LockOpenIcon />} />}
-            title="Vault created · save your recovery key"
+            media={<IconBadge tone="accent" icon={<KeyIcon />} />}
+            title="Your recovery key"
             titleLevel={2}
-            description="This key unlocks the vault if you forget the passphrase. It is shown only now; AiDEX keeps no copy."
+            description="It unlocks the drive if you forget the passphrase. AiDEX keeps no copy."
           />
           <CodeBlock title="Recovery key" code={recoveryKey} />
+          <Checkbox
+            label="I saved this key somewhere safe"
+            checked={saved}
+            onChange={(event) => setSaved(event.target.checked)}
+          />
+          <Button
+            variant="tonal"
+            size="lg"
+            align="center"
+            fullWidth
+            disabled={!saved}
+            trailing={<ArrowRightIcon />}
+            onClick={() => {
+              confirmRecovery(sessionStorage);
+              setRecoveryKey(null);
+              proceed();
+            }}
+          >
+            Continue
+          </Button>
+        </Stack>
+      );
+    }
+    if (lost) {
+      return (
+        <Stack gap={5}>
+          <Notice tone="warning">
+            The window was reloaded before you said you saved the key. Your passphrase still unlocks the drive. If you
+            forget it and did not save the key, what is encrypted on the drive cannot be recovered.
+          </Notice>
           <Button
             variant="tonal"
             size="lg"
@@ -93,11 +159,11 @@ export function UnlockPage({ onContinue }: Props) {
             fullWidth
             trailing={<ArrowRightIcon />}
             onClick={() => {
-              setRecoveryKey(null);
-              onContinue();
+              confirmRecovery(sessionStorage);
+              setAcknowledged(true);
             }}
           >
-            I saved it, continue
+            I understand, continue
           </Button>
         </Stack>
       );
@@ -158,11 +224,16 @@ export function UnlockPage({ onContinue }: Props) {
         <Stack gap={10}>
           <Stack gap={2} align="center">
             <Brand size="xl" layout="stacked" />
+            {view.step ? (
+              <Text tone="muted" align="center">
+                {stepLabel(view.step)}
+              </Text>
+            ) : null}
             <Heading ref={headingRef} tabIndex={-1} level={1} size="title" align="center">
-              Unlock your drive
+              {view.title}
             </Heading>
             <Text variant="lead" tone="secondary" align="center">
-              Your encrypted AI workspace
+              {view.lead}
             </Text>
           </Stack>
           <Stack gap={6}>
@@ -178,7 +249,7 @@ export function UnlockPage({ onContinue }: Props) {
             <Card {...builtInColors}>
               <Stack gap={6}>
                 {vaultBody()}
-                {recoveryKey ? null : (
+                {recoveryKey || lost ? null : (
                   <Button
                     variant={unlocked ? "tonal" : "ghost"}
                     size="lg"
@@ -187,7 +258,11 @@ export function UnlockPage({ onContinue }: Props) {
                     trailing={<ArrowRightIcon />}
                     onClick={onContinue}
                   >
-                    {unlocked || !daemonRunning || notSupported ? "Continue" : "Continue without unlocking"}
+                    {unlocked || !daemonRunning || notSupported
+                      ? "Continue"
+                      : state === "missing"
+                        ? "Continue without a vault"
+                        : "Continue without unlocking"}
                   </Button>
                 )}
               </Stack>

@@ -2,23 +2,14 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import { PanelLeftIcon, PanelRightIcon } from "@aidex/ui/icons";
 import { IconButton } from "@aidex/ui/primitives";
 import { ShellFrame, ShellHeader } from "@aidex/ui/shell";
-import { panelTabs } from "../app/features";
+import { commands, panelTabs } from "../app/features";
 import { useAppearance } from "../app/providers/appearance";
 import { useNavigation } from "../app/providers/navigation";
-import { usePreferences } from "../app/providers/preferences";
-import { useKeyChord } from "../hooks/useKeyChord";
-import { useModifierKeyLabel } from "../hooks/useModifierKeyLabel";
-import { formatKeyChord } from "../lib/keyChord";
+import { useThreads } from "../app/providers/threads";
+import { Palette } from "../features/palette/Palette";
+import { useCommandKeys, useCommandLabel } from "../hooks/useKeybindings";
 import { viewOf } from "../lib/places";
-import {
-  DEFAULT_NEW_SESSION_SHORTCUT,
-  DEFAULT_PROVIDERS_SHORTCUT,
-  DEFAULT_SEARCH_SHORTCUT,
-  DEFAULT_TOGGLE_SIDEBAR_SHORTCUT,
-  PANEL_SHORTCUT,
-  SETTINGS_SHORTCUT,
-} from "../lib/shortcuts";
-import { QuickSearch } from "./QuickSearch";
+import type { CommandId } from "../lib/shortcuts";
 import { ShellContext, type Shell } from "./shell";
 import { MainSidebar } from "./sidebar/MainSidebar";
 import { SettingsSidebar } from "./sidebar/SettingsSidebar";
@@ -35,10 +26,9 @@ type Props = {
 
 /** The window: one sidebar, the page with its header, and beside a thread the panel. */
 export function MainLayout({ onNewSession, children }: Props) {
-  const { route, navigate, setPanel } = useNavigation();
-  const { settings } = usePreferences();
+  const { route, navigate, leaveSettings, setPanel } = useNavigation();
   const { appearance, ready, unsupported, update } = useAppearance();
-  const modifier = useModifierKeyLabel();
+  const { setFold } = useThreads();
   const [searching, setSearching] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const newThreadRef = useRef<HTMLButtonElement>(null);
@@ -47,35 +37,43 @@ export function MainLayout({ onNewSession, children }: Props) {
 
   const sidebar = useSidebarRegion(appearance.sidebar_width, appearance.sidebar_auto_collapse);
   const panel = usePanelRegion(view === "thread" && panelTabs.length > 0, sidebar.docked && sidebar.open ? sidebar.width : 0);
+  // The sidebar was opened to show something, so the page change behind it leaves it open.
+  const revealing = useRef(false);
   useArrival(contentRef, sidebar.covers || panel.covers, (sameScreen) => {
-    sidebar.arrived();
+    if (revealing.current) revealing.current = false;
+    else sidebar.arrived();
     if (!sameScreen) panel.arrived();
   });
 
-  const chords = {
-    newThread: settings.shortcuts?.new_session || DEFAULT_NEW_SESSION_SHORTCUT,
-    search: settings.shortcuts?.search || DEFAULT_SEARCH_SHORTCUT,
-    sidebar: settings.shortcuts?.toggle_sidebar || DEFAULT_TOGGLE_SIDEBAR_SHORTCUT,
-    providers: settings.shortcuts?.providers || DEFAULT_PROVIDERS_SHORTCUT,
-    panel: PANEL_SHORTCUT,
-    settings: SETTINGS_SHORTCUT,
-  };
-  const label = (chord: string) => formatKeyChord(chord, modifier);
-  useKeyChord(chords.newThread, onNewSession);
-  useKeyChord(chords.search, () => setSearching(true));
-  useKeyChord(chords.providers, () => navigate({ page: "models", tab: "providers" }));
-  useKeyChord(chords.settings, () => view !== "settings" && navigate({ page: "settings" }));
-  useKeyChord(chords.sidebar, sidebar.toggleByKey);
-  useKeyChord(chords.panel, panel.toggleByKey, { enabled: panel.exists });
-
   const shell = useMemo<Shell>(() => ({ navigate, startNewSession: onNewSession, newThreadRef }), [navigate, onNewSession]);
+  // What each command does here; the keys run these and the palette offers them.
+  const handlers: Partial<Record<CommandId, () => void>> = {
+    ...Object.fromEntries(commands.map(({ id, run }) => [id, () => run(shell)])),
+    search: () => setSearching(true),
+    providers: () => navigate({ page: "models", tab: "providers" }),
+    settings: () => view !== "settings" && navigate({ page: "agents" }),
+    sidebar: sidebar.toggleByKey,
+    panel: panel.exists ? panel.toggleByKey : undefined,
+  };
+  useCommandKeys(handlers);
+  const keyLabel = useCommandLabel();
+  const showSpace = (id: string) => {
+    // The settings have a sidebar of their own, without the spaces.
+    if (view === "settings") {
+      revealing.current = true;
+      leaveSettings();
+    }
+    setFold(id, true);
+    sidebar.setOpen(true);
+  };
+
   const hideButton = (
     <IconButton
       ref={sidebar.hideRef}
       size="sm"
       label="Hide sidebar"
       icon={<PanelLeftIcon />}
-      shortcut={label(chords.sidebar)}
+      shortcut={keyLabel("sidebar")}
       onClick={() => sidebar.setOpen(false)}
     />
   );
@@ -95,9 +93,9 @@ export function MainLayout({ onNewSession, children }: Props) {
                 hideButton={hideButton}
                 onSearch={() => setSearching(true)}
                 shortcuts={{
-                  newThread: label(chords.newThread),
-                  search: label(chords.search),
-                  settings: label(chords.settings),
+                  newThread: keyLabel("new-thread"),
+                  search: keyLabel("search"),
+                  settings: keyLabel("settings"),
                 }}
               />
             ),
@@ -113,7 +111,7 @@ export function MainLayout({ onNewSession, children }: Props) {
           panel.exists
             ? {
                 content: (
-                  <ThreadPanel ref={panel.ref} onClose={() => setPanel({ open: false })} closeShortcut={label(chords.panel)} />
+                  <ThreadPanel ref={panel.ref} onClose={() => setPanel({ open: false })} closeShortcut={keyLabel("panel")} />
                 ),
                 mode: panel.docked ? "docked" : "floating",
                 open: panel.open,
@@ -135,7 +133,7 @@ export function MainLayout({ onNewSession, children }: Props) {
                   size="sm"
                   label="Show sidebar"
                   icon={<PanelLeftIcon />}
-                  shortcut={label(chords.sidebar)}
+                  shortcut={keyLabel("sidebar")}
                   aria-expanded={sidebar.docked ? undefined : sidebar.open}
                   onClick={() => sidebar.setOpen(true)}
                 />
@@ -149,7 +147,7 @@ export function MainLayout({ onNewSession, children }: Props) {
                   size="sm"
                   label="Panel"
                   icon={<PanelRightIcon />}
-                  shortcut={label(chords.panel)}
+                  shortcut={keyLabel("panel")}
                   selected={panel.open}
                   aria-expanded={panel.open}
                   onClick={panel.toggle}
@@ -161,7 +159,18 @@ export function MainLayout({ onNewSession, children }: Props) {
       >
         {children}
       </ShellFrame>
-      <QuickSearch open={searching} onClose={() => setSearching(false)} inputRef={searchRef} />
+      <Palette
+        open={searching}
+        onClose={() => setSearching(false)}
+        inputRef={searchRef}
+        // The palette is still on screen as its pick runs, so these two do not wait for it to be gone.
+        handlers={{
+          ...handlers,
+          panel: panel.exists ? panel.toggle : undefined,
+          sidebar: () => sidebar.setOpen(!sidebar.open),
+        }}
+        onShowSpace={showSpace}
+      />
     </ShellContext.Provider>
   );
 }

@@ -11,7 +11,7 @@ mod turn;
 
 use std::{
     fmt,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -40,7 +40,6 @@ const TRANSFER_SESSION: &str = "ses_source_control_remote";
 /// State of `methods/scm.rs` that outlives one call.
 #[derive(Default)]
 pub struct ScmService {
-    reads: OnceLock<ToolRegistry>,
     /// Fetches and pushes from before the offline switch is read until they end.
     transfers: Mutex<Vec<Weak<CancelToken>>>,
 }
@@ -52,14 +51,6 @@ impl fmt::Debug for ScmService {
 }
 
 impl ScmService {
-    fn reads(&self) -> Result<&ToolRegistry, ToolError> {
-        if let Some(tools) = self.reads.get() {
-            return Ok(tools);
-        }
-        let tools = scm::read_tools()?;
-        Ok(self.reads.get_or_init(|| tools))
-    }
-
     fn transfers(&self) -> MutexGuard<'_, Vec<Weak<CancelToken>>> {
         self.transfers
             .lock()
@@ -84,14 +75,9 @@ pub(crate) fn read(
     tool: &str,
     input: Value,
 ) -> Result<Value, RpcError> {
-    let tools = services
-        .domains()
-        .scm
-        .reads()
-        .map_err(|error| tool_error(&error))?;
     services
         .native()
-        .inspect_with(tools, workspace, tool, input)
+        .inspect_in(&workspace, tool, input)
         .map_err(|error| {
             let message = redact_text(&error.message).into_owned();
             refusal(RpcError::service(error.code, message), error.reason)
@@ -234,9 +220,10 @@ pub(crate) fn owns(tool: &str) -> bool {
     tool.starts_with("scm.")
 }
 
-/// The broker's tools: the built-in ones and those of source control that change something.
+/// The broker's tools: the built-in ones and those of source control.
 pub(super) fn broker_tools() -> Result<ToolRegistry, ToolError> {
     let mut tools = ToolRegistry::with_builtin_tools();
+    scm::register_reads(&mut tools)?;
     scm::register_changes(&mut tools)?;
     Ok(tools)
 }

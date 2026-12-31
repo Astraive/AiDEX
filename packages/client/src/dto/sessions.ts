@@ -135,6 +135,20 @@ export type Run = {
   context_trimmed_messages?: number;
 };
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
+/**
+ * What the broker says of a request of a native run, as `broker.approval.show` does. External
+ * runtimes, and requests older daemons stored, have none of it.
+ */
+export type ApprovalReview = {
+  risk: "low" | "medium" | "high" | "critical";
+  /** What the call will do, in one sentence (its first 512 bytes). */
+  effect: string;
+  /** Absent for a call that works in no workspace. */
+  workspace_id?: string;
+  workspace_name?: string;
+  /** What an answer may cover: a conversation is asked about every call, so only `once`. */
+  scope_options: ("once" | "session")[];
+};
 export type Approval = {
   id: string;
   run_id: string;
@@ -144,12 +158,14 @@ export type Approval = {
   arguments_truncated: boolean;
   fingerprint: string;
   status: ApprovalStatus;
+  /** When a request that is still pending expires; external runtimes set no such time. */
+  expires_at?: string;
   preview: unknown;
   preview_truncated: boolean;
   runtime_id: string | null;
   runtime_request_id: string | null;
   runtime_ref_omitted: boolean;
-};
+} & Partial<ApprovalReview>;
 export type Checkpoint = {
   id: string;
   run_id: string;

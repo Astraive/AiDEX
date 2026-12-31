@@ -154,7 +154,8 @@ impl ToolRegistry {
     /// for another workspace/session/call/root, a read-only permit for a writing
     /// tool, and a plan that was already executed. Emits `tool.started` (if that
     /// fails nothing runs), then `file.changed`/`diff.created` for writes and
-    /// `tool.completed` or `tool.failed`. Writers to overlapping paths serialize.
+    /// `tool.completed` or `tool.failed`. A call cancelled before it starts emits
+    /// `tool.failed` alone. Writers to overlapping paths serialize.
     pub fn execute(
         &self,
         ctx: &ToolContext,
@@ -167,7 +168,10 @@ impl ToolRegistry {
             .ok_or_else(|| ToolError::UnknownTool(plan.tool_id().to_string()))?;
         permit.authorize(plan, tool.descriptor())?;
         plan.check_context(ctx)?;
-        crate::context::check_cancel(&ctx.cancel)?;
+        if let Err(error) = crate::context::check_cancel(&ctx.cancel) {
+            record_failure(ctx, &error);
+            return Err(error);
+        }
         self.claim(plan.plan_id())?;
         let started = Instant::now();
         let call_id = ctx.call_id.clone();
@@ -209,14 +213,7 @@ impl ToolRegistry {
                 Ok(output)
             }
             Err(error) => {
-                let failed = EventKind::ToolFailed {
-                    call_id,
-                    code: error.reason().to_owned(),
-                    message: text::bounded(&error.to_string(), MAX_FAILURE_MESSAGE),
-                    stored_call_id: None,
-                };
-                // The failure is returned either way; a lost event cannot be retried.
-                let _ = ctx.events.emit(ctx.scope(), failed);
+                record_failure(ctx, &error);
                 Err(error)
             }
         }
@@ -245,6 +242,18 @@ impl ToolRegistry {
         executed.ids.remove(plan_id);
         executed.order.retain(|id| id != plan_id);
     }
+}
+
+/// Emit `tool.failed`. The failure is returned either way; a lost event cannot be
+/// retried.
+fn record_failure(ctx: &ToolContext, error: &ToolError) {
+    let failed = EventKind::ToolFailed {
+        call_id: ctx.call_id.clone(),
+        code: error.reason().to_owned(),
+        message: text::bounded(&error.to_string(), MAX_FAILURE_MESSAGE),
+        stored_call_id: None,
+    };
+    let _ = ctx.events.emit(ctx.scope(), failed);
 }
 
 /// Emit `file.changed` per changed path and `diff.created` for an applied diff;

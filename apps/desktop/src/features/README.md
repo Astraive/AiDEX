@@ -4,6 +4,7 @@ Each folder owns one area of the desktop UI: its pages, what it adds to the shel
 
 Live today: `launch` (drive, AiDEX Core, vault create and unlock, host and sandbox detection), threads with the model picker, approvals, Resume, and per-conversation settings, Agents (AiDEX Native defaults and the configured runtimes), Models (providers, agent runtimes with their managed accounts, local models, model details), Plugins (skills, MCP servers, plugins, web search), projects (registry, files, Git, environment, sessions, memory), the list of all threads, the Changes tab (checkpoints), the Plan and tasks tab with live run and process output, Security (vault, sandbox, audit, approvals), and Settings (Updates, Diagnostics, Drive).
 
+- `palette`: the command palette (Mod+K) over actions, threads, projects, spaces and settings, and the settings page that changes the keys.
 - `system`: shared live-status pieces: `CoreStatusNotice` (no drive, AiDEX Core stopped with Start, incompatible, outside the app), `LockedNotice` (the drive is locked, with the way to unlock it), `RecentEvents` (`events.latest` + `events.replay`), and labels for host, sandbox, drive, and event data.
 - `launch`: drive selection, drive and vault check, and host/runtime detection, shown before the workspace.
 - `home`: nothing of its own; the empty thread is the start screen.
@@ -13,13 +14,13 @@ Live today: `launch` (drive, AiDEX Core, vault create and unlock, host and sandb
 - `diffs`: nothing yet; `checkpoints` shows what changed until AiDEX Core exposes workspace diffs and test runs.
 - `sessions`: All threads (50 per page, with a filter for snoozed, done and archived ones, search within the page, pin, and delete), and the paged stored-message view (`HistoryMessages`) that the Plan and tasks tab and conversations share.
 - `checkpoints`: the Changes tab of the panel: a conversation's checkpoints, 20 per page and newest first, re-read as the conversation's events arrive; a selected checkpoint is compared with the current file and shows its original content, and Restore (after a confirmation) is refused when the file changed since.
-- `agent-center`: AiDEX Native and the configured agent runtimes with their status and the default for new chats, and AiDEX Native's defaults (model, permission, instructions, limits); runtime settings open in Settings → Providers.
-- `model-manager`: the shared provider and model catalog, the Providers screen (accounts, agent runtimes and their managed accounts, add wizard), local models, and model details.
+- `agent-center`: AiDEX Native and the configured agent runtimes with their status and the default for new chats, Oh My Pi first in a card with its source, version, account and limits, and AiDEX Native's defaults (model, permission, instructions, limits); runtime settings open in Settings → Models and providers.
+- `model-manager`: the shared provider and model catalog, the Models and providers screen (accounts, agent runtimes and their managed accounts, add wizard), local models, and model details.
 - `extensions`: live skills (search, scope filter, enable, author drive skills), MCP servers (status, start and stop, tools, secrets, logs, `.mcp.json` import), plugins (install, review, trust, enable, uninstall), and web search settings with a test search.
 - `security`: security overview, vault and secrets, sandbox and policies, the audit log, and the approval center.
 - `approvals`: the approval center (pending and past requests) and the approval card conversations share.
 - `remote-sessions`: nothing until remote access works (issue #29).
-- `settings`: appearance, shortcuts, updates, diagnostics, and drive health and cleanup.
+- `settings`: the one settings page with its search over agents, models, security and these pages of its own: appearance, shortcuts, updates, diagnostics, and drive health and cleanup.
 - `editor`, `tasks`, `terminal` and the other folders with only a `register.tsx`: places for later features, absent from the interface until then.
 
 ## Portable chat and project context

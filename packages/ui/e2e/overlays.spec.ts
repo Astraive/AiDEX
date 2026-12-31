@@ -289,6 +289,17 @@ test.describe("model picker in a message form", () => {
     await session.detach();
   }
 
+  test("the Enter of an input method does not choose a model", async ({ gallery }) => {
+    await trigger(gallery).click();
+    await expect(search(gallery)).toBeFocused();
+    for (const [keyCode, open] of [[229, 1], [13, 0]] as const) {
+      await search(gallery).evaluate((element, code) => {
+        element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: code, bubbles: true, cancelable: true }));
+      }, keyCode);
+      await expect(search(gallery)).toHaveCount(open);
+    }
+  });
+
   for (const [name, modifiers] of Object.entries({ Alt: 1, Control: 2, Meta: 4 })) {
     test(`Enter held with ${name} in its search keeps the draft`, async ({ gallery }) => {
       const prompt = gallery.getByLabel("Prompt");
@@ -785,6 +796,45 @@ test.describe("command palette and menu", () => {
     await gallery.keyboard.press("Enter");
     await expect(gallery.getByText("Ran: Open settings")).toBeVisible();
   });
+
+  // WebKit sends this Enter after the composition that confirmed a word has ended.
+  const enter = (field: Locator, keyCode: number) =>
+    field.evaluate((element, code) => {
+      element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: code, bubbles: true, cancelable: true }));
+    }, keyCode);
+
+  for (const [name, open] of Object.entries({
+    "the palette": async (page: Page) => {
+      await button(page, "Search commands").click();
+      const field = page.getByRole("dialog", { name: "Commands" }).getByRole("combobox");
+      await field.fill("open");
+      await expect(page.getByRole("option")).toHaveCount(1);
+      return { field, ran: "Open settings" };
+    },
+    "a command menu": async (page: Page) => {
+      const field = page.getByRole("textbox", { name: "Message" });
+      await field.fill("/open");
+      await expect(page.getByRole("option")).toHaveCount(1);
+      return { field, ran: "Open settings" };
+    },
+    "a link of a message": async (page: Page) => {
+      const field = page.getByRole("link", { name: "Guide link" });
+      await field.focus();
+      return { field, ran: "Guide link" };
+    },
+    "a file tree": async (page: Page) => {
+      const field = page.getByRole("treeitem", { name: "notes.txt" });
+      await field.focus();
+      return { field, ran: "notes.txt" };
+    },
+  }))
+    test(`the Enter of an input method does nothing in ${name}`, async ({ gallery }) => {
+      const { field, ran } = await open(gallery);
+      await enter(field, 229);
+      await expect(gallery.getByText("Ran: nothing")).toBeAttached();
+      await enter(field, 13);
+      await expect(gallery.getByText(`Ran: ${ran}`)).toBeVisible();
+    });
 
   test("the best match is highlighted even when it cannot run", async ({ gallery }) => {
     await button(gallery, "Search commands").click();

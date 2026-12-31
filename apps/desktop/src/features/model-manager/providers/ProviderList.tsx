@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { List, ListRow, Notice, ProviderRow, SectionHeader } from "@aidex/ui/components";
 import { PlusIcon } from "@aidex/ui/icons";
 import { Badge, IconBadge, Stack, Switch, Text } from "@aidex/ui/primitives";
@@ -13,12 +14,14 @@ type Props = {
   selectedId: string | null;
   onSelect: (selectionId: string) => void;
   onAdd: () => void;
+  /** Stands where the accounts would be until they were read. */
+  accountsUnread: ReactNode;
   /** Why runtimes could not be listed, shown in place of the runtime rows. */
   runtimesNotice: string | null;
 };
 
 /** Left pane: model provider accounts and agent runtimes, each with an enable switch. */
-export function ProviderList({ accounts, runtimes, read, selectedId, onSelect, onAdd, runtimesNotice }: Props) {
+export function ProviderList({ accounts, runtimes, read, selectedId, onSelect, onAdd, accountsUnread, runtimesNotice }: Props) {
   const actions = useProviderActions();
   const row = (item: ProviderItem) => {
     const enabled = item.kind === "provider" ? item.account.enabled : item.runtime.enabled;
@@ -66,7 +69,9 @@ export function ProviderList({ accounts, runtimes, read, selectedId, onSelect, o
           <List>{accounts.map(row)}</List>
         ) : read.accounts ? (
           <Text tone="muted">No model providers yet.</Text>
-        ) : null}
+        ) : (
+          accountsUnread
+        )}
       </Stack>
       <Stack gap={2}>
         <SectionHeader level={3} title="Agent runtimes" meta={read.runtimes ? String(runtimes.length) : undefined} />

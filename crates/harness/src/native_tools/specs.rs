@@ -1,7 +1,6 @@
 //! JSON schemas and descriptions of the harness-level tools.
 use super::*;
 use aidex_providers::ToolSpec;
-use serde_json::json;
 
 fn spec(name: &str, description: &str, parameters: serde_json::Value) -> ToolSpec {
     ToolSpec {
@@ -91,4 +90,20 @@ impl Offer {
         }
         specs
     }
+}
+
+/// The specs of every harness-level tool with a name of its own.
+pub(super) fn all() -> Vec<ToolSpec> {
+    Offer {
+        web_search: true,
+        web_fetch: true,
+        skills: vec![SkillEntry {
+            name: String::new(),
+            description: String::new(),
+        }],
+        artifacts: true,
+        plan: true,
+        ..Offer::default()
+    }
+    .specs()
 }

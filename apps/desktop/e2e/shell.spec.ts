@@ -61,9 +61,9 @@ const oldRoutes: { route: Route; title: string; tab?: string; entry?: string }[]
   })),
   { route: { page: "agents" }, title: "Agents", entry: "Agents" },
   { route: { page: "agent-config", id: "native" }, title: "AiDEX Native", entry: "Agents" },
-  { route: { page: "models" }, title: "Providers", entry: "Providers" },
+  { route: { page: "models" }, title: "Models and providers", entry: "Models and providers" },
   { route: { page: "models", tab: "local" }, title: "Local models", entry: "Local models" },
-  { route: { page: "model", id: "anthropic/claude-sonnet" }, title: "Claude Sonnet", entry: "Providers" },
+  { route: { page: "model", id: "anthropic/claude-sonnet" }, title: "Claude Sonnet", entry: "Models and providers" },
   { route: { page: "security" }, title: "Security overview", entry: "Overview" },
   { route: { page: "security", tab: "vault" }, title: "Vault and secrets", entry: "Vault and secrets" },
   { route: { page: "security", tab: "sandbox" }, title: "Sandbox and policies", entry: "Sandbox and policies" },
@@ -72,7 +72,7 @@ const oldRoutes: { route: Route; title: string; tab?: string; entry?: string }[]
   { route: { page: "settings", tab: "shortcuts" }, title: "Shortcuts", entry: "Shortcuts" },
   { route: { page: "settings", tab: "updates" }, title: "Updates", entry: "Updates" },
   { route: { page: "settings", tab: "diagnostics" }, title: "Diagnostics", entry: "Diagnostics" },
-  { route: { page: "settings", tab: "drive" }, title: "Drive and storage", entry: "Drive and storage" },
+  { route: { page: "settings", tab: "drive" }, title: "Storage and drive", entry: "Storage and drive" },
 ];
 
 test("every old route leads to its new place", async ({ page, open }) => {
@@ -105,7 +105,7 @@ test("the keyboard alone starts a thread, switches project, opens a panel tab an
   await settled(page);
 
   // A new thread is ready to type in.
-  await page.keyboard.press("Control+K");
+  await page.keyboard.press("Control+N");
   await expect(heading(page)).toHaveText("New thread");
   await expect(messageField(page)).toBeFocused();
 
@@ -143,7 +143,7 @@ test("the keyboard alone starts a thread, switches project, opens a panel tab an
 
   // Settings, a section of them, and back to the thread.
   await page.keyboard.press("Control+Comma");
-  await expect(heading(page)).toHaveText("Appearance");
+  await expect(heading(page)).toHaveText("Agents");
   await expect(heading(page)).toBeFocused();
   await tabTo(nav.getByRole("button", { name: "Security overview" }).or(nav.getByRole("button", { name: "Overview" })), "Shift+Tab");
   await page.keyboard.press("Enter");
@@ -225,6 +225,26 @@ for (const { item, toast, method } of [
     await expect(undo).toHaveCount(0, { timeout: 5000 });
     await expect(row).toHaveCount(0);
   });
+
+test("a thread is pinned from the sidebar and unpinned among all threads", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  const title = "Summarize sprint notes";
+  const pinned = mainNavigation(page).getByRole("button", { name: new RegExp(`^Pinned ${title}`) });
+  await expect(thread(page, title)).toBeVisible();
+  await expect(pinned).toHaveCount(0);
+
+  await thread(page, title).hover();
+  await page.getByRole("button", { name: `Options for ${title}` }).click();
+  await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
+  await expect(pinned).toBeVisible();
+
+  await openRoute(page, { page: "history" });
+  const row = page.getByRole("main").getByRole("listitem").filter({ hasText: title });
+  await row.getByRole("button", { name: "Unpin", exact: true }).click();
+  await expect(row.getByRole("button", { name: "Pin", exact: true })).toBeVisible();
+  await expect(pinned).toHaveCount(0);
+});
 
 for (const { size, thread: title, card } of [
   { size: { width: 1440, height: 900 }, thread: AGENT, card: false },
@@ -343,9 +363,9 @@ test("the details of a model open from its provider and lead back there", async 
   await expect(heading(page)).toHaveText("Claude Sonnet");
   await expect(page.getByText("Context window")).toBeVisible();
   const current = mainNavigation(page).locator("[aria-current=page]");
-  await expect(current).toHaveText("Providers");
-  await page.getByRole("main").getByRole("button", { name: "Providers" }).click();
-  await expect(heading(page)).toHaveText("Providers");
+  await expect(current).toHaveText("Models and providers");
+  await page.getByRole("main").getByRole("button", { name: "Models and providers" }).click();
+  await expect(heading(page)).toHaveText("Models and providers");
   await expect(page.getByRole("button", { name: "Details of Claude Sonnet", exact: true })).toBeVisible();
 });
 
@@ -468,7 +488,7 @@ test("on a locked drive the page says so, and leads to the screen that unlocks i
   await expect(main.getByText("The drive is locked. Unlock it to read this thread.")).toBeVisible();
   await expect(main.getByRole("alert")).toHaveCount(0);
 
-  await page.keyboard.press("Control+K");
+  await page.keyboard.press("Control+N");
   await expect(heading(page)).toHaveText("New thread");
   await expect(main.getByText("The drive is locked. Unlock it to start a thread.")).toBeVisible();
   await messageField(page).fill("Hello");
@@ -476,6 +496,25 @@ test("on a locked drive the page says so, and leads to the screen that unlocks i
   await main.getByRole("button", { name: "Go to unlock" }).click();
   await expect(mainNavigation(page)).toHaveCount(0);
   await expect(page.getByRole("button", { name: /continue/i })).toBeVisible();
+});
+
+test("during an emergency stop a message stays in its field, and sends once it is lifted", async ({ page, open }) => {
+  await open({ scenario: "live" });
+  await enterWorkspace(page);
+  await thread(page, "Explain exFAT journaling trade-offs").click();
+  await settled(page);
+  await elsewhere(page, "emergency.stop", {});
+  const main = page.getByRole("main");
+  await messageField(page).fill("And with a cache?");
+  await messageField(page).press("Enter");
+  await expect(main.getByText(/an emergency stop is in effect/)).toBeVisible();
+  await expect(messageField(page)).toHaveValue("And with a cache?");
+
+  await elsewhere(page, "emergency.resume", {});
+  await messageField(page).press("Enter");
+  await expect(messageField(page)).toHaveValue("");
+  await expect(main.getByText("And with a cache?")).toBeVisible();
+  await expect(main.getByText(/an emergency stop is in effect/)).toHaveCount(0);
 });
 
 test("without AiDEX Core the start screen offers to start it", async ({ page, open }) => {
@@ -516,7 +555,7 @@ for (const { name, width, height } of [
     if (!docked) await expect(nav).toBeHidden();
 
     // Chosen while it is shown already, a page also comes out from under the sidebar.
-    await page.keyboard.press("Control+K");
+    await page.keyboard.press("Control+N");
     await expect(messageField(page)).toBeFocused();
     if (!docked) await show.click();
     await nav.getByRole("button", { name: /^New thread Ctrl/ }).click();
