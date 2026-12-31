@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ThreadMessage } from "@aidex/ui/desktop";
+import { ThreadLoading, ThreadMessage } from "@aidex/ui/desktop";
 import { AlertTriangleIcon, ChatIcon, LockIcon, LockOpenIcon, RefreshIcon } from "@aidex/ui/icons";
 import { Button } from "@aidex/ui/primitives";
 import type { ChatSessionState } from "@aidex/client/chat";
@@ -9,6 +9,8 @@ import { openUnlockScreen } from "../../../lib/unlockScreen";
 type Props = {
   isNew: boolean;
   isLocked: boolean;
+  /** AiDEX Core answers, or did. Without it nothing is read, and what to do about that is said below. */
+  isOpen: boolean;
   state: ChatSessionState;
   /** There is something to show, also while it is read again. */
   hasRows: boolean;
@@ -18,7 +20,7 @@ type Props = {
 };
 
 /** The transcript of a thread, or what it shows in place of one. */
-export function ThreadBody({ isNew, isLocked, state, hasRows, onRetry, children }: Props) {
+export function ThreadBody({ isNew, isLocked, isOpen, state, hasRows, onRetry, children }: Props) {
   if (isLocked)
     return (
       <ThreadMessage
@@ -46,8 +48,7 @@ export function ThreadBody({ isNew, isLocked, state, hasRows, onRetry, children 
         }
       />
     );
-  // Nothing yet: a thread is read in a moment, and what stands in the way of that is said below.
-  if (!isNew && state.phase !== "ready") return null;
+  if (!isNew && state.phase !== "ready") return isOpen ? <ThreadLoading /> : null;
   return (
     <ThreadMessage
       icon={<ChatIcon size={28} />}

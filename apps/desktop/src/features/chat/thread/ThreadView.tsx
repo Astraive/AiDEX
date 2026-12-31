@@ -120,8 +120,10 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
       workspace: project && { name: project.name, path: project.path },
       unavailable: daemonRunning ? undefined : NO_CORE,
       decide: (shown, approved) => void answers.decide(shown, approved),
+      reply: (request, reply) =>
+        void answers.answer(questionId(request), async () => session?.reply(request.request_id, reply)),
     }),
-    [answers, pending, project?.name, project?.path, daemonRunning],
+    [answers, pending, project?.name, project?.path, daemonRunning, session],
   );
   const environment = useTranscriptEnvironment({
     session,
@@ -218,6 +220,7 @@ export function ThreadView({ initialMode }: { initialMode: ConversationMode }) {
         <ThreadBody
           isNew={!threadId}
           isLocked={isLocked}
+          isOpen={session !== undefined}
           state={state}
           hasRows={messages.length > 0 || unsent !== undefined}
           onRetry={follow}

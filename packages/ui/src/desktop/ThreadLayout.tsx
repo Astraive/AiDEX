@@ -1,4 +1,5 @@
-import type { ReactNode, Ref } from "react";
+import { useEffect, useState, type ReactNode, type Ref } from "react";
+import { Skeleton } from "../components/feedback/Skeleton";
 import { Text } from "../primitives";
 import styles from "./ThreadLayout.module.css";
 
@@ -42,7 +43,30 @@ export type ThreadMessageProps = {
   action?: ReactNode;
 };
 
-/** What a thread shows in place of messages: that it is new, still loading, or why it cannot be shown. */
+/** Most threads are there before this, and then nothing flashes by. */
+const LOADING_AFTER_MS = 400;
+
+/** What a thread shows while its messages are read, once that takes a moment. */
+export function ThreadLoading() {
+  const [isSlow, setIsSlow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setIsSlow(true), LOADING_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  // The region is there from the start, so that screen readers hear what comes into it.
+  return (
+    <div role="status" className={styles.loading}>
+      {isSlow ? (
+        <>
+          <span className="sr-only">Loading the thread</span>
+          <Skeleton lines={4} />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** What a thread shows in place of messages: that it is new, or why it cannot be shown. */
 export function ThreadMessage({ icon, title, description, action }: ThreadMessageProps) {
   return (
     <div className={styles.message}>

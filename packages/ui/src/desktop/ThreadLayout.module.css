@@ -64,6 +64,14 @@
   margin-inline: auto;
 }
 
+/* In the lane of the rows that take its place. */
+.loading {
+  width: 100%;
+  max-width: var(--aidex-chat-max-width);
+  margin-inline: auto;
+  padding: var(--aidex-space-4);
+}
+
 .message {
   display: flex;
   flex: 1;

@@ -150,6 +150,9 @@ Every component accepts its root element's props (including `ref` and `className
 | `DockLayout` | `dock` (pinned to the bottom of the scroll area), `width` prose · default (`prose` unless set). `prose` caps the dock at `--aidex-chat-max-width` (736px; the Appearance chat width sets 640 / 1152 / 100%), `default` at 1152px. The dock pads 12 / `--aidex-chat-lane-pad` (48) / 16 with a 16px fade above, and 12px at the sides when main is 640px or narrower |
 | `ConversationLayout` | `title` (a one-line `h1` that ellipsizes, focusable through `titleRef`), `actions`; the lane matches the `prose` dock below it: `--aidex-chat-max-width` plus `--aidex-chat-lane-pad` (48) at the sides, 12px all round when main is 640px or narrower |
 | `ConversationEmpty` | `icon`, `title` (`h2`), `description`; centered in at least 35vh |
+| `ThreadLayout` | `title` (a one-line `h1`, focusable through `titleRef`), `actions`, `children` (usually a `MessageScroller`, which gets the height that is left), `dock` (status, notices and `Composer`, always in view) |
+| `ThreadMessage` | `icon`, `title`, `description`, `action`; in place of the messages of a thread: that it is new, or why it cannot be shown |
+| `ThreadLoading` | in place of messages that are being read; after 400 ms it shows a skeleton and says "Loading the thread" |
 | `FocusLayout` | full-window frame for launch and setup flows (`position: relative`; it scrolls with the global 6px scrollbar). In windows 560px tall or less it tightens `--aidex-space-8` / `--aidex-space-10` to 16 / 24px so launch cards fit the 448px floor |
 
 ### Installer
