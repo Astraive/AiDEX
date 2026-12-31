@@ -1,10 +1,10 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { useNavigation } from "../app/providers/navigation";
-import { screenKeyOf } from "../lib/routes";
+import { screenKeyOf, startsThread } from "../lib/routes";
 
 /**
- * A new page starts at the top, and its title takes the focus so the change is announced; in an empty
- * thread the message field does, so the user can type at once. While something lies over the page
+ * A new page starts at the top, and its title takes the focus so the change is announced; where a thread
+ * starts, the message field does, so the user can type at once. While something lies over the page
  * (`covered`), that waits: `onArrive` hears of every navigation, `sameScreen` when it led to the page
  * already shown, and takes away what is in the way.
  */
@@ -15,7 +15,7 @@ export function useArrival(
 ) {
   const { route } = useNavigation();
   const screen = screenKeyOf(route);
-  const empty = !route.id && (route.page === "chat" || route.page === "agent");
+  const toField = startsThread(route);
   const onArriveRef = useRef(onArrive);
   onArriveRef.current = onArrive;
   const coveredRef = useRef(covered);
@@ -30,16 +30,17 @@ export function useArrival(
     const sameScreen = previous.current.screen === screen;
     previous.current = { route, screen };
     if (!sameScreen) contentRef.current?.scrollTo({ top: 0 });
-    // Chosen again from what lies over the page, the page shown is where the user goes on.
-    if (!sameScreen || coveredRef.current) pending.current = true;
+    // Chosen again from what lies over the page, the page shown is where the user goes on. A new thread in
+    // the space that is shown starts on this page too.
+    if (!sameScreen || coveredRef.current || (toField && route.page === "space")) pending.current = true;
     onArriveRef.current(sameScreen);
-  }, [route, screen, contentRef]);
+  }, [route, screen, toField, contentRef]);
 
   useEffect(() => {
     if (!pending.current || covered) return;
     pending.current = false;
     const main = contentRef.current;
-    const field = empty ? main?.querySelector<HTMLElement>("textarea:not(:disabled)") : null;
+    const field = toField ? main?.querySelector<HTMLElement>("textarea:not(:disabled)") : null;
     (field ?? main?.querySelector<HTMLElement>("h1[tabindex='-1']"))?.focus();
-  }, [route, covered, empty, contentRef]);
+  }, [route, covered, toField, contentRef]);
 }

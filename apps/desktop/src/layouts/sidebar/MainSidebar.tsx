@@ -6,6 +6,7 @@ import { useNavigation } from "../../app/providers/navigation";
 import { useShell } from "../shell";
 import { DriveFooter } from "./DriveFooter";
 import { isEntryActive } from "./entries";
+import { ThreadDragProvider } from "./threadDrag";
 
 type Props = {
   hideButton: ReactNode;
@@ -50,9 +51,11 @@ export function MainSidebar({ hideButton, onSearch, shortcuts }: Props) {
       }
       footer={<DriveFooter settingsShortcut={shortcuts.settings} />}
     >
-      {sidebarGroups.map((Group, index) => (
-        <Group key={index} />
-      ))}
+      <ThreadDragProvider>
+        {sidebarGroups.map((Group, index) => (
+          <Group key={index} />
+        ))}
+      </ThreadDragProvider>
     </ShellSidebar>
   );
 }

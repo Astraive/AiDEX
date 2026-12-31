@@ -58,6 +58,22 @@ export const needsApproval = ({ status }: HasStatus): boolean => status === "wai
 /** Its run is under way: it works, or goes on once it is answered. */
 export const isBusy = (thread: HasStatus): boolean => isWorking(thread) || needsApproval(thread);
 
+/**
+ * Why a thread cannot be moved, put aside or deleted now. AiDEX Core refuses that while its run is under
+ * way, and put aside it would leave the sidebar, and with it the only sign of what the run does or needs.
+ */
+export function heldBecause(thread: HasStatus): string | undefined {
+  if (isWorking(thread)) return "Possible once it has stopped working.";
+  return needsApproval(thread) ? "Possible once you have answered its request." : undefined;
+}
+
+/** Why the sidebar does not list it, for the lists that do. */
+export function asideLabel(thread: SessionSummary, now: number): string | undefined {
+  if (thread.archived_at !== undefined) return "Archived";
+  if (isSnoozed(thread, now)) return "Snoozed";
+  return thread.settled_at === undefined ? undefined : "Done";
+}
+
 const NEEDS_APPROVAL = "Needs approval";
 
 /**

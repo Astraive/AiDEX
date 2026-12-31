@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import type { ConversationList, SessionSummary } from "@aidex/client/dto/sessions";
-import type { SpaceSummary } from "@aidex/client/dto/spaces";
+import type { SpaceList, SpaceSummary } from "@aidex/client/dto/spaces";
 import type { Workspace } from "@aidex/client/dto/workspace";
 import type { AidexError } from "@aidex/client/errors";
 import { call } from "@aidex/client/rpc";
@@ -32,6 +32,8 @@ type Threads = {
   projects: Listed<Workspace>;
   /** Without the archived ones. */
   spaces: Listed<SpaceSummary>;
+  /** Every space of the drive, also those that are archived or cannot be read. */
+  allSpaces: SpaceList | undefined;
   groups: ThreadGroups;
   /** The drive has older threads than those read here; "All threads" has them. */
   truncated: boolean;
@@ -54,10 +56,11 @@ const POLL_MS = 5000;
 /** Ages in the rows and the end of a snooze are at most this late. */
 const TICK_MS = 30_000;
 
-async function readThreads() {
+/** The newest threads that are not archived, all of them with `Infinity`. */
+export async function readThreads(maxPages = MAX_PAGES) {
   const threads = new Map<string, SessionSummary>();
   let offset: number | null = 0;
-  for (let page = 0; page < MAX_PAGES && offset !== null; page += 1) {
+  for (let page = 0; page < maxPages && offset !== null; page += 1) {
     const read: ConversationList = await call("conversation.list", { archived: false, offset, limit: PAGE_SIZE });
     for (const thread of read.sessions) threads.set(thread.id, thread);
     offset = read.next_offset;
@@ -74,7 +77,7 @@ const ThreadsContext = createContext<Threads | null>(null);
  */
 export function ThreadsProvider({ children }: { children: ReactNode }) {
   const { connectionKey, daemonRunning } = useAidexStatus();
-  const threads = useBridgeQuery(readThreads, `${connectionKey}|threads`, daemonRunning);
+  const threads = useBridgeQuery(() => readThreads(), `${connectionKey}|threads`, daemonRunning);
   const projects = useRpc("workspace.list");
   const spaces = useRpc("space.list");
   const [runs, setRuns] = useState(0);
@@ -108,6 +111,7 @@ export function ThreadsProvider({ children }: { children: ReactNode }) {
       threads: { items: listed, error: threads.error },
       projects: { items: projects.data?.workspaces, error: projects.error },
       spaces: { items: current, error: spaces.error },
+      allSpaces: spaces.data,
       groups: groupThreads(listed ?? [], { spaces: current ?? [], projects: projects.data?.workspaces ?? [] }, now),
       truncated: threads.data?.truncated ?? false,
       runStarts,

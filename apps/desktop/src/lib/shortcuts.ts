@@ -15,6 +15,8 @@ export type CommandId =
   | "all-threads"
   | "projects"
   | "add-project"
+  | "spaces"
+  | "new-space"
   | "plugins";
 
 export type KeyCommand = {
@@ -42,5 +44,7 @@ export const keyCommands: readonly KeyCommand[] = [
   { id: "all-threads", label: "All threads" },
   { id: "projects", label: "All projects" },
   { id: "add-project", label: "Add project" },
+  { id: "spaces", label: "All spaces" },
+  { id: "new-space", label: "New space" },
   { id: "plugins", label: "Plugins" },
 ];

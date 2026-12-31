@@ -2,8 +2,10 @@ import { useMemo } from "react";
 import type { SessionSummary } from "@aidex/client/dto/sessions";
 import { toAidexError } from "@aidex/client/errors";
 import { call } from "@aidex/client/rpc";
+import type { SpaceSummary } from "@aidex/client/dto/spaces";
 import { useThreads } from "../../app/providers/threads";
 import { useToast } from "../../app/providers/toast";
+import { moveThread } from "../../features/spaces/moveThread";
 import { threadTitle } from "../../lib/threads";
 
 export type ThreadActions = {
@@ -16,6 +18,8 @@ export type ThreadActions = {
   archive: (thread: SessionSummary) => void;
   settle: (thread: SessionSummary) => void;
   snooze: (thread: SessionSummary, until: number) => void;
+  /** Into this space, or out of the one it is in; that can be undone too. */
+  move: (thread: SessionSummary, space: SpaceSummary | undefined) => void;
 };
 
 /** `id` of the thread and an id of the command, so one sent twice changes nothing the second time. */
@@ -82,6 +86,13 @@ export function useThreadActions(onRemoved: (id: string) => void): ThreadActions
           "Snoozed",
           () => call("conversation.snooze", { ...command(thread), until }),
           () => call("conversation.snooze", { ...command(thread), until: null }),
+        ),
+      move: (thread, space) =>
+        void putAside(
+          thread,
+          space ? `Moved to ${space.name}` : "Removed from its space",
+          () => moveThread(thread, space?.id),
+          () => moveThread({ ...thread, space_id: space?.id }, thread.space_id),
         ),
     };
   }, [refresh, keepUnread, notify, onRemoved]);

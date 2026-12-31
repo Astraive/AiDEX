@@ -7,6 +7,7 @@ import { useThreads } from "../../app/providers/threads";
 import { useRemovalFocus } from "../../hooks/useRemovalFocus";
 import { shownThreads, threadTitle } from "../../lib/threads";
 import { useShell } from "../shell";
+import { ReadNotes } from "./ReadNotes";
 import { RenameThread } from "./RenameThread";
 import { ThreadItem } from "./ThreadItem";
 import { useThreadActions } from "./useThreadActions";
@@ -51,6 +52,7 @@ export function ThreadList({ threads, limit }: Props) {
 
   return (
     <>
+      <ReadNotes what="Threads" list={read} />
       {shown.map((thread) => (
         <ThreadItem
           key={thread.id}

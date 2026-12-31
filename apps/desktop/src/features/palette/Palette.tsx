@@ -1,11 +1,10 @@
 import { useState, type ComponentType, type RefObject } from "react";
-import { CommandPalette, Notice, type CommandMenuItem, type CommandMenuSection } from "@aidex/ui/components";
+import { CommandPalette, Notice, SpaceIcon, type CommandMenuItem, type CommandMenuSection } from "@aidex/ui/components";
 import {
   BotIcon,
   ChatIcon,
   CpuIcon,
   FolderIcon,
-  LayersIcon,
   PanelLeftIcon,
   PanelRightIcon,
   SettingsIcon,
@@ -51,15 +50,13 @@ type Props = {
   inputRef: RefObject<HTMLInputElement | null>;
   /** What each command does here and now; one without a handler is not offered. */
   handlers: Partial<Record<CommandId, () => void>>;
-  /** Shows a space in the sidebar, for one that has no thread to open. */
-  onShowSpace: (id: string) => void;
 };
 
 /** Mod+K: actions, threads, projects, spaces and settings, found by name or by what was said. */
-export function Palette({ open, onClose, inputRef, handlers, onShowSpace }: Props) {
+export function Palette({ open, onClose, inputRef, handlers }: Props) {
   const [query, setQuery] = useState("");
   const { navigate } = useNavigation();
-  const { spaces, groups } = useThreads();
+  const { spaces } = useThreads();
   const keyLabel = useCommandLabel();
   const sessions = useRpc("conversation.list", undefined, { enabled: open });
   const workspaces = useRpc("workspace.list", undefined, { enabled: open });
@@ -108,13 +105,11 @@ export function Palette({ open, onClose, inputRef, handlers, onShowSpace }: Prop
     );
   });
 
-  const spaceResults: Result[] = (spaces.items ?? []).map(({ id, name }) => {
-    const [latest] = groups.spaces.get(id) ?? [];
-    return result(
-      { id: `space:${id}`, title: name, icon: <LayersIcon />, badge: "space" },
-      () => (latest ? navigate(threadRoute(latest)) : onShowSpace(id)),
-    );
-  });
+  const spaceResults: Result[] = (spaces.items ?? []).map(({ id, name, icon, color }) =>
+    result({ id: `space:${id}`, title: name, icon: <SpaceIcon icon={icon} color={color} />, badge: "space" }, () =>
+      navigate({ page: "space", id, tab: "threads" }),
+    ),
+  );
 
   const settings: Result[] = settingsSections.map(({ id, label, group, Icon, route }) =>
     result(

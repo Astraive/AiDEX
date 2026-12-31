@@ -20,15 +20,16 @@ import {
   MenuSubPopup,
   MenuSubTrigger,
   MenuTrigger,
-  Tooltip,
-  type MenuItemProps,
 } from "@aidex/ui/primitives";
 import { ThreadRow } from "@aidex/ui/shell";
 import type { SessionSummary } from "@aidex/client/dto/sessions";
 import { useNavigation } from "../../app/providers/navigation";
 import { useThreads } from "../../app/providers/threads";
+import { MoveToSpaceItems } from "../../features/spaces/MoveToSpaceItems";
 import { useNow } from "../../hooks/useNow";
-import { isWorking, lastActivity, needsApproval, shortAge, snoozeChoices, threadRoute, threadState, threadTitle } from "../../lib/threads";
+import { heldBecause, isWorking, lastActivity, shortAge, snoozeChoices, threadRoute, threadState, threadTitle } from "../../lib/threads";
+import { HeldMenuItem } from "./HeldMenuItem";
+import { useThreadDrag } from "./threadDrag";
 import type { ThreadActions } from "./useThreadActions";
 
 type Props = {
@@ -45,6 +46,7 @@ const MINUTE = 60_000;
 export function ThreadItem({ thread, actions, onRename, onDelete, ref }: Props) {
   const { route, navigate } = useNavigation();
   const { runStarts } = useThreads();
+  const { setDragged } = useThreadDrag();
   const working = isWorking(thread);
   const since = working ? runStarts.get(thread.id) : undefined;
   // Seconds only count for the first minute of a run.
@@ -53,13 +55,7 @@ export function ThreadItem({ thread, actions, onRename, onDelete, ref }: Props) 
   const time = lastActivity(thread);
   const unread = thread.unread ?? false;
   const pinned = thread.pinned ?? false;
-  // Core refuses to delete a thread whose run is under way. Put aside, it would leave the sidebar, and
-  // with it the only sign of what the run does or needs.
-  const underWay = working
-    ? "Possible once it has stopped working."
-    : needsApproval(thread)
-      ? "Possible once you have answered its request."
-      : undefined;
+  const underWay = heldBecause(thread);
   return (
     <ThreadRow
       ref={ref}
@@ -72,6 +68,7 @@ export function ThreadItem({ thread, actions, onRename, onDelete, ref }: Props) 
       pinned={pinned}
       active={route.id === thread.id}
       onSelect={() => navigate(threadRoute(thread))}
+      drag={{ onStart: () => setDragged(thread), onEnd: () => setDragged(undefined) }}
       menu={
         <Menu>
           <MenuTrigger
@@ -89,6 +86,7 @@ export function ThreadItem({ thread, actions, onRename, onDelete, ref }: Props) 
             <MenuItem icon={<EyeIcon />} onClick={() => actions.markUnread(thread, !unread)}>
               {unread ? "Mark as read" : "Mark as unread"}
             </MenuItem>
+            <MoveToSpaceItems thread={thread} heldBecause={underWay} onMove={(space) => actions.move(thread, space)} />
             <MenuSeparator />
             <MenuSub>
               <MenuSubTrigger icon={<ClockIcon />}>Snooze</MenuSubTrigger>
@@ -114,15 +112,5 @@ export function ThreadItem({ thread, actions, onRename, onDelete, ref }: Props) 
         </Menu>
       }
     />
-  );
-}
-
-/** A menu item that is disabled, and says why, while there is a reason. */
-function HeldMenuItem({ heldBecause, ...item }: MenuItemProps & { heldBecause: string | undefined }) {
-  const held = heldBecause !== undefined;
-  return (
-    <Tooltip content={heldBecause} side="right" disabled={!held} describe={held}>
-      <MenuItem {...item} disabled={held} />
-    </Tooltip>
   );
 }

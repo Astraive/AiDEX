@@ -8,7 +8,7 @@ One window: a sidebar, the page with its header, and beside a thread a panel. Ev
 | `ThreadPanel.tsx` | The panel: the tabs features registered, for the open thread. |
 | `useCrumbs.tsx` | Where the page belongs, for the header. |
 | `shell.tsx` | `useShell()`: what features may ask of the shell, e.g. to start a thread. |
-| `sidebar/` | `MainSidebar` (New thread, Search, registered rows and groups, `DriveFooter`) and `SettingsSidebar`, which takes its place on the settings pages. `ThreadList` and `ThreadItem` are the rows of threads, `useThreadActions` what their menu does. `LockButton` locks the drive, and asks first when that would stop a thread. |
+| `sidebar/` | `MainSidebar` (New thread, Search, registered rows and groups, `DriveFooter`) and `SettingsSidebar`, which takes its place on the settings pages. `ThreadList` and `ThreadItem` are the rows of threads, `useThreadActions` what their menu does. `SpacesGroup` lists the spaces; a thread is moved into one or out of it by dragging its row (`threadDrag.tsx`) or, with the same effect from the keyboard, by its menu. `LockButton` locks the drive, and asks first when that would stop a thread. |
 
 ## What features add
 
@@ -35,6 +35,6 @@ One window: a sidebar, the page with its header, and beside a thread a panel. Ev
 
 ## Threads
 
-`ThreadsProvider` (`src/app/providers/threads.tsx`) reads the threads, projects and spaces once for the whole shell, and again when a `conversation`, `task` or `approval` event arrives, whichever window caused it. A thread is listed once: in its space, else in its project, else under Chats. Locked, archived, snoozed and done threads are only in All threads. `src/lib/threads.ts` holds the rules as pure functions.
+`ThreadsProvider` (`src/app/providers/threads.tsx`) reads the threads, projects and spaces once for the whole shell, and again when a `conversation`, `task`, `approval` or `space` event arrives, whichever window caused it. A thread is listed once: in its space, else in its project, else under Chats. Locked, archived, snoozed and done threads are only in All threads. `src/lib/threads.ts` holds the rules as pure functions.
 
-Archive, Mark as done and Snooze take a thread away at once and offer Undo for 5 seconds. A thread whose run is under way can only be snoozed, and AiDEX Core brings back any thread that starts to wait for the user, wherever it was put. A folded project or space says that a thread in it needs approval, or has news.
+Archive, Mark as done and Snooze take a thread away at once and offer Undo for 5 seconds. A thread whose run is under way can only be snoozed, and AiDEX Core brings back any thread that starts to wait for the user, wherever it was put. Moving a thread to another space can be undone the same way. A folded project or space says that a thread in it needs approval, or has news.

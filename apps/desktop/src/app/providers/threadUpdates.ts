@@ -4,15 +4,15 @@ import { call, subscribe } from "@aidex/client/rpc";
 import { cursorUnusable, reconnectDelay, streamStep } from "../../hooks/sessionEvents";
 import { useAidexStatus } from "../../hooks/useAidexStatus";
 
-/** What changes a list of threads or projects: their own changes, and runs that start, wait or end. */
-const KINDS = ["conversation", "task", "run.interrupted", "approval", "workspace"];
+/** What changes a list of threads, projects or spaces: their own changes, and runs that start, wait or end. */
+const KINDS = ["conversation", "task", "run.interrupted", "approval", "workspace", "space"];
 /** Events arrive in bursts (a run that starts is several); one read covers a burst. */
 const REFRESH_DELAY_MS = 150;
 /** A stream that stayed up this long resets the reconnect backoff. */
 const STABLE_STREAM_MS = 10_000;
 
 /**
- * Follows changes to any thread or project of the drive, also those made in another window or by the
+ * Follows changes to any thread, project or space of the drive, also those made in another window or by the
  * CLI. `onChange` gets the event types of a burst; it is empty when changes may have been missed (the
  * first connection, and history that expired while the stream was down). Returns whether the stream
  * is up; while it is not, the caller has to poll. An older Core that does not know a kind refuses the

@@ -7,6 +7,9 @@ export const pageIds = [
   "workspaces",
   "workspace-create",
   "workspace",
+  "spaces",
+  "space-create",
+  "space",
   "chat",
   "agent",
   "execution",
@@ -25,12 +28,16 @@ export const pageIds = [
 
 export type PageId = (typeof pageIds)[number];
 
-/** `tab` selects a section within a page; `id` names the record a page shows (workspace, conversation, agent, model). */
+/**
+ * `tab` selects a section within a page; `id` names the record a page shows (workspace, space, conversation,
+ * agent, model). For `space-create` it is the thread that moves into the new space.
+ */
 export type Route = { page: PageId; tab?: string; id?: string };
 
 /** Tabs available on pages that have sections, in display order. The first is the default. */
 export const pageTabs = {
   workspace: ["overview", "files", "git", "environment", "sessions", "memory"],
+  space: ["threads", "settings"],
   models: ["providers", "local"],
   extensions: ["skills", "mcp", "plugins", "web"],
   security: ["overview", "vault", "sandbox", "approvals"],
@@ -53,6 +60,13 @@ export function tabOf<Page extends TabbedPage>(
 
 /** Pages whose tabs are sections with an entry of their own in the settings navigation. */
 const sectionPages: ReadonlySet<PageId> = new Set(["settings", "security", "models"]);
+
+/**
+ * Whether the page is there to start a thread, so its message field takes the focus: an empty thread, or
+ * a space without a tab. A link to look around in a space names the tab.
+ */
+export const startsThread = ({ page, id, tab }: Route): boolean =>
+  id ? page === "space" && !tab : page === "chat" || page === "agent";
 
 /**
  * Identity of the screen a route shows. Changing it remounts the page, resets scroll, and moves focus

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { SessionSummary } from "@aidex/client/dto/sessions";
-import { duration, foldedState, groupThreads, shortAge, shownThreads, snoozeChoices, threadState } from "./threads";
+import { asideLabel, duration, foldedState, groupThreads, heldBecause, shortAge, shownThreads, snoozeChoices, threadState } from "./threads";
 
 const NOW = new Date(2026, 5, 10, 14, 30).getTime(); // a Wednesday
 const MINUTE = 60_000;
@@ -15,6 +15,23 @@ const thread = (id: string, more: Partial<SessionSummary> = {}): SessionSummary 
   ...more,
 });
 const ids = (threads: readonly SessionSummary[] | undefined) => threads?.map(({ id }) => id);
+
+describe("what keeps a thread where it is", () => {
+  it("holds a thread while its run is under way, and says what ends that", () => {
+    assert.equal(heldBecause(thread("idle")), undefined);
+    assert.equal(heldBecause(thread("failed", { status: "failed" })), undefined);
+    assert.match(heldBecause(thread("works", { status: "running" })) ?? "", /stopped working/);
+    assert.match(heldBecause(thread("asks", { status: "waiting_approval" })) ?? "", /answered its request/);
+  });
+
+  it("says why the sidebar leaves a thread out", () => {
+    assert.equal(asideLabel(thread("here"), NOW), undefined);
+    assert.equal(asideLabel(thread("later", { snoozed_until: NOW + HOUR }), NOW), "Snoozed");
+    assert.equal(asideLabel(thread("back", { snoozed_until: NOW - HOUR }), NOW), undefined);
+    assert.equal(asideLabel(thread("done", { settled_at: NOW - HOUR }), NOW), "Done");
+    assert.equal(asideLabel(thread("old", { settled_at: NOW - HOUR, archived_at: NOW }), NOW), "Archived");
+  });
+});
 
 describe("grouping threads", () => {
   const known = { spaces: [{ id: "spc_1" }], projects: [{ id: "wsp_1" }, { id: "wsp_2" }] };
