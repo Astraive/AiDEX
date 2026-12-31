@@ -168,9 +168,10 @@ pub(crate) fn native_error(message: String) -> RpcError {
 /// runtime sync was refused leaves the engine without it. Best effort: the
 /// engine reports a runtime it still lacks. Refused while the runtime's
 /// account is being changed (`runtime_busy`), and, for a run on an external
-/// runtime that could resume, while vendor processes may not start (offline,
-/// an emergency stop): `offline_refused` up front, rather than a run that goes
-/// `pending` only for its runtime to refuse it back to `interrupted`.
+/// runtime that could resume, while vendor processes may not start (offline):
+/// `offline_refused` up front, rather than a run that goes `pending` only for
+/// its runtime to refuse it back to `interrupted`. An emergency stop, which
+/// stops them too, is left to the engine: it refuses every run the same way.
 fn ensure_run_runtime(services: &Services, run_id: &str) -> Result<(), RpcError> {
     let store = services.native().store();
     if let Ok(run) = store.run(run_id)
@@ -183,6 +184,7 @@ fn ensure_run_runtime(services: &Services, run_id: &str) -> Result<(), RpcError>
                 | aidex_native_sessions::RunStatus::WaitingApproval
         ) && super::runtime::uses_external_runtime(&detail.configuration)
             && !services.runtime_gate_open()
+            && services.broker().emergency_reason().is_none()
         {
             return Err(super::runtime::launches_paused());
         }

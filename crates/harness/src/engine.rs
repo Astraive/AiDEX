@@ -415,12 +415,17 @@ impl NativeEngine {
             match self.check_launch(&r, &s.configuration, runtime_launch) {
                 Ok(launch) => runtime_launch = launch,
                 Err(error) => {
+                    // An emergency stop that began meanwhile is what refused it.
+                    let (status, reported) = match self.check_emergency_stop() {
+                        Ok(()) => (RunStatus::Failed, error.clone()),
+                        Err(stopped) => (RunStatus::Cancelled, stopped),
+                    };
                     self.transition(
                         &r.id,
-                        RunStatus::Failed,
+                        status,
                         Some(aidex_events::redact_text(&error).into_owned()),
                     )?;
-                    return Err(error);
+                    return Err(reported);
                 }
             }
         }
@@ -1087,13 +1092,15 @@ impl NativeEngine {
                 .as_ref()
                 .is_some_and(|parent| cancelling.contains_key(parent))
     }
+    /// What the user is told while an emergency stop is in effect.
+    pub(crate) fn emergency_stop(&self) -> Option<String> {
+        let reason = self.broker.emergency_reason()?;
+        Some(BrokerError::Stopped { reason }.to_string())
+    }
     /// Refuse to start or continue a run while an emergency stop is in effect.
     fn check_emergency_stop(&self) -> Result<(), String> {
-        match self.broker.emergency_reason() {
-            Some(reason) => Err(format!(
-                "{EMERGENCY_STOP}: {}",
-                BrokerError::Stopped { reason }
-            )),
+        match self.emergency_stop() {
+            Some(stopped) => Err(format!("{EMERGENCY_STOP}: {stopped}")),
             None => Ok(()),
         }
     }

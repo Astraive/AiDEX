@@ -1159,9 +1159,10 @@ fn run_resume_of_an_external_run_is_refused_while_runtimes_may_not_start() {
     assert_eq!(f.run_status(&run), RunStatus::Interrupted);
     f.ok("network.offline", json!({"enabled": false}));
 
-    // The same during an emergency stop.
+    // During an emergency stop too, as every other run.
     f.ok("emergency.stop", json!({}));
-    assert_eq!(f.refused("run.resume", json!({"id": run})), refused);
+    let stopped = (Some(ErrorCode::PolicyDenied), "emergency_stop".to_owned());
+    assert_eq!(f.refused("run.resume", json!({"id": run})), stopped);
     assert_eq!(f.run_status(&run), RunStatus::Interrupted);
     f.ok("emergency.resume", Value::Null);
 

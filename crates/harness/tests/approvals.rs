@@ -7,7 +7,7 @@ use aidex_broker::{
 use aidex_core::{EntityId, Timestamp};
 use aidex_events::{Cursor, EventFilter, EventLog, EventSink, RetentionPolicy};
 use aidex_harness::{ConversationTools, EMERGENCY_STOP, NativeEngine, NoExtensions, start_refusal};
-use aidex_native_sessions::{Mode, PermissionMode, Run, RunStatus, SessionStore};
+use aidex_native_sessions::{Mode, PermissionMode, Run, RunStatus, SessionStore, TaskGraphStatus};
 use aidex_providers::{
     CapabilitySource, FakeProvider, FakeScript, FakeTurn, Locality, ModelDescriptor, ModelId,
     ModelRef, NoVault, OfflineMode, ProviderError, ProviderId, ProviderRegistry, ToolCallSupport,
@@ -424,6 +424,66 @@ fn no_run_starts_or_resumes_during_an_emergency_stop() {
     engine.resume(&run.id).unwrap();
     assert_eq!(f.stopped(&run.id).status, RunStatus::Completed);
     assert!(!f.written());
+}
+
+#[test]
+fn no_child_run_starts_during_an_emergency_stop() {
+    // The parent works until it is cancelled below.
+    let turns = vec![
+        FakeTurn::text("never").with_delay(Duration::from_secs(600)),
+        FakeTurn::text("part done"),
+    ];
+    let f = fixture(PermissionMode::Supervised, turns);
+    let engine = &f.daemon.engine;
+    let parent = engine.start(&f.session, "go", "go", None).unwrap();
+    until(|| f.daemon.provider.requests().len() == 1);
+    let user = Principal::LocalUser;
+    f.daemon.broker.emergency_stop("fixture", &user).unwrap();
+    let child = || engine.start(&f.session, "part", "part", Some(parent.id.clone()));
+    let error = child().unwrap_err();
+    assert_eq!(start_refusal(&error).unwrap().0, EMERGENCY_STOP);
+    assert_eq!(engine.store().get(&f.session).unwrap().runs.len(), 1);
+    assert_eq!(f.daemon.provider.requests().len(), 1);
+
+    f.daemon.broker.resume_operations(&user).unwrap();
+    let child = child().unwrap();
+    assert_eq!(f.stopped(&child.id).status, RunStatus::Completed);
+    engine.cancel(&parent.id).unwrap();
+    assert_eq!(f.stopped(&parent.id).status, RunStatus::Cancelled);
+}
+
+#[test]
+fn an_emergency_stop_ends_a_task_graph_before_its_next_task() {
+    let task = |id: &str, role: &str, after: &[&str]| {
+        serde_json::json!({
+            "id": id, "prompt": id, "role": role, "depends_on": after,
+            "input_artifacts": [], "step_budget": 2,
+        })
+    };
+    let nodes = [
+        task("work", "worker", &[]),
+        task("check", "verifier", &["work"]),
+    ];
+    let graph = serde_json::json!({"max_parallel": 1, "max_steps": 6, "nodes": nodes});
+    let turns = vec![
+        FakeTurn::tool_call("agent_orchestrate", graph.to_string()),
+        FakeTurn::text("under way"),
+        // Long enough for the stop to begin before the first task is done.
+        FakeTurn::text("done").with_delay(Duration::from_secs(4)),
+        FakeTurn::text("never"),
+    ];
+    let f = fixture(PermissionMode::FullAccess, turns);
+    let engine = &f.daemon.engine;
+    let run = engine.start(&f.session, "go", "go", None).unwrap();
+    until(|| f.daemon.provider.requests().len() == 3);
+    let user = Principal::LocalUser;
+    f.daemon.broker.emergency_stop("fixture", &user).unwrap();
+    let ended = f.stopped(&run.id);
+    assert_eq!(ended.status, RunStatus::Cancelled, "{:?}", ended.error);
+    let stored = engine.store().get(&f.session).unwrap();
+    assert_eq!(stored.task_graphs[0].status, TaskGraphStatus::Cancelled);
+    assert_eq!(stored.runs.len(), 2);
+    assert_eq!(f.daemon.provider.requests().len(), 3);
 }
 
 #[test]
