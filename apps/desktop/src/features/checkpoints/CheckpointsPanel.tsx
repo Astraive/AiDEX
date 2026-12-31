@@ -198,36 +198,38 @@ export function CheckpointsPanel({ threadId }: { threadId: string }) {
     setRestoreError(undefined);
   };
 
-  const problem =
-    error ??
-    session.error?.message ??
-    checkpoints.error?.message ??
-    compare.error?.message;
+  const isLocked = session.error?.kind === ErrorKind.vaultLocked;
+  const problem = isLocked
+    ? undefined
+    : (error ?? session.error?.message ?? checkpoints.error?.message ?? compare.error?.message);
   return (
     <>
       <Stack gap={5}>
         <CoreStatusNotice requires="daemon" />
         {problem && <Notice tone="danger">{problem}</Notice>}
-        {session.error && session.error.kind !== ErrorKind.vaultLocked && (
+        {isLocked && <Text tone="muted">Unlock the drive to see the changes of this thread.</Text>}
+        {session.error && !isLocked && (
           <Button variant="outline" onClick={refetchSession}>
             Try again
           </Button>
         )}
-        <List>
-          {[...listed].reverse().map((checkpoint) => (
-            <ListRow
-              key={checkpoint.id}
-              title={checkpoint.path}
-              subtitle={checkpoint.run_id}
-              meta={[
-                checkpoint.before_present
-                  ? `${checkpoint.before_bytes} original bytes`
-                  : "New file",
-              ]}
-              onSelect={() => void open(checkpoint)}
-            />
-          ))}
-        </List>
+        {listed.length > 0 && (
+          <List>
+            {[...listed].reverse().map((checkpoint) => (
+              <ListRow
+                key={checkpoint.id}
+                title={checkpoint.path}
+                subtitle={checkpoint.run_id}
+                meta={[
+                  checkpoint.before_present
+                    ? `${checkpoint.before_bytes} original bytes`
+                    : "New file",
+                ]}
+                onSelect={() => void open(checkpoint)}
+              />
+            ))}
+          </List>
+        )}
         {checkpoints.data && !checkpoints.data.total_checkpoints && (
           <Text tone="muted">
             No files changed in this thread yet.

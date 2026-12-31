@@ -71,7 +71,8 @@ export function RunPanel({ threadId }: { threadId: string }) {
   // A read refused because the vault locked: the decrypted excerpts and transcript go with the
   // snapshot (`useBridgeQuery` already dropped it), so nothing read before the lock stays on screen.
   const sessionError = session.error;
-  useOnceUnlocked(sessionError?.kind === ErrorKind.vaultLocked, session.refetch);
+  const isLocked = sessionError?.kind === ErrorKind.vaultLocked;
+  useOnceUnlocked(isLocked, session.refetch);
   useEffect(() => {
     if (!dropsLiveOutput(sessionError)) return;
     setProcesses((previous) => liveOutputAfterRead(sessionError, previous));
@@ -88,10 +89,11 @@ export function RunPanel({ threadId }: { threadId: string }) {
   return (
     <Stack gap={5}>
       <CoreStatusNotice requires="daemon" />
-      {(session.error || error) && (
+      {isLocked && <Text tone="muted">Unlock the drive to see the plan and tasks of this thread.</Text>}
+      {!isLocked && (session.error || error) && (
         <Notice tone="danger">{error ?? session.error?.message}</Notice>
       )}
-      {session.error && session.error.kind !== ErrorKind.vaultLocked && (
+      {session.error && !isLocked && (
         <Button variant="outline" onClick={session.refetch}>
           Try again
         </Button>
