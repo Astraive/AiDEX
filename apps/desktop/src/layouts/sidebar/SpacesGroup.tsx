@@ -8,9 +8,11 @@ import type { SpaceSummary } from "@aidex/client/dto/spaces";
 import { useNavigation } from "../../app/providers/navigation";
 import { useThreads } from "../../app/providers/threads";
 import { DeleteSpaceDialog } from "../../features/spaces/DeleteSpaceDialog";
+import { findThread } from "../../features/spaces/findThread";
 import { SpaceMenu } from "../../features/spaces/SpaceMenu";
 import { useSpaceActions } from "../../features/spaces/useSpaceActions";
 import { useRemovalFocus } from "../../hooks/useRemovalFocus";
+import { viewOf } from "../../lib/places";
 import { foldedState } from "../../lib/threads";
 import { ReadNotes } from "./ReadNotes";
 import { useThreadDrag } from "./threadDrag";
@@ -115,9 +117,13 @@ export function SpacesGroup() {
       <DeleteSpaceDialog
         space={deleting}
         onClose={() => setDeleting(undefined)}
-        onDeleted={(id) => {
+        onDeleted={async (id, withThreads) => {
           removal.removed(id);
           if (route.page === "space" && route.id === id) replace({ page: "spaces" });
+          if (!withThreads || !route.id || viewOf(route) !== "thread") return;
+          // The sidebar does not list every thread of a space, so AiDEX Core says whether the open one is left.
+          const isLeft = await findThread(route.id).then(Boolean, () => true);
+          if (!isLeft) replace({ page: "chat" });
         }}
         returnFocus={removal.returnFocus}
       />

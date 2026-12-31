@@ -11,8 +11,8 @@ type Props = {
   /** The space to delete; the dialog is open while there is one. One that cannot be read has no name. */
   space: { id: string; name?: string } | undefined;
   onClose: () => void;
-  /** The space is gone, and with it the row or page that showed it. */
-  onDeleted: (id: string) => void;
+  /** The space is gone, and with it the row or page that showed it; `withThreads`, so are its threads. */
+  onDeleted: (id: string, withThreads: boolean) => void | Promise<void>;
   returnFocus?: () => HTMLElement | null | undefined;
 };
 
@@ -80,7 +80,7 @@ export function DeleteSpaceDialog({ space, onClose, onDeleted, returnFocus }: Pr
         "space.delete",
         deletesThreads && fingerprint !== undefined ? { id, conversations: "delete", fingerprint } : { id },
       );
-      onDeleted(contents.id);
+      await onDeleted(contents.id, deletesThreads);
       onClose();
     } catch (caught) {
       const failure = toAidexError(caught);
