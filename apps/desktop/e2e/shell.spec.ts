@@ -512,14 +512,14 @@ test("during an emergency stop a message stays in its field, and sends once it i
   const main = page.getByRole("main");
   await messageField(page).fill("And with a cache?");
   await messageField(page).press("Enter");
-  await expect(main.getByText(/an emergency stop is in effect/)).toBeVisible();
+  await expect(main.getByText(/an emergency stop is in effect/i)).toBeInViewport();
   await expect(messageField(page)).toHaveValue("And with a cache?");
 
   await elsewhere(page, "emergency.resume", {});
   await messageField(page).press("Enter");
   await expect(messageField(page)).toHaveValue("");
   await expect(main.getByText("And with a cache?")).toBeVisible();
-  await expect(main.getByText(/an emergency stop is in effect/)).toHaveCount(0);
+  await expect(main.getByText(/an emergency stop is in effect/i)).toHaveCount(0);
 });
 
 test("without AiDEX Core the start screen offers to start it", async ({ page, open }) => {

@@ -5,7 +5,7 @@ import { fileEdit } from "@aidex/client/testing";
 import type { Page } from "@playwright/test";
 import { answer, enterWorkspace, expect, openRoute, settled, sidePanel, test, type HostWindow } from "./fixtures";
 
-type Approvals = { approvals: { id: string; status: string }[] };
+type Approvals = { approvals: { id: string; status: string; fingerprint: string }[] };
 
 /** A thread whose run is still going, one that waits for an answer, and one that is quiet (the mock host's). */
 const working = { id: "session_AGENT", run: "run_AGENT", question: /Two tabs refreshing at the same time/ };
@@ -20,6 +20,9 @@ const approve = (page: Page) => main(page).getByRole("button", { name: /^Approve
 const deny = (page: Page) => main(page).getByRole("button", { name: /^Deny/ });
 /** The line over the message field that says what the thread is doing. */
 const status = (page: Page) => main(page).getByRole("group", { name: "Status" });
+
+/** The questions an agent asks. */
+const question = (page: Page, text: string) => transcript(page).getByRole("group", { name: "Question" }).filter({ hasText: text });
 
 type Host = NonNullable<HostWindow["__AIDEX_MOCK_HOST__"]>;
 type Chat = Host["chat"];
@@ -216,8 +219,14 @@ test("a change is approved from the diff it shows, and only the daemon says that
   await letGo(page);
   await expect(approve(page)).toHaveCount(0);
   await expect(status(page)).toContainText("Working");
-  // The button that had the focus is gone. While the message field is off it goes to Stop, and then to the field.
-  await expect(button(page, "Stop")).toBeFocused();
+  // The button that had the focus is gone. While the message field is off it goes to the status line, where a
+  // key that was meant for something else does not end the work, and then to the field.
+  await expect(status(page)).toBeFocused();
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Enter");
+  await settled(page);
+  expect(await callsOf(page, "run.cancel")).toBe(0);
+  expect((await lastRun(page, quiet)).status).toBe("running");
 
   await chat(page, "proceed", run);
   const { approvals } = await ask<Approvals>(page, "approval.list", { run_id: run });
@@ -232,11 +241,36 @@ test("a request that is denied is not done, and the run goes on", async ({ page 
   await answerByKey(page);
   // The next request takes its place, and the first call says how it went.
   await expect(transcript(page).getByText("Denied")).toBeVisible();
-  await expect(button(page, "Stop")).toBeFocused();
+  await expect(status(page)).toBeFocused();
+  // One press too many does not end the work, and Tab is all it takes to get to its buttons.
+  await page.keyboard.press("Enter");
+  await settled(page);
+  expect(await callsOf(page, "run.cancel")).toBe(0);
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Stop following")).toBeFocused();
   await chat(page, "proceed", waiting.run);
   await expect(deny(page)).toBeEnabled();
+  await expect(deny(page)).toBeFocused();
   const { approvals } = await ask<Approvals>(page, "approval.list", { run_id: waiting.run });
   expect(approvals.map((approval) => approval.status)).toEqual(["denied", "pending"]);
+});
+
+test("the focus is not lost with a request that is answered elsewhere", async ({ page }) => {
+  await openThread(page, quiet);
+  const run = await send(page, quiet, "Fix the port");
+  await chat(page, "ask", run, fileEdit(3));
+  await deny(page).focus();
+  const [{ id, fingerprint }] = (await ask<Approvals>(page, "approval.list", { run_id: run })).approvals;
+  await ask(page, "approval.respond", { id, fingerprint, approved: false, command_id: "elsewhere" });
+  await expect(deny(page)).toHaveCount(0);
+  await expect(status(page)).toBeFocused();
+
+  const { id: thread, run: asking } = await openRuntimeThread(page);
+  const request_id = await chat(page, "question", asking, "Which port should it use?");
+  await question(page, "Which port should it use?").getByRole("textbox").focus();
+  await ask(page, "runtime.session.answer", { session_id: thread, request_id, reply: { type: "cancelled" } });
+  await expect(question(page, "Which port should it use?")).toHaveCount(0);
+  await expect(status(page)).toBeFocused();
 });
 
 for (const { name, open, inside } of [
@@ -389,6 +423,90 @@ test("a message that did not arrive stays, and is sent once", async ({ page }) =
   await expect(transcript(page).getByText("Are you there?")).toHaveCount(1);
 });
 
+test("during an emergency stop the first message of a thread waits in its field, and starts one thread", async ({ page }) => {
+  await ask(page, "emergency.stop", {});
+  const isNew = main(page).getByRole("heading", { name: "What would you like to work on?" });
+  await field(page).fill("Sort my notes");
+  await field(page).press("Enter");
+  await expect(main(page).getByRole("alert")).toContainText("An emergency stop is in effect");
+  await expect(main(page).getByRole("alert")).toBeInViewport();
+  await expect(field(page)).toHaveValue("Sort my notes");
+  await expect(field(page)).toBeEnabled();
+  await expect(isNew).toBeVisible();
+
+  await ask(page, "emergency.resume", {});
+  await field(page).press("Enter");
+  await expect(status(page)).toContainText("Working");
+  await expect(transcript(page).getByText("Sort my notes")).toHaveCount(1);
+  await expect(main(page).getByRole("alert")).toHaveCount(0);
+  await expect(field(page)).toHaveValue("");
+  expect(await callsOf(page, "conversation.create")).toBe(1);
+});
+
+/** Loads the app again with a host that answers as `prepare` says from the start. */
+async function reloadWith(page: Page, prepare: () => void) {
+  await page.addInitScript(prepare);
+  await page.reload();
+  await enterWorkspace(page);
+}
+
+test("a thread whose provider has no key says so and sends nothing", async ({ page }) => {
+  await reloadWith(page, () => {
+    const failures = [{ provider_id: "anthropic", kind: "credential_unavailable", message: "no key" }];
+    const list = { models: [], failures, default_model: null, network: "online" };
+    (window as HostWindow).__AIDEX_MOCK_HOST__!.respond("model.list", list as never);
+  });
+  await openThread(page, quiet);
+  await expect(transcript(page)).toBeVisible();
+  await field(page).fill("Are you there?");
+  await expect(main(page).getByText("The API key for Anthropic is missing.")).toBeVisible();
+  await expect(button(page, "Send")).toBeDisabled();
+  await field(page).press("Enter");
+  await settled(page);
+  expect(await callsOf(page, "message.send")).toBe(0);
+});
+
+test("a saved thread can still send when only the check of its agent failed", async ({ page }) => {
+  await reloadWith(page, () => (window as HostWindow).__AIDEX_MOCK_HOST__!.fail("runtime.health", { times: 100 }));
+  const { run } = await openRuntimeThread(page);
+  await chat(page, "finish", run, { reply: "It runs." });
+  await expect(field(page)).toBeEnabled();
+  await field(page).fill("And the tests?");
+  await expect(main(page).getByText("cannot run yet")).toHaveCount(0);
+  await field(page).press("Enter");
+  await expect(status(page)).toContainText("Working");
+});
+
+test("a thread of an agent goes on after the drive was locked and unlocked elsewhere", async ({ page }) => {
+  const { run } = await openRuntimeThread(page);
+  await chat(page, "finish", run, { reply: "It runs." });
+  await expect(transcript(page).getByText("It runs.")).toBeVisible();
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
+  await expect(main(page).getByText("The drive is locked")).toBeVisible();
+  await settled(page);
+  await ask(page, "vault.unlock", { passphrase: "aidex" });
+  await expect(transcript(page).getByText("It runs.")).toBeVisible({ timeout: 15_000 });
+  await field(page).fill("And the tests?");
+  await expect(button(page, "Send")).toBeEnabled({ timeout: 15_000 });
+  await field(page).press("Enter");
+  await expect(status(page)).toContainText("Working");
+});
+
+test("a new thread is read from the top", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 500 });
+  await openRoute(page, { page: "chat" });
+  const title = main(page).getByRole("heading", { name: "What would you like to work on?" });
+  await expect(title).toBeInViewport();
+  const projects = main(page).getByRole("list", { name: "Projects" });
+  await expect(projects).not.toBeInViewport();
+  await field(page).fill("Hello");
+  await expect(title).toBeInViewport();
+  // What does not fit scrolls above the message field.
+  await projects.scrollIntoViewIfNeeded();
+  await expect(projects).toBeInViewport();
+  await expect(field(page)).toBeInViewport();
+});
+
 test("a file stays in the composer until its message has arrived", async ({ page }) => {
   // The mock host takes no uploads by itself.
   await page.evaluate(() => {
@@ -436,8 +554,6 @@ test("a file stays in the composer until its message has arrived", async ({ page
   await expect(tray).toHaveCount(0);
 });
 
-const question = (page: Page, text: string) => transcript(page).getByRole("group", { name: "Question" }).filter({ hasText: text });
-
 test("an agent's question is answered in the thread, and stays until the run has the answer", async ({ page }) => {
   const { id, run } = await openRuntimeThread(page);
   await button(page, "Stop").focus();
@@ -454,7 +570,7 @@ test("an agent's question is answered in the thread, and stays until the run has
   await letGo(page);
   await expect(asked).toHaveCount(0);
   await expect(status(page)).toContainText("Working");
-  await expect(button(page, "Stop")).toBeFocused();
+  await expect(status(page)).toBeFocused();
   const answers = [{ id: "question_1", selected: [], text: "4000" }];
   expect(await sent(page)).toEqual([{ session_id: id, request_id, reply: { type: "answers", answers } }]);
 });
