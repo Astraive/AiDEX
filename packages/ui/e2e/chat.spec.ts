@@ -188,6 +188,33 @@ test.describe("approval, with the time held still", () => {
     await expect(terminal).toBeFocused();
   });
 
+  for (const [what, attributes] of [
+    ["an open dialog", { role: "dialog", "aria-modal": "true", tabindex: "-1" }],
+    ["an open menu", { role: "menu" }],
+  ] as const)
+    test(`a card does not take the focus out of ${what}`, async ({ gallery: page }) => {
+      await page.evaluate((given) => {
+        const layer = document.createElement("div");
+        for (const [name, value] of Object.entries({ ...given, "data-open": "" })) layer.setAttribute(name, value);
+        layer.innerHTML = "<button>Inside</button>";
+        document.body.append(layer);
+      }, attributes);
+      const inside = page.getByRole("button", { name: "Inside" });
+      await inside.focus();
+      await pressWithoutFocus(ask(page, "run a command"));
+      await expect(card(page)).toBeVisible();
+      await expect(inside).toBeFocused();
+      await paint(page);
+      await page.clock.runFor(1000);
+      await page.keyboard.press("Enter");
+      await expect(decisions(page)).toHaveText("none");
+
+      // Once it is closed, the next request takes the focus as always.
+      await inside.evaluate((element) => element.parentElement!.remove());
+      await pressWithoutFocus(ask(page, "run a command"));
+      await expect(deny(page)).toBeFocused();
+    });
+
   test("a request that expires can no longer be approved", async ({ gallery: page }) => {
     const expiring = section(page, "Approvals").locator('[data-slot="approval-card"]').first();
     await expect(expiring).toContainText(/Expires in \d:\d\d/);

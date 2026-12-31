@@ -23,6 +23,18 @@ export function layerCount(): number {
 }
 
 /**
+ * Whether moving the focus to `element` would take it out of a layer over the page: a dialog, which has the
+ * screen as long as it is open, or a menu, list or popover the reader is in. For what takes the focus by
+ * itself, without the reader asking for it. Needs a DOM.
+ */
+export function isBehindLayer(element: Element): boolean {
+  const active = document.activeElement;
+  return [...document.querySelectorAll(POPUPS)].some(
+    (layer) => !layer.contains(element) && (layer.matches(MODALS) || layer.contains(active)),
+  );
+}
+
+/**
  * Whether `target` is among the notifications. They show over everything and belong to no layer, so
  * pressing one or moving focus to it closes nothing.
  */

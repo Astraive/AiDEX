@@ -4,6 +4,7 @@ import { cn } from "cn";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
 import { Button } from "#components/ui/button";
 import { AlertTriangleIcon, CheckIcon, HistoryIcon, LoaderIcon, ShieldIcon, XCircleIcon } from "../icons";
+import { isBehindLayer } from "../primitives/openLayers";
 import { builtInColors } from "../themes/builtInColors";
 import { formatDateTime, toDate } from "../utils/format";
 import { isWriting } from "../utils/writing";
@@ -71,7 +72,10 @@ export type ApprovalCardProps = {
   busy?: boolean;
   /** Why the last answer was not accepted. */
   error?: string;
-  /** Moves the focus to Deny when the card appears, unless the reader is in the middle of a text. Default true. */
+  /**
+   * Moves the focus to Deny when the card appears, unless the reader is in the middle of a text, in an open
+   * dialog or in a menu. Default true.
+   */
   autoFocus?: boolean;
   onApprove: () => void;
   onDeny: () => void;
@@ -200,7 +204,8 @@ function Request({
 
   const focusFirst = useRef(autoFocus && open);
   useLayoutEffect(() => {
-    if (focusFirst.current && !isWriting()) denyRef.current?.focus({ preventScroll: true });
+    const deny = denyRef.current;
+    if (focusFirst.current && deny && !isWriting() && !isBehindLayer(deny)) deny.focus({ preventScroll: true });
     focusFirst.current = false;
   }, []);
 
