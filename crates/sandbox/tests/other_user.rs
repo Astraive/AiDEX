@@ -94,9 +94,20 @@ struct Stubborn<'a> {
 impl<'a> Stubborn<'a> {
     /// The tree goes on until its input is closed.
     fn start(sandbox: &Sandbox, plan: &EnforcementPlan, user: &'a OtherUser) -> Self {
+        Self::run(sandbox, plan, user, |marker| format!("sleep {marker}"))
+    }
+
+    /// As [`Self::start`], with a `program` that has the given marker in its command line.
+    fn run(
+        sandbox: &Sandbox,
+        plan: &EnforcementPlan,
+        user: &'a OtherUser,
+        program: impl Fn(&str) -> String,
+    ) -> Self {
         let marker = marker();
         let command = user.command.join("' '");
-        let script = format!("'{command}' sleep {marker} > /dev/null 2>&1 & read line; exit 0");
+        let program = program(&marker);
+        let script = format!("'{command}' {program} > /dev/null 2>&1 & read line; exit 0");
         let process = sandbox
             .spawn_interactive(plan, shell(plan, &script))
             .expect("spawn");
@@ -238,6 +249,33 @@ fn a_stop_names_a_program_of_another_user_that_goes_on() {
         assert!(left.iter().all(|pid| message.contains(pid)), "{message}");
         stubborn.end();
         process.kill_tree().expect("nothing is left");
+    });
+}
+
+/// It cannot be paused, so a stop never sees a tree that no longer changes.
+#[test]
+fn a_program_of_another_user_that_starts_others_is_named_too() {
+    let name = "a_program_of_another_user_that_starts_others_is_named_too";
+    with_other_user(name, |sandbox, user| {
+        let workspace = workspace();
+        let plan = sandbox
+            .negotiate(&request(SandboxLevel::Brokered, &workspace))
+            .expect("plan");
+        let stubborn = Stubborn::run(sandbox, &plan, user, |marker| {
+            let start = "sleep 0.2 & i=$((i + 1))";
+            format!("sh -c 'i=0; while [ $i -lt 20000 ]; do {start}; done; sleep {marker}'")
+        });
+        let report = sandbox
+            .registry()
+            .terminate_all_within(StopReason::EmergencyStop, Duration::from_secs(1));
+        assert_eq!(report.failed.len(), 1, "{report:?}");
+        let message = &report.failed[0].message;
+        assert!(message.contains("still running"), "{message}");
+        let left = user.programs(&stubborn.marker);
+        assert!(left.iter().any(|pid| message.contains(pid)), "{message}");
+        // It was seen as a whole, so the stop knows when all of it has ended.
+        stubborn.end();
+        stubborn.process.kill_tree().expect("nothing is left");
     });
 }
 
