@@ -491,6 +491,8 @@ test("what is typed into the settings is kept until it is saved or discarded", a
   await page.keyboard.press("End");
   await page.keyboard.type(" Twice.");
   await problem.getByRole("button", { name: "Try again" }).press("Enter");
+  // A read still to come would take the button away before it is pressed.
+  await settled(page);
   await expect(problem).toBeVisible();
   await failing(page, "space.get", false);
   await problem.getByRole("button", { name: "Try again" }).press("Enter");
@@ -804,6 +806,8 @@ test("a locked drive shows no space, and says why a project shows no threads", a
   const problem = main(page).getByRole("alert").filter({ hasText: "The space could not be read: " });
   await expect(problem).toBeVisible();
   await expect(page.getByText("Product launch")).toHaveCount(0);
+  // A read still to come would take the button away before it is pressed.
+  await settled(page);
   await failing(page, "space.get", false);
   await problem.getByRole("button", { name: "Try again" }).click();
   await expect(main(page).getByText("Unlock the drive to open this space.")).toBeVisible();
@@ -890,8 +894,8 @@ for (const theme of ["dark", "light"] as const)
     await changeSomething(page);
     await expect(main(page).getByText("could not be read again")).toBeVisible();
     await check("space-stale");
-    await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
     await failing(page, "space.get", false);
+    await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
     await expect(main(page).getByText("Unlock the drive to open this space.")).toBeVisible();
     await check("space-locked");
   });
