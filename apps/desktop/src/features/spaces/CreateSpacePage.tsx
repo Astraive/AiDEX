@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Notice, PageHeader } from "@aidex/ui/components";
 import { PageFrame } from "@aidex/ui/desktop";
 import { Button, Stack } from "@aidex/ui/primitives";
@@ -27,6 +27,14 @@ export function CreateSpacePage() {
   const [failure, setFailure] = useState<{ message: string; field?: "name" }>();
   const thread = threads.items?.find(({ id }) => id === route.id);
   const problems = problemsOf(draft);
+  // Whoever left while the space is being created stays where they are, and reads there what came of it.
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
 
   const change = (next: Partial<SpaceDraft>) => {
     setDraft((before) => ({ ...before, ...next }));
@@ -43,9 +51,11 @@ export function CreateSpacePage() {
       // The space is there now, so a thread that cannot move is only worth a word.
       if (route.id) await moveThread({ id: route.id }, space.id).catch(({ message }: Error) => notify(message, "danger"));
       refresh();
-      replace({ page: "space", id: space.id });
+      if (here.current) replace({ page: "space", id: space.id });
+      else notify(`Created: ${space.name}`);
     } catch (caught) {
       const error = toAidexError(caught);
+      if (!here.current) notify(`${draft.name.trim()} was not created: ${spaceProblem(error)}`, "danger");
       setFailure({
         message: spaceProblem(error),
         ...(refusalOf(error) === "name_taken" && { field: "name" as const }),

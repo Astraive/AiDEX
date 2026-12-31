@@ -1,5 +1,4 @@
-// What the user writes on the page of a space. The page keeps it, so that neither a look at the settings nor a
-// read that fails loses it, and a message on its way is sent once.
+// What the user writes on the page of a space, and how sending it goes.
 import type { ConversationMode, SessionConfig, SessionSummary } from "@aidex/client/dto/sessions";
 import { findThread } from "./findThread";
 

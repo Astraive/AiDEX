@@ -9,7 +9,6 @@ import { useNavigation } from "../../app/providers/navigation";
 import { useThreads } from "../../app/providers/threads";
 import { useFocusAfter } from "../../hooks/useFocusAfter";
 import { tabOf, type PageTab } from "../../lib/routes";
-import { createStore } from "../../lib/store";
 import { CoreStatusNotice } from "../system/CoreStatusNotice";
 import { LockedNotice } from "../system/LockedNotice";
 import { AddThreadsDialog } from "./AddThreadsDialog";
@@ -25,6 +24,7 @@ import { SpaceThreads } from "./SpaceThreads";
 import { refusalOf, SPACE_PURPOSE, spaceProblem } from "./spaceText";
 import { useSpace } from "./useSpace";
 import { useSpaceActions } from "./useSpaceActions";
+import { useWork } from "./useWork";
 
 const TABS_ID = "space-tabs";
 const TABS = [
@@ -44,8 +44,8 @@ function OneSpace({ id }: { id: string }) {
   const tab = tabOf(route, "space");
   const { space, error, loading, refetch } = useSpace(id);
   // What the user is in the middle of outlives the tab it is on.
-  const [pending] = useState(() => createStore(NOTHING_WRITTEN));
-  const [edit] = useState(() => createStore<SettingsEdit>({ busy: false }));
+  const pending = useWork(`message:${id}`, NOTHING_WRITTEN);
+  const edit = useWork<SettingsEdit>(`settings:${id}`, { busy: false });
   const shown = useRef<PageTab<"space">>(undefined);
   useEffect(() => {
     shown.current = tab;

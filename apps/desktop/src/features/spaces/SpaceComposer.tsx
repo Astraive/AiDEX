@@ -134,7 +134,7 @@ export function SpaceComposer({ space, pending, shown, fieldRef }: Props) {
     } catch (caught) {
       const problem = spaceProblem(toAidexError(caught));
       change({ busy: false, error: problem });
-      if (shown.current !== "threads") notify(`The message was not sent: ${problem}`, "danger");
+      if (shown.current !== "threads") notify(`The message in ${space.name} was not sent: ${problem}`, "danger");
       refresh();
     }
   };
