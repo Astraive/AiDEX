@@ -5,8 +5,9 @@
 //! vault handles), `emergency.stop` cancels every native and external run and
 //! every pending official runtime login, terminates every vendor process and
 //! official CLI command, and releases every launch parked for an approval (its
-//! temporary home is removed). Its report counts the vendor process trees with
-//! the broker's own. While the stop is in effect the broker refuses every model
+//! temporary home is removed). The terminals of the user end too. Its report
+//! counts the vendor process trees and the terminals with the broker's own.
+//! While the stop is in effect the broker refuses every model
 //! request and the runtime gate stays closed, so no run starts or resumes and no
 //! runtime launches until `emergency.resume`; the runtimes themselves stay
 //! usable.
@@ -19,6 +20,7 @@ use crate::{
 };
 use aidex_broker::Principal;
 use aidex_sandbox::{StopReason, TerminationReport};
+use aidex_terminal::End;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -91,13 +93,18 @@ pub(crate) fn register(router: &mut Router, services: &Arc<Services>) -> Result<
         let stopped = shared
             .broker()
             .emergency_stop(reason, &Principal::LocalUser);
+        // None opens from here on. They end beside the work of the agents.
+        let terminals = shared.domains().terminal.terminals().end_all(End::Kill);
         let runtime_report = stop_agent_work(&shared);
         let locked = params.lock_vault.then(|| {
             // As `vault.lock`: native runs are cancelled, uploads in flight are
             // aborted (files deleted), and `vault.locked` is recorded.
             super::vault::lock_vault(&shared)
         });
+        let terminals = terminals.wait();
         let mut report = stopped.map_err(|error| broker_error(&error))?;
+        report.terminated_processes += terminals.ended;
+        report.failed_terminations += terminals.failed;
         // The vendor process trees count with the broker's own.
         if let Some(runtime) = runtime_report {
             report.terminated_processes += runtime.terminated.len();

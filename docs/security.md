@@ -50,6 +50,15 @@ These properties are requirements from the product specification, not current im
 
 See `crates/sandbox/README.md` for the full enforcement matrix and limitations.
 
+## Terminals of the user (`crates/terminal`)
+
+A terminal in AiDEX is the user's normal shell. It is **not sandboxed**: it starts in the folder of a workspace but is not kept inside it, and policy, approvals, privacy modes and the offline switch do not apply to what is typed.
+
+- Only a user's action opens a terminal or writes to one. Agents have no tool for terminals, and in this version they cannot read one either. A program with the user's own rights is not kept away from a terminal, as it is not from the user's other programs.
+- The shell gets the daemon's environment without any variable of AiDEX and without any whose name looks like a credential, so it holds no vault value and no daemon capability.
+- Output and input stay in memory. They are in no event, no log and no file on the drive.
+- Every terminal ends with everything that was started in it on an emergency stop, when the drive is removed and when the daemon stops. A program of another user (`sudo`) can refuse to end; the stop then reports it. See `crates/terminal/README.md` for what each system can tell.
+
 ## Supply chain: bundle integrity, signatures, SBOM, and updates (implemented)
 
 The drive-root launcher verifies before it executes: the drive manifest (closed schema), the `app/current.json` pointer (which cannot leave `app/versions/` and pins the SHA-256 of the selected `bundle.json`), the manifest itself (closed schema, host target, version, drive schema, no host extraction), the manifest's Ed25519 signature (`bundle.sig`, over the exact `bundle.json` bytes with a domain-separation prefix) against the trust store compiled into the launcher minus revoked keys, and the size and SHA-256 of every critical binary, refusing symbolic links, junctions, and unlisted files beside the binaries. Any mismatch stops the launch with exit code 11 and nothing runs. Unsigned bundles are refused unless the host explicitly sets `AIDEX_ALLOW_UNSIGNED=1` (development; warned on every launch); an invalid, unknown, revoked, or out-of-window signature is never accepted.

@@ -4,7 +4,7 @@ use portable_pty::Child;
 use win32job::{ExtendedLimitInfo, Job};
 
 use super::{GRACE, INTERVAL};
-use crate::{End, locked};
+use crate::{End, lock::locked};
 
 /// A job object with the shell in it. What a member starts is a member too and cannot
 /// leave, and closing the job, also by the end of AiDEX, ends them all.

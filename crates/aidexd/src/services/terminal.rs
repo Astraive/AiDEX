@@ -1,5 +1,15 @@
-//! Interactive terminals. It holds nothing yet.
+//! Interactive terminals of the local user.
 
-/// State of `methods/terminal.rs` that outlives one call.
+use aidex_terminal::Terminals;
+
+/// The open terminals. They are kept in memory only and end with the daemon.
 #[derive(Debug, Default)]
-pub struct TerminalService {}
+pub struct TerminalService {
+    terminals: Terminals,
+}
+
+impl TerminalService {
+    pub(crate) fn terminals(&self) -> &Terminals {
+        &self.terminals
+    }
+}

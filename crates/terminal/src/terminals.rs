@@ -9,7 +9,7 @@ use std::{
 
 use aidex_core::EntityId;
 
-use crate::{Attachment, End, Size, TerminalError, TerminalInfo, locked, session::Session};
+use crate::{Attachment, End, Size, TerminalError, TerminalInfo, lock::locked, session::Session};
 
 /// Terminals that are kept at the same time. One that has ended makes room for a new one.
 pub const MAX_TERMINALS: usize = 16;
@@ -144,9 +144,9 @@ pub struct Ending(Vec<JoinHandle<(bool, Result<(), TerminalError>)>>);
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct EndReport {
     /// Terminals that were running and are not any more.
-    pub ended: u32,
+    pub ended: usize,
     /// Terminals in which something is still running.
-    pub failed: u32,
+    pub failed: usize,
 }
 
 impl Ending {
@@ -154,7 +154,7 @@ impl Ending {
         let mut report = EndReport::default();
         for ending in self.0 {
             match ending.join() {
-                Ok((was_running, Ok(()))) => report.ended += u32::from(was_running),
+                Ok((was_running, Ok(()))) => report.ended += usize::from(was_running),
                 Ok((_, Err(_))) | Err(_) => report.failed += 1,
             }
         }

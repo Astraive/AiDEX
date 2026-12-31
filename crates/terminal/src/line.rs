@@ -13,7 +13,7 @@ use std::{
 
 use portable_pty::{MasterPty, PtySize};
 
-use crate::{Size, TerminalError, locked, output::Output};
+use crate::{Size, TerminalError, lock::locked, output::Output};
 
 /// How much input waits for the programs to read it.
 pub(crate) const MAX_INPUT: usize = 1024 * 1024;
@@ -62,10 +62,11 @@ impl Line {
 
     pub(crate) fn resize(&self, size: Size) -> Result<(), TerminalError> {
         let master = locked(&self.master);
-        let master = master.as_ref().ok_or(TerminalError::Exited)?;
-        master
-            .resize(size.into())
-            .map_err(|error| TerminalError::Start(error.to_string()))
+        let resized = master.as_ref().map(|master| master.resize(size.into()));
+        // The system refuses a new size only when the other end is gone.
+        resized
+            .and_then(Result::ok)
+            .ok_or(TerminalError::Exited)
     }
 
     /// Let go of the pseudo-terminal. On Windows this tells the programs in it to end,

@@ -27,6 +27,7 @@ aidex-host = { path = "../host" }
 aidex-policy = { path = "../policy" }
 aidex-providers = { path = "../providers" }
 aidex-router = { path = "../router" }
+aidex-terminal = { path = "../terminal" }
 aidex-tools = { path = "../tools" }
 aidex-updater = { path = "../updater" }
 aidex-vault = { path = "../vault" }
@@ -45,6 +46,7 @@ zeroize = "1.8"
 # Signed test bundles (keys generated at run time).
 aidex-bundle = { path = "../bundle", features = ["archive", "dev-trust"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+sysinfo = { version = "0.36", default-features = false, features = ["system"] }
 tempfile = "3"
 # Injected vault commit failures (an uncertain header commit drops the session).
 aidex-vault = { path = "../vault", features = ["test-hooks"] }

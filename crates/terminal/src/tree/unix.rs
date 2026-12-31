@@ -15,7 +15,7 @@ use nix::{
 use portable_pty::Child;
 
 use super::{GRACE, INTERVAL};
-use crate::{End, environment::MARK, locked};
+use crate::{End, environment::MARK, lock::locked};
 
 /// How long killed processes have to be gone.
 const KILL_TIMEOUT: Duration = Duration::from_secs(5);

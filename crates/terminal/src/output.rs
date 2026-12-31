@@ -9,7 +9,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    TerminalError, locked,
+    TerminalError,
+    lock::locked,
     scrollback::{Decoder, Scrollback},
 };
 

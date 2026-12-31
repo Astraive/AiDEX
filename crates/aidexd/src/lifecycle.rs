@@ -22,6 +22,7 @@ use crate::{
 use aidex_core::ServiceErrorCode;
 use aidex_drive::DrivePaths;
 use aidex_events::{DaemonStopReason, EventKind, EventLog, EventScope};
+use aidex_terminal::End;
 use drive_lock::DriveLock;
 use serde_json::Value;
 use std::{
@@ -306,6 +307,7 @@ impl Daemon {
         let native = self.services.native().clone();
         let inference = self.services.inference().clone();
         let runtime = self.services.runtime().ok().cloned();
+        let terminals = self.services.domains().terminal.terminals().clone();
         drop(self.services);
         let root = self.root.clone();
         let options = self.options;
@@ -319,6 +321,11 @@ impl Daemon {
                 let _ = inference.restore_saved();
                 let outcome = server.run(&root, options.poll_interval, &drive_present, |outcome| {
                     drop(sweep);
+                    let drive_removed = matches!(outcome, Ok(StopReason::DriveRemoved));
+                    let terminals = terminals.shut_down(match drive_removed {
+                        true => End::Kill,
+                        false => End::Hangup,
+                    });
                     native.shutdown();
                     // Official logins end and no vendor process outlives
                     // the daemon; nothing starts on this manager afterwards.
@@ -328,7 +335,12 @@ impl Daemon {
                     let _ = inference.shutdown();
                     record_stopping(&events, outcome);
                     // No tool process outlives the daemon (or the drive).
-                    broker.shutdown_processes(matches!(outcome, Ok(StopReason::DriveRemoved)));
+                    broker.shutdown_processes(drive_removed);
+                    if terminals.wait().failed > 0 {
+                        eprintln!(
+                            "aidexd: a stop could not confirm that every program in a terminal ended"
+                        );
+                    }
                 });
                 let _ = inference.shutdown();
                 let cleanup = own.remove();

@@ -64,7 +64,8 @@ authenticated connection is `invalid_request`.
   and `_`, at least two segments, at most 128 bytes (`daemon.status`,
   `events.replay`, `models.list_local`).
 - `aidex.*` is reserved for the transport.
-- Streams are `<domain>.subscribe` and emit `<domain>.event` notifications.
+- Streams are `<domain>.subscribe` and emit `<domain>.event` notifications
+  (`terminal.attach` names its own).
 - Params and results are JSON objects with closed (`deny_unknown_fields`)
   schemas; absent params mean `{}`.
 
@@ -156,6 +157,7 @@ tables all fail. The test reads the first cell of the rows below a
 | [artifacts.md](artifacts.md) | `artifact.*` | Files produced by runs |
 | [workspace.md](workspace.md) | `workspace.*` | Project folders, their files and git state |
 | [scm.md](scm.md) | `scm.*` | Source control: changes, commits, branches and remotes |
+| [terminal.md](terminal.md) | `terminal.*` | Terminals of the user in a workspace |
 | [context.md](context.md) | `context.*`, `memory.*`, `rules.*`, `native.memory.*` | Workspace index, context packs and memory |
 | [session.md](session.md) | `session.*` | Portable agent session records |
 | [tools.md](tools.md) | `tool.*`, `broker.approval.*`, `policy.*`, `emergency.*` | The execution broker, policy and emergency stop |

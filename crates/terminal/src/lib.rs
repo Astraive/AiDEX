@@ -9,6 +9,7 @@
 mod environment;
 mod error;
 mod line;
+mod lock;
 mod output;
 mod scrollback;
 mod session;
@@ -21,10 +22,3 @@ pub use output::{Attachment, Exit, TerminalEvent};
 pub use scrollback::{MAX_BYTES, MAX_LINES};
 pub use session::{End, Size, Status, TerminalInfo};
 pub use terminals::{EndReport, Ending, MAX_TERMINALS, OpenRequest, Terminals};
-
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
-/// Lock `mutex`, also after a thread panicked while it held it.
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}

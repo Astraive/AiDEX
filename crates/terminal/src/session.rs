@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     TerminalError, environment,
     line::{Line, spawn},
-    locked,
+    lock::locked,
     output::{Exit, Output},
     shell,
     tree::Tree,

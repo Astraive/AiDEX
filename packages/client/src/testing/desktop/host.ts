@@ -1,5 +1,6 @@
 // The mock desktop host: every Tauri command the desktop calls, answered from one in-memory drive.
 import type { EventEnvelope, EventKind, EventScope, SubscribeParams } from "../../dto/daemon";
+import type { TerminalAttachParams } from "../../dto/terminal";
 import type { RpcMethod, RpcResult } from "../../rpc";
 import { createEventLog, type EventSink } from "../events";
 import { refuse, reject, type HandlerTable } from "../handlers";
@@ -32,7 +33,7 @@ import { settingsHandlers } from "./settings";
 import { skillsHandlers } from "./skills";
 import { spacesHandlers } from "./spaces";
 import type { DesktopState } from "./state";
-import { terminalHandlers } from "./terminal";
+import { createTerminals } from "./terminal";
 import { themesHandlers } from "./themes";
 import { updatesHandlers } from "./updates";
 import { usageHandlers } from "./usage";
@@ -118,6 +119,8 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     events: createEventLog(sink, () => state.vault === "unlocked"),
   };
   const chat = createChat(state);
+  const workspace = workspaceHandlers(state);
+  const terminals = createTerminals(state, sink, workspace);
 
   const methods: HandlerTable = {
     ...approvalsHandlers(state),
@@ -145,13 +148,13 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     ...settingsHandlers(state),
     ...skillsHandlers(state),
     ...spacesHandlers(state),
-    ...terminalHandlers(),
+    ...terminals.handlers,
     ...themesHandlers(),
     ...updatesHandlers(),
     ...usageHandlers(),
     ...vaultHandlers(state),
     ...webHandlers(state),
-    ...workspaceHandlers(state),
+    ...workspace,
     ...worktreesHandlers(),
   } as HandlerTable;
   const commands = driveCommands(state) as HandlerTable;
@@ -178,6 +181,7 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     if (scenario === "errors" && loadsRecords(method))
       refuse("internal", "database disk image is malformed");
     const result = handler(params ?? undefined);
+    if (method === "emergency.stop") terminals.endAll();
     if (LASTING.has(method)) kept.add(method, params);
     return result;
   };
@@ -188,11 +192,16 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
         return rpc(String(args.method), args.params);
       case "rpc_subscribe":
         requireDaemon(state);
+        if (args.method === "terminal.attach")
+          return terminals.attach(args.params as TerminalAttachParams);
         if (args.method !== "events.subscribe")
           return refuse("method_not_found", `method \`${String(args.method)}\` is not available`);
         return state.events.subscribe((args.params ?? {}) as SubscribeParams);
       case "rpc_unsubscribe":
-        return state.events.unsubscribe(String(args.subscription));
+        return (
+          terminals.unsubscribe(String(args.subscription)) ||
+          state.events.unsubscribe(String(args.subscription))
+        );
       default: {
         const handler = commands[command];
         if (handler) {
@@ -228,7 +237,10 @@ export function createDesktopHost(options: DesktopOptions, sink: EventSink): Des
     },
     emit: state.events.emit,
     deliver: state.events.deliver,
-    endSubscriptions: (reason) => state.events.endSubscriptions(reason),
+    endSubscriptions: (reason) => {
+      state.events.endSubscriptions(reason);
+      terminals.endStreams(reason);
+    },
     lockVault: () => void lockVault(state),
     respond: (method, result) => void replies.set(method, result),
     fail: (method, { times = 1, answered = 0 } = {}) => void failures.set(method, { times, answered }),
