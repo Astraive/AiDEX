@@ -115,7 +115,7 @@ The broker enforces policy, approvals, permits, and secret scoping identically e
 | | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | `brokered` (Balanced, Autonomous) | Job Object tree kill, cleared environment, watchdog limits; network not OS-restricted (policy governs destinations) | process group, rlimits; network per policy | process group; network per policy |
-| `restricted` (Safe, Offline Secure, risky commands, git reads and commits) | **fails closed**: process tools are denied (git tools under other profiles run `brokered`, see below) | Landlock read/write confinement; tools that need no network also need network denial (unprivileged user namespaces), otherwise they fail closed | `sandbox-exec` write confinement and network denial; reads not confined |
+| `restricted` (Safe, Offline Secure, risky commands, git reads and commits) | **fails closed**: process tools are denied (git tools under other profiles run `brokered`, see below) | Landlock read/write confinement; commands of a conversation and tools that need no network also need network denial (unprivileged user namespaces), otherwise they fail closed | `sandbox-exec` write confinement and network denial; reads not confined |
 | `ephemeral` | fails closed | fails closed | fails closed |
 
 While the effective network mode is `offline` (also set by `air_gapped` privacy), every process tool runs at `restricted`, so programs the classifier does not know as networked have no network either. A host that cannot enforce `restricted` relies on classification alone.

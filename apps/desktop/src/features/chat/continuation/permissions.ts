@@ -1,6 +1,7 @@
 // Permission labels and descriptions that say what each mode actually does in AiDEX's harness
 // (crates/harness/src/broker.rs): Auto asks like Supervised, deleting files always asks, and shell
-// commands outside Full access need filesystem confinement, which Windows does not have.
+// commands outside Full access must be confined to the project and kept off the network, which some
+// computers cannot do (Windows, for example).
 // Pure functions, so they run during prerendering.
 import type { PermissionMode } from "@aidex/client/dto/sessions";
 
@@ -13,7 +14,7 @@ export const PERMISSION_LABELS: Record<PermissionMode, string> = {
 
 /** What the engine reports about running commands outside Full access. */
 export type PermissionContext = {
-  /** Commands outside Full access are refused on this computer (no filesystem confinement). */
+  /** Commands outside Full access are refused here, because this computer cannot confine them and keep them off the network. */
   shellNeedsFullAccess: boolean;
 };
 

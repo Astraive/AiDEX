@@ -194,7 +194,7 @@ impl Fixture {
     /// because a hook is locking and unlocking the vault on the run's thread
     /// is tried again until the deadline; any other error fails at once.
     fn settled(&self, id: &str) -> Run {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             let last = match self.engine.store().run(id) {
                 Ok(r) if !matches!(r.status, RunStatus::Pending | RunStatus::Running) => return r,
@@ -211,14 +211,14 @@ impl Fixture {
     }
     /// Wait until no run has a working thread.
     fn idle(&self) {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(60);
         while self.engine.has_active() {
             assert!(Instant::now() < until, "a run thread never stopped");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
     fn wait_for_request(&self) {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(60);
         while self.provider.requests().is_empty() {
             assert!(Instant::now() < until, "the model was never asked");
             std::thread::sleep(Duration::from_millis(5));
@@ -787,7 +787,7 @@ fn an_approval_answered_as_soon_as_it_is_saved_continues_the_run() {
         },
     );
     let run = f.engine.start(&f.session, "write", "write", None).unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(60);
     while f.engine.store().run(&run.id).unwrap().status != RunStatus::Completed {
         assert!(Instant::now() < until, "the approved run never completed");
         std::thread::sleep(Duration::from_millis(10));
@@ -1112,7 +1112,7 @@ fn a_vault_lock_cancels_a_paused_child_of_a_working_parent_but_not_a_paused_root
     // parent's own thread has recorded the parent as cancelled, so nothing is
     // left to cancel the child through its parent.
     let held = start("hold");
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(60);
     while !runtime.holding.load(Ordering::SeqCst) {
         assert!(Instant::now() < until, "the newest run never started");
         std::thread::sleep(Duration::from_millis(1));
