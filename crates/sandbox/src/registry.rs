@@ -140,11 +140,7 @@ impl ProcessRegistry {
         tree: &Arc<TreeHandle>,
         stop: impl FnOnce() -> Result<(), SandboxError>,
     ) -> Result<(), SandboxError> {
-        let remember = || {
-            let tree = Arc::clone(tree);
-            self.state().unstopped.insert(id.clone(), tree);
-        };
-        remember();
+        self.state().unstopped.insert(id.clone(), Arc::clone(tree));
         let result = stop();
         if result.is_ok() {
             self.forget(id);
@@ -154,7 +150,6 @@ impl ProcessRegistry {
             for (id, _) in left.iter().filter(|(_, tree)| tree.is_over()) {
                 self.forget(id);
             }
-            remember();
         }
         result
     }
@@ -342,7 +337,7 @@ impl std::fmt::Debug for ProcessRegistry {
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
-    use std::process::Command;
+    use std::process::{Child, Command};
     use std::sync::mpsc;
 
     use super::*;
@@ -421,22 +416,85 @@ mod tests {
         Arc::new(sandbox.negotiate(&request).unwrap())
     }
 
+    /// A program that runs, and the tree that it is all of.
+    #[cfg(unix)]
+    fn tree() -> (EntityId, Child, Arc<TreeHandle>) {
+        let id = EntityId::generate("proc").unwrap();
+        let mut command = Command::new("/bin/sleep");
+        command.arg("600");
+        backend::configure(&mut command, &id);
+        let program = command.spawn().unwrap();
+        let tree = backend::contain(&program, &id).unwrap();
+        assert_eq!(tree.tree().unwrap(), [program.id()]);
+        (id, program, Arc::new(tree))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_that_a_stop_left_is_known_until_nothing_of_it_runs() {
+        let registry = ProcessRegistry::new();
+        let known = || {
+            let state = registry.state();
+            state.unstopped.keys().cloned().collect::<BTreeSet<_>>()
+        };
+        let fail = |id, tree| {
+            let failure = Err(SandboxError::NotStopped(String::new()));
+            assert!(registry.stopping(id, tree, || failure).is_err());
+        };
+        let (first, second) = (tree(), tree());
+        let ids = [&first.0, &second.0].map(Clone::clone);
+        fail(&first.0, &first.2);
+        fail(&second.0, &second.2);
+        let after_both = known();
+        // The first one ends by itself.
+        let (_, mut program, _) = first;
+        program.kill().unwrap();
+        program.wait().unwrap();
+        fail(&second.0, &second.2);
+        let after_the_first_ended = known();
+        let (id, mut program, tree) = second;
+        let grace = Duration::from_secs(60);
+        let report = registry.terminate_all_within(StopReason::EmergencyStop, grace);
+        program.wait().unwrap();
+        assert_eq!(report.terminated, [id], "{report:?}");
+        assert!(report.is_clean(), "{report:?}");
+        assert!(tree.is_over());
+        assert_eq!(after_both, BTreeSet::from(ids.clone()));
+        assert_eq!(after_the_first_ended, BTreeSet::from([ids[1].clone()]));
+        assert!(known().is_empty());
+    }
+
+    /// A cancelled call may be stopping it when the registry stop begins.
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_that_runs_while_another_stop_waits_is_counted_once() {
+        let registry = ProcessRegistry::new();
+        let (id, mut program, tree) = tree();
+        let process = ProcessShared::new(id.clone(), plan(), registry.clone());
+        assert!(process.tree.set(Arc::clone(&tree)).is_ok());
+        let process = Arc::new(process);
+        registry.register(&process).unwrap();
+        let report = registry.stopping(&id, &tree, || {
+            // Nothing ever tells that the target has ended.
+            let report = registry.terminate_all_within(StopReason::EmergencyStop, Duration::ZERO);
+            assert_eq!(report.failed.len(), 1, "{report:?}");
+            assert!(report.terminated.is_empty(), "{report:?}");
+            assert!(report.already_exited.is_empty(), "{report:?}");
+            Ok(())
+        });
+        program.wait().unwrap();
+        assert_eq!(report, Ok(()));
+    }
+
     /// Such a tree is no longer running, but the other stop may have left a part of it.
     #[cfg(unix)]
     #[test]
     fn a_tree_that_another_stop_ended_is_checked_too() {
         let plan = plan();
         for (killed_by, goes_on) in [(Some(KillReason::Requested), false), (None, true)] {
-            let id = EntityId::generate("proc").unwrap();
-            let mut command = Command::new("/bin/sleep");
-            command.arg("600");
-            backend::configure(&mut command, &id);
-            let mut left = command.spawn().unwrap();
-            let tree = backend::contain(&left, &id).unwrap();
-            assert_eq!(tree.tree().unwrap(), [left.id()]);
-
+            let (id, mut left, tree) = tree();
             let process = ProcessShared::new(id, Arc::clone(&plan), ProcessRegistry::new());
-            assert!(process.tree.set(Arc::new(tree)).is_ok());
+            assert!(process.tree.set(tree).is_ok());
             let ended = ExitStatusInfo {
                 code: Some(0),
                 signal: None,

@@ -154,8 +154,8 @@ fn is_empty(group: i32) -> bool {
     killpg(Pid::from_raw(group), None) == Err(Errno::ESRCH)
 }
 
-/// Whether `group` has only programs of other users left. One that this user may signal
-/// counts until it is reaped.
+/// Whether `group` has only programs of other users left. On Linux a program that this
+/// user may signal counts until it is reaped.
 fn refuses(group: i32) -> bool {
     killpg(Pid::from_raw(group), None) == Err(Errno::EPERM)
 }
@@ -600,6 +600,12 @@ mod tests {
         tree.lists_everyone = || Ok(false);
         let error = failure(tree.kill(Reach::Tree, at_once()));
         assert!(error.contains("hides the programs"), "{error}");
+        // Not to wait for others is no reason to give up on this one.
+        if cfg!(target_os = "linux") {
+            let wait = Wait::own(soon().until);
+            assert_eq!(failure(tree.kill(Reach::Tree, wait)), error);
+            assert!(Instant::now() >= wait.until, "it did not wait");
+        }
         // Not to know it is something else.
         tree.lists_everyone = || Err("ps failed".into());
         let error = failure(tree.kill(Reach::Tree, at_once()));
