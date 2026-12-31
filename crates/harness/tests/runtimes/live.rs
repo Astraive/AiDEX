@@ -511,6 +511,8 @@ fn a_question_takes_one_answer_and_closes_with_its_run() {
     let late = c.engine.answer(&c.id, "second", &chosen(&["a"]));
     assert_eq!(code(late), "question_closed");
     assert!(open(&c).is_empty());
+    // The thread of the run says so, a moment after the run ended.
+    until("the question stays open", || c.questions().len() == 4);
     assert_eq!(
         c.questions(),
         [
