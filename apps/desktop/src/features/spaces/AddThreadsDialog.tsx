@@ -53,6 +53,16 @@ export function AddThreadsDialog({ space, open, onClose }: Props) {
   const shown = found.filter((thread, index) => index < SHOWN || picked.includes(thread.id));
   const chosen = candidates.filter(({ id }) => picked.includes(id));
   const now = Date.now();
+  /** Why no thread is shown. The notices below say what could not be read, or is still being read. */
+  const whyNone = (): string | undefined => {
+    if (shown.length) return undefined;
+    if (!all) return threads.error ? undefined : "Loading…";
+    if (candidates.length) return "No threads match this search.";
+    if (!all.length) return "There are no threads to add yet.";
+    if (truncated && !older.data) return undefined;
+    return "Every thread that is not archived is in this space already.";
+  };
+  const none = whyNone();
 
   const placeOf = (thread: SessionSummary) =>
     spaces.items?.find(({ id }) => id === thread.space_id)?.name ??
@@ -128,13 +138,15 @@ export function AddThreadsDialog({ space, open, onClose }: Props) {
               };
             })}
           />
-        ) : (
-          <Text tone="muted">{candidates.length ? "No threads match this search." : "Every thread is in this space already."}</Text>
-        )}
+        ) : null}
+        {none ? <Text tone="muted">{none}</Text> : null}
         {found.length > shown.length ? (
           <Text tone="muted">{countThreads(found.length - shown.length)} more. Search to find them.</Text>
         ) : null}
         {older.loading ? <Text tone="muted">Reading older threads…</Text> : null}
+        {threads.error && !all ? (
+          <Notice tone="danger">The threads could not be read: {threads.error.message}</Notice>
+        ) : null}
         {older.error ? <Notice tone="danger">Older threads could not be read: {older.error.message}</Notice> : null}
       </Stack>
     </Dialog>

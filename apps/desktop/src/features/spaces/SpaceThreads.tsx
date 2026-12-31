@@ -6,7 +6,6 @@ import { SectionHeader } from "@aidex/ui/shell";
 import type { Space } from "@aidex/client/dto/spaces";
 import { useNavigation } from "../../app/providers/navigation";
 import { useThreads } from "../../app/providers/threads";
-import { readEmpty } from "../../hooks/emptyRead";
 import { firstControl, useRemovalFocus } from "../../hooks/useRemovalFocus";
 import { useRpc } from "../../hooks/useRpc";
 import { useThreadActions } from "../../layouts/sidebar/useThreadActions";
@@ -30,12 +29,16 @@ export function SpaceThreads({ space, onAdd }: { space: Space; onAdd?: () => voi
     if (data && !data.sessions.length && offset > 0) setOffset(Math.max(0, offset - PAGE_SIZE));
   }, [data, offset]);
   const sessions = data?.sessions ?? [];
+  // While the next page is read, the buttons stay, and so does the focus on them.
+  const total = useRef(0);
+  if (data) total.current = data.total_sessions;
   const listRef = useRef<HTMLUListElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const removal = useRemovalFocus(
     sessions.map(({ id }) => id),
     (index) => firstControl(listRef.current?.children[index]),
-    () => addRef.current,
+    () => addRef.current ?? titleRef.current,
   );
   const actions = useThreadActions(removal.removed);
   const now = Date.now();
@@ -43,6 +46,7 @@ export function SpaceThreads({ space, onAdd }: { space: Space; onAdd?: () => voi
     <Stack gap={3}>
       <SectionHeader
         title="Threads"
+        titleRef={titleRef}
         meta={data ? String(data.total_sessions) : undefined}
         actions={
           onAdd ? (
@@ -53,7 +57,9 @@ export function SpaceThreads({ space, onAdd }: { space: Space; onAdd?: () => voi
         }
       />
       {page.error ? <Notice tone="danger">The threads could not be read: {page.error.message}</Notice> : null}
-      {readEmpty(page, () => sessions) ? (
+      {!data ? (
+        page.loading ? <Text tone="muted">Loading…</Text> : null
+      ) : !sessions.length ? (
         <Text tone="muted">
           {onAdd
             ? "No threads yet. Start one above, add threads you already have, or drag one onto the space in the sidebar."
@@ -92,7 +98,7 @@ export function SpaceThreads({ space, onAdd }: { space: Space; onAdd?: () => voi
           })}
         </List>
       )}
-      {data && data.total_sessions > PAGE_SIZE ? (
+      {total.current > PAGE_SIZE ? (
         <Stack direction="row" gap={2} align="center" wrap>
           <Button
             disabled={offset === 0 || page.loading}
@@ -101,11 +107,11 @@ export function SpaceThreads({ space, onAdd }: { space: Space; onAdd?: () => voi
           >
             Previous page
           </Button>
-          <Text>{pageRangeLabel(data.offset, sessions.length, data.total_sessions)}</Text>
+          {data ? <Text>{pageRangeLabel(data.offset, sessions.length, data.total_sessions)}</Text> : null}
           <Button
-            disabled={data.next_offset === null || page.loading}
+            disabled={!data || data.next_offset === null || page.loading}
             focusableWhenDisabled
-            onClick={() => setOffset(data.next_offset ?? offset)}
+            onClick={() => setOffset(data?.next_offset ?? offset)}
           >
             Next page
           </Button>
