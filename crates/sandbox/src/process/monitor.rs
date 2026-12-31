@@ -61,7 +61,7 @@ pub(crate) fn run_monitor(
     }
     let status = child.wait();
     // The managed program is over: nothing it left in its container may keep running.
-    let _ = shared.kill_now(Reach::Group, Instant::now());
+    let _ = shared.kill_now(Reach::Group, Instant::now() + DRAIN_TIMEOUT);
     let complete = shared.wait_streams(DRAIN_TIMEOUT);
     let result = exit_result(&shared, status, complete);
     shared.finish(result);

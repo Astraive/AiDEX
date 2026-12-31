@@ -332,7 +332,9 @@ impl ManagedProcess {
     ///
     /// On Unix this returns once all of them have ended. It fails with
     /// [`SandboxError::NotStopped`] when one still runs after
-    /// [`DEFAULT_TERMINATION_GRACE`], for example because it belongs to another user.
+    /// [`DEFAULT_TERMINATION_GRACE`], for example because it belongs to another user, or
+    /// when the system did not tell in time what runs. Until then the caller waits, and
+    /// again at every later call as long as something still runs.
     pub fn kill_tree(&self) -> Result<(), SandboxError> {
         self.shared.kill(
             KillReason::Requested,

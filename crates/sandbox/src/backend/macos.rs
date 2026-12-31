@@ -139,8 +139,10 @@ pub(crate) fn check_program(_plan: &EnforcementPlan, _program: &Path) -> Result<
     Ok(())
 }
 
-/// Every process, as `ps` lists them: macOS has no `/proc`.
-pub(crate) fn processes() -> Result<Vec<Listed>, String> {
+/// Every process, as `ps` lists them: macOS has no `/proc`. None is marked: the system
+/// hides the environment of its own programs, so descendants are told only by the process
+/// that started them.
+pub(crate) fn processes(_mark: &str) -> Result<Vec<Listed>, String> {
     // On a thread of its own, so a `ps` that hangs cannot hold up a stop.
     let (sender, receiver) = mpsc::channel();
     thread::Builder::new()
@@ -168,12 +170,6 @@ pub(crate) fn processes() -> Result<Vec<Listed>, String> {
 }
 
 /// `ps` lists the programs of every user.
-pub(crate) fn lists_everyone() -> bool {
-    true
-}
-
-/// macOS hides the environment of its own programs, so descendants are told only by the
-/// process that started them.
-pub(crate) fn carries(_pid: i32, _entry: &str) -> bool {
-    false
+pub(crate) fn lists_everyone() -> Result<bool, String> {
+    Ok(true)
 }

@@ -3,14 +3,16 @@
 
 use std::{
     fs,
-    io::Read,
+    io::{self, Read},
     path::Path,
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use super::unix::Listed;
+use nix::errno::Errno;
+
+use super::unix::{Listed, whole};
 pub(crate) use super::unix::{TreeHandle, Watchdog, configure, contain};
 use crate::{
     BackendCapabilities, BackendKind, Capability, Enforcement, EnforcementPlan, HelperStatus,
@@ -237,49 +239,77 @@ pub(crate) fn check_program(plan: &EnforcementPlan, program: &Path) -> Result<()
     }
 }
 
-/// Every process that `/proc` shows.
-pub(crate) fn processes() -> Result<Vec<Listed>, String> {
-    let entries = fs::read_dir("/proc").map_err(|error| format!("reading /proc: {error}"))?;
-    Ok(entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let pid = name.to_str().filter(|name| name.parse::<u32>().is_ok())?;
-            let stat = fs::read(entry.path().join("stat")).ok()?;
-            let stat = String::from_utf8_lossy(&stat);
-            // Fields after the parenthesised command: state ppid pgrp, and as the 20th
-            // the start in clock ticks since the system started.
-            let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
-            let (state, parent, group) = (fields.next()?, fields.next()?, fields.next()?);
-            let started = fields.nth(16)?.to_owned();
-            Listed::parse(pid, parent, group, state, started)
-        })
-        .collect())
+/// Every process that `/proc` shows. The ones with `mark` in their environment are marked.
+pub(crate) fn processes(mark: &str) -> Result<Vec<Listed>, String> {
+    list(Path::new("/proc"), mark, std::process::id())
+}
+
+fn list(proc: &Path, mark: &str, own: u32) -> Result<Vec<Listed>, String> {
+    let failed = |error| format!("reading {}: {error}", proc.display());
+    let mut listed = Vec::new();
+    for entry in fs::read_dir(proc).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().filter(|name| name.parse::<u32>().is_ok()) else {
+            continue;
+        };
+        let Some(stat) = read(&entry.path().join("stat"))? else {
+            continue;
+        };
+        let mut process = parse_stat(pid, &String::from_utf8_lossy(&stat))
+            .ok_or_else(|| format!("reading process {pid}: unknown format"))?;
+        process.marked = read(&entry.path().join("environ"))?.is_some_and(|environment| {
+            environment
+                .split(|byte| *byte == 0)
+                // An environment ends with an empty entry, which marks nothing.
+                .any(|found| !found.is_empty() && found == mark.as_bytes())
+        });
+        listed.push(process);
+    }
+    whole(listed, own)
+}
+
+/// Read a file of a process, as [`content`] tells.
+fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    content(fs::read(path)).map_err(|error| format!("reading {}: {error}", path.display()))
+}
+
+/// What a file of a process has. Nothing when the process has ended or hides the file from
+/// this user. Any other failure, as too many open files, says nothing about the process.
+fn content(read: io::Result<Vec<u8>>) -> io::Result<Option<Vec<u8>>> {
+    match read {
+        Ok(content) => Ok(Some(content)),
+        Err(error) => match error.raw_os_error().map(Errno::from_raw) {
+            Some(Errno::ENOENT | Errno::ESRCH | Errno::EACCES | Errno::EPERM) => Ok(None),
+            _ => Err(error),
+        },
+    }
+}
+
+/// Read the `stat` file of `pid`. Its fields after the parenthesised command: state ppid
+/// pgrp, and as the 20th the start in clock ticks since the system started.
+fn parse_stat(pid: &str, stat: &str) -> Option<Listed> {
+    let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
+    let (state, parent, group) = (fields.next()?, fields.next()?, fields.next()?);
+    let started = fields.nth(16)?.to_owned();
+    Listed::parse(pid, parent, group, state, started)
 }
 
 /// Whether [`processes`] has the programs of other users too: the `hidepid` option of
 /// `/proc` can hide them.
-pub(crate) fn lists_everyone() -> bool {
-    fs::read_to_string("/proc/self/mounts").is_ok_and(|mounts| shows_everyone(&mounts))
+pub(crate) fn lists_everyone() -> Result<bool, String> {
+    shows_everyone(fs::read_to_string("/proc/self/mounts"))
 }
 
-fn shows_everyone(mounts: &str) -> bool {
+fn shows_everyone(mounts: io::Result<String>) -> Result<bool, String> {
+    let mounts = mounts.map_err(|error| format!("reading /proc/self/mounts: {error}"))?;
     let options = mounts.lines().rev().find_map(|line| {
         let mut fields = line.split_whitespace().skip(1);
         (fields.next() == Some("/proc")).then(|| fields.nth(1))?
     });
+    let options = options.ok_or("the options of /proc are not known")?;
     // The kernel leaves the option out when it hides nothing.
-    options.is_some_and(|options| !options.split(',').any(|o| o.starts_with("hidepid=")))
-}
-
-/// Whether `pid` started with `entry` in its environment. False for a process of
-/// another user, whose environment cannot be read.
-pub(crate) fn carries(pid: i32, entry: &str) -> bool {
-    fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environment| {
-        environment
-            .split(|byte| *byte == 0)
-            .any(|found| found == entry.as_bytes())
-    })
+    Ok(!options.split(',').any(|o| o.starts_with("hidepid=")))
 }
 
 #[cfg(test)]
@@ -288,23 +318,96 @@ mod tests {
 
     #[test]
     fn hidden_programs_are_told_by_the_mount_of_proc() {
+        let shows = |mounts: &str| shows_everyone(Ok(mounts.into()));
         let open = "proc /proc proc rw,relatime 0 0\nproc /srv/proc proc rw,hidepid=2 0 0\n";
-        assert!(shows_everyone(open));
+        assert_eq!(shows(open), Ok(true));
         // The last mount is the one in use. Kernels before 5.8 write a number.
         for hidden in ["hidepid=invisible", "gid=4,hidepid=2"] {
             let mounts = format!("{open}proc /proc proc rw,relatime,{hidden} 0 0\n");
-            assert!(!shows_everyone(&mounts), "{hidden}");
+            assert_eq!(shows(&mounts), Ok(false), "{hidden}");
         }
-        assert!(!shows_everyone("tmpfs /tmp tmpfs rw 0 0\n"));
+        // Not to know it is not the same as hidden.
+        assert!(shows("tmpfs /tmp tmpfs rw 0 0\n").is_err());
+        let error = shows_everyone(Err(Errno::EMFILE.into())).unwrap_err();
+        assert!(error.contains("Too many open files"), "{error}");
     }
 
     #[test]
     fn this_process_is_listed_with_its_start() {
         let own = i32::try_from(std::process::id()).unwrap();
-        let find = || processes().unwrap().into_iter().find(|p| p.pid == own);
+        let find = || {
+            processes("MARK=1")
+                .unwrap()
+                .into_iter()
+                .find(|p| p.pid == own)
+        };
         let listed = find().unwrap();
         assert!(!listed.ended);
         assert!(listed.started.parse::<u64>().unwrap() > 0);
         assert_eq!(find(), Some(listed));
+    }
+
+    /// A list that was read only in part must not pass for a whole one.
+    #[test]
+    fn a_process_that_cannot_be_read_makes_the_list_fail() {
+        let folder = tempfile::tempdir().unwrap();
+        let proc = folder.path();
+        let add = |pid: &str, environment: &[u8]| {
+            let after = "S 1 70 70 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 4711 0 0";
+            fs::create_dir(proc.join(pid)).unwrap();
+            fs::write(proc.join(pid).join("stat"), format!("{pid} (a) b) {after}")).unwrap();
+            fs::write(proc.join(pid).join("environ"), environment).unwrap();
+        };
+        let marked = |mark| list(proc, mark, 70).unwrap().iter().any(|p| p.marked);
+        let list = |own| list(proc, "MARK=1", own);
+        add("70", b"HOME=/\0MARK=1\0");
+        add("71", b"MARK=12\0");
+        // One that ended meanwhile, and something that is no process.
+        fs::create_dir(proc.join("72")).unwrap();
+        fs::create_dir(proc.join("sys")).unwrap();
+        let mut listed = list(70).unwrap();
+        listed.sort_by_key(|process| process.pid);
+        assert_eq!(listed.len(), 2);
+        assert_eq!((listed[0].pid, listed[0].marked), (70, true));
+        assert_eq!((listed[1].pid, listed[1].marked), (71, false));
+        assert_eq!((listed[1].parent, listed[1].group), (1, 70));
+        assert_eq!(listed[1].started, "4711");
+        // Anything that is marked is killed by a stop, so no other entry may count.
+        assert!(marked("MARK=12"));
+        for other in ["", "MARK", "MARK=", "MARK=123"] {
+            assert!(!marked(other), "{other:?}");
+        }
+        // Without the process that reads it, it is not the list of this system.
+        assert!(list(72).is_err());
+
+        for file in ["stat", "environ"] {
+            // Reading a folder fails, and not because the process has ended.
+            add("73", b"");
+            let path = proc.join("73").join(file);
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            let error = list(70).unwrap_err();
+            assert!(error.contains(path.to_str().unwrap()), "{error}");
+            fs::remove_dir_all(proc.join("73")).unwrap();
+        }
+        add("73", b"");
+        fs::write(proc.join("73").join("stat"), "73 (a) S").unwrap();
+        assert!(list(70).is_err());
+        assert!(super::list(&proc.join("none"), "MARK=1", 70).is_err());
+    }
+
+    #[test]
+    fn only_a_process_that_ended_or_is_hidden_is_left_out() {
+        for (error, left_out) in [
+            (Errno::ENOENT, true),
+            (Errno::ESRCH, true),
+            (Errno::EACCES, true),
+            (Errno::EPERM, true),
+            (Errno::EMFILE, false),
+            (Errno::ENFILE, false),
+            (Errno::ENOMEM, false),
+        ] {
+            assert_eq!(content(Err(error.into())).is_ok(), left_out, "{error}");
+        }
     }
 }

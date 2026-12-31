@@ -3,9 +3,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     os::unix::process::CommandExt,
     process::{Child, Command},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -24,7 +25,7 @@ use crate::{EnforcementPlan, Requirement, SandboxError};
 /// descendant is still known after the process that started it has ended.
 const MARK: &str = "AIDEX_PROCESS";
 
-/// How often one stop looks for processes that started while it was looking.
+/// How often a stop looks in a row for processes that started while it was looking.
 const MAX_LOOKS: usize = 16;
 
 /// How long a stop waits before it looks again for what still runs. The wait doubles
@@ -40,10 +41,13 @@ pub(crate) fn configure(command: &mut Command, id: &EntityId) {
 pub(crate) fn contain(child: &Child, id: &EntityId) -> Result<TreeHandle, SandboxError> {
     let pgid = i32::try_from(child.id())
         .map_err(|_| SandboxError::Spawn("process id out of range".into()))?;
+    let mark = format!("{MARK}={id}");
     Ok(TreeHandle {
         pgid,
-        mark: format!("{MARK}={id}"),
+        list: Box::new(move || platform::processes(&mark)),
+        lists_everyone: platform::lists_everyone,
         seen: Mutex::default(),
+        missed: OnceLock::new(),
     })
 }
 
@@ -58,6 +62,8 @@ pub(crate) struct Listed {
     /// When it started, as the system writes it. Tells the process from a later one with
     /// the same id.
     pub started: String,
+    /// It has the variable [`MARK`] of the tree that is looked for in its environment.
+    pub marked: bool,
 }
 
 impl Listed {
@@ -74,17 +80,27 @@ impl Listed {
             group: group.parse().ok()?,
             ended: state.starts_with('Z'),
             started,
+            marked: false,
         })
     }
 }
 
+/// Accept the list `listed` only if it has `own`, the id of this process: a list that was
+/// cut short, or that belongs to other processes, must not pass for a whole one.
+pub(crate) fn whole(listed: Vec<Listed>, own: u32) -> Result<Vec<Listed>, String> {
+    let own = i32::try_from(own).ok();
+    if listed.iter().any(|process| Some(process.pid) == own) {
+        Ok(listed)
+    } else {
+        Err("the list of processes is not complete".into())
+    }
+}
+
 /// Read what macOS's `ps` wrote: id, parent, group, state, and start of each process.
-///
-/// `ps` can fail, write nothing and still report success. A true list has `own`, the id
-/// of this process.
+/// `ps` can fail, write nothing and still report success.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_ps(text: &str, own: u32) -> Result<Vec<Listed>, String> {
-    let listed: Vec<Listed> = text
+    let listed = text
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
@@ -94,12 +110,7 @@ pub(crate) fn parse_ps(text: &str, own: u32) -> Result<Vec<Listed>, String> {
             Listed::parse(pid, parent, group, state, started)
         })
         .collect();
-    let own = i32::try_from(own).ok();
-    if listed.iter().any(|process| Some(process.pid) == own) {
-        Ok(listed)
-    } else {
-        Err("ps left out this process".into())
-    }
+    whole(listed, own)
 }
 
 /// The processes `root` accepts and everything that descends from them.
@@ -129,6 +140,11 @@ fn send(group: Option<i32>, programs: &[Listed], signal: Signal) {
     }
 }
 
+/// Whether `group` has no process left, not even one that waits to be reaped.
+fn is_empty(group: i32) -> bool {
+    killpg(Pid::from_raw(group), None) == Err(Errno::ESRCH)
+}
+
 /// The ids of `programs`, in order.
 fn ids(programs: &[Listed]) -> Vec<u32> {
     let mut ids: Vec<u32> = programs
@@ -139,26 +155,17 @@ fn ids(programs: &[Listed]) -> Vec<u32> {
     ids
 }
 
-/// Call `look`, which gives the ids of what still runs, until nothing does or `deadline`
-/// has passed. It looks at least once.
-fn confirm(
-    mut look: impl FnMut() -> Result<Vec<u32>, String>,
-    deadline: Instant,
-) -> Result<(), SandboxError> {
+/// Repeat `attempt` until it succeeds, or until one that began after `deadline` fails.
+fn retry(deadline: Instant, mut attempt: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    let remaining = || deadline.saturating_duration_since(Instant::now());
     let mut wait = FIRST_WAIT;
     loop {
-        let left = look();
-        if left.as_ref().is_ok_and(Vec::is_empty) {
-            return Ok(());
+        let last = remaining().is_zero();
+        let result = attempt();
+        if result.is_ok() || last {
+            return result;
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(SandboxError::NotStopped(match left {
-                Ok(left) => still_running(&left),
-                Err(reason) => format!("could not check that every program ended: {reason}"),
-            }));
-        }
-        thread::sleep(wait.min(remaining));
+        thread::sleep(wait.min(remaining()));
         wait = (wait * 2).min(LONGEST_WAIT);
     }
 }
@@ -175,14 +182,25 @@ fn still_running(left: &[u32]) -> String {
     }
 }
 
+fn unchecked(reason: &str) -> String {
+    format!("could not check that every program ended: {reason}")
+}
+
+/// Lists the system's processes, or tells why it cannot.
+type List = Box<dyn Fn() -> Result<Vec<Listed>, String> + Send + Sync>;
+
 /// The process group holding the tree.
 pub(crate) struct TreeHandle {
     pgid: i32,
-    /// The entry of [`MARK`] in the environment of this tree's processes.
-    mark: String,
+    list: List,
+    /// Whether `list` has the programs of other users too.
+    lists_everyone: fn() -> Result<bool, String>,
     /// The id and start of every program a look has found in the tree. What a stop could
     /// not end is known by it to a later one, even when nothing else tells it any more.
     seen: Mutex<BTreeMap<i32, String>>,
+    /// Why a part of the tree may have been missed for good: programs were killed before
+    /// it was known what they had started. No later look can make up for that.
+    missed: OnceLock<String>,
 }
 
 impl TreeHandle {
@@ -191,60 +209,91 @@ impl TreeHandle {
     pub(crate) fn kill(&self, reach: Reach, deadline: Instant) -> Result<(), SandboxError> {
         match reach {
             Reach::Group => {
-                // Usually nothing was left. Otherwise a later stop has to know about it.
-                if killpg(Pid::from_raw(self.pgid), Signal::SIGKILL) != Err(Errno::ESRCH) {
-                    let _ = self.look(Some(self.pgid));
-                }
+                self.kill_group(deadline);
                 Ok(())
             }
-            Reach::Tree => self.stop(Some(self.pgid), deadline, platform::lists_everyone()),
-            Reach::Strays => self.stop(None, deadline, platform::lists_everyone()),
+            Reach::Tree => self.stop(Some(self.pgid), deadline),
+            Reach::Strays => self.stop(None, deadline),
         }
     }
 
-    /// Stop `group` and the tree's programs outside it. `everyone` says whether the
-    /// system lists the programs of other users too.
-    fn stop(
-        &self,
-        mut group: Option<i32>,
-        deadline: Instant,
-        everyone: bool,
-    ) -> Result<(), SandboxError> {
-        // Paused first, so that nothing starts while the descendants are looked for, and
-        // they can still be told by their parent.
-        send(group, &[], Signal::SIGSTOP);
-        let mut found: Vec<Listed> = Vec::new();
-        for _ in 0..MAX_LOOKS {
-            let Ok(mut new) = self.look(group) else {
-                break;
-            };
-            new.retain(|program| !found.iter().any(|known| known.pid == program.pid));
-            if new.is_empty() {
-                break;
+    /// Kill the group. Usually nothing is left in it. Otherwise a later stop has to know
+    /// about it, so this looks what it is, until `deadline` if it has to.
+    fn kill_group(&self, deadline: Instant) {
+        let looked = retry(deadline, || {
+            if killpg(Pid::from_raw(self.pgid), Signal::SIGKILL) == Err(Errno::ESRCH) {
+                return Ok(());
             }
-            send(group, &new, Signal::SIGSTOP);
-            found.append(&mut new);
+            self.look(Some(self.pgid)).map(drop)
+        });
+        if let Err(reason) = looked {
+            let _ = self.missed.set(reason);
         }
-        send(group, &found, Signal::SIGKILL);
-        // A signal to a group succeeds as soon as it reaches one member, and says nothing
-        // about a member that this user may not stop. Only a look tells what is left.
-        confirm(
-            || {
-                // Once the group is empty, its id may name another one.
-                if group
-                    .is_some_and(|group| killpg(Pid::from_raw(group), None) == Err(Errno::ESRCH))
-                {
-                    group = None;
+    }
+
+    /// Stop `group` and the tree's programs outside it.
+    ///
+    /// A signal to a group succeeds as soon as it reaches one member, and says nothing
+    /// about a member that this user may not stop. So this looks and kills until a look
+    /// finds nothing any more.
+    fn stop(&self, mut group: Option<i32>, deadline: Instant) -> Result<(), SandboxError> {
+        // Once a program is killed, nothing tells any more what it had started. So for
+        // half of the time none is killed before all are found. They are paused by then.
+        let now = Instant::now();
+        let patience = now + deadline.saturating_duration_since(now) / 2;
+        let mut found = Vec::new();
+        let mut killed = false;
+        let stopped = retry(deadline, || {
+            // Once the group is empty, its id may name another one.
+            group = group.filter(|group| !is_empty(*group));
+            let paused = self.pause(group, &mut found);
+            if let Err(reason) = &paused {
+                if Instant::now() < patience {
+                    return Err(unchecked(reason));
                 }
-                let left = self.look(group)?;
-                send(None, &left, Signal::SIGKILL);
-                if left.is_empty() && group.is_some() && !everyone {
-                    return Err("the system hides the programs of other users".into());
+                if !found.is_empty() || (group.is_some() && !killed) {
+                    let _ = self.missed.set(reason.clone());
                 }
-                Ok(ids(&left))
-            },
-            deadline,
-        )
+            }
+            send(group, &found, Signal::SIGKILL);
+            killed = true;
+            let left = ids(&mem::take(&mut found));
+            paused.map_err(|reason| unchecked(&reason))?;
+            if !left.is_empty() {
+                return Err(still_running(&left));
+            }
+            if group.is_some() && !(self.lists_everyone)().map_err(|reason| unchecked(&reason))? {
+                return Err(unchecked("the system hides the programs of other users"));
+            }
+            Ok(())
+        });
+        stopped
+            .and_then(|()| match self.missed.get() {
+                Some(reason) => Err(unchecked(reason)),
+                None => Ok(()),
+            })
+            .map_err(SandboxError::NotStopped)
+    }
+
+    /// Pause `group` and the tree's programs outside it, so that they start nothing while
+    /// their descendants are looked for. Succeeds once all are paused that can be; `found`
+    /// is then what runs of the tree. After a failure it is what is known to be paused.
+    fn pause(&self, group: Option<i32>, found: &mut Vec<Listed>) -> Result<(), String> {
+        send(group, &[], Signal::SIGSTOP);
+        for _ in 0..MAX_LOOKS {
+            let listed = self.look(group)?;
+            // A program of another user goes on, and may start others all the time.
+            let more = listed
+                .iter()
+                .filter(|program| !found.contains(program))
+                .filter(|p| kill(Pid::from_raw(p.pid), Signal::SIGSTOP) != Err(Errno::EPERM))
+                .count();
+            *found = listed;
+            if more == 0 {
+                return Ok(());
+            }
+        }
+        Err("new programs kept starting".into())
     }
 
     fn seen(&self) -> MutexGuard<'_, BTreeMap<i32, String>> {
@@ -254,13 +303,13 @@ impl TreeHandle {
     /// What runs of the tree now: the programs in `group`, the ones that carry the mark or
     /// were seen before, and everything that descends from them.
     fn look(&self, group: Option<i32>) -> Result<Vec<Listed>, String> {
-        let mut listed = platform::processes()?;
+        let mut listed = (self.list)()?;
         listed.retain(|process| !process.ended);
         let seen = self.seen().clone();
         let tree = descendants(&listed, |process| {
             Some(process.group) == group
                 || seen.get(&process.pid) == Some(&process.started)
-                || platform::carries(process.pid, &self.mark)
+                || process.marked
         });
         listed.retain(|process| tree.contains(&process.pid));
         let found = listed.iter().map(|p| (p.pid, p.started.clone()));
@@ -275,7 +324,7 @@ impl TreeHandle {
     }
 
     pub(crate) fn members(&self) -> Result<Vec<u32>, SandboxError> {
-        let mut listed = platform::processes().map_err(SandboxError::Io)?;
+        let mut listed = (self.list)().map_err(SandboxError::Io)?;
         listed.retain(|process| process.group == self.pgid && !process.ended);
         Ok(ids(&listed))
     }
@@ -296,22 +345,107 @@ impl Watchdog {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    const UNREADABLE: &str = "could not check that every program ended: ps failed";
+
+    /// The system's processes. No program has this mark, also not one of a tree here.
+    fn system() -> Result<Vec<Listed>, String> {
+        platform::processes("AIDEX_PROCESS=proc_none")
+    }
 
     /// Far more than any look or stop here needs, also on a slow machine.
     fn later() -> Instant {
         Instant::now() + Duration::from_secs(60)
     }
 
-    /// A program that leads its own group and does not carry the mark of `tree`.
-    fn unmarked() -> (Child, TreeHandle) {
-        let mut command = Command::new("/bin/sleep");
-        command.arg("60").process_group(0);
-        let child = command.spawn().unwrap();
+    /// For a stop that cannot succeed, and so takes this long.
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_millis(600)
+    }
+
+    /// Run `command` as the leader of its own group. It does not carry the mark of the tree.
+    fn lead(command: &mut Command) -> (Child, TreeHandle) {
+        let child = command.process_group(0).spawn().unwrap();
         let tree = contain(&child, &EntityId::generate("proc").unwrap()).unwrap();
         (child, tree)
+    }
+
+    fn unmarked() -> (Child, TreeHandle) {
+        lead(Command::new("/bin/sleep").arg("60"))
+    }
+
+    /// Have `tree` see `list` in place of the system's processes. `list` gets them, whether
+    /// the group still runs, and how often it was asked before.
+    fn show(
+        tree: &mut TreeHandle,
+        list: impl Fn(Vec<Listed>, bool, usize) -> Result<Vec<Listed>, String> + Send + Sync + 'static,
+    ) {
+        let (group, asked) = (tree.pgid, AtomicUsize::new(0));
+        tree.list = Box::new(move || {
+            let listed = system()?;
+            let runs = listed.iter().any(|p| p.group == group && !p.ended);
+            list(listed, runs, asked.fetch_add(1, Ordering::Relaxed))
+        });
+    }
+
+    fn failure(result: Result<(), SandboxError>) -> String {
+        match result {
+            Err(error @ SandboxError::NotStopped(_)) => error.to_string(),
+            other => panic!("expected a stop that failed, got {other:?}"),
+        }
+    }
+
+    /// A tree with a program that left the group. Only its parent, which leads the group,
+    /// tells that it belongs to the tree. Both are ended with this value.
+    struct Detached {
+        leader: Child,
+        tree: TreeHandle,
+        program: Listed,
+    }
+
+    impl Detached {
+        fn start() -> Self {
+            // Job control gives the program a group of its own.
+            let script = "set -m; sleep 600 & wait";
+            let (mut leader, tree) = lead(Command::new("/bin/bash").args(["-c", script]));
+            let mut program = None;
+            let started = retry(later(), || {
+                let listed = system()?;
+                program = listed
+                    .into_iter()
+                    .find(|p| p.parent == tree.pgid && p.group != tree.pgid);
+                program.as_ref().map(|_| ()).ok_or("not started".into())
+            });
+            let Some(program) = program else {
+                let _ = leader.kill();
+                panic!("no program outside the group: {started:?}");
+            };
+            Self {
+                leader,
+                tree,
+                program,
+            }
+        }
+
+        fn runs(&self) -> bool {
+            system()
+                .unwrap()
+                .iter()
+                .any(|p| p.pid == self.program.pid && p.started == self.program.started && !p.ended)
+        }
+    }
+
+    impl Drop for Detached {
+        fn drop(&mut self) {
+            if self.runs() {
+                let _ = kill(Pid::from_raw(self.program.pid), Signal::SIGKILL);
+            }
+            let _ = self.leader.kill();
+            let _ = self.leader.wait();
+        }
     }
 
     #[test]
@@ -322,6 +456,7 @@ mod tests {
             group,
             ended: false,
             started: String::new(),
+            marked: false,
         };
         let listed = [
             // Listed before its parent.
@@ -353,14 +488,18 @@ mod tests {
     /// left may hold one of them.
     #[test]
     fn a_list_without_other_users_confirms_only_an_empty_group() {
-        let (mut child, tree) = unmarked();
-        let group = Some(tree.pgid);
-        tree.stop(group, later(), true).unwrap();
+        let (mut child, mut tree) = unmarked();
+        tree.kill(Reach::Tree, later()).unwrap();
         // Nobody has waited for the program yet, so its group is not empty.
-        let error = tree.stop(group, Instant::now(), false).unwrap_err();
-        assert!(error.to_string().contains("hides the programs"), "{error}");
+        tree.lists_everyone = || Ok(false);
+        let error = failure(tree.kill(Reach::Tree, Instant::now()));
+        assert!(error.contains("hides the programs"), "{error}");
+        // Not to know it is something else.
+        tree.lists_everyone = || Err("ps failed".into());
+        let error = failure(tree.kill(Reach::Tree, Instant::now()));
+        assert_eq!(error, UNREADABLE);
         child.wait().unwrap();
-        tree.stop(group, Instant::now(), false).unwrap();
+        tree.kill(Reach::Tree, Instant::now()).unwrap();
     }
 
     /// A stop that does not know the group any more still knows what it saw in it, but not
@@ -380,38 +519,143 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_waits_for_what_is_ending_and_names_what_goes_on() {
-        // One that is still ending is waited for, also when one look fails.
-        let looks = Cell::new(0);
-        let ending = || {
-            looks.set(looks.get() + 1);
-            match looks.get() {
-                1 => Ok(vec![7, 9]),
-                2 => Err("ps failed".into()),
-                3 => Ok(vec![7]),
-                _ => Ok(vec![]),
-            }
-        };
-        confirm(ending, later()).unwrap();
-        assert_eq!(looks.get(), 4);
+    fn an_attempt_is_repeated_until_it_succeeds_or_the_time_is_over() {
+        let mut attempts = 0;
+        retry(later(), || {
+            attempts += 1;
+            (attempts == 4).then_some(()).ok_or(String::new())
+        })
+        .unwrap();
+        assert_eq!(attempts, 4);
 
-        let failure = |left: Result<Vec<u32>, String>| {
-            confirm(|| left.clone(), Instant::now())
-                .unwrap_err()
-                .to_string()
-        };
+        // The last one begins when the time is over, so there are two if there is any time.
+        for (deadline, least) in [(Instant::now(), 1), (soon(), 2)] {
+            let mut attempts = 0;
+            let result = retry(deadline, || {
+                attempts += 1;
+                Err(attempts.to_string())
+            });
+            assert_eq!(result, Err(attempts.to_string()));
+            assert!(attempts >= least, "{attempts}");
+            assert!(Instant::now() >= deadline);
+        }
+    }
+
+    #[test]
+    fn a_failed_stop_names_what_still_runs() {
         assert_eq!(
-            failure(Ok(vec![7])),
+            still_running(&[7]),
             "a program is still running (process 7)"
         );
         assert_eq!(
-            failure(Ok(vec![7, 9])),
+            still_running(&[7, 9]),
             "2 programs are still running (processes 7, 9)"
         );
-        assert_eq!(
-            failure(Err("ps failed".into())),
-            "could not check that every program ended: ps failed"
-        );
+    }
+
+    #[test]
+    fn nothing_is_killed_before_the_whole_tree_is_found() {
+        let mut detached = Detached::start();
+        show(&mut detached.tree, |listed, _, asked| match asked {
+            0..3 => Err("ps failed".into()),
+            _ => Ok(listed),
+        });
+        detached.tree.kill(Reach::Tree, later()).unwrap();
+        assert!(!detached.runs());
+    }
+
+    /// As when the tree has used up the processes of this user, and `ps` starts only once
+    /// the tree is gone.
+    #[test]
+    fn a_tree_that_was_never_seen_does_not_count_as_stopped() {
+        let mut detached = Detached::start();
+        show(&mut detached.tree, |listed, runs, _| match runs {
+            true => Err("ps failed".into()),
+            false => Ok(listed),
+        });
+        let error = failure(detached.tree.kill(Reach::Tree, soon()));
+        assert_eq!(error, UNREADABLE);
+        assert_eq!(detached.tree.members(), Ok(vec![]), "the group goes on");
+        assert!(detached.runs(), "it was found after all");
+        // A later stop does not find it either, and says so without waiting.
+        let deadline = later();
+        for reach in [Reach::Tree, Reach::Strays] {
+            assert_eq!(failure(detached.tree.kill(reach, deadline)), UNREADABLE);
+        }
+        assert!(Instant::now() < deadline, "it waited");
+    }
+
+    #[test]
+    fn a_stop_fails_when_it_cannot_see_the_end() {
+        let mut detached = Detached::start();
+        // The first look finds the tree, and the second one that this was all of it.
+        show(&mut detached.tree, |listed, _, asked| match asked {
+            0..2 => Ok(listed),
+            _ => Err("ps failed".into()),
+        });
+        let error = failure(detached.tree.kill(Reach::Tree, soon()));
+        assert_eq!(error, UNREADABLE);
+        // Nothing was missed, so a later stop that can look succeeds.
+        show(&mut detached.tree, |listed, _, _| Ok(listed));
+        detached.tree.kill(Reach::Tree, later()).unwrap();
+        assert!(!detached.runs());
+    }
+
+    #[test]
+    fn a_stop_ends_what_it_finds_only_after_its_first_kill() {
+        let mut detached = Detached::start();
+        let program = detached.program.pid;
+        // Seen once, so that it is known without its parent.
+        let known = detached.tree.tree().unwrap();
+        assert!(known.contains(&u32::try_from(program).unwrap()));
+        show(&mut detached.tree, move |mut listed, runs, _| {
+            listed.retain(|process| process.pid != program || !runs);
+            Ok(listed)
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        detached.tree.kill(Reach::Tree, deadline).unwrap();
+        assert!(!detached.runs());
+    }
+
+    /// Programs that start others faster than they can be paused.
+    #[test]
+    fn a_tree_that_changes_at_every_look_does_not_count_as_stopped() {
+        let (mut child, mut tree) = unmarked();
+        let group = tree.pgid;
+        show(&mut tree, move |mut listed, _, asked| {
+            // Each time the program looks like one that has just started.
+            for process in listed.iter_mut().filter(|p| p.group == group) {
+                process.started = asked.to_string();
+            }
+            Ok(listed)
+        });
+        for reach in [Reach::Tree, Reach::Strays] {
+            let error = failure(tree.kill(reach, soon()));
+            assert!(error.ends_with("new programs kept starting"), "{error}");
+        }
+        assert!(!child.wait().unwrap().success());
+    }
+
+    /// The group of a program that ended by itself is killed, too, and what cannot be
+    /// killed in it must be known to a later stop.
+    #[test]
+    fn a_group_that_could_not_be_looked_at_does_not_count_as_stopped() {
+        let kill_group_unseen = |child: &mut Child, tree: &mut TreeHandle| {
+            show(tree, |_, _, _| Err("ps failed".into()));
+            tree.kill(Reach::Group, soon()).unwrap();
+            child.wait().unwrap();
+            show(tree, |listed, _, _| Ok(listed));
+            tree.kill(Reach::Strays, later())
+        };
+        let (mut child, mut tree) = unmarked();
+        let result = kill_group_unseen(&mut child, &mut tree);
+        assert_eq!(failure(result), UNREADABLE);
+
+        // Usually the group is empty, and nothing has to be looked at.
+        let (mut child, mut tree) = unmarked();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        kill_group_unseen(&mut child, &mut tree).unwrap();
     }
 
     #[test]
@@ -429,6 +673,7 @@ mod tests {
                 group: 70,
                 ended: false,
                 started: "Mon Dec 28 06:28:31 2026".into(),
+                marked: false,
             }
         );
         assert!(listed[2].ended);
