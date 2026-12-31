@@ -553,12 +553,34 @@ mod tests {
         );
     }
 
+    /// Fails unless the process `pid` is paused, or soon will be.
+    fn expect_paused(pid: i32) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let paused = retry(deadline, || {
+            let pid = pid.to_string();
+            let output = Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid])
+                .output();
+            let state = output.map_err(|error| error.to_string())?.stdout;
+            let paused = state.starts_with(b"T");
+            paused.then_some(()).ok_or(format!("{state:?}"))
+        });
+        assert_eq!(paused, Ok(()));
+    }
+
+    /// The tree is paused instead, so that it starts nothing meanwhile.
     #[test]
     fn nothing_is_killed_before_the_whole_tree_is_found() {
         let mut detached = Detached::start();
-        show(&mut detached.tree, |listed, _, asked| match asked {
-            0..3 => Err("ps failed".into()),
-            _ => Ok(listed),
+        let (leader, program) = (detached.tree.pgid, detached.program.pid);
+        show(&mut detached.tree, move |listed, _, asked| {
+            match asked {
+                0 => expect_paused(leader),
+                // The look before has found the program.
+                2 => expect_paused(program),
+                _ => return Ok(listed),
+            }
+            Err("ps failed".into())
         });
         detached.tree.kill(Reach::Tree, later()).unwrap();
         assert!(!detached.runs());
@@ -640,22 +662,27 @@ mod tests {
     /// killed in it must be known to a later stop.
     #[test]
     fn a_group_that_could_not_be_looked_at_does_not_count_as_stopped() {
-        let kill_group_unseen = |child: &mut Child, tree: &mut TreeHandle| {
-            show(tree, |_, _, _| Err("ps failed".into()));
-            tree.kill(Reach::Group, soon()).unwrap();
+        let stop_after = |mut child: Child, mut tree: TreeHandle, failures, deadline| {
+            show(&mut tree, move |listed, _, asked| {
+                let fails = asked < failures;
+                (!fails).then_some(listed).ok_or("ps failed".into())
+            });
+            tree.kill(Reach::Group, deadline).unwrap();
             child.wait().unwrap();
-            show(tree, |listed, _, _| Ok(listed));
+            show(&mut tree, |listed, _, _| Ok(listed));
             tree.kill(Reach::Strays, later())
         };
-        let (mut child, mut tree) = unmarked();
-        let result = kill_group_unseen(&mut child, &mut tree);
+        let (child, tree) = unmarked();
+        let result = stop_after(child, tree, usize::MAX, soon());
         assert_eq!(failure(result), UNREADABLE);
-
+        // One look is enough.
+        let (child, tree) = unmarked();
+        stop_after(child, tree, 3, later()).unwrap();
         // Usually the group is empty, and nothing has to be looked at.
-        let (mut child, mut tree) = unmarked();
+        let (mut child, tree) = unmarked();
         child.kill().unwrap();
         child.wait().unwrap();
-        kill_group_unseen(&mut child, &mut tree).unwrap();
+        stop_after(child, tree, usize::MAX, soon()).unwrap();
     }
 
     #[test]
