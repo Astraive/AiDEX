@@ -377,6 +377,7 @@ version = "0.1.0"
 dependencies = [
  "aidex-core",
  "aidex-sandbox",
+ "filedescriptor",
  "nix 0.31.3",
  "portable-pty",
  "serde",

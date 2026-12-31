@@ -11,6 +11,8 @@ use std::{
     thread,
 };
 
+#[cfg(unix)]
+use filedescriptor::FileDescriptor;
 use portable_pty::{MasterPty, PtySize};
 
 use crate::{Size, TerminalError, lock::locked, output::Output};
@@ -32,7 +34,7 @@ impl Line {
         output: &Arc<Output>,
     ) -> Result<Self, String> {
         let reader = master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = master.take_writer().map_err(|e| e.to_string())?;
+        let writer = writer(master.as_ref())?;
         let output = Arc::clone(output);
         let (input, typed) = channel();
         let waiting = Arc::new(AtomicUsize::new(0));
@@ -83,6 +85,21 @@ pub(crate) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<
         .spawn(work)
         .map(drop)
         .map_err(|error| format!("cannot start a thread: {error}"))
+}
+
+/// What the user types goes in here. It adds nothing when it is dropped, unlike the writer of
+/// `portable-pty`, which then enters the line that was begun and ends the input: a program
+/// that goes on after its terminal must not take that for something the user did.
+#[cfg(unix)]
+fn writer(master: &(dyn MasterPty + Send)) -> Result<Box<dyn Write + Send>, String> {
+    let master = master.as_raw_fd().ok_or("the terminal has no descriptor")?;
+    let writer = FileDescriptor::dup(&master).map_err(|e| e.to_string())?;
+    Ok(Box::new(writer))
+}
+
+#[cfg(windows)]
+fn writer(master: &(dyn MasterPty + Send)) -> Result<Box<dyn Write + Send>, String> {
+    master.take_writer().map_err(|e| e.to_string())
 }
 
 /// Ends when no program has the terminal open any more.
@@ -168,5 +185,33 @@ mod tests {
         assert_eq!(windows.pass(b"\x1b[6n"), b"\x1b[6n");
         let mut other = Greeting::new(false);
         assert_eq!(other.pass(b"\x1b[6n"), b"\x1b[6n");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_line_that_was_not_entered_stays_so_when_nobody_types_any_more() {
+        let folder = tempfile::tempdir().unwrap();
+        let size = Size::new(80, 24).unwrap();
+        let pair = portable_pty::native_pty_system()
+            .openpty(size.into())
+            .unwrap();
+        let mut command = portable_pty::CommandBuilder::new("/bin/sh");
+        command.args(["-c", "exec cat >received"]);
+        command.cwd(folder.path());
+        let mut program = pair.slave.spawn_command(command).unwrap();
+        // Type `text` and be gone, as when a terminal is given up.
+        let type_only = |text: &str| {
+            let (input, typed) = channel();
+            input.send(text.into()).unwrap();
+            drop(input);
+            let waiting = AtomicUsize::new(text.len());
+            write(writer(pair.master.as_ref()).unwrap(), &typed, &waiting);
+            assert_eq!(waiting.into_inner(), 0);
+        };
+        type_only("entered\nonly begun");
+        // The end of the input, which counts only after a line that was entered.
+        type_only(", then entered\n\x04");
+        assert!(program.wait().unwrap().success());
+        let received = std::fs::read_to_string(folder.path().join("received")).unwrap();
+        assert_eq!(received, "entered\nonly begun, then entered\n");
     }
 }

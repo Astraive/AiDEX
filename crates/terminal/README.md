@@ -31,7 +31,7 @@ terminal, as it is not from the user's other programs.
   client has not read yet wait within the 8 MiB. When output was dropped before a
   client read it, `from` of the next piece is later than the `seq` before.
 - Input is queued, 1 MiB at most, so that a program that does not read holds
-  nobody up.
+  nobody up. Only `Terminals::write` types: nothing is entered when a terminal ends.
 - Output and input stay in memory. This crate writes no file and no log.
 
 ## The end
@@ -58,3 +58,5 @@ program that should outlive the terminal must be started elsewhere.
 
 `portable-pty` 0.9.0 (MIT) opens the pseudo-terminal: `openpty` on Linux and
 macOS, ConPTY on Windows, which needs Windows 10 version 1809 or later.
+`filedescriptor` 0.8.3 (MIT), which it is built on, duplicates the descriptor that
+is written to on Linux and macOS.
