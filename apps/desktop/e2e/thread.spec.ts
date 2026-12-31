@@ -1,7 +1,11 @@
+import type { RuntimeSession } from "@aidex/client/dto/runtimeSession";
 import type { Run, SessionDetail, ToolCall } from "@aidex/client/dto/sessions";
+import type { RpcResult } from "@aidex/client/rpc";
 import { fileEdit } from "@aidex/client/testing";
 import type { Page } from "@playwright/test";
 import { answer, enterWorkspace, expect, openRoute, settled, sidePanel, test, type HostWindow } from "./fixtures";
+
+type Approvals = { approvals: { id: string; status: string }[] };
 
 /** A thread whose run is still going, one that waits for an answer, and one that is quiet (the mock host's). */
 const working = { id: "session_AGENT", run: "run_AGENT", question: /Two tabs refreshing at the same time/ };
@@ -85,6 +89,43 @@ const letGo = (page: Page) => page.evaluate(() => void (window as unknown as Hel
 async function openThread(page: Page, id: string) {
   await openRoute(page, { page: "agent", id });
   await settled(page);
+}
+
+/** Answers with Enter, which counts only a moment after the request appeared. */
+const answerByKey = (page: Page) =>
+  expect(async () => {
+    await page.keyboard.press("Enter");
+    await expect(deny(page)).toHaveCount(0, { timeout: 500 });
+  }).toPass();
+
+/** Notes what the app sends with a method, for `sent`. */
+const record = (page: Page, method: string) =>
+  page.evaluate((name) => {
+    const held = window as unknown as HeldWindow & { sent?: unknown[] };
+    const { invoke } = held.__TAURI_INTERNALS__;
+    const sent = (held.sent = [] as unknown[]);
+    held.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (args?.method === name) sent.push(args.params);
+      return invoke(command, args);
+    };
+  }, method);
+const sent = (page: Page) => page.evaluate(() => (window as unknown as { sent?: unknown[] }).sent);
+
+/** Opens a thread of a runtime that can ask questions, with a run that works. */
+async function openRuntimeThread(page: Page): Promise<{ id: string; run: string }> {
+  const { id } = await ask<SessionDetail>(page, "conversation.create", {
+    title: "Dev server",
+    workspace_id: "wsp_01FINAPP",
+    mode: "agent",
+    provider_id: "runtime",
+    model_id: "default",
+    permission_mode: "supervised",
+    runtime_id: "omp",
+  });
+  const run = await ask<Run>(page, "message.send", { session_id: id, content: "Start it", command_id: "command_1" });
+  await openThread(page, id);
+  await expect(status(page)).toContainText("Working");
+  return { id, run: run.id };
 }
 
 /** Sends from the message field, and gives the run that began. */
@@ -175,22 +216,58 @@ test("a change is approved from the diff it shows, and only the daemon says that
   await letGo(page);
   await expect(approve(page)).toHaveCount(0);
   await expect(status(page)).toContainText("Working");
+  // The button that had the focus is gone. While the message field is off it goes to Stop, and then to the field.
+  await expect(button(page, "Stop")).toBeFocused();
 
   await chat(page, "proceed", run);
-  const { approvals } = await ask<{ approvals: { id: string; status: string }[] }>(page, "approval.list", { run_id: run });
+  const { approvals } = await ask<Approvals>(page, "approval.list", { run_id: run });
   expect(approvals).toMatchObject([{ id, status: "approved" }]);
+  await chat(page, "finish", run, { reply: "The port is fixed." });
+  await expect(field(page)).toBeFocused();
 });
 
 test("a request that is denied is not done, and the run goes on", async ({ page }) => {
   await openThread(page, waiting.id);
-  await answer(deny(page));
+  await deny(page).focus();
+  await answerByKey(page);
   // The next request takes its place, and the first call says how it went.
   await expect(transcript(page).getByText("Denied")).toBeVisible();
+  await expect(button(page, "Stop")).toBeFocused();
   await chat(page, "proceed", waiting.run);
   await expect(deny(page)).toBeEnabled();
-  const { approvals } = await ask<{ approvals: { status: string }[] }>(page, "approval.list", { run_id: waiting.run });
+  const { approvals } = await ask<Approvals>(page, "approval.list", { run_id: waiting.run });
   expect(approvals.map((approval) => approval.status)).toEqual(["denied", "pending"]);
 });
+
+for (const { name, open, inside } of [
+  {
+    name: "the command palette",
+    open: (page: Page) => page.keyboard.press("ControlOrMeta+k"),
+    inside: (page: Page) => page.getByRole("dialog").getByRole("combobox"),
+  },
+  {
+    name: "a dialog",
+    open: (page: Page) => main(page).getByRole("button", { name: "Artifacts" }).click(),
+    inside: (page: Page) => page.getByRole("dialog", { name: "Artifacts" }).locator(":focus"),
+  },
+])
+  test(`a request that comes while ${name} is open does not take the focus or a key`, async ({ page }) => {
+    await openThread(page, quiet);
+    const run = await send(page, quiet, "Fix the port");
+    await open(page);
+    await expect(inside(page)).toBeFocused();
+    // Someone who typed just now keeps the focus anyway, so this waits until that is over.
+    await page.waitForTimeout(2200);
+    await chat(page, "ask", run, fileEdit(3));
+    await expect(main(page).locator("[data-line]").first()).toBeAttached();
+    await expect(inside(page)).toBeFocused();
+    await page.waitForTimeout(1000);
+    await page.keyboard.press("Enter");
+    await settled(page);
+    const { approvals } = await ask<Approvals>(page, "approval.list", { run_id: run });
+    expect(approvals.map((approval) => approval.status)).toEqual(["pending"]);
+    expect(await callsOf(page, "approval.respond")).toBe(0);
+  });
 
 test("an answer that does not arrive leaves the request open and says why", async ({ page }) => {
   await openThread(page, waiting.id);
@@ -357,34 +434,81 @@ test("a file stays in the composer until its message has arrived", async ({ page
   await expect(tray).toHaveCount(0);
 });
 
+const question = (page: Page, text: string) => transcript(page).getByRole("group", { name: "Question" }).filter({ hasText: text });
+
 test("an agent's question is answered in the thread, and stays until the run has the answer", async ({ page }) => {
-  await openThread(page, working.id);
-  await chat(page, "question", working.run, "Which port should it use?");
+  const { id, run } = await openRuntimeThread(page);
+  const request_id = await chat(page, "question", run, "Which port should it use?");
   await expect(status(page)).toContainText("Waiting for your answer");
-  await expect(transcript(page).getByText("Which port should it use?")).toBeVisible();
-
-  // The mock host keeps no questions, so the answer is caught on its way.
-  await page.evaluate(() => {
-    const held = window as unknown as HeldWindow & { given?: unknown };
-    const { invoke } = held.__TAURI_INTERNALS__;
-    held.__TAURI_INTERNALS__.invoke = async (command, args) => {
-      if (args?.method !== "runtime.session.answer") return invoke(command, args);
-      held.given = args.params;
-      return {};
-    };
-  });
-  await transcript(page).getByRole("textbox", { name: "Which port should it use?" }).fill("4000");
-  const sendAnswer = transcript(page).getByRole("button", { name: "Send answer" });
-  await sendAnswer.click();
-  await expect(sendAnswer).toBeDisabled();
-  const given = await page.evaluate(() => (window as unknown as { given?: unknown }).given);
-  const answers = [{ id: "question_1", selected: [], text: "4000" }];
-  const request = { session_id: working.id, request_id: `question_${working.run}` };
-  expect(given).toEqual({ ...request, reply: { type: "answers", answers } });
-
-  await tell(page, working.id, working.run, { type: "agent.question", data: { ...request, status: "answered", questions: [] } });
-  await expect(transcript(page).getByText("Which port should it use?")).toHaveCount(0);
+  await record(page, "runtime.session.answer");
+  await hold(page, "runtime.session.answer");
+  const asked = question(page, "Which port should it use?");
+  await asked.getByRole("textbox", { name: "Which port should it use?" }).fill("4000");
+  await page.keyboard.press("Enter");
+  await expect(asked.getByRole("button", { name: "Send answer" })).toBeDisabled();
+  await expect(status(page)).toContainText("Waiting for your answer");
+  await letGo(page);
+  await expect(asked).toHaveCount(0);
   await expect(status(page)).toContainText("Working");
+  await expect(button(page, "Stop")).toBeFocused();
+  const answers = [{ id: "question_1", selected: [], text: "4000" }];
+  expect(await sent(page)).toEqual([{ session_id: id, request_id, reply: { type: "answers", answers } }]);
+});
+
+test("a question can still be answered after leaving and following again, and also while not following", async ({ page }) => {
+  const { id, run } = await openRuntimeThread(page);
+  await chat(page, "question", run, "Which port should it use?");
+  await expect(question(page, "Which port should it use?")).toBeVisible();
+  await button(page, "Stop following").click();
+  await expect(status(page)).toContainText("Not following");
+  await chat(page, "question", run, "Which host?");
+  await button(page, "Follow again").click();
+  await expect(status(page)).toContainText("Waiting for 2 answers");
+  await expect(question(page, "Which host?")).toBeVisible();
+
+  await button(page, "Stop following").click();
+  await expect(status(page)).toContainText("Not following");
+  await question(page, "Which port should it use?").getByRole("button", { name: "Go on without an answer" }).click();
+  // Answering shows what came of it, so the thread is followed again.
+  await expect(question(page, "Which port should it use?")).toHaveCount(0);
+  await expect(status(page)).toContainText("Waiting for your answer");
+  const { questions } = await ask<RuntimeSession>(page, "runtime.session.get", { session_id: id });
+  expect(questions.map((asked) => asked.questions[0].text)).toEqual(["Which host?"]);
+});
+
+test("questions are right again after a lost connection and after a lock", async ({ page }) => {
+  const { id, run } = await openRuntimeThread(page);
+  const first = await chat(page, "question", run, "Which port should it use?");
+  await expect(question(page, "Which port should it use?")).toBeVisible();
+  await cutOff(page);
+  await expect(status(page)).toContainText("Connection lost");
+  // Answered elsewhere, and another one asked, while nothing arrives here.
+  await ask(page, "runtime.session.answer", { session_id: id, request_id: first, reply: { type: "cancelled" } });
+  await chat(page, "question", run, "Which host?");
+  await letGo(page);
+  await expect(question(page, "Which host?")).toBeVisible({ timeout: 20_000 });
+  await expect(question(page, "Which port should it use?")).toHaveCount(0);
+  await expect(status(page)).toContainText("Waiting for your answer");
+
+  await page.evaluate(() => (window as HostWindow).__AIDEX_MOCK_HOST__!.lockVault());
+  await expect(main(page).getByText("The drive is locked")).toBeVisible();
+  await expect(question(page, "Which host?")).toHaveCount(0);
+  await ask(page, "vault.unlock", { passphrase: "aidex" });
+  await expect(question(page, "Which host?")).toBeVisible({ timeout: 15_000 });
+  await expect(status(page)).toContainText("Waiting for your answer");
+});
+
+test("a thread that takes long to read says so, and one that cannot be read says why", async ({ page }) => {
+  await hold(page, "conversation.get");
+  await openRoute(page, { page: "agent", id: working.id });
+  await expect(main(page).getByRole("status").filter({ hasText: "Loading the thread" })).toBeVisible();
+  await letGo(page);
+  await expect(transcript(page).getByText(working.question)).toBeVisible();
+  await expect(main(page).getByText("Loading the thread")).toHaveCount(0);
+
+  await openRoute(page, { page: "agent", id: "session_NONE" });
+  await expect(main(page).getByText("This thread could not be opened")).toBeVisible();
+  await expect(main(page).getByText("Conversation not found.")).toBeVisible();
 });
 
 test("a thread is read when something happens, not by the clock", async ({ page }) => {
@@ -416,35 +540,81 @@ for (const { name, page: route, content } of [
     await expect(panel.getByText(content).first()).toBeVisible({ timeout: 15_000 });
   });
 
-test("files of a project run only after someone trusts them", async ({ page }) => {
-  await page.evaluate(() =>
-    (window as HostWindow).__AIDEX_MOCK_HOST__!.respond("runtime.workspace_trust.get", {
-      id: "omp",
-      workspace_id: "workspace_LATTICE",
-      digest: "digest_1",
-      state: "undecided",
-      items: [
-        { kind: "hook", path: ".omp/hooks/pre/bash.ts" },
-        { kind: "server", path: ".mcp.json", name: "notes", command: "python3 server/notes.py" },
-      ],
-    }),
-  );
+type Trust = RpcResult<"runtime.workspace_trust.get">;
+const hook = { kind: "hook", path: ".omp/hooks/pre/bash.ts" } as const;
+const server = { kind: "server", path: ".mcp.json", name: "notes", command: "python3 server/notes.py" } as const;
+/** What the mock host takes as the files as they are now. */
+const NOW = "0".repeat(64);
+
+/** Sends a message to a project with files that Oh My Pi would run, and gives the question about them. */
+async function sendToProject(page: Page, digest: string, items: Trust["items"]) {
+  await bring(page, digest, items);
   await page.getByRole("button", { name: "New thread in lattice-graph" }).click();
   await page.getByRole("button", { name: /^Model: / }).click();
   await page.keyboard.type("runtime default");
   await page.getByRole("option").filter({ hasText: "Oh My Pi" }).first().click();
   await settled(page);
+  await record(page, "runtime.workspace_trust.set");
   await field(page).fill("Fix the build");
   await field(page).press("Enter");
-
   const dialog = page.getByRole("dialog", { name: /run files from lattice-graph/ });
+  await expect(dialog.getByRole("button", { name: "Do not trust" })).toBeFocused();
+  return dialog;
+}
+/** The project brings these files. */
+const bring = (page: Page, digest: string, items: Trust["items"]) =>
+  page.evaluate(
+    (now) =>
+      (window as HostWindow).__AIDEX_MOCK_HOST__!.respond("runtime.workspace_trust.get", {
+        id: "omp",
+        workspace_id: "workspace_LATTICE",
+        state: "undecided",
+        ...now,
+      }),
+    { digest, items },
+  );
+const started = async (page: Page) => (await callsOf(page, "message.send")) + (await callsOf(page, "agent.start"));
+
+test("closing the question about the files of a project answers nothing, and the message waits", async ({ page }) => {
+  const dialog = await sendToProject(page, NOW, [hook, server]);
   await expect(dialog.getByText(".omp/hooks/pre/bash.ts")).toBeVisible();
   await expect(dialog.getByText("python3 server/notes.py")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Do not trust" })).toBeFocused();
-  // Closing it answers nothing: the message waits.
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(field(page)).toHaveValue("Fix the build");
-  expect(await callsOf(page, "runtime.workspace_trust.set")).toBe(0);
-  expect(await callsOf(page, "message.send") + (await callsOf(page, "agent.start"))).toBe(0);
+  expect(await sent(page)).toEqual([]);
+  expect(await started(page)).toBe(0);
+});
+
+for (const [name, trusted] of [
+  ["Do not trust", false],
+  ["Trust and run them", true],
+] as const)
+  test(`"${name}" is sent for the files that were shown, and then the message goes`, async ({ page }) => {
+    const dialog = await sendToProject(page, NOW, [hook, server]);
+    expect(await started(page)).toBe(0);
+    await dialog.getByRole("button", { name }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(status(page)).toContainText("Working");
+    expect(await sent(page)).toMatchObject([{ id: "omp", trusted, digest: NOW }]);
+    expect(await started(page)).toBe(1);
+  });
+
+test("files that change while someone reads the list are shown before they can be trusted", async ({ page }) => {
+  const dialog = await sendToProject(page, "1".repeat(64), [hook]);
+  await expect(dialog.getByText("python3 server/notes.py")).toHaveCount(0);
+  await bring(page, NOW, [hook, server]);
+  await dialog.getByRole("button", { name: "Trust and run them" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("The files changed just now.");
+  await expect(dialog.getByText("python3 server/notes.py")).toBeVisible();
+  // Another press of the same key does not trust the new list.
+  await expect(dialog.getByRole("button", { name: "Do not trust" })).toBeFocused();
+  expect(await started(page)).toBe(0);
+
+  await page.keyboard.press("Enter");
+  await expect(status(page)).toContainText("Working");
+  expect(await sent(page)).toMatchObject([
+    { trusted: true, digest: "1".repeat(64) },
+    { trusted: false, digest: NOW },
+  ]);
 });
