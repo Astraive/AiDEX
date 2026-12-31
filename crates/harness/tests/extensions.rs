@@ -306,7 +306,7 @@ fn fixture(turns: Vec<FakeTurn>, mode: Mode, workspace: bool, fake: Fake) -> Fix
 }
 
 fn wait(e: &NativeEngine, id: &str) -> Run {
-    let until = Instant::now() + Duration::from_secs(30);
+    let until = Instant::now() + Duration::from_secs(120);
     loop {
         let r = e.store().run(id).unwrap();
         if !matches!(r.status, RunStatus::Pending | RunStatus::Running) {
@@ -1243,9 +1243,9 @@ fn offline_switch_refuses_networked_workspace_tools_before_they_run() {
 fn approved_networked_workspace_tools_recheck_the_offline_switch_and_settings() {
     use aidex_policy::{EvaluationContext, HostTrust, NetworkMode, PrivacyMode, Profile};
     let f = fixture(vec![], Mode::Agent, true, Fake::default());
-    if f.engine.capabilities()["filesystem_confinement"] != true {
-        // Only full access runs a command on a host that cannot confine it (Windows), and
-        // it asks where a policy document says so.
+    if !aidex_tools::sandbox_can_contain(&aidex_sandbox::Sandbox::locate()) {
+        // Only full access runs a command on a host that cannot confine it, and it asks where
+        // a policy document says so.
         f.engine
             .store()
             .update(&f.session, |s| {

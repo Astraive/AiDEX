@@ -36,13 +36,20 @@ function windowsHost(): boolean {
 
 /**
  * Whether shell commands outside Full access are refused, from the engine capabilities in
- * `execution.status`: `shell_requires_full_access_on_windows`, or no filesystem confinement for
- * commands on this host.
+ * `execution.status`: `shell_requires_full_access_on_windows`, or a host that cannot confine a
+ * command's files or cannot keep it off the network. A command needs both.
  */
 export function shellNeedsFullAccessFrom(
-  capabilities: Pick<EngineCapabilities, "shell_requires_full_access_on_windows" | "filesystem_confinement">,
+  capabilities: Pick<
+    EngineCapabilities,
+    "shell_requires_full_access_on_windows" | "filesystem_confinement" | "network_confinement"
+  >,
 ): boolean {
-  return capabilities.shell_requires_full_access_on_windows || !capabilities.filesystem_confinement;
+  return (
+    capabilities.shell_requires_full_access_on_windows ||
+    !capabilities.filesystem_confinement ||
+    !capabilities.network_confinement
+  );
 }
 
 /**
